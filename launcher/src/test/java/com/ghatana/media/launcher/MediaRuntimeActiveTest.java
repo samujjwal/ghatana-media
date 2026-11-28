@@ -62,8 +62,7 @@ class MediaRuntimeActiveTest {
                     "principal-a", "accepted-event-correlation", artifact.artifactId(), JobType.VISION,
                     "local-diagnostic", Map.of()));
             assertThat(job.status()).isIn(JobStatus.ACCEPTED, JobStatus.COMPLETED);
-            assertThat(eventTypes).contains("media.upload.started", "media.artifact.completed")
-                    .doesNotContain("media.job.accepted");
+            assertThat(eventTypes).doesNotContain("media.artifact.completed", "media.job.accepted");
         } finally {
             runtime.close();
         }
@@ -93,7 +92,7 @@ class MediaRuntimeActiveTest {
     }
 
     @Test
-    void lifecycleEventsAreEmittedOnlyForAtomicUploadTransitions() throws Exception {
+    void localUploadBeginAndCompletionDoNotClaimNativeLifecyclePublication() throws Exception {
         var root = Files.createTempDirectory("media-runtime-upload-lifecycle-");
         byte[] content = "one-transition".getBytes(StandardCharsets.UTF_8);
         UploadRequest request = new UploadRequest("tenant-events", "principal-a", "clip.bin",
@@ -143,7 +142,7 @@ class MediaRuntimeActiveTest {
         } finally {
             finalReplay.close();
         }
-        assertThat(events).containsExactly("media.upload.started", "media.artifact.completed");
+        assertThat(events).isEmpty();
     }
 
     @Test

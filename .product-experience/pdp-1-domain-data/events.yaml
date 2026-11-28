@@ -92,9 +92,11 @@ observedEnvelope:
     replayRetentionOrdering: unresolved
   lifecyclePublisherInventory:
     source: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java
+    sourceCut: 57e21bf5c6aeaf08c0c8253dafc345f9107052a9
     publisherCallSites: 7
     concreteEventTypes: 9
-    classification: source-observed-implementation-inventory; not-canonical-taxonomy
+    classification: historical-source-observed-inventory-at-sourceCut; not-current-native-readiness-or-canonical-taxonomy
+    currentSourceDelta: MediaRuntime#publishLifecycle has three remaining direct call sites. Upload-started, artifact-completed, and stream-opened now use PostgreSQL V016 intent writes; stream-closed direct publication is removed and its native intent remains open. Production readiness still requires lifecyclePublisher.ready and lifecyclePublisher.productionEligible, so E1.5 has not yet separated core readiness from the optional Event Plane bridge. See standaloneDeliverySuccessor.eventFamilyMap for current implementations and gaps.
     publisherIdentity: MediaRuntime#publishLifecycle -> MediaLifecycleEventPublisher#publish for direct lifecycle events; media.job.accepted is atomically persisted through MediaRuntime#submitJob -> MediaJobStore#create -> V016
     observedEnvelopePayloadFields: [ eventId, eventType, tenantId, principalId, correlationId, causationId, aggregateType, aggregateId, aggregateVersion, classification, occurredAt, attributes ]
     observedWireBodyFields: [ eventId, eventType, eventVersion, timestamp, correlationId, causationId-when-nonblank, source, userId, contentType, payload ]
@@ -102,10 +104,10 @@ observedEnvelope:
     publisherSourcePaths: [ launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java, runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaLifecycleEvent.java, launcher/src/main/java/com/ghatana/media/launcher/MediaLifecyclePublisher.java, providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaJobStore.java, providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaLifecycleOutboxSource.java ]
     records:
       - {eventType: media.upload.started, callSite: "MediaRuntime#beginUpload", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L510-L515", publisherCallSite: {identity: MediaRuntime#beginUpload, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [contentType, expectedSizeBytes], trigger: atomic-store-disposition-reports-new-upload-session-created, aggregateType: upload, aggregateId: session.uploadId, aggregateVersion: 1}
-      - {eventType: media.artifact.completed, callSite: "MediaRuntime#completeUpload", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L575-L582", publisherCallSite: {identity: MediaRuntime#completeUpload, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [contentType, sizeBytes, sourceUploadId, sha256], trigger: atomic-store-disposition-reports-first-completion-transition, aggregateType: artifact, aggregateId: artifact.artifactId, aggregateVersion: 1}
+      - {eventType: media.artifact.completed, callSite: "MediaRuntime#completeUpload", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L575-L582", publisherCallSite: {identity: MediaRuntime#completeUpload, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [contentType, sizeBytes, sourceUploadId, sha256], trigger: first-completed-upload-session; resolveOrInsertArtifact-may-return-an-existing-content-addressed-row, aggregateType: artifact, aggregateId: artifact.artifactId, aggregateVersion: literal-1}
       - {eventType: media.job.accepted, callSite: "MediaRuntime#submitJob V016 intent", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L1153-L1164", publisherCallSite: {identity: MediaRuntime#submitJob, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [jobId, operationRef, admissionState], trigger: new-accepted-job-and-canonical-V016-intent-commit-together, aggregateType: processing-job, aggregateId: candidate.jobId, aggregateVersion: candidate.version}
       - {eventType: media.job.cancelled, callSite: "MediaRuntime#cancel", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L2281-L2317", publisherCallSite: {identity: MediaRuntime#cancel, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [artifactId, jobType, providerId, status, cancellationOutcome], trigger: provider-confirms-cancellation-and-cancelled-job-is-stored, aggregateType: job, aggregateId: current.jobId, aggregateVersion: stored.version}
-      - {eventType: media.job.cancel_requested, callSite: "MediaRuntime#publishCancellationRequested", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L1919-L1927", publisherCallSite: {identity: MediaRuntime#publishCancellationRequested, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [artifactId, jobType, providerId, status, cancellationOutcome], trigger: cancellation-remains-unconfirmed-and-requested-state-is-stored, aggregateType: job, aggregateId: job.jobId, aggregateVersion: job.version}
+      - {eventType: media.job.cancel_requested, callSite: "MediaRuntime#requestJobCancellation and #cancelOwnedJob -> #publishCancellationRequested", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L1919-L1927, #L2302-L2359", publisherCallSite: {identity: MediaRuntime#publishCancellationRequested, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [artifactId, jobType, providerId, status, cancellationOutcome], trigger: cancellation-remains-unconfirmed-and-requested-state-is-stored, aggregateType: job, aggregateId: job.jobId, aggregateVersion: job.version}
       - {eventType: media.stream.opened, callSite: "MediaRuntime#openStream", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L2366-L2370", publisherCallSite: {identity: MediaRuntime#openStream, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [streamKind, providerId], trigger: stream-session-created, aggregateType: stream, aggregateId: sessionId, aggregateVersion: session.version}
       - {eventType: media.stream.closed, callSite: "MediaRuntime#closeStream", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L2626-L2632", publisherCallSite: {identity: MediaRuntime#closeStream, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [streamKind, providerId, lastSequence, state], trigger: stream-transitions-to-closed, aggregateType: stream, aggregateId: sessionId, aggregateVersion: closed.version}
       - {eventType: media.job.completed, callSite: "MediaRuntime#startJob terminal publication", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L3704-L3711", publisherCallSite: {identity: MediaRuntime#startJob-terminal-publication, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [artifactId, jobType, providerId, status, failureCode], trigger: terminal-job-record-persisted-and-current-status-is-COMPLETED, aggregateType: job, aggregateId: value.jobId, aggregateVersion: terminal.version}
@@ -261,10 +263,12 @@ ownerEventContracts:
   deliveryProtocol:
     id: media.event-delivery-protocol.definition.v1
     status: OWNER_DEFINED_DEFINITION_ONLY
-    operationAuthority: Media owns event identity, committed-transition meaning, payload minimization, and the Media-side outbox intent. Shared Event Plane owns append storage, stream lookup, and consumer replay. This record defines the boundary; it does not claim either runtime is deployed or qualified.
+    operationAuthority: Media owns event identity, committed-transition meaning, payload minimization, native PostgreSQL event durability, and local delivery. Shared Event Plane provides only an optional external distribution bridge. This record defines ownership boundaries; it does not claim either runtime is deployed or qualified.
     eventPlaneDependency:
       id: media.event-dependency.event-plane-append-and-exact-lookup.v1
       owner: Shared Event Plane
+      role: optional-external-distribution-bridge
+      requiredForStandaloneMedia: false
       publicContractRefs:
       - ../ghatana/services/event-plane/contracts/openapi/event-plane.yaml#/paths/~1api~1v1~1streams~1{streamId}~1events/post
       - ../ghatana/services/event-plane/contracts/openapi/event-plane.yaml#/paths/~1api~1v1~1streams~1{streamId}~1events~1{eventId}/get
@@ -358,6 +362,7 @@ ownerEventContracts:
         - ../ghatana/services/event-plane/service-contract.yaml#/requirements/@id=EVT-EXACT-LOOKUP-001
       historicalQuestionPreserved: true
     mediaOutbox:
+      scope: optional-Event-Plane-bridge-only; native-standalone-event-durability-is-defined-by-standaloneDeliverySuccessor
       requiredPattern: Media state transition and immutable minimized event intent commit atomically in the same Media-owned persistence transaction.
       eventIdentity: One stable eventId and canonical payload fingerprint per committed transition; retries preserve both exactly; same eventId with different fingerprint is EVENT_ID_CONFLICT.
       ordering: Aggregate version is strictly increasing and checked within (trustedTenant, aggregateType, aggregateId); gaps are buffered or reconciled, never silently reordered into a global clock.
@@ -383,6 +388,169 @@ ownerEventContracts:
     - event-dispatched-before-aggregate-and-outbox-commit
     - raw-sensitive-content-added-to-outbox-payload
     - notification-reclassified-as-canonical-event
+  standaloneDeliverySuccessor:
+    id: media.event-delivery.standalone-native-postgresql.v1
+    decisionRef: .product-experience/decision-log.md#PXD-268
+    supersedesScope: standalone-Media-delivery-ownership-and-Event-Plane-dependency-role-only
+    status: OWNER_DEFINED_DEFINITION_ONLY
+    requiredForStandaloneMedia: true
+    nativeDelivery:
+      owner: Media
+      persistence: PostgreSQL-backed-Media-event-facts-and-delivery-state
+      atomicity: Each required lifecycle event intent commits atomically with its authoritative Media transition in the owning Media persistence transaction; a failed transaction commits neither.
+      consumerBoundary: Tenant-authorized local event retrieval-and-replay with durable consumer progress; local delivery receipt and consumer effect remain distinct.
+      publicV1Crosswalk:
+        status: unresolved-native-feed-interface-mapping; separate-from-event-plane-bridge-projection
+        payload: P1 contracts define per-event payload fields, while MediaPublicLifecycleEvent v1 is envelope-only; no per-event payload-to-public-v1 binding is defined.
+        aggregateNames: P1 uses processing-job and stream-session; the public-v1 ABI permits job and stream. The mapping is not inferred from name similarity.
+        identifiersAndReadback: public-v1 IDs are redacted references; no authorized reversible lookup binding from terminal aggregateRef to canonical job readback is defined.
+        implementationGap: bind payload projection, aggregate-type mapping, redaction/lookup authority, and terminal readback semantics before native public-v1 feed or consumer admission.
+      stateSeparation:
+        v043: Existing V043 receipt and tenant-cursor columns retain their Event Plane bridge meaning only.
+        nativeFeedPosition: Must be separate native state; do not reuse Event Plane offsets or published_at as native feed progress.
+        consumerState: Native local receipt, per-consumer checkpoint, and effect receipt are separate durable states; no V043 field is their substitute.
+      failureAndFinality: PostgreSQL failure cannot be reported as a committed transition; after commit, pending or unknown local delivery is recoverable and does not rewrite canonical job finality.
+      ordering: Per-aggregate version order only where its source contract is bound; no global event order is asserted.
+      retention: Governed Media retention and applicable holds remain authoritative; no indefinite-retention claim.
+      timestampSemantics:
+        media.stream.opened: PostgreSQL `clock_timestamp()` is sampled inside the authoritative transition transaction and reused for the session timestamp, outbox `created_at`, and native event `occurredAt`; it represents the transaction's transition time and is not a separate post-commit WAL timestamp.
+        other-event-types: bind `occurredAt` to each authoritative store transition; current writers are not normalized by this stream-specific implementation.
+    implementationStatus: native-intent-writers-partial; native-feed-checkpoint-consumer-effect-and-launcher-readiness-separation-not-established; production-readiness-still-requires-optional-Event-Plane-publisher
+    eventFamilyMap:
+      status: all-nine-native-event-meanings-bind-to-Media-owned-V016-family; upload-started-artifact-completed-and-stream-opened-local-writes-implemented; remaining-transactional-writes-and-payload-conformance-are-per-record-BUILD-work
+      sourceInventory: .product-experience/pdp-1-domain-data/events.yaml#observedEnvelope/lifecyclePublisherInventory
+      records:
+        - eventType: media.upload.started
+          contractRef: .product-experience/pdp-1-domain-data/events.yaml#id=media.event-contract.media-upload-started
+          nativeFamily: V016-Media-native-lifecycle-event-intent
+          authoritativeTransition: newly-created-persisted-upload-session
+          producerAndStoreTransaction: MediaRuntime#beginUpload -> S3PostgresqlMediaArtifactStore#beginWithLifecycleIntent -> beginInternal
+          currentNativeIntent: P1-shaped-V016-intent-commits-with-first-OPEN-upload-session-in-one-PostgreSQL-transaction; idempotent-replay-emits-no-second-event; direct-Event-Plane-publication-removed
+          observedDirectPayload: contentType,expectedSizeBytes
+          p1Payload: uploadId,expectedByteLength,optional-declaredMediaType
+          buildGap: native-feed-retrieval-checkpoint-authorization-and-consumer-readback-remain-open; public-v1-crosswalk-remains-unresolved; preexisting-upload-session-rows-without-native-intents-are-not-backfilled-or-quarantined; P1-expectedByteLength-is-capped-at-2-GiB-while-OpenAPI-and-runtime-configuration-advertise-up-to-1-TiB; P1-occurredAt-commit-time-wording-exceeds-the-precommit-database-transition-time-sample
+          implementationEvidence: PostgreSQL-16-Testcontainers-first-insert-readback-idempotent-replay-and-identity-conflict-rollback-selectors-pass; launcher-store-routing-and-no-direct-publication-selector-passes
+          optionalEventPlaneProjection: unresolved-exact-external-payload-identity-and-authority-mapping
+        - eventType: media.artifact.completed
+          contractRef: .product-experience/pdp-1-domain-data/events.yaml#id=media.event-contract.media-artifact-completed
+          nativeFamily: V016-Media-native-lifecycle-event-intent
+          authoritativeTransition: first-insert-of-one-immutable-content-addressed-artifact-row; a completed-upload-session-that-reuses-an-existing-artifact-row-is-not-a-second-artifact-completed-fact
+          producerAndStoreTransaction: MediaRuntime#completeUpload -> S3PostgresqlMediaArtifactStore#persistArtifact -> resolveOrInsertArtifact/insertArtifact
+          currentNativeIntent: P1-shaped-V016-intent-commits-with-first-artifact-row-and-session-COMPLETED-update-in-one-PostgreSQL-transaction; existing-or-concurrent-content-addressed-row-reuse-emits-no-second-event; direct-Event-Plane-publication-removed
+          artifactVersionId:
+            source: MediaArtifact#version().value()
+            value: sha256:<MediaArtifact.sha256>
+          byteLength: MediaArtifact#sizeBytes()
+          eventIdentity:
+            formula: "media:media.artifact.completed:{artifactId}:1"
+          aggregateVersion:
+            value: 1
+            meaning: one first-registration event for a newly inserted artifact identity; no later artifact.completed event is emitted for reuse of that row
+          observedDirectPayload: contentType,sizeBytes,sourceUploadId,sha256
+          p1Payload: artifactId,artifactVersionId,byteLength,optional-contentDigest
+          buildGap: native-feed-retrieval-checkpoint-authorization-and-consumer-readback-remain-open; public-v1-crosswalk-remains-unresolved; preexisting-artifact-rows-without-native-intents-are-not-backfilled-or-quarantined; fail-closed-2-GiB-P1-byteLength-bound-vs-1-TiB-OpenAPI-runtime-bound-remains-an-owner-source-mismatch; P1-occurredAt-commit-time-wording-exceeds-the-precommit-database-transition-time-sample
+          implementationEvidence: PostgreSQL-16-Testcontainers-first-row-and-outbox-payload-atomicity-dedup-reuse-identity-conflict-rollback-and-oversized-legacy-session-rejection-selectors-pass; launcher-store-routing-and-no-direct-publication-selector-passes
+          optionalEventPlaneProjection: unresolved-exact-external-payload-identity-and-authority-mapping
+        - eventType: media.job.accepted
+          contractRef: .product-experience/pdp-1-domain-data/events.yaml#id=media.event-contract.media-job-accepted
+          nativeFamily: V016-Media-native-lifecycle-event-intent
+          authoritativeTransition: newly-committed-ACCEPTED-processing-job-revision
+          producerAndStoreTransaction: PostgresqlMediaJobStore#create commits-job-row-and-canonical-V016-accepted-intent-together
+          currentNativeIntent: source-bound-for-accepted-event; local-feed-checkpoint-and-consumer-effect-not-established
+          compatibilityPublication: V011-append-remains-a-separate-Shared-publication-channel
+          optionalEventPlaneProjection: source-bound-by-PXD-246-for-this-event-only; optional-bridge-owner-acceptance-and-runtime-admission-not-implied
+        - eventType: media.job.cancelled
+          contractRef: .product-experience/pdp-1-domain-data/events.yaml#id=media.event-contract.media-job-cancelled
+          nativeFamily: V016-Media-native-lifecycle-event-intent
+          authoritativeTransition: persisted-job-transition-to-CANCELLED-after-confirmed-cancellation
+          producerAndStoreTransaction: MediaRuntime#cancel -> PostgresqlMediaJobStore#update
+          currentNativeIntent: ordinary-terminal-update-commits-job-row-and-separate-V011-Shared-publication-row-but-no-V016-event-intent; direct-publisher-call-is-after-store-return
+          observedDirectPayload: artifactId,jobType,providerId,status,cancellationOutcome
+          p1Payload: jobId,attemptId,cancellationDisposition=CONFIRMED_CANCELLED
+          buildGap: add-the-P1-V016-intent-to-the-job-transition-transaction; map-jobState-and-cancellationDisposition-from-the-committed-transition; bind-attemptId-to-an-authoritative-committed-attempt-or-owner-defined-no-attempt-outcome
+          compatibilityPublication: preserve-V011-row-and-Shared-publication-ownership-without-forwarding-or-equivalence
+          optionalEventPlaneProjection: unresolved-exact-external-payload-identity-and-authority-mapping
+        - eventType: media.job.cancel_requested
+          contractRef: .product-experience/pdp-1-domain-data/events.yaml#id=media.event-contract.media-job-cancel-requested
+          nativeFamily: V016-Media-native-lifecycle-event-intent
+          authoritativeTransition: persisted-job-cancellation-request-without-claiming-terminal-cancellation
+          producerAndStoreTransaction: MediaRuntime#requestJobCancellation and #cancelOwnedJob -> PostgresqlMediaJobStore#update
+          currentNativeIntent: both-paths-update-job-state-and-publish-directly-after-store-return-without-V016-intent; requestJobCancellation persists cancellationRequest.requestId but publishCancellationRequested omits it; cancelOwnedJob has no separate canonical cancellationRequestId
+          observedDirectPayload: artifactId,jobType,providerId,status,cancellationOutcome
+          p1Payload: jobId,cancellationRequestId,cancellationDisposition=REQUESTED_NOT_FINAL
+          buildGap: persist-V016-intent-with-each-authoritative-request-transition; map-requestJobCancellation.cancellationRequest.requestId-from-the-committed-record; do-not-substitute-job.requestId-for-cancelOwnedJob; define-safe-disposition-for-that-path-before-emitting-the-P1-contract
+          optionalEventPlaneProjection: unresolved-exact-external-payload-identity-and-authority-mapping
+        - eventType: media.stream.opened
+          contractRef: .product-experience/pdp-1-domain-data/events.yaml#id=media.event-contract.media-stream-opened
+          nativeFamily: V016-Media-native-lifecycle-event-intent
+          authoritativeTransition: newly-persisted-OPEN-stream-session
+          producerAndStoreTransaction: MediaRuntime#openStream -> PostgresqlMediaStreamSessionStore#createWithLifecycleIntent
+          currentNativeIntent: P1-shaped-V016-intent-commits-with-the-new-OPEN-session-in-one-PostgreSQL-transaction; PostgreSQL-transition-time-is-copied-to-session-and-event; direct-Event-Plane-publication-removed
+          observedDirectPayload: streamKind,providerId
+          p1Payload: streamSessionId,streamKind,streamState=OPEN
+          buildGap: native-feed-retrieval-checkpoint-authorization-and-consumer-readback-remain-open; public-v1-crosswalk-remains-unresolved; P1-type-says-RFC3339-UTC-commit-time-but-current-PostgreSQL-clock_timestamp-is-sampled-before-commit-so-exact-commit-time-semantics-remain-open
+          implementationEvidence: PostgreSQL-16-Testcontainers-commit-readback-and-outbox-conflict-rollback-selectors-pass; launcher-intent-mapping-selector-passes; no-native-feed-or-consumer-effect-claim
+          optionalEventPlaneProjection: unresolved-exact-external-payload-identity-and-authority-mapping
+        - eventType: media.stream.closed
+          contractRef: .product-experience/pdp-1-domain-data/events.yaml#id=media.event-contract.media-stream-closed
+          nativeFamily: V016-Media-native-lifecycle-event-intent
+          authoritativeTransition: persisted-stream-session-transition-to-CLOSED-after-provider-close
+          producerAndStoreTransaction: MediaRuntime#closeStream -> PostgresqlMediaStreamSessionStore#transition
+          currentNativeIntent: no-V016-event-intent-in-stream-transition-transaction; unsupported-direct-Event-Plane-publication-removed; native-close-intent-not-yet-emitted
+          observedDirectPayload: streamKind,providerId,lastSequence,state
+          p1Payload: streamSessionId,lastAcceptedSequence,streamState=CLOSED
+          buildGap: P1-lastAcceptedSequence-minimum-0-conflicts-with-valid-session.lastSequence=-1-before-any-frame-is-accepted; resolve-the-no-frame-payload-without-clamping-or-inventing-sequence-0; then-append-the-P1-intent-with-close-transition-and-committed-sessionId-version
+          optionalEventPlaneProjection: unresolved-exact-external-payload-identity-and-authority-mapping
+        - eventType: media.job.completed
+          contractRef: .product-experience/pdp-1-domain-data/events.yaml#id=media.event-contract.media-job-completed
+          nativeFamily: V016-Media-native-lifecycle-event-intent
+          authoritativeTransition: persisted-COMPLETED-job-and-successful-processing-attempt
+          producerAndStoreTransaction: PostgresqlMediaJobStore#commitFinalOutcome-commits-attempt-job-and-supplied-V016-event-together
+          currentNativeIntent: V016-event-intent-is-committed-but-current-lifecycleEvent-payload-does-not-bind-required-attemptId-or-outputVersionRefs; ordinary-terminal-update-path-uses-V011
+          observedDirectPayload: artifactId,jobType,providerId,status,failureCode
+          p1Payload: jobId,attemptId,jobState=COMPLETED,outputVersionRefs
+          buildGap: construct-P1-payload-from-committed-attempt-and-exact-registered-output-version-records; map-jobState-and-outputVersionRefs-not-current-artifactId/status-shape; keep-V011-separate-on-compatible-update-paths
+          optionalEventPlaneProjection: unresolved-exact-external-payload-identity-and-authority-mapping
+        - eventType: media.job.failed
+          contractRef: .product-experience/pdp-1-domain-data/events.yaml#id=media.event-contract.media-job-failed
+          nativeFamily: V016-Media-native-lifecycle-event-intent
+          authoritativeTransition: persisted-FAILED-job-and-authoritative-attempt-or-no-effect-disposition
+          producerAndStoreTransaction: PostgresqlMediaJobStore#commitFinalOutcome-commits-attempt-job-and-supplied-V016-event-together
+          currentNativeIntent: V016-event-intent-is-committed-but-current-lifecycleEvent-payload-does-not-bind-required-attemptId; ordinary-terminal-update-path-uses-V011
+          observedDirectPayload: artifactId,jobType,providerId,status,failureCode
+          p1Payload: jobId,attemptId,jobState=FAILED,failureCode
+          buildGap: construct-P1-payload-from-the-committed-attempt-and-exact-registered-failure-code; map-jobState-and-attemptId-not-current-status/artifactId-shape; keep-V011-separate-on-compatible-update-paths
+          optionalEventPlaneProjection: unresolved-exact-external-payload-identity-and-authority-mapping
+    compatibilityFamilies:
+      V011: Preserve the existing V011/V014 Shared-publication family and its rows as a separate compatibility channel; this decision authorizes no forwarding, merge, deletion, backfill, or cutover.
+      V016: This successor assigns the V016 Media-native lifecycle-intent family to all nine existing P1 event contracts. Existing transactional writers remain source-bound only where each eventFamilyMap row says so; all other missing or contract-incomplete writes are BUILD work, not an unresolved event meaning or a claim of delivery.
+    optionalEventPlaneBridge:
+      dependencyRef: .product-experience/pdp-0-product-truth/dependency-contracts.yaml#dependencyContracts/@dependencyId=DEP-EVENT-PLANE
+      role: optional-external-distribution-of-committed-native-Media-events
+      outageEffect: native-Media-processing-and-local-event-delivery-continue; external-backlog-or-outcome-remains-separately-observable
+      receiptBoundary: Event-Plane-append-and-exact-lookup-receipts-are-distinct-from-native-local-delivery-and-consumer-effect
+      configuration: this-definition-does-not-prescribe-or-assert-a-configuration-key-or-default
+      executionAdmission: NOT_ADMITTED
+      qualificationState: NOT_EVALUATED
+    publicV1Crosswalk:
+      source: runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaPublicLifecycleEvent.java
+      status: unresolved-distinct-native-feed-interface-binding
+      payload: P1 per-event payloads have no field in the public-v1 envelope-only ABI.
+      aggregateType: P1 processing-job and stream-session differ from public-v1 job and stream; no mapping is accepted by this successor.
+      identifiers: redacted public eventRef/tenantRef/aggregateRef do not by themselves resolve canonical job identity for authorized terminal readback.
+      admission: no native public-v1 feed binding or consumer admission is implied.
+    nativeDeliveryStateSeparation:
+      v043: Existing V043 receipt and tenant-cursor columns retain Event Plane bridge meaning only.
+      nativeFeedPosition: Separate from Event Plane offset and published_at.
+      consumerProgress: Native local delivery receipt, per-consumer checkpoint, and effect receipt require separate state.
+      implementationStatus: per-event-native-writes-and-public-v1-crosswalk-remain-BUILD-work
+    limits:
+      - event-plane-contract-and-owner-acceptance-remain-external
+      - V011-and-V016-family-ownership-remain-separate
+      - exact-Event-Plane-projection-remains-unresolved-for-eight-event-identities
+      - native-V016-feed-checkpoint-and-consumer-effect-implementation-remain-BUILD-work
+      - no-event-taxonomy-completion-or-nine-event-implementation-readiness-is-claimed
+      - no-production-eligibility-or-task-completion-is-claimed
   records:
   - id: media.event-contract.media-upload-started
     eventType: media.upload.started
@@ -508,13 +676,13 @@ ownerEventContracts:
     qualificationState: NOT_EVALUATED
     runtimeAvailability: UNKNOWN
     executionAdmission: NOT_ADMITTED
-    externalGate: Event-plane publisher/consumer, outbox implementation, retention policy, and delivery qualification remain unverified.
+    externalGate: Optional Event Plane projection/consumer admission and bridge qualification remain unverified; they are not prerequisites for standalone Media. Native event write/feed gaps are listed in standaloneDeliverySuccessor.
   - id: media.event-contract.media-artifact-completed
     eventType: media.artifact.completed
     eventVersion: 1.0.0
     producer:
       identity: MediaRuntime#completeUpload
-      sourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L575-L582
+      sourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L570-L573
       ownerRule: Only the exact persisted state transition listed by this contract may publish; transaction receipt/outbox append precedes dispatch.
     aggregate:
       aggregateType: artifact
@@ -639,7 +807,7 @@ ownerEventContracts:
     qualificationState: NOT_EVALUATED
     runtimeAvailability: UNKNOWN
     executionAdmission: NOT_ADMITTED
-    externalGate: Event-plane publisher/consumer, outbox implementation, retention policy, and delivery qualification remain unverified.
+    externalGate: Optional Event Plane projection/consumer admission and bridge qualification remain unverified; they are not prerequisites for standalone Media. Native event write/feed gaps are listed in standaloneDeliverySuccessor.
   - id: media.event-contract.media-job-accepted
     eventType: media.job.accepted
     eventVersion: 1.0.0
@@ -826,7 +994,7 @@ ownerEventContracts:
     qualificationState: NOT_EVALUATED
     runtimeAvailability: UNKNOWN
     executionAdmission: NOT_ADMITTED
-    externalGate: Event-plane publisher/consumer, outbox implementation, retention policy, and delivery qualification remain unverified.
+    externalGate: Optional Event Plane projection/consumer admission and bridge qualification remain unverified; they are not prerequisites for standalone Media. Native event write/feed gaps are listed in standaloneDeliverySuccessor.
   - id: media.event-contract.media-job-cancelled
     eventType: media.job.cancelled
     eventVersion: 1.0.0
@@ -953,7 +1121,7 @@ ownerEventContracts:
     qualificationState: NOT_EVALUATED
     runtimeAvailability: UNKNOWN
     executionAdmission: NOT_ADMITTED
-    externalGate: Event-plane publisher/consumer, outbox implementation, retention policy, and delivery qualification remain unverified.
+    externalGate: Optional Event Plane projection/consumer admission and bridge qualification remain unverified; they are not prerequisites for standalone Media. Native event write/feed gaps are listed in standaloneDeliverySuccessor.
   - id: media.event-contract.media-job-cancel-requested
     eventType: media.job.cancel_requested
     eventVersion: 1.0.0
@@ -1080,7 +1248,7 @@ ownerEventContracts:
     qualificationState: NOT_EVALUATED
     runtimeAvailability: UNKNOWN
     executionAdmission: NOT_ADMITTED
-    externalGate: Event-plane publisher/consumer, outbox implementation, retention policy, and delivery qualification remain unverified.
+    externalGate: Optional Event Plane projection/consumer admission and bridge qualification remain unverified; they are not prerequisites for standalone Media. Native event write/feed gaps are listed in standaloneDeliverySuccessor.
   - id: media.event-contract.media-stream-opened
     eventType: media.stream.opened
     eventVersion: 1.0.0
@@ -1204,7 +1372,7 @@ ownerEventContracts:
     qualificationState: NOT_EVALUATED
     runtimeAvailability: UNKNOWN
     executionAdmission: NOT_ADMITTED
-    externalGate: Event-plane publisher/consumer, outbox implementation, retention policy, and delivery qualification remain unverified.
+    externalGate: Optional Event Plane projection/consumer admission and bridge qualification remain unverified; they are not prerequisites for standalone Media. Native event write/feed gaps are listed in standaloneDeliverySuccessor.
   - id: media.event-contract.media-stream-closed
     eventType: media.stream.closed
     eventVersion: 1.0.0
@@ -1331,7 +1499,7 @@ ownerEventContracts:
     qualificationState: NOT_EVALUATED
     runtimeAvailability: UNKNOWN
     executionAdmission: NOT_ADMITTED
-    externalGate: Event-plane publisher/consumer, outbox implementation, retention policy, and delivery qualification remain unverified.
+    externalGate: Optional Event Plane projection/consumer admission and bridge qualification remain unverified; they are not prerequisites for standalone Media. Native event write/feed gaps are listed in standaloneDeliverySuccessor.
   - id: media.event-contract.media-job-completed
     eventType: media.job.completed
     eventVersion: 1.0.0
@@ -1464,7 +1632,7 @@ ownerEventContracts:
     qualificationState: NOT_EVALUATED
     runtimeAvailability: UNKNOWN
     executionAdmission: NOT_ADMITTED
-    externalGate: Event-plane publisher/consumer, outbox implementation, retention policy, and delivery qualification remain unverified.
+    externalGate: Optional Event Plane projection/consumer admission and bridge qualification remain unverified; they are not prerequisites for standalone Media. Native event write/feed gaps are listed in standaloneDeliverySuccessor.
   - id: media.event-contract.media-job-failed
     eventType: media.job.failed
     eventVersion: 1.0.0
@@ -1594,7 +1762,7 @@ ownerEventContracts:
     qualificationState: NOT_EVALUATED
     runtimeAvailability: UNKNOWN
     executionAdmission: NOT_ADMITTED
-    externalGate: Event-plane publisher/consumer, outbox implementation, retention policy, and delivery qualification remain unverified.
+    externalGate: Optional Event Plane projection/consumer admission and bridge qualification remain unverified; they are not prerequisites for standalone Media. Native event write/feed gaps are listed in standaloneDeliverySuccessor.
   notificationRecords:
   - id: media.local-notification.stt-transcription-start
     eventName: stt:transcription:start

@@ -129,7 +129,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                                         "artifactId", persistable.artifactId(), "jobType", persistable.jobType().name(),
                                         "providerId", persistable.providerId(), "status", persistable.status().name()),
                                 persistable.createdAt(), persistable.requestId()), state);
-                if (acceptedEvent != null) insertOutbox(connection, acceptedEvent);
+                if (acceptedEvent != null) {
+                    PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), acceptedEvent);
+                }
                 connection.commit();
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
@@ -644,7 +646,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         "jobId", attempt.jobId(), "requestId", attempt.requestId(),
                         "attemptNumber", attempt.attemptNumber(), "fencingToken", attempt.fencingToken(),
                         "providerId", attempt.providerId(), "state", "DISPATCH_INTENDED");
-                insertOutbox(connection, new MediaLifecycleEvent(
+                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), new MediaLifecycleEvent(
                         "media:attempt-dispatch:" + attempt.jobId() + ":" + attempt.attemptNumber(),
                         "media.job.attempt.dispatch_intended", attempt.tenantId(), accepted.principalId(),
                         attempt.requestId(), attempt.requestId(), "job", attempt.jobId(), running.version(),
@@ -927,7 +929,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                             attempt.attemptNumber(), attempt.fencingToken(), attempt.requestFingerprint(),
                             transcriptVersionRef);
                 }
-                insertOutbox(connection, lifecycleEvent);
+                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
                 if (databaseDeadline != null && deadlineElapsed(connection, databaseDeadline)) {
                     throw new MediaJobFinalizationDeadlineExceededException(
                             "Media job processing deadline elapsed before durable commit");
@@ -1161,7 +1163,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setLong(14, now);
                     if (updateJob.executeUpdate() != 1) throw new IllegalStateException("Media job fence changed");
                 }
-                insertOutbox(connection, lifecycleEvent);
+                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
                 connection.commit();
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
@@ -1248,7 +1250,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         throw new IllegalStateException("Media unknown-job finality fence changed");
                     }
                 }
-                insertOutbox(connection, lifecycleEvent);
+                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
                 connection.commit();
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
@@ -1314,7 +1316,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setLong(12, now);
                     if (updateJob.executeUpdate() != 1) throw new IllegalStateException("Media pre-dispatch job fence changed");
                 }
-                insertOutbox(connection, lifecycleEvent);
+                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
                 connection.commit();
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
@@ -1406,7 +1408,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setLong(12, now);
                     if (updateJob.executeUpdate() != 1) throw new IllegalStateException("Media recovery job fence changed");
                 }
-                insertOutbox(connection, lifecycleEvent);
+                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
                 connection.commit();
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
@@ -1496,7 +1498,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setLong(12, now);
                     if (updateJob.executeUpdate() != 1) throw new IllegalStateException("Media recovery job fence changed");
                 }
-                insertOutbox(connection, lifecycleEvent);
+                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
                 connection.commit();
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
@@ -1521,24 +1523,6 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 if (!row.next()) throw new IllegalStateException("Media attempt is missing");
                 return row.getString("lease_owner");
             }
-        }
-    }
-
-    private void insertOutbox(Connection connection, MediaLifecycleEvent event) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-                "INSERT INTO media_processing_lifecycle_outbox (event_id,tenant_id,aggregate_type,aggregate_id,aggregate_version,"
-                        + "event_type,payload_json,classification,created_at,published_at,attempts,last_error) "
-                        + "VALUES (?,?,?,?,?,?,?,?,?,NULL,0,NULL)")) {
-            statement.setString(1, event.eventId());
-            statement.setString(2, event.tenantId());
-            statement.setString(3, event.aggregateType());
-            statement.setString(4, event.aggregateId());
-            statement.setLong(5, event.aggregateVersion());
-            statement.setString(6, event.eventType());
-            statement.setString(7, json(event));
-            statement.setString(8, event.classification());
-            statement.setLong(9, event.occurredAt().toEpochMilli());
-            statement.executeUpdate();
         }
     }
 

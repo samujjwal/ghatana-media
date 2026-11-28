@@ -13,6 +13,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ScanAttestationVerifier;
 import com.ghatana.media.runtime.MediaRuntimeContracts.QuarantinedArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadBeginResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadCompletionResult;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactCompletionResult;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
@@ -67,6 +69,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore {
     private static final int MIN_MULTIPART_PART_BYTES = 5 * 1024 * 1024;
+    private static final long MAX_UPLOAD_STARTED_EVENT_BYTES = 2_147_483_648L;
+    private static final long MAX_ARTIFACT_COMPLETED_EVENT_BYTES = 2_147_483_648L;
     private static final long FINALIZATION_STALE_MILLIS = Duration.ofMinutes(15).toMillis();
     private static final long DEDUP_RETENTION_TOLERANCE_MILLIS = Duration.ofMinutes(1).toMillis();
     private static final String FORMAT_ADMISSION_PREDICATE =
@@ -127,6 +131,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     @Override public String storeId() { return "s3-postgresql"; }
+    @Override public boolean supportsAtomicUploadStartedLifecycleEvent() { return true; }
+    @Override public boolean supportsAtomicArtifactCompletedLifecycleEvent() { return true; }
 
     @Override
     public UploadSession begin(UploadRequest request, String idempotencyKey) {
@@ -135,14 +141,27 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
 
     @Override
     public UploadBeginResult beginWithDisposition(UploadRequest request, String idempotencyKey) {
+        return beginInternal(request, idempotencyKey, null);
+    }
+
+    @Override
+    public UploadBeginResult beginWithLifecycleIntent(
+            UploadRequest request, String idempotencyKey, String eventClassification) {
+        java.util.Objects.requireNonNull(request, "request");
+        if (!java.util.Set.of("INTERNAL", "CONFIDENTIAL", "RESTRICTED").contains(eventClassification)) {
+            throw new IllegalArgumentException("eventClassification is not admitted by the Media event contract");
+        }
+        return beginInternal(request, idempotencyKey, eventClassification);
+    }
+
+    private UploadBeginResult beginInternal(
+            UploadRequest request, String idempotencyKey, String eventClassification) {
         ensureOpen();
         java.util.Objects.requireNonNull(request, "request");
         require(idempotencyKey, "Idempotency-Key");
         if (idempotencyKey.length() > 255) throw new IllegalArgumentException("Idempotency-Key must not exceed 255 characters");
         String fingerprint = MediaUploadRequestFingerprint.compute(request);
         String uploadId = UUID.randomUUID().toString();
-        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
-        Instant expiresAt = now.plus(Duration.ofHours(1));
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
             try {
@@ -153,6 +172,15 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                     connection.commit();
                     return new UploadBeginResult(existing.session(), false);
                 }
+                if (eventClassification != null
+                        && request.expectedSizeBytes() > MAX_UPLOAD_STARTED_EVENT_BYTES) {
+                    throw new IllegalArgumentException(
+                            "Upload exceeds the media.upload.started expectedByteLength contract limit");
+                }
+                Instant now = eventClassification == null
+                        ? Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
+                        : currentDatabaseTime(connection);
+                Instant expiresAt = now.plus(Duration.ofHours(1));
                 try (PreparedStatement statement = connection.prepareStatement(
                         "INSERT INTO media_upload_sessions "
                                 + "(tenant_id,upload_id,principal_id,file_name,content_type,expected_size_bytes,expected_sha256,"
@@ -184,6 +212,17 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 }
                 UploadRow persisted = readUpload(connection, request.tenantId(), uploadId, false);
                 if (persisted == null) throw new SQLException("inserted Media upload is missing its persisted row");
+                if (eventClassification != null) {
+                    UploadSession session = persisted.session();
+                    MediaLifecycleEventIntent intent = new MediaLifecycleEventIntent(
+                            "media:media.upload.started:" + session.uploadId() + ":1",
+                            "media.upload.started", MediaLifecycleEventIntent.EVENT_VERSION,
+                            request.tenantId(), null, "", "", "upload", session.uploadId(), 1L,
+                            session.createdAt(), eventClassification, Map.of(
+                                    "uploadId", session.uploadId(),
+                                    "expectedByteLength", session.expectedSizeBytes()));
+                    PostgresqlMediaLifecycleOutboxWriter.insertIntent(connection, state.mapper(), intent);
+                }
                 connection.commit();
                 return new UploadBeginResult(persisted.session(), true);
             } catch (SQLException | RuntimeException failure) {
@@ -200,18 +239,33 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         }
     }
 
+    private static Instant currentDatabaseTime(Connection connection) throws SQLException {
+        if (connection.getMetaData().getDatabaseProductName().toLowerCase(java.util.Locale.ROOT)
+                .contains("postgresql")) {
+            try (PreparedStatement statement = connection.prepareStatement("SELECT clock_timestamp()");
+                 ResultSet result = statement.executeQuery()) {
+                if (!result.next()) throw new SQLException("PostgreSQL clock query returned no row");
+                return result.getTimestamp(1).toInstant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            }
+        }
+        return Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+    }
+
     private UploadSession findConcurrentUploadReplay(
             UploadRequest request, String idempotencyKey, String fingerprint, SQLException conflict) {
+        UploadRow existing;
         try (Connection connection = state.connection()) {
-            UploadRow existing = readUploadByIdempotencyKey(
+            existing = readUploadByIdempotencyKey(
                     connection, request.tenantId(), request.principalId(), idempotencyKey, false);
-            if (existing == null) throw conflict;
-            verifyUploadReplay(existing, fingerprint);
-            return existing.session();
         } catch (SQLException failure) {
-            failure.addSuppressed(conflict);
+            if (failure != conflict) failure.addSuppressed(conflict);
             throw databaseFailure("resolve concurrent Media upload replay", failure);
         }
+        if (existing == null) {
+            throw databaseFailure("resolve concurrent Media upload replay", conflict);
+        }
+        verifyUploadReplay(existing, fingerprint);
+        return existing.session();
     }
 
     private static void verifyUploadReplay(UploadRow existing, String fingerprint) {
@@ -332,6 +386,21 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
 
     @Override
     public UploadCompletionResult completeWithDisposition(String tenantId, String principalId, String uploadId) {
+        ArtifactCompletionResult completion = completeInternal(tenantId, principalId, uploadId, null);
+        return new UploadCompletionResult(completion.artifact(), completion.completedNow());
+    }
+
+    @Override
+    public ArtifactCompletionResult completeWithLifecycleIntent(
+            String tenantId, String principalId, String uploadId, String eventClassification) {
+        if (!java.util.Set.of("INTERNAL", "CONFIDENTIAL", "RESTRICTED").contains(eventClassification)) {
+            throw new IllegalArgumentException("eventClassification is not admitted by the Media event contract");
+        }
+        return completeInternal(tenantId, principalId, uploadId, eventClassification);
+    }
+
+    private ArtifactCompletionResult completeInternal(
+            String tenantId, String principalId, String uploadId, String eventClassification) {
         ensureOpen();
         require(principalId, "principalId");
         FinalizationClaim claim = claimFinalization(tenantId, principalId, uploadId);
@@ -349,7 +418,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             } catch (RuntimeException ignored) {
                 // Cleanup must not turn a completed upload into a failed/ambiguous completion.
             }
-            return new UploadCompletionResult(claim.existingArtifact(), false);
+            return new ArtifactCompletionResult(claim.existingArtifact(), false, false);
         }
 
         // A durable REJECTED verdict is terminal for admission. A retry after a lost S3 delete
@@ -367,6 +436,11 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         boolean scanRejected = false;
         boolean scanCompleted = false;
         try {
+            if (eventClassification != null
+                    && claim.row().expectedSizeBytes() > MAX_ARTIFACT_COMPLETED_EVENT_BYTES) {
+                throw new IllegalArgumentException(
+                        "Artifact exceeds the media.artifact.completed byteLength contract limit");
+            }
             // Read and validate the complete manifest before starting any multipart S3 operation.
             // Every later GET uses this immutable local snapshot of deterministic owned keys.
             List<ChunkRow> chunks = chunks(tenantId, uploadId);
@@ -447,7 +521,9 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             // (for example, byte-identical content has conflicting immutable metadata), retain
             // the actual CLEAN scanner result instead of misreporting scanner unavailability.
             recordScanStatus(tenantId, uploadId, claim.token(), scan, "CLEAN");
-            MediaArtifact artifact = persistArtifact(claim, finalKey, totalBytes, actualDigest, scan, verification);
+            ArtifactRowResolution persisted = persistArtifact(
+                    claim, finalKey, totalBytes, actualDigest, scan, verification, eventClassification);
+            MediaArtifact artifact = persisted.artifact();
             if (!artifact.objectReference().equals("s3://" + state.bucket() + "/" + finalKey)) {
                 deleteFinalObjectBestEffort(finalKey);
             }
@@ -457,7 +533,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 // The artifact transaction is already committed. Preserve its successful result;
                 // the exact-key validation prevents malformed manifest rows from deleting other data.
             }
-            return new UploadCompletionResult(artifact, true);
+            return new ArtifactCompletionResult(artifact, true, persisted.inserted());
         } catch (RuntimeException failure) {
             if (objectCompleted && !scanRejected && !scanCompleted) {
                 try {
@@ -999,13 +1075,12 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         }
     }
 
-    private MediaArtifact persistArtifact(
+    private ArtifactRowResolution persistArtifact(
             FinalizationClaim claim, String finalKey, long totalBytes, String digest,
-            ArtifactScanDecision scan, MediaArtifactFormatVerifier.Verification verification) {
+            ArtifactScanDecision scan, MediaArtifactFormatVerifier.Verification verification,
+            String eventClassification) {
         String tenantId = claim.row().tenantId();
         String uploadId = claim.row().uploadId();
-        long now = System.currentTimeMillis();
-        long expiresAt = Math.addExact(now, claim.row().retentionMillis());
         String reference = "s3://" + state.bucket() + "/" + finalKey;
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
@@ -1015,8 +1090,12 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                         || !claim.token().equals(current.finalizationToken())) {
                     throw new IllegalStateException("Media upload finalization ownership changed");
                 }
-                MediaArtifact artifact = resolveOrInsertArtifact(
+                long now = eventClassification == null
+                        ? System.currentTimeMillis() : currentDatabaseTime(connection).toEpochMilli();
+                long expiresAt = Math.addExact(now, current.retentionMillis());
+                ArtifactRowResolution artifactRow = resolveOrInsertArtifact(
                         connection, current, reference, totalBytes, digest, now, expiresAt, scan);
+                MediaArtifact artifact = artifactRow.artifact();
                 recordFormatVerification(connection, tenantId, uploadId, artifact.artifactId(), current,
                         verification, now);
                 try (PreparedStatement update = connection.prepareStatement(
@@ -1036,8 +1115,19 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                         throw new IllegalStateException("Media upload finalization ownership changed");
                     }
                 }
+                if (eventClassification != null && artifactRow.inserted()) {
+                    MediaLifecycleEventIntent intent = new MediaLifecycleEventIntent(
+                            "media:media.artifact.completed:" + artifact.artifactId() + ":1",
+                            "media.artifact.completed", MediaLifecycleEventIntent.EVENT_VERSION,
+                            artifact.tenantId(), null, "", "", "artifact", artifact.artifactId(), 1L,
+                            Instant.ofEpochMilli(now), eventClassification, Map.of(
+                                    "artifactId", artifact.artifactId(),
+                                    "artifactVersionId", artifact.version().value(),
+                                    "byteLength", artifact.sizeBytes()));
+                    PostgresqlMediaLifecycleOutboxWriter.insertIntent(connection, state.mapper(), intent);
+                }
                 connection.commit();
-                return artifact;
+                return artifactRow;
             } catch (RuntimeException | SQLException failure) {
                 rollback(connection, failure);
                 if (failure instanceof RuntimeException runtime) throw runtime;
@@ -1176,7 +1266,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         }
     }
 
-    private MediaArtifact resolveOrInsertArtifact(
+    private ArtifactRowResolution resolveOrInsertArtifact(
             Connection connection,
             UploadRow current,
             String reference,
@@ -1187,7 +1277,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             ArtifactScanDecision scan) throws SQLException {
         MediaArtifact existing = artifactByHash(
                 connection, current.tenantId(), digest, totalBytes, current, expiresAt);
-        if (existing != null) return existing;
+        if (existing != null) return new ArtifactRowResolution(existing, false);
 
         MediaArtifact candidate = new MediaArtifact(
                 current.tenantId(), current.principalId(), UUID.randomUUID().toString(), current.fileName(), current.contentType(),
@@ -1196,14 +1286,14 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         Savepoint deduplicationSavepoint = connection.setSavepoint("media_artifact_deduplication");
         try {
             insertArtifact(connection, candidate, scan);
-            return candidate;
+            return new ArtifactRowResolution(candidate, true);
         } catch (SQLException failure) {
             if (!duplicateKey(failure)) throw failure;
             connection.rollback(deduplicationSavepoint);
             MediaArtifact concurrent = artifactByHash(
                     connection, current.tenantId(), digest, totalBytes, current, expiresAt);
             if (concurrent == null) throw failure;
-            return concurrent;
+            return new ArtifactRowResolution(concurrent, false);
         }
     }
 
@@ -1602,6 +1692,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
 
     private record ChunkRow(int index, String objectKey, long sizeBytes, String sha256) { }
     private record FinalizationClaim(UploadRow row, String token, MediaArtifact existingArtifact) { }
+    private record ArtifactRowResolution(MediaArtifact artifact, boolean inserted) { }
     private record UploadRow(
             String tenantId, String uploadId, String principalId, String fileName, String contentType,
             long expectedSizeBytes, String expectedSha256, String classification, long retentionMillis,

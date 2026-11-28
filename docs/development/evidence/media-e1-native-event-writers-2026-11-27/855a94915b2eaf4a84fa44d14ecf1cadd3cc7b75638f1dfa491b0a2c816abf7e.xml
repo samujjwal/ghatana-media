@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-11-28T02:48:13.811Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="12.588">
+  <properties/>
+  <testcase name="artifactCompletedEventIdentityConflictRollsBackArtifactAndSessionFinality()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="6.205"/>
+  <testcase name="uploadStartedNativeIntentIsAtomicAndSameKeyReplayDoesNotDuplicate()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.246"/>
+  <testcase name="artifactCompletedIntentRejectsLegacyOversizedSessionBeforeFinalization()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.181"/>
+  <testcase name="uploadStartedEventIdentityConflictRollsBackSessionInsert()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.176"/>
+  <testcase name="artifactCompletedNativeIntentIsAtomicAndExistingArtifactReuseDoesNotDuplicate()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.358"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,5 +1,9 @@
 package com.ghatana.media.provider.aws;
 
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
@@ -33,6 +37,8 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 /** PostgreSQL and S3 integration coverage for the existing tenant-scoped artifact store API. */
 @Testcontainers(disabledWithoutDocker = true)
 class MediaPostgresqlS3TenantIsolationTest {
+    private static final ObjectMapper JSON = JsonMapper.builder().build();
+
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
             DockerImageName.parse("postgres:16-alpine"));
@@ -73,6 +79,184 @@ class MediaPostgresqlS3TenantIsolationTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    void uploadStartedNativeIntentIsAtomicAndSameKeyReplayDoesNotDuplicate() throws Exception {
+        String bucket = createBucketAndStoreName();
+        Map<String, String> environment = integrationEnvironment(bucket);
+        byte[] bytes = wav("native-upload-start".getBytes(StandardCharsets.UTF_8));
+        UploadRequest request = upload("tenant-native-start", "principal-native-start", "native.wav",
+                bytes, Duration.ofDays(30));
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
+            var first = store.beginWithLifecycleIntent(request, "native-start-key", "RESTRICTED");
+            String eventId = "media:media.upload.started:" + first.session().uploadId() + ":1";
+
+            assertThat(first.created()).isTrue();
+            Map<String, Object> event = readLifecyclePayload(eventId);
+            assertThat(event.keySet()).containsExactlyInAnyOrder(
+                    "eventId", "eventType", "eventVersion", "tenantId", "aggregateType", "aggregateId",
+                    "aggregateVersion", "occurredAt", "dataClassification", "payload");
+            assertThat(event).containsEntry("eventId", eventId)
+                    .containsEntry("eventType", "media.upload.started")
+                    .containsEntry("eventVersion", MediaLifecycleEventIntent.EVENT_VERSION)
+                    .containsEntry("tenantId", request.tenantId())
+                    .containsEntry("aggregateType", "upload")
+                    .containsEntry("aggregateId", first.session().uploadId())
+                    .containsEntry("dataClassification", "RESTRICTED");
+            assertThat(((Number) event.get("aggregateVersion")).longValue()).isEqualTo(1L);
+            assertThat(Instant.parse((String) event.get("occurredAt"))).isEqualTo(first.session().createdAt());
+            Map<?, ?> payload = (Map<?, ?>) event.get("payload");
+            assertThat(payload.keySet().stream().map(String::valueOf).toList())
+                    .containsExactlyInAnyOrder("uploadId", "expectedByteLength");
+            assertThat(payload.get("uploadId")).isEqualTo(first.session().uploadId());
+            assertThat(((Number) payload.get("expectedByteLength")).longValue())
+                    .isEqualTo(request.expectedSizeBytes());
+            assertThat(readLifecycleCreatedAt(eventId)).isEqualTo(first.session().createdAt().toEpochMilli());
+
+            var replay = store.beginWithLifecycleIntent(request, "native-start-key", "RESTRICTED");
+            assertThat(replay.created()).isFalse();
+            assertThat(replay.session()).isEqualTo(first.session());
+            assertThat(countLifecycleEvents(request.tenantId(), "media.upload.started")).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void uploadStartedEventIdentityConflictRollsBackSessionInsert() throws Exception {
+        String bucket = createBucketAndStoreName();
+        Map<String, String> environment = integrationEnvironment(bucket);
+        byte[] bytes = wav("native-upload-conflict".getBytes(StandardCharsets.UTF_8));
+        UploadRequest request = upload("tenant-native-conflict", "principal-native-conflict", "conflict.wav",
+                bytes, Duration.ofDays(30));
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
+            installUploadEventIdentityConflictTrigger();
+            try {
+                assertThatThrownBy(() -> store.beginWithLifecycleIntent(
+                        request, "force-upload-event-conflict", "RESTRICTED"))
+                        .isInstanceOf(IllegalStateException.class);
+                assertThat(countUploadSessions(request.tenantId(), "force-upload-event-conflict")).isZero();
+                assertThat(countLifecycleEvents(request.tenantId(), "media.upload.started")).isZero();
+            } finally {
+                removeUploadEventIdentityConflictTrigger();
+            }
+        }
+    }
+
+    @Test
+    void artifactCompletedNativeIntentIsAtomicAndExistingArtifactReuseDoesNotDuplicate() throws Exception {
+        String bucket = createBucketAndStoreName();
+        Map<String, String> environment = integrationEnvironment(bucket);
+        byte[] bytes = wav("native-artifact-completed".getBytes(StandardCharsets.UTF_8));
+        UploadRequest request = upload("tenant-native-artifact", "principal-native-artifact", "same.wav",
+                bytes, Duration.ofDays(30));
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
+            UploadSession firstUpload = store.begin(request, "artifact-first-key");
+            store.append(request.tenantId(), request.principalId(), firstUpload.uploadId(), 0, bytes);
+            var first = store.completeWithLifecycleIntent(
+                    request.tenantId(), request.principalId(), firstUpload.uploadId(), "RESTRICTED");
+            String eventId = "media:media.artifact.completed:" + first.artifact().artifactId() + ":1";
+
+            assertThat(first.completedNow()).isTrue();
+            assertThat(first.artifactCreatedNow()).isTrue();
+            Map<String, Object> event = readLifecyclePayload(eventId);
+            assertThat(event.keySet()).containsExactlyInAnyOrder(
+                    "eventId", "eventType", "eventVersion", "tenantId", "aggregateType", "aggregateId",
+                    "aggregateVersion", "occurredAt", "dataClassification", "payload");
+            assertThat(event).containsEntry("eventId", eventId)
+                    .containsEntry("eventType", "media.artifact.completed")
+                    .containsEntry("eventVersion", MediaLifecycleEventIntent.EVENT_VERSION)
+                    .containsEntry("tenantId", request.tenantId())
+                    .containsEntry("aggregateType", "artifact")
+                    .containsEntry("aggregateId", first.artifact().artifactId())
+                    .containsEntry("dataClassification", "RESTRICTED");
+            assertThat(((Number) event.get("aggregateVersion")).longValue()).isEqualTo(1L);
+            assertThat(Instant.parse((String) event.get("occurredAt"))).isEqualTo(first.artifact().createdAt());
+            Map<?, ?> payload = (Map<?, ?>) event.get("payload");
+            assertThat(payload.keySet().stream().map(String::valueOf).toList())
+                    .containsExactlyInAnyOrder("artifactId", "artifactVersionId", "byteLength");
+            assertThat(payload.get("artifactId")).isEqualTo(first.artifact().artifactId());
+            assertThat(payload.get("artifactVersionId")).isEqualTo(first.artifact().version().value());
+            assertThat(((Number) payload.get("byteLength")).longValue()).isEqualTo(first.artifact().sizeBytes());
+            assertThat(readLifecycleCreatedAt(eventId)).isEqualTo(first.artifact().createdAt().toEpochMilli());
+            assertThat(store.upload(request.tenantId(), firstUpload.uploadId()).orElseThrow().status().name())
+                    .isEqualTo("COMPLETED");
+            assertThat(countArtifacts(request.tenantId())).isEqualTo(1);
+            assertThat(countLifecycleEvents(request.tenantId(), "media.artifact.completed")).isEqualTo(1);
+
+            UploadSession secondUpload = store.begin(request, "artifact-second-key");
+            store.append(request.tenantId(), request.principalId(), secondUpload.uploadId(), 0, bytes);
+            var reused = store.completeWithLifecycleIntent(
+                    request.tenantId(), request.principalId(), secondUpload.uploadId(), "RESTRICTED");
+
+            assertThat(reused.completedNow()).isTrue();
+            assertThat(reused.artifactCreatedNow()).isFalse();
+            assertThat(reused.artifact()).isEqualTo(first.artifact());
+            assertThat(store.upload(request.tenantId(), secondUpload.uploadId()).orElseThrow().status().name())
+                    .isEqualTo("COMPLETED");
+            assertThat(countArtifacts(request.tenantId())).isEqualTo(1);
+            assertThat(countLifecycleEvents(request.tenantId(), "media.artifact.completed")).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void artifactCompletedEventIdentityConflictRollsBackArtifactAndSessionFinality() throws Exception {
+        String bucket = createBucketAndStoreName();
+        Map<String, String> environment = integrationEnvironment(bucket);
+        byte[] bytes = wav("native-artifact-conflict".getBytes(StandardCharsets.UTF_8));
+        UploadRequest request = upload("tenant-native-artifact-conflict", "principal-native-artifact-conflict",
+                "conflict.wav", bytes, Duration.ofDays(30));
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
+            UploadSession upload = store.begin(request, "artifact-conflict-key");
+            store.append(request.tenantId(), request.principalId(), upload.uploadId(), 0, bytes);
+            installArtifactEventIdentityConflictTrigger();
+            try {
+                assertThatThrownBy(() -> store.completeWithLifecycleIntent(
+                        request.tenantId(), request.principalId(), upload.uploadId(), "RESTRICTED"))
+                        .isInstanceOf(IllegalStateException.class);
+                assertThat(store.upload(request.tenantId(), upload.uploadId()).orElseThrow().status().name())
+                        .isEqualTo("OPEN");
+                assertThat(countArtifacts(request.tenantId())).isZero();
+                assertThat(countLifecycleEvents(request.tenantId(), "media.artifact.completed")).isZero();
+            } finally {
+                removeArtifactEventIdentityConflictTrigger();
+            }
+        }
+    }
+
+    @Test
+    void artifactCompletedIntentRejectsLegacyOversizedSessionBeforeFinalization() throws Exception {
+        String bucket = createBucketAndStoreName();
+        Map<String, String> environment = integrationEnvironment(bucket);
+        long oversizedLength = 2_147_483_649L;
+        UploadRequest request = new UploadRequest(
+                "tenant-native-artifact-oversize", "principal-native-artifact-oversize", "oversized.wav",
+                "audio/wav", oversizedLength, "0".repeat(64), "RESTRICTED", Duration.ofDays(30), Map.of());
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
+            UploadSession upload = store.begin(request, "legacy-oversized-event-key");
+            try (var connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var update = connection.prepareStatement(
+                         "UPDATE media_upload_sessions SET bytes_received=expected_size_bytes,next_chunk_index=1 "
+                                 + "WHERE tenant_id=? AND upload_id=?")) {
+                update.setString(1, request.tenantId());
+                update.setString(2, upload.uploadId());
+                assertThat(update.executeUpdate()).isEqualTo(1);
+            }
+
+            assertThatThrownBy(() -> store.completeWithLifecycleIntent(
+                    request.tenantId(), request.principalId(), upload.uploadId(), "RESTRICTED"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("media.artifact.completed byteLength contract limit");
+            assertThat(store.upload(request.tenantId(), upload.uploadId()).orElseThrow().status().name())
+                    .isEqualTo("OPEN");
+            assertThat(countArtifacts(request.tenantId())).isZero();
+            assertThat(countLifecycleEvents(request.tenantId(), "media.artifact.completed")).isZero();
         }
     }
 
@@ -262,6 +446,145 @@ class MediaPostgresqlS3TenantIsolationTest {
             String tenantId, String principalId, String fileName, byte[] bytes, Duration retention) throws Exception {
         return new UploadRequest(tenantId, principalId, fileName, "audio/wav", bytes.length,
                 sha256(bytes), "RESTRICTED", retention, Map.of());
+    }
+
+    private static Map<String, Object> readLifecyclePayload(String eventId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement(
+                     "SELECT payload_json FROM media_processing_lifecycle_outbox WHERE event_id=?")) {
+            query.setString(1, eventId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return JSON.readValue(row.getString(1), new TypeReference<>() { });
+            }
+        }
+    }
+
+    private static long readLifecycleCreatedAt(String eventId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement(
+                     "SELECT created_at FROM media_processing_lifecycle_outbox WHERE event_id=?")) {
+            query.setString(1, eventId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getLong(1);
+            }
+        }
+    }
+
+    private static long countLifecycleEvents(String tenantId, String eventType) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_processing_lifecycle_outbox WHERE tenant_id=? AND event_type=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, eventType);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getLong(1);
+            }
+        }
+    }
+
+    private static long countArtifacts(String tenantId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?")) {
+            query.setString(1, tenantId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getLong(1);
+            }
+        }
+    }
+
+    private static long countUploadSessions(String tenantId, String idempotencyKey) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, idempotencyKey);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getLong(1);
+            }
+        }
+    }
+
+    private static void installUploadEventIdentityConflictTrigger() throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("""
+                    CREATE OR REPLACE FUNCTION media_test_upload_event_identity_conflict() RETURNS trigger AS $$
+                    BEGIN
+                      IF NEW.idempotency_key = 'force-upload-event-conflict' THEN
+                        INSERT INTO media_processing_lifecycle_outbox
+                          (event_id,tenant_id,aggregate_type,aggregate_id,aggregate_version,event_type,
+                           payload_json,classification,created_at,published_at,attempts,last_error)
+                        VALUES ('media:media.upload.started:' || NEW.upload_id || ':1', NEW.tenant_id,
+                                'upload', NEW.upload_id, 1, 'media.upload.started', '{}', 'RESTRICTED',
+                                NEW.created_at, NULL, 0, NULL);
+                      END IF;
+                      RETURN NEW;
+                    END;
+                    $$ LANGUAGE plpgsql
+                    """);
+            statement.execute("""
+                    CREATE TRIGGER media_test_upload_event_identity_conflict
+                    AFTER INSERT ON media_upload_sessions
+                    FOR EACH ROW EXECUTE FUNCTION media_test_upload_event_identity_conflict()
+                    """);
+        }
+    }
+
+    private static void removeUploadEventIdentityConflictTrigger() throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("DROP TRIGGER IF EXISTS media_test_upload_event_identity_conflict ON media_upload_sessions");
+            statement.execute("DROP FUNCTION IF EXISTS media_test_upload_event_identity_conflict()");
+        }
+    }
+
+    private static void installArtifactEventIdentityConflictTrigger() throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("""
+                    CREATE OR REPLACE FUNCTION media_test_artifact_event_identity_conflict() RETURNS trigger AS $$
+                    BEGIN
+                      IF NEW.tenant_id = 'tenant-native-artifact-conflict' THEN
+                        INSERT INTO media_processing_lifecycle_outbox
+                          (event_id,tenant_id,aggregate_type,aggregate_id,aggregate_version,event_type,
+                           payload_json,classification,created_at,published_at,attempts,last_error)
+                        VALUES ('media:media.artifact.completed:' || NEW.artifact_id || ':1', NEW.tenant_id,
+                                'artifact', NEW.artifact_id, 1, 'media.artifact.completed', '{}', NEW.classification,
+                                NEW.created_at, NULL, 0, NULL);
+                      END IF;
+                      RETURN NEW;
+                    END;
+                    $$ LANGUAGE plpgsql
+                    """);
+            statement.execute("""
+                    CREATE TRIGGER media_test_artifact_event_identity_conflict
+                    AFTER INSERT ON media_artifacts
+                    FOR EACH ROW EXECUTE FUNCTION media_test_artifact_event_identity_conflict()
+                    """);
+        }
+    }
+
+    private static void removeArtifactEventIdentityConflictTrigger() throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("DROP TRIGGER IF EXISTS media_test_artifact_event_identity_conflict ON media_artifacts");
+            statement.execute("DROP FUNCTION IF EXISTS media_test_artifact_event_identity_conflict()");
+        }
     }
 
     private static MediaArtifact complete(

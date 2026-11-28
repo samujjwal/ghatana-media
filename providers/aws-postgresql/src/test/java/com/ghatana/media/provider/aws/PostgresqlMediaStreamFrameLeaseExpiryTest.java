@@ -1,5 +1,9 @@
 package com.ghatana.media.provider.aws;
 
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
@@ -34,6 +38,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 @Testcontainers(disabledWithoutDocker = true)
 class PostgresqlMediaStreamFrameLeaseExpiryTest {
     private static final String TOKEN_HASH = "a".repeat(64);
+    private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -42,6 +47,58 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
     @Container
     private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
+
+    @Test
+    void streamSessionAndNativeOpenIntentCommitAndReadBackTogether() throws Exception {
+        String bucket = "media-stream-open-event-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        String sessionId = "stream-open-" + UUID.randomUUID();
+        Instant createdAt = Instant.now();
+        StreamSession session = new StreamSession(
+                "tenant-stream-open", sessionId, "principal-stream-open", StreamKind.VIDEO,
+                "provider-stream-open", StreamState.OPEN, 3, 0, 1024, 0,
+                createdAt.plusSeconds(60), createdAt, createdAt, null, Map.of(), 1,
+                "", 0, StreamFinality.NONE, null, "", null, null, null,
+                "source-clock-v1", "capture://camera-1/stream@v1", 4);
+        MediaLifecycleEventIntent intent = streamOpenedIntent(session);
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaStreamSessionStore streams = new PostgresqlMediaStreamSessionStore()) {
+            assertThat(streams.supportsAtomicStreamOpenedLifecycleEvent()).isTrue();
+            StreamSession committed = streams.createWithLifecycleIntent(session, TOKEN_HASH, intent);
+            assertThat(committed.sessionId()).isEqualTo(sessionId);
+            assertThat(streams.find(session.tenantId(), sessionId)).contains(committed);
+            assertThat(readOutboxPayload(intent.eventId()))
+                    .isEqualTo(normalizedPayload(streamOpenedIntent(committed).toPayload()));
+            assertThat(readOutboxTimestamp(intent.eventId())).isEqualTo(committed.createdAt().toEpochMilli());
+            assertThat(readOutboxPublishedAt(intent.eventId())).isNull();
+            assertThat(countOutbox(intent.eventId())).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void outboxIdentityConflictRollsBackNewStreamSession() throws Exception {
+        String bucket = "media-stream-open-rollback-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        String sessionId = "stream-open-rollback-" + UUID.randomUUID();
+        Instant createdAt = Instant.now();
+        StreamSession session = new StreamSession(
+                "tenant-stream-rollback", sessionId, "principal-stream-rollback", StreamKind.AUDIO,
+                "provider-stream-rollback", StreamState.OPEN, -1, 0, 1024, 0,
+                createdAt.plusSeconds(60), createdAt, createdAt, null, Map.of(), 1);
+        MediaLifecycleEventIntent intent = streamOpenedIntent(session);
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaStreamSessionStore streams = new PostgresqlMediaStreamSessionStore()) {
+            seedOutboxIntent(intent);
+
+            assertThatThrownBy(() -> streams.createWithLifecycleIntent(session, TOKEN_HASH, intent))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Media stream session or lifecycle event identity already exists");
+            assertThat(streams.find(session.tenantId(), sessionId)).isEmpty();
+            assertThat(countOutbox(intent.eventId())).isEqualTo(1);
+        }
+    }
 
     @Test
     void frameReservationBlockedOnRowLockUntilLeaseExpiryIsRejected() throws Exception {
@@ -297,5 +354,94 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
         env.put("MEDIA_STREAM_FRAME_EXPIRY_ACCESS", LOCALSTACK.getAccessKey());
         env.put("MEDIA_STREAM_FRAME_EXPIRY_SECRET", LOCALSTACK.getSecretKey());
         return env;
+    }
+
+    private static MediaLifecycleEventIntent streamOpenedIntent(StreamSession session) {
+        return new MediaLifecycleEventIntent(
+                "media:media.stream.opened:" + session.sessionId() + ":" + session.version(),
+                "media.stream.opened", MediaLifecycleEventIntent.EVENT_VERSION, session.tenantId(), null,
+                "correlation-stream-open", "", "stream-session", session.sessionId(), session.version(),
+                session.createdAt(), "RESTRICTED", Map.of(
+                        "streamSessionId", session.sessionId(),
+                        "streamKind", session.streamKind().name(),
+                        "streamState", StreamState.OPEN.name()));
+    }
+
+    private static void seedOutboxIntent(MediaLifecycleEventIntent intent) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var insert = connection.prepareStatement(
+                     "INSERT INTO media_processing_lifecycle_outbox "
+                             + "(event_id,tenant_id,aggregate_type,aggregate_id,aggregate_version,event_type,"
+                             + "payload_json,classification,created_at,published_at,attempts,last_error) "
+                             + "VALUES (?,?,?,?,?,?,?,?,?,NULL,0,NULL)")) {
+            insert.setString(1, intent.eventId());
+            insert.setString(2, intent.tenantId());
+            insert.setString(3, intent.aggregateType());
+            insert.setString(4, intent.aggregateId());
+            insert.setLong(5, intent.aggregateVersion());
+            insert.setString(6, intent.eventType());
+            insert.setString(7, JSON.writeValueAsString(intent.toPayload()));
+            insert.setString(8, intent.dataClassification());
+            insert.setLong(9, intent.occurredAt().toEpochMilli());
+            insert.executeUpdate();
+        }
+    }
+
+    private static Map<String, Object> readOutboxPayload(String eventId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement(
+                     "SELECT payload_json FROM media_processing_lifecycle_outbox WHERE event_id=?")) {
+            query.setString(1, eventId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return JSON.readValue(row.getString(1), new TypeReference<>() { });
+            }
+        }
+    }
+
+    private static Map<String, Object> normalizedPayload(Map<String, Object> payload) throws Exception {
+        return JSON.readValue(JSON.writeValueAsString(payload), new TypeReference<>() { });
+    }
+
+    private static Long readOutboxTimestamp(String eventId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement(
+                     "SELECT created_at FROM media_processing_lifecycle_outbox WHERE event_id=?")) {
+            query.setString(1, eventId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getLong(1);
+            }
+        }
+    }
+
+    private static Long readOutboxPublishedAt(String eventId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement(
+                     "SELECT published_at FROM media_processing_lifecycle_outbox WHERE event_id=?")) {
+            query.setString(1, eventId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                long value = row.getLong(1);
+                return row.wasNull() ? null : value;
+            }
+        }
+    }
+
+    private static long countOutbox(String eventId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_processing_lifecycle_outbox WHERE event_id=?")) {
+            query.setString(1, eventId);
+            try (var row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getLong(1);
+            }
+        }
     }
 }

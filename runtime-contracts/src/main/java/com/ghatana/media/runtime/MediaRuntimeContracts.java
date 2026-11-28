@@ -2315,12 +2315,26 @@ public final class MediaRuntimeContracts {
         public UploadCompletionResult { java.util.Objects.requireNonNull(artifact, "artifact"); }
     }
 
+    /** Store-atomic disposition for upload finalization and first artifact-row registration. */
+    public record ArtifactCompletionResult(
+            MediaArtifact artifact, boolean completedNow, boolean artifactCreatedNow) {
+        public ArtifactCompletionResult { java.util.Objects.requireNonNull(artifact, "artifact"); }
+    }
+
     public interface MediaArtifactStore extends AutoCloseable {
         String storeId();
         UploadSession begin(UploadRequest request, String idempotencyKey);
         default UploadBeginResult beginWithDisposition(UploadRequest request, String idempotencyKey) {
             throw new UnsupportedOperationException("Atomic upload begin disposition is not supported by this store");
         }
+        /** Creates the upload and its native upload-started intent together; a replay emits no new intent. */
+        default UploadBeginResult beginWithLifecycleIntent(
+                UploadRequest request, String idempotencyKey, String eventClassification) {
+            throw new UnsupportedOperationException(
+                    "Atomic upload-started lifecycle intent persistence is not supported by this store");
+        }
+        /** Whether the store commits media.upload.started with a newly inserted upload session. */
+        default boolean supportsAtomicUploadStartedLifecycleEvent() { return false; }
         /** @deprecated A begin without a caller idempotency key cannot prevent duplicate upload creation. */
         @Deprecated default UploadSession begin(UploadRequest request) {
             throw new IllegalArgumentException("Idempotency-Key is required to begin a Media upload");
@@ -2330,6 +2344,14 @@ public final class MediaRuntimeContracts {
         default UploadCompletionResult completeWithDisposition(String tenantId, String principalId, String uploadId) {
             throw new UnsupportedOperationException("Atomic upload completion disposition is not supported by this store");
         }
+        /** Finalizes an upload and its first-insert artifact.completed intent in one store transaction. */
+        default ArtifactCompletionResult completeWithLifecycleIntent(
+                String tenantId, String principalId, String uploadId, String eventClassification) {
+            throw new UnsupportedOperationException(
+                    "Atomic artifact-completed lifecycle intent persistence is not supported by this store");
+        }
+        /** Whether the store commits media.artifact.completed only with a first artifact-row insert. */
+        default boolean supportsAtomicArtifactCompletedLifecycleEvent() { return false; }
         /** @deprecated Principal-less mutation cannot prove upload ownership and always fails closed. */
         @Deprecated default UploadSession append(String tenantId, String uploadId, int chunkIndex, byte[] bytes) {
             throw new SecurityException("Authenticated principal is required to append an upload");
@@ -2670,6 +2692,20 @@ public final class MediaRuntimeContracts {
     public interface MediaStreamSessionStore extends AutoCloseable {
         String storeId();
         StreamSession create(StreamSession session, String connectionTokenHash);
+        /**
+         * Creates an OPEN stream session and its lifecycle event in one durable transaction.
+         * Stores without this atomic binding fail closed when an event is supplied.
+         */
+        default StreamSession createWithLifecycleIntent(
+                StreamSession session, String connectionTokenHash, MediaLifecycleEventIntent event) {
+            if (event != null) {
+                throw new UnsupportedOperationException(
+                        "Atomic stream-open lifecycle event persistence is not supported");
+            }
+            return create(session, connectionTokenHash);
+        }
+        /** Whether this store atomically persists the stream-open event with session creation. */
+        default boolean supportsAtomicStreamOpenedLifecycleEvent() { return false; }
         Optional<StreamSession> find(String tenantId, String sessionId);
         StreamSession connect(StreamSession expected, String connectionTokenHash, Instant leaseExpiresAt);
         /**

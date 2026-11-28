@@ -1,6 +1,7 @@
 package com.ghatana.media.provider.aws;
 
 import tools.jackson.core.type.TypeReference;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamSessionStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
@@ -45,9 +46,22 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
 
     @Override public String storeId() { return "postgresql"; }
     @Override public boolean supportsSourcePresentationTimeCheckpoint() { return true; }
+    @Override public boolean supportsAtomicStreamOpenedLifecycleEvent() { return true; }
 
     @Override
     public StreamSession create(StreamSession session, String connectionTokenHash) {
+        return createInternal(session, connectionTokenHash, null);
+    }
+
+    @Override
+    public StreamSession createWithLifecycleIntent(
+            StreamSession session, String connectionTokenHash, MediaLifecycleEventIntent event) {
+        validateStreamOpenedIntent(session, event);
+        return createInternal(session, connectionTokenHash, event);
+    }
+
+    private StreamSession createInternal(
+            StreamSession session, String connectionTokenHash, MediaLifecycleEventIntent event) {
         ensureOpen();
         java.util.Objects.requireNonNull(session, "session");
         requireHash(connectionTokenHash);
@@ -71,26 +85,91 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 session.version(), connectionTokenHash, session.acknowledgementRevision(), session.finality(),
                 session.inFlightSequence(), session.inFlightAttemptId(), null, null, null,
                 session.clockDomainRef(), session.sourceRef(), session.sequenceStart()));
-        try (Connection connection = state.connection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "INSERT INTO media_stream_sessions "
-                             + "(tenant_id,session_id,principal_id,stream_kind,provider_id,state,connection_token_hash,"
-                             + "lease_owner,lease_expires_at,last_sequence,buffered_bytes,maximum_buffered_bytes,"
-                             + "reconnect_count,created_at,updated_at,closed_at,metadata_json,version,"
-                             + "sequence_token_hash,acknowledgement_revision,finality,in_flight_sequence,"
-                             + "in_flight_attempt_id,source_version,source_cursor,clock_domain_ref,source_pts_status,source_pts_ticks,"
-                             + "source_pts_timebase_numerator,source_pts_timebase_denominator,source_pts_clock_id,"
-                             + "source_pts_unknown_reason,source_ref,sequence_start) "
-                             + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
-            bindInsert(statement, persistable, connectionTokenHash);
-            statement.executeUpdate();
-            return persistable;
+        try (Connection connection = state.connection()) {
+            if (event == null) {
+                insertSession(connection, persistable, connectionTokenHash);
+                return persistable;
+            }
+            boolean originalAutoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                persistable = withCreatedAt(persistable, currentDatabaseTime(connection));
+                insertSession(connection, persistable, connectionTokenHash);
+                PostgresqlMediaLifecycleOutboxWriter.insertIntent(
+                        connection, state.mapper(), event.withOccurredAt(persistable.createdAt()));
+                connection.commit();
+                return persistable;
+            } catch (SQLException | RuntimeException failure) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+                throw failure;
+            } finally {
+                connection.setAutoCommit(originalAutoCommit);
+            }
         } catch (SQLException failure) {
             if ("23505".equals(failure.getSQLState())) {
-                throw new IllegalStateException("Media stream session already exists", failure);
+                throw new IllegalStateException(event == null
+                        ? "Media stream session already exists"
+                        : "Media stream session or lifecycle event identity already exists", failure);
             }
             throw databaseFailure("create Media stream session", failure);
         }
+    }
+
+    private void insertSession(Connection connection, StreamSession session, String connectionTokenHash)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO media_stream_sessions "
+                        + "(tenant_id,session_id,principal_id,stream_kind,provider_id,state,connection_token_hash,"
+                        + "lease_owner,lease_expires_at,last_sequence,buffered_bytes,maximum_buffered_bytes,"
+                        + "reconnect_count,created_at,updated_at,closed_at,metadata_json,version,"
+                        + "sequence_token_hash,acknowledgement_revision,finality,in_flight_sequence,"
+                        + "in_flight_attempt_id,source_version,source_cursor,clock_domain_ref,source_pts_status,source_pts_ticks,"
+                        + "source_pts_timebase_numerator,source_pts_timebase_denominator,source_pts_clock_id,"
+                        + "source_pts_unknown_reason,source_ref,sequence_start) "
+                        + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+            bindInsert(statement, session, connectionTokenHash);
+            statement.executeUpdate();
+        }
+    }
+
+    private static void validateStreamOpenedIntent(StreamSession session, MediaLifecycleEventIntent event) {
+        java.util.Objects.requireNonNull(session, "session");
+        java.util.Objects.requireNonNull(event, "event");
+        Map<String, Object> expectedPayload = Map.of(
+                "streamSessionId", session.sessionId(),
+                "streamKind", session.streamKind().name(),
+                "streamState", StreamState.OPEN.name());
+        if (session.state() != StreamState.OPEN || session.version() < 1
+                || !event.eventId().equals(
+                        "media:media.stream.opened:" + session.sessionId() + ":" + session.version())
+                || !event.eventType().equals("media.stream.opened")
+                || !event.eventVersion().equals(MediaLifecycleEventIntent.EVENT_VERSION)
+                || !event.tenantId().equals(session.tenantId())
+                || !event.aggregateType().equals("stream-session")
+                || !event.aggregateId().equals(session.sessionId())
+                || event.aggregateVersion() != session.version()
+                || !java.util.Set.of("INTERNAL", "CONFIDENTIAL", "RESTRICTED")
+                        .contains(event.dataClassification())
+                || !event.payload().equals(expectedPayload)) {
+            throw new IllegalArgumentException(
+                    "Stream-open lifecycle event must exactly match the new OPEN session and P1 payload");
+        }
+    }
+
+    private static StreamSession withCreatedAt(StreamSession session, Instant createdAt) {
+        return persistedPrecision(new StreamSession(
+                session.tenantId(), session.sessionId(), session.principalId(), session.streamKind(),
+                session.providerId(), session.state(), session.lastSequence(), session.bufferedBytes(),
+                session.maximumBufferedBytes(), session.reconnectCount(), session.leaseExpiresAt(),
+                createdAt, createdAt, session.closedAt(), session.metadata(), session.version(),
+                session.sequenceTokenHash(), session.acknowledgementRevision(), session.finality(),
+                session.inFlightSequence(), session.inFlightAttemptId(), session.sourceVersion(),
+                session.sourceCursor(), session.sourcePresentationTime(), session.clockDomainRef(),
+                session.sourceRef(), session.sequenceStart()));
     }
 
     @Override

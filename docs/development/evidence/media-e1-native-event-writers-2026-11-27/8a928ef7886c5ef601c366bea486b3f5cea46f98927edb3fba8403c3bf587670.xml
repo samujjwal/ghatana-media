@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaRuntimeUploadStartedIntentTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-28T02:48:40.759Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="0.041">
+  <properties/>
+  <testcase name="uploadBeginRoutesToAtomicStoreAndDoesNotPublishDirectly()" classname="com.ghatana.media.launcher.MediaRuntimeUploadStartedIntentTest" time="0.04"/>
+  <system-out><![CDATA[{"instant":{"epochSecond":1795834120,"nanoOfSecond":795745078},"thread":"Test worker","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_STARTED tenantId=tenant-upload-start uploadId=8cfc950e-438c-4ead-b1fa-e1a0392e2a1b contentType=application/octet-stream expectedSize=17 classification=PUBLIC","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795834120,"nanoOfSecond":797474549},"thread":"Test worker","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_STARTED tenantId=tenant-upload-start uploadId=8cfc950e-438c-4ead-b1fa-e1a0392e2a1b contentType=application/octet-stream expectedSize=17 classification=PUBLIC","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

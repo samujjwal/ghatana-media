@@ -4,13 +4,14 @@ status: two-observed-source-populations; event-taxonomy-and-domain-lifecycle-cov
 sources:
   - .product-experience/pdp-2-design-interface-system/events/conventions.yaml
   - .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/deliveryProtocol/eventPlaneDependency
+  - .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor
   - libs/audio-video-client/src/index.ts
   - runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaLifecycleEvent.java
 populations:
   runtimeLifecyclePublisherTypes:
     count: 9
     sourceInventory: .product-experience/pdp-1-domain-data/events.yaml#/observedEnvelope/lifecyclePublisherInventory
-    classification: source-observed server-side event identities across direct lifecycle publication and the canonical V016 accepted-event outbox; not an accepted canonical taxonomy
+    classification: source-observed server-side event identities; all nine now bind to P1 Media-native V016 lifecycle contracts, while current transactional writes and full taxonomy acceptance remain distinct
     observedTypes:
       - media.upload.started
       - media.artifact.completed
@@ -24,6 +25,7 @@ populations:
     deliveryFinalityOrderingReplayGuarantees: not-established
     deliveryObservations:
       status: implementation-observed; not-an-accepted-delivery-contract
+      scope: optional-Event-Plane-external-bridge-only; not-native-local-delivery
       sourceRefs:
         - launcher/src/main/java/com/ghatana/media/launcher/MediaLifecyclePublisher.java#publishWithReceipt
         - launcher/src/main/java/com/ghatana/media/launcher/MediaLifecyclePublisher.java#lookup
@@ -52,7 +54,7 @@ populations:
       behavior: in-process-listener-map; listener-exceptions-caught-and-logged
       notEstablished: [durable-delivery, retry, replay, consumer-acknowledgement, cross-process-ordering]
     deliveryFinalityOrderingReplayGuarantees: not-established
-  semanticCrosswalk: not-established
+  semanticCrosswalk: server-lifecycle-identities-to-nine-P1-native-contracts-source-bound-by-standaloneDeliverySuccessor; native-public-v1-crosswalk-and-client-local-notification-semantic-crosswalk-remain-unestablished
 sourceDefinedRuntimeBindings:
   - eventContractRef: .product-experience/pdp-1-domain-data/events.yaml#id=media.event-contract.media-job-accepted
     operationRef: media.operation-slice.submit-job
@@ -71,6 +73,27 @@ sourceDefinedRuntimeBindings:
     legacyV011: existing-append-and-Shared-publication-ownership-continue-as-separate-compatibility-channel; no-cutover-or-equivalence-authorized
     scope: source-binding-only; relay-remains-DEV_ONLY-and-disabled-by-default; production-NOT_ADMITTED
     negativeCases: [direct-parallel-publication, terminal-or-cancel-event-mapping, V011-forward-or-delete, backfill-legacy-job-without-V016-intent, unrecognized-classification, pre-commit-publication]
+sourceDefinedNativeDelivery:
+  decisionRef: .product-experience/decision-log.md#PXD-268
+  contractRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor
+  eventFamilyMapRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/eventFamilyMap
+  status: owner-defined-native-family-and-transaction-map; implementation-and-runtime-acceptance-open
+  standaloneRequirement: PostgreSQL-backed Media-native lifecycle event persistence and local delivery are required; Event Plane remains an optional external projection bridge.
+  nativeFamily: V016-for-all-nine-P1-event-contracts
+  eventTypes: [media.upload.started, media.artifact.completed, media.job.accepted, media.job.cancelled, media.job.cancel_requested, media.stream.opened, media.stream.closed, media.job.completed, media.job.failed]
+  implementationDisposition: media.job.accepted-has-a-source-bound-transactional-V016-write; remaining-transition-writes-or-payload-conformance-are-BUILD-gaps-per-P1-map
+  optionalExternalProjection: only-media.job.accepted-is-source-bound-by-PXD-246; exact-projection-mapping-for-other-eight-remains-unresolved
+  compatibility: V011/V014-Shared-publication-remains-separate; no-forwarding-merge-backfill-or-cutover-authorized
+  limits: [native-feed-checkpoint-consumer-effect-not-implemented-or-accepted-here, Event-Plane-owner-acceptance-not-implied, production-eligibility-not-implied, event-taxonomy-acceptance-remains-open]
+publicV1NativeFeedCrosswalk:
+  sourceRef: runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaPublicLifecycleEvent.java
+  nativeContractRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk
+  status: unresolved-build-interface-binding; distinct-from-optional-Event-Plane-projection
+  payload: P1 has event-specific payload fields; public-v1 is envelope-only, with no accepted field mapping.
+  aggregateNames: P1 processing-job/stream-session differ from public-v1 job/stream; no semantic rename is inferred.
+  identifiers: redacted public IDs do not by themselves resolve an authorized canonical job readback; bind lookup authority and mapping before terminal-consumer admission.
+  state: V043 receipt/tenant cursor and published_at retain Event Plane meaning; native feed position, local delivery receipt, consumer checkpoint, and effect receipt are separate state.
+  effect: no native public-v1 feed or consumer admission is claimed.
 events:
   - id: media.event.ai-voice:process:complete
     eventName: "ai-voice:process:complete"

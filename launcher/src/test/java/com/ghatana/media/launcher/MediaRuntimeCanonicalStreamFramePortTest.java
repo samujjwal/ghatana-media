@@ -11,6 +11,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.CanonicalStreamSessionOpe
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamSessionStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
+import com.ghatana.media.runtime.MediaLifecycleEventPublisher;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamAck;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
@@ -34,6 +36,78 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class MediaRuntimeCanonicalStreamFramePortTest {
+
+    @Test
+    void streamOpenUsesAtomicNativeIntentWithoutDirectEventPlanePublication() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-stream-open-intent-");
+        var provider = new LocalStreamingProvider();
+        var backingStore = new LocalMediaRuntimeSupport.StreamStore();
+        var intent = new AtomicReference<MediaLifecycleEventIntent>();
+        var directPublications = new AtomicInteger();
+        MediaStreamSessionStore streamStore = (MediaStreamSessionStore) Proxy.newProxyInstance(
+                MediaStreamSessionStore.class.getClassLoader(),
+                new Class<?>[] {MediaStreamSessionStore.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("supportsAtomicStreamOpenedLifecycleEvent")) return true;
+                    if (method.getName().equals("createWithLifecycleIntent")) {
+                        intent.set((MediaLifecycleEventIntent) arguments[2]);
+                        return backingStore.create(
+                                (com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession) arguments[0],
+                                (String) arguments[1]);
+                    }
+                    try {
+                        return method.invoke(backingStore, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        MediaLifecycleEventPublisher publisher = new MediaLifecycleEventPublisher() {
+            @Override public String publisherId() { return "test-event-plane"; }
+            @Override public boolean ready() { return true; }
+            @Override public boolean productionEligible() { return false; }
+            @Override public void publish(com.ghatana.media.runtime.MediaLifecycleEvent event) {
+                directPublications.incrementAndGet();
+            }
+        };
+        var config = new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                Duration.ofSeconds(2), 1, "", "", true, false, root);
+        var runtime = new MediaRuntime(
+                config, new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(), streamStore, null,
+                MediaSemanticRedactionRuntime.disabled(config.jobTimeout()), publisher,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(provider), List.of());
+
+        try {
+            var registration = runtime.openStream(request(provider, "correlation-open-intent"));
+
+            assertThat(intent).hasValueSatisfying(event -> {
+                assertThat(event.eventId()).isEqualTo(
+                        "media:media.stream.opened:" + registration.session().sessionId() + ":1");
+                assertThat(event.eventType()).isEqualTo("media.stream.opened");
+                assertThat(event.eventVersion()).isEqualTo("1.0.0");
+                assertThat(event.tenantId()).isEqualTo("tenant-a");
+                assertThat(event.principalRef()).isEmpty();
+                assertThat(event.correlationId()).isEqualTo("correlation-open-intent");
+                assertThat(event.aggregateType()).isEqualTo("stream-session");
+                assertThat(event.aggregateId()).isEqualTo(registration.session().sessionId());
+                assertThat(event.aggregateVersion()).isEqualTo(1);
+                assertThat(event.dataClassification()).isEqualTo("RESTRICTED");
+                assertThat(event.payload()).containsExactlyInAnyOrderEntriesOf(java.util.Map.of(
+                        "streamSessionId", registration.session().sessionId(),
+                        "streamKind", "AUDIO",
+                        "streamState", "OPEN"));
+                assertThat(event.toPayload()).containsEntry("eventVersion", "1.0.0")
+                        .containsEntry("dataClassification", "RESTRICTED")
+                        .doesNotContainKey("principalRef");
+            });
+            assertThat(runtime.closeStream(
+                    "tenant-a", registration.session().sessionId(), registration.connectionToken()).state())
+                    .isEqualTo(StreamState.CLOSED);
+            assertThat(directPublications).hasValue(0);
+        } finally {
+            runtime.close();
+        }
+    }
 
     @Test
     void framePayloadReachesLocalProviderExactlyAndResistsCallerAndProviderMutation() throws Exception {

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaRuntimeArtifactCompletedIntentTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-28T02:48:40.656Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="0.04">
+  <properties/>
+  <testcase name="uploadCompletionRoutesToAtomicStoreAndDoesNotPublishDirectly()" classname="com.ghatana.media.launcher.MediaRuntimeArtifactCompletedIntentTest" time="0.039"/>
+  <system-out><![CDATA[{"instant":{"epochSecond":1795834120,"nanoOfSecond":679778825},"thread":"Test worker","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_STARTED tenantId=tenant-artifact-completed uploadId=8f0c62e9-ecf8-4595-bf81-0013c9a9ac4b contentType=application/octet-stream expectedSize=19 classification=PUBLIC","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795834120,"nanoOfSecond":688595387},"thread":"Test worker","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_COMPLETED tenantId=tenant-artifact-completed uploadId=8f0c62e9-ecf8-4595-bf81-0013c9a9ac4b artifactId=ad5c6ef8-17be-4496-b17d-a73083be2f1f size=19 sha256=4cd0c4476a7267941abc3d1f1ec8b6043944ae7adb4e013e9fa131b97f9f2f33 classification=PUBLIC","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795834120,"nanoOfSecond":689909098},"thread":"Test worker","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_COMPLETED tenantId=tenant-artifact-completed uploadId=8f0c62e9-ecf8-4595-bf81-0013c9a9ac4b artifactId=ad5c6ef8-17be-4496-b17d-a73083be2f1f size=19 sha256=4cd0c4476a7267941abc3d1f1ec8b6043944ae7adb4e013e9fa131b97f9f2f33 classification=PUBLIC","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

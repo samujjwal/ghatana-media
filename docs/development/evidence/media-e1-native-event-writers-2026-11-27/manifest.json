@@ -1,0 +1,334 @@
+{
+  "schema": "media.dev.focused-selector-evidence.v1",
+  "generatedAtUtc": "2026-11-28T03:02:02.048684Z",
+  "scope": "Media E1.2 local native lifecycle intent writers; no Event Plane or service qualification",
+  "repository": "/home/samujjwal/Developments/ghatana-media",
+  "sourceCut": "57e21bf5c6aeaf08c0c8253dafc345f9107052a9",
+  "worktree": "dirty; exact material inputs listed by SHA-256 below",
+  "profile": {
+    "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+    "compositeScope": "FOCUSED",
+    "focusedModules": "launcher"
+  },
+  "runtime": {
+    "gradle": "9.8.2",
+    "java": "27",
+    "os": "Linux",
+    "architecture": "x86_64",
+    "database": "PostgreSQL 16 Testcontainers"
+  },
+  "environment": {
+    "JAVA_HOME": "/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2",
+    "GRADLE_USER_HOME": "/home/samujjwal/.gradle",
+    "network": "offline"
+  },
+  "command": {
+    "argv": [
+      "./gradlew",
+      "--offline",
+      "--no-daemon",
+      "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
+      "-Pghatana.media.compositeScope=FOCUSED",
+      "-Pghatana.media.focusedModules=launcher",
+      ":services:media:providers:aws-postgresql:test",
+      "--tests",
+      "com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest.uploadStartedNativeIntentIsAtomicAndSameKeyReplayDoesNotDuplicate",
+      "--tests",
+      "com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest.uploadStartedEventIdentityConflictRollsBackSessionInsert",
+      "--tests",
+      "com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest.artifactCompletedNativeIntentIsAtomicAndExistingArtifactReuseDoesNotDuplicate",
+      "--tests",
+      "com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest.artifactCompletedEventIdentityConflictRollsBackArtifactAndSessionFinality",
+      "--tests",
+      "com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest.artifactCompletedIntentRejectsLegacyOversizedSessionBeforeFinalization",
+      "--tests",
+      "com.ghatana.media.provider.aws.PostgresqlMediaStreamFrameLeaseExpiryTest.streamSessionAndNativeOpenIntentCommitAndReadBackTogether",
+      "--tests",
+      "com.ghatana.media.provider.aws.PostgresqlMediaStreamFrameLeaseExpiryTest.outboxIdentityConflictRollsBackNewStreamSession",
+      "--tests",
+      "com.ghatana.media.provider.aws.PostgresqlMediaLifecycleOutboxSourceTest.acceptedJobAndCanonicalOutboxCommitAtomicallyAndReplayWithoutDuplicatePublication",
+      ":services:media:launcher:test",
+      "--tests",
+      "com.ghatana.media.launcher.MediaRuntimeUploadStartedIntentTest",
+      "--tests",
+      "com.ghatana.media.launcher.MediaRuntimeCanonicalStreamFramePortTest.streamOpenUsesAtomicNativeIntentWithoutDirectEventPlanePublication",
+      "--tests",
+      "com.ghatana.media.launcher.MediaRuntimeArtifactCompletedIntentTest.uploadCompletionRoutesToAtomicStoreAndDoesNotPublishDirectly",
+      "--tests",
+      "com.ghatana.media.launcher.MediaRuntimeActiveTest.localJobSubmissionDoesNotDirectlyPublishCanonicalAcceptedEvent",
+      "--tests",
+      "com.ghatana.media.launcher.MediaRuntimeActiveTest.localUploadBeginAndCompletionDoNotClaimNativeLifecyclePublication",
+      "--no-build-cache",
+      "--no-parallel",
+      "--max-workers=2",
+      "--console=plain"
+    ],
+    "additionalEnvironment": [
+      "PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH"
+    ]
+  },
+  "result": {
+    "aggregateTests": 13,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "status": "PASS"
+  },
+  "reports": [
+    {
+      "sourceReport": "providers/aws-postgresql/build/test-results/test/TEST-com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest.xml",
+      "artifact": "docs/development/evidence/media-e1-native-event-writers-2026-11-27/855a94915b2eaf4a84fa44d14ecf1cadd3cc7b75638f1dfa491b0a2c816abf7e.xml",
+      "sha256": "855a94915b2eaf4a84fa44d14ecf1cadd3cc7b75638f1dfa491b0a2c816abf7e",
+      "tests": 5,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "cases": [
+        {
+          "class": "com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest",
+          "name": "artifactCompletedEventIdentityConflictRollsBackArtifactAndSessionFinality()"
+        },
+        {
+          "class": "com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest",
+          "name": "uploadStartedNativeIntentIsAtomicAndSameKeyReplayDoesNotDuplicate()"
+        },
+        {
+          "class": "com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest",
+          "name": "artifactCompletedIntentRejectsLegacyOversizedSessionBeforeFinalization()"
+        },
+        {
+          "class": "com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest",
+          "name": "uploadStartedEventIdentityConflictRollsBackSessionInsert()"
+        },
+        {
+          "class": "com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest",
+          "name": "artifactCompletedNativeIntentIsAtomicAndExistingArtifactReuseDoesNotDuplicate()"
+        }
+      ]
+    },
+    {
+      "sourceReport": "providers/aws-postgresql/build/test-results/test/TEST-com.ghatana.media.provider.aws.PostgresqlMediaStreamFrameLeaseExpiryTest.xml",
+      "artifact": "docs/development/evidence/media-e1-native-event-writers-2026-11-27/d0e208ace18bc5d20837f3d34325158f9818eed6ca44f703a6a5f224acb58a3e.xml",
+      "sha256": "d0e208ace18bc5d20837f3d34325158f9818eed6ca44f703a6a5f224acb58a3e",
+      "tests": 2,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "cases": [
+        {
+          "class": "com.ghatana.media.provider.aws.PostgresqlMediaStreamFrameLeaseExpiryTest",
+          "name": "outboxIdentityConflictRollsBackNewStreamSession()"
+        },
+        {
+          "class": "com.ghatana.media.provider.aws.PostgresqlMediaStreamFrameLeaseExpiryTest",
+          "name": "streamSessionAndNativeOpenIntentCommitAndReadBackTogether()"
+        }
+      ]
+    },
+    {
+      "sourceReport": "providers/aws-postgresql/build/test-results/test/TEST-com.ghatana.media.provider.aws.PostgresqlMediaLifecycleOutboxSourceTest.xml",
+      "artifact": "docs/development/evidence/media-e1-native-event-writers-2026-11-27/051ac3bdf8c391edcd3bb6e0c0086bc547cc908d0ebfbc07ef1359d9f134a583.xml",
+      "sha256": "051ac3bdf8c391edcd3bb6e0c0086bc547cc908d0ebfbc07ef1359d9f134a583",
+      "tests": 1,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "cases": [
+        {
+          "class": "com.ghatana.media.provider.aws.PostgresqlMediaLifecycleOutboxSourceTest",
+          "name": "acceptedJobAndCanonicalOutboxCommitAtomicallyAndReplayWithoutDuplicatePublication()"
+        }
+      ]
+    },
+    {
+      "sourceReport": "launcher/build/test-results/test/TEST-com.ghatana.media.launcher.MediaRuntimeActiveTest.xml",
+      "artifact": "docs/development/evidence/media-e1-native-event-writers-2026-11-27/37dd074496b6fd23b4b394416cd0fea5c05aad0640c6c77ac52ed74662bf5926.xml",
+      "sha256": "37dd074496b6fd23b4b394416cd0fea5c05aad0640c6c77ac52ed74662bf5926",
+      "tests": 2,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "cases": [
+        {
+          "class": "com.ghatana.media.launcher.MediaRuntimeActiveTest",
+          "name": "localUploadBeginAndCompletionDoNotClaimNativeLifecyclePublication()"
+        },
+        {
+          "class": "com.ghatana.media.launcher.MediaRuntimeActiveTest",
+          "name": "localJobSubmissionDoesNotDirectlyPublishCanonicalAcceptedEvent()"
+        }
+      ]
+    },
+    {
+      "sourceReport": "launcher/build/test-results/test/TEST-com.ghatana.media.launcher.MediaRuntimeArtifactCompletedIntentTest.xml",
+      "artifact": "docs/development/evidence/media-e1-native-event-writers-2026-11-27/20565e593359bf91af656aff2bf20ae97b8f31541e2eeda9a6a1cbdccee9025e.xml",
+      "sha256": "20565e593359bf91af656aff2bf20ae97b8f31541e2eeda9a6a1cbdccee9025e",
+      "tests": 1,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "cases": [
+        {
+          "class": "com.ghatana.media.launcher.MediaRuntimeArtifactCompletedIntentTest",
+          "name": "uploadCompletionRoutesToAtomicStoreAndDoesNotPublishDirectly()"
+        }
+      ]
+    },
+    {
+      "sourceReport": "launcher/build/test-results/test/TEST-com.ghatana.media.launcher.MediaRuntimeCanonicalStreamFramePortTest.xml",
+      "artifact": "docs/development/evidence/media-e1-native-event-writers-2026-11-27/0e1c976aa281a7ef0f641af638717252b432a2c8594ace004f56cfbe05c0c33b.xml",
+      "sha256": "0e1c976aa281a7ef0f641af638717252b432a2c8594ace004f56cfbe05c0c33b",
+      "tests": 1,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "cases": [
+        {
+          "class": "com.ghatana.media.launcher.MediaRuntimeCanonicalStreamFramePortTest",
+          "name": "streamOpenUsesAtomicNativeIntentWithoutDirectEventPlanePublication()"
+        }
+      ]
+    },
+    {
+      "sourceReport": "launcher/build/test-results/test/TEST-com.ghatana.media.launcher.MediaRuntimeUploadStartedIntentTest.xml",
+      "artifact": "docs/development/evidence/media-e1-native-event-writers-2026-11-27/8a928ef7886c5ef601c366bea486b3f5cea46f98927edb3fba8403c3bf587670.xml",
+      "sha256": "8a928ef7886c5ef601c366bea486b3f5cea46f98927edb3fba8403c3bf587670",
+      "tests": 1,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "cases": [
+        {
+          "class": "com.ghatana.media.launcher.MediaRuntimeUploadStartedIntentTest",
+          "name": "uploadBeginRoutesToAtomicStoreAndDoesNotPublishDirectly()"
+        }
+      ]
+    }
+  ],
+  "materialInputs": [
+    {
+      "path": "config/dependency-admission/release-artifact-lock.json",
+      "sha256": "9ac2a4604ca990ee9e249cdb4513020eb15a5626cb9fd573744fdc3e7138f959"
+    },
+    {
+      "path": "gradle/libs.versions.toml",
+      "sha256": "ed3a83e43554d58af6de5cc03b86d7c2fcc629f0bfeff7cb1915c8b9a209c21d"
+    },
+    {
+      "path": "gradle/wrapper/gradle-wrapper.properties",
+      "sha256": "16e84b1122b7987801043a426a5aa7ce5f6991fe47f6dbcb0a371925b1066c2b"
+    },
+    {
+      "path": "launcher/build.gradle.kts",
+      "sha256": "bc1184d74400dbc74e880fcfb7d50a4e0b1c1153114682d0357366c38c0656dd"
+    },
+    {
+      "path": "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java",
+      "sha256": "847139646a1e2abfd31eb1959e58fce2dc7208845b0d9bf9e62261200235e6e3"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaRuntimeActiveTest.java",
+      "sha256": "5d32eba7b27dbf088212ec39836dcb37abb715953ca23dca75c7ddc92e5dc301"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaRuntimeArtifactCompletedIntentTest.java",
+      "sha256": "689105920b6d11e85eb17016ed5b03acf332b483fedbfec327ff9a5285f8e48c"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaRuntimeCanonicalStreamFramePortTest.java",
+      "sha256": "516eb8f4830ef5ba565d52675159ed7f9ab5dada8d355bb7532c9c8293dc2d56"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaRuntimeUploadStartedIntentTest.java",
+      "sha256": "b8dd97916b80f796c979e75032c624cad5a51f5b5f5ee0223e57f68ab2c29b76"
+    },
+    {
+      "path": "providers/aws-postgresql/build.gradle.kts",
+      "sha256": "a0aa37ed9f5aefa7c928e5790b18b5588998bebfa63c76e3f7aa907ecb13f4a3"
+    },
+    {
+      "path": "providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaJobStore.java",
+      "sha256": "1f80fa2c5c18df0793f8958110406456e55635ff449d6b9e56ae2e1799c5361c"
+    },
+    {
+      "path": "providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaLifecycleOutboxWriter.java",
+      "sha256": "d13ee08aa538905e323c661b03784e6b3800db6e9edb5ba706d63c72af27dc5f"
+    },
+    {
+      "path": "providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaStreamSessionStore.java",
+      "sha256": "d0c95ebca05facbae38b0ea5dac8db35f5362606408bedca580fa3f13ba43b7e"
+    },
+    {
+      "path": "providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/S3PostgresqlMediaArtifactStore.java",
+      "sha256": "92cf4a4c153a54d4cdefe4a32a43ea2fa3e4e83ecae1a7be716ef058d82c7495"
+    },
+    {
+      "path": "providers/aws-postgresql/src/main/resources/db",
+      "fileCount": 56,
+      "sha256": "d55045ea415642c008569e9dc750c5b6af32aaf772efbf29ee41a930f6385533"
+    },
+    {
+      "path": "providers/aws-postgresql/src/test/java/com/ghatana/media/provider/aws/MediaPostgresqlS3TenantIsolationTest.java",
+      "sha256": "3e28eebde75c900c76c9835a6c18346165bfc806478d0d7df7cdebd45403d77c"
+    },
+    {
+      "path": "providers/aws-postgresql/src/test/java/com/ghatana/media/provider/aws/PostgresqlMediaLifecycleOutboxSourceTest.java",
+      "sha256": "dd62a61213a3556d779c2ccbc3b4663547e3890799dff9279c4d35ea81200e8b"
+    },
+    {
+      "path": "providers/aws-postgresql/src/test/java/com/ghatana/media/provider/aws/PostgresqlMediaStreamFrameLeaseExpiryTest.java",
+      "sha256": "82c7ded9961258fcfcf6ac79a32010028d0704ad0c92644126d6acf2ba00c7ed"
+    },
+    {
+      "path": "runtime-contracts/build.gradle.kts",
+      "sha256": "068f82a1bff7837abb4984dd5d526a83f7c125cb9a4f50082dc3b14fb760e01d"
+    },
+    {
+      "path": "runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaLifecycleEventIntent.java",
+      "sha256": "6a8e151b9d4022e099a9deee6360f18da220bd5b712cdbe264513db7a0c04166"
+    },
+    {
+      "path": "runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaRuntimeContracts.java",
+      "sha256": "f2d5cfec50bf902a3255263a2c894f260d67a530ce9a7e7bcb66ae2d4cc42a98"
+    }
+  ],
+  "limitations": [
+    "Local atomic persistence/routing only.",
+    "No native feed, checkpoint, subscriber authorization, public-v1 crosswalk, consumer effect, Event Plane admission, production qualification, or task completion is established."
+  ],
+  "postRunSourceDelta": {
+    "path": ".product-experience/pdp-1-domain-data/events.yaml",
+    "sha256": "9a391b9cfbdf692ef0cb1a9631565976bc46727fb70b3964194c1d113a421ad8",
+    "disposition": "After the focused run, only source-currentness/status metadata, artifact source trace/evidence wording, and explicit known-gap wording changed. No event contract schema, event identity rule, payload field, or implementation/test source changed; the 13 selectors remain materially compatible.",
+    "structuralCheckAfterDelta": "node scripts/check-product-experience-local.mjs PASS; YAML parse PASS; this does not establish semantic or independent acceptance."
+  },
+  "sourceContextAtEvidenceCapture": {
+    "files": [
+      {
+        "path": ".product-experience/decision-log.md",
+        "sha256": "429cabae922a6766c9039ef9d0f309591afb30438737c1120f9f7b3b46bd5c68"
+      },
+      {
+        "path": ".product-experience/pdp-0-product-truth/dependency-contracts.yaml",
+        "sha256": "ce06f8da096676d45c8006b8fa7762eaa15db9c64c30048df5e4267fb10202f9"
+      },
+      {
+        "path": ".product-experience/pdp-1-domain-data/events.yaml",
+        "sha256": "9a391b9cfbdf692ef0cb1a9631565976bc46727fb70b3964194c1d113a421ad8"
+      },
+      {
+        "path": ".product-experience/pdp-2-design-interface-system/events/conventions.yaml",
+        "sha256": "ce362cb989755129d1d3425b16b0b8dcbf8fdcf2a157d9e399f78adeee09a58f"
+      },
+      {
+        "path": ".product-experience/pdp-3-product-experience/events/event-registry.yaml",
+        "sha256": "07327b3edb37feaa3f2fb12ce4ac83fc47125c546f79a2ccb80e21366faff5c0"
+      },
+      {
+        "path": "docs/development/ENGINEERING-DECISIONS.md",
+        "sha256": "b8f972747fa39a6f6fa4ac8966ea220492ed03b0e5d3e7f643e7bf046abd0035"
+      }
+    ],
+    "note": "Product definitions and decision/engineering records are recorded as current source-context snapshots, not executable JUnit inputs. These snapshots were captured after the test run. The only post-run P1 delta is status/trace/gap metadata, documented in postRunSourceDelta; no event schema, identity rule, or payload fields changed, so the selectors remain materially compatible."
+  }
+}

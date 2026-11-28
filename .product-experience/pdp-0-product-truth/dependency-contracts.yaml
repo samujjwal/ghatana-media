@@ -38,6 +38,7 @@ ownerDefinedImportBoundary:
   portfolioRegistryBoundary: Ghatana Products records portfolio and extraction identity and may consume product projections when its registry requires them; it is not a runtime or source dependency of the Media product.
   portfolioProjectionRule: Top-level product capabilities.yaml and dependencies.yaml are registry projections of corresponding accepted Phase-0 records only when the portfolio registry requires them; the projections do not become a runtime or source dependency of Media.
   platformMechanicsBoundary: The observed Shared Workflow source contract supplies candidate neutral command, state compare-and-set, idempotency, and lease-fencing mechanics; the observed Shared messaging contract supplies candidate claim-aware outbox publication mechanics. Their exact public package versions and Media consumer adoption remain unverified. Media owns domain states/guards, event meaning and payload, durable outbox intent, cadence, retry policy, and publication finality.
+  mediaNativeLifecycleEventBoundary: Standalone Media requires Media-owned PostgreSQL-backed lifecycle event durability and local delivery. The authoritative Media transition and its required event intent are one atomic persistence outcome. Ghatana Event Plane is an optional external distribution bridge; its availability, admission, or receipt is not a prerequisite for native Media processing or local event delivery.
   documentExtractionWorkerRule: The document-intelligence worker consumes frozen Shared document-extraction contracts. The worker owner retains cancellation/admission behavior; Media supplies media-specific recognition intent, exact frame/time/scene association, and Media authorization before invocation. Shared data types do not supply worker execution semantics.
   toolsLifecycleNonAuthorityRule: Tools supplies reusable product-definition and experience contract mechanics but does not decide Media meaning or issue cross-repository evidence closure/currentness. Lifecycle owns evidence admission, closure and receipts; Media supplies product facts and applicability inputs.
   ecosystemPublicEvidenceBoundary: OSS component inventories are technical supply-chain inputs; they do not by themselves grant component license admission, public export policy, or a runtime integration.
@@ -57,7 +58,8 @@ dependencies:
     surfaces:
       - AI Inference API/client
       - Data Cloud governed metadata/read models and compatibility API
-      - Event Plane and Action Plane APIs
+      - Event Plane API for optional Media lifecycle-event distribution
+      - Action Plane API
       - generic runtime integration contracts
     boundary: public-artifacts-or-supported-network-contracts-only
   - owner: ghatana/services/document-intelligence
@@ -187,12 +189,16 @@ dependencyContracts:
   - dependencyId: DEP-EVENT-PLANE
     owner: ghatana-services-event-plane
     surface: durable-event-publication-contract
-    usedFor: [media-lifecycle-progress-and-outcome-events]
-    mediaAuthority: event-meaning-and-outbox-record
+    role: optional-external-distribution-bridge
+    requiredForStandaloneMedia: false
+    usedFor: [optional-distribution-of-Media-native-lifecycle-events]
+    mediaAuthority: lifecycle-event-meaning-native-PostgreSQL-durability-and-local-delivery
     bindingStatus: current-source-synchronous-publisher-is-not-production-retry-queue; public-durable-binding-unverified
-    failureAndFinality: publication-failure-remains-unconfirmed-and-reconcilable
+    failureAndFinality: bridge-failure-or-unavailability-does-not-disable-native-Media-event-durability-or-local-delivery; external-publication-outcome-remains-unconfirmed-unless-exact-current-reconciliation-proves-acceptance
     sourceCouplingAllowed: false
+    standaloneRequirementRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor
     blocker: GAP-13
+    blockerScope: optional-bridge-admission-and-qualification-only
   - dependencyId: DEP-ACTION-PLANE
     owner: ghatana-services-action-plane
     surface: privileged-delegated-effect-contract

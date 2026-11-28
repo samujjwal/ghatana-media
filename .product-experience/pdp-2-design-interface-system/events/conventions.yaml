@@ -3,11 +3,13 @@ artifactId: media.pdp-2.events-conventions
 productId: media
 owner: ghatana-media-product-events
 authority:
-  domainMeaning: Media; event-specific producer authority and owner acceptance are unresolved
-  genericEnvelopeAndTransport: Shared; exact accepted package/platform binding is unresolved
-scopeStatus: proposal; conventions below are design constraints, not an accepted event contract
+  domainMeaning: Media event meanings and producer-transaction ownership for the nine P1 events are owner-defined in PXD-268; independent review and external owner acceptance remain unresolved.
+  genericEnvelopeAndTransport: Shared Event Plane only for the optional external distribution bridge; exact accepted package/platform binding is unresolved
+  nativeDelivery: Media owns the required standalone PostgreSQL-backed event persistence and local delivery boundary
+scopeStatus: owner-defined-standalone-delivery-successor-added; event-specific interface bindings and runtime acceptance remain open
 sourceRefs:
   - .product-experience/pdp-1-domain-data/events.yaml#/observedEnvelope
+  - .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor
   - .product-experience/pdp-1-domain-data/evidence.yaml#/eventEvidenceBindings
   - .product-experience/pdp-1-domain-data/provenance.yaml#/eventProvenanceObservations
   - .product-experience/pdp-3-product-experience/events/event-registry.yaml
@@ -58,7 +60,7 @@ identityAndSchema:
   aggregateIdentity:
     observedFields: [aggregateType, aggregateId, aggregateVersion]
     proposal: identify exact aggregate scope and distinguish aggregate revision from event identity and request identity
-    limitations: [canonical-object-crosswalk-unresolved, upload-and-artifact-publishers-use-literal-version-1-not-observed-record-version, aggregate-version-is-not-a-global-order]
+    limitations: [canonical-object-crosswalk-unresolved, upload-publisher-uses-literal-version-1-without-upload-revision-source, artifact-completed-version-1-is-only-defined-for-new-artifact-row-registration, aggregate-version-is-not-a-global-order]
   timeAndCausality:
     observedFields: [occurredAt, correlationId, causationId]
     proposal: preserve observed time and correlation/causation references when available; represent missing causation explicitly as unknown/absent
@@ -75,7 +77,7 @@ committedFactsAndRequests:
     - {eventType: media.job.cancelled, observation: provider-confirmed cancellation and updated job were stored, doesNotEstablish: independent delivery receipt}
     - {eventType: media.job.completed, observation: terminal ProcessingJob with COMPLETED status was persisted, doesNotEstablish: independent quality-assessment-or-delivery-evidence}
     - {eventType: media.upload.started, observation: artifactStore.beginWithDisposition atomically reported a new upload session created, doesNotEstablish: matching idempotent replay, durable event delivery, or downstream receipt}
-    - {eventType: media.artifact.completed, observation: artifactStore.completeWithDisposition atomically reported the first completion transition and returned the artifact, doesNotEstablish: matching completion replay, immutable-version-identity, independent content verification, or durable event delivery}
+    - {eventType: media.artifact.completed, observation: upload completion can register a new artifact row or reuse an existing content-addressed row, doesNotEstablish: one new artifact row per completed upload, duplicate artifact identity on dedup reuse, independent content verification, or durable event delivery}
   authority: per-event semantic owner, producer authority, transition boundary, and authoritative finality evidence remain pending; observed call sites do not confer owner approval
 privacyAndProvenance:
   proposalRules:
@@ -98,6 +100,7 @@ orderingDuplicatesAndConsumers:
     - handle unknown or conflicting outcomes by querying an authoritative source or surfacing unresolved state; never blind-resubmit a non-idempotent effect
   observedLimits: [consumer-replay-retention-unverified, downstream-ordering-unestablished, no-consumer-acknowledgement-contract-established]
 deliveryAndFailure:
+  scope: observed-Event-Plane-HTTP-behavior-is-the-optional-external-bridge-only
   observedBehavior:
     publisherReadyFalse: MediaRuntime skips publication
     acceptedHttpStatuses: [201]
@@ -112,6 +115,19 @@ deliveryAndFailure:
   convention: distinguish attempted, transport-accepted, consumer-processed, and product-effect-final states; report only the state supported by evidence
   notEstablished: [consumer-replay-retention, downstream-ordering, exactly-once-or-at-least-once-delivery, consumer-acknowledgement, consumer-effect-finality]
   prohibition: HTTP acceptance or local publication return is not proof of consumer processing, committed evidence, or product acceptance
+nativeMediaDelivery:
+  decisionRef: .product-experience/decision-log.md#PXD-268
+  sourceRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor
+  status: OWNER_DEFINED_DEFINITION_ONLY
+  standaloneRequirement: PostgreSQL-backed Media lifecycle event durability and tenant-authorized local delivery are required for standalone Media; Event Plane is optional and not required to start or continue core processing.
+  transactionRule: Required event intent is committed atomically with its authoritative Media transition; failed commit produces neither a committed transition nor a committed event fact.
+  consumerRule: Local delivery progress is durable and consumer effects are idempotent; delivery receipt, consumer effect, provider result, and canonical job finality remain distinct.
+  eventFamilyMap: See P1 successor's nine-row native V016 family map; media.job.accepted is the only currently source-bound V016 write, the other eight retain their defined native meanings and transaction owners with implementation gaps recorded as BUILD, and V011 remains a separate Shared compatibility family.
+  publicV1Crosswalk: P1 per-event payloads are not represented in the envelope-only MediaPublicLifecycleEvent v1 ABI; P1 processing-job/stream-session aggregate names do not match public-v1 job/stream; redacted IDs do not by themselves resolve an authorized terminal job readback. This native-feed binding is distinct from Event Plane projection.
+  stateSeparation: V043 receipt and tenant-cursor columns keep their historical Event Plane meaning; native feed position, local receipt, per-consumer checkpoint, and effect receipt require separate state and must not reuse published_at or Event Plane offsets.
+  unknowns: [native-public-v1-payload-and-aggregate-crosswalk,authorized-redacted-id-to-terminal-readback-binding,consumer-operation-and-checkpoint-wire-binding,retention-duration,per-event-aggregate-version-source-where-P1-contract-is-not-yet-bound]
+  externalProjection: PXD-246 source-binds only the optional media.job.accepted Event Plane projection; exact external projection for the other eight identities remains unresolved and is not a native event-definition gap.
+  admissionAndQualification: Native implementation and runtime qualification are not established by this definition; optional Event Plane execution remains NOT_ADMITTED pending its external contract and admission.
 sourceDefinedEventBindings:
   - eventContractRef: .product-experience/pdp-1-domain-data/events.yaml#id=media.event-contract.media-job-accepted
     operationRef: media.operation-slice.submit-job
@@ -127,6 +143,7 @@ sourceDefinedEventBindings:
     scope: source-defined-contract-and-local-implementation; execution-admission-remains-NOT_ADMITTED
     eventPlaneProjection:
       ownerDecisionRef: .product-experience/decision-log.md#PXD-246
+      role: optional-external-distribution-bridge-only; not-required-for-standalone-Media
       status: media-defined-request-mapping; Event-Plane-owner-acceptance-and-runtime-admission-not-implied
       contractRef: ../ghatana/services/event-plane/contracts/openapi/event-plane.yaml#/paths/~1api~1v1~1streams~1{streamId}~1events/post
       request:
@@ -195,8 +212,8 @@ rules:
 mediaOwnerDefinitionDecision:
   status: MEDIA_OWNER_DEFINED_DEFINITION_ONLY
   authority: User-delegated Media product-semantic owner under the PDP-0–PDP-3 mandate
-  scope: The additive event meaning boundaries below and PXD-246's Media-side projection of one source-defined accepted event into the currently published Event Plane request slots; this does not establish Event Plane owner acceptance or a delivery guarantee.
-  excluded: [canonical-event-taxonomy, external-event-owner-acceptance, Event-Plane-contract-acceptance, end-to-end-durable-Event-Plane-delivery, replay-or-retention-guarantee, consumer-acknowledgement, runtime-admission]
+  scope: The additive event meaning boundaries below, PXD-246's Media-side projection of one source-defined accepted event into the currently published Event Plane request slots, and PXD-268's standalone native-delivery ownership boundary; this does not establish Event Plane owner acceptance, native runtime delivery, or a delivery guarantee.
+  excluded: [canonical-event-taxonomy, external-event-owner-acceptance, Event-Plane-contract-acceptance, end-to-end-durable-Event-Plane-delivery, native-delivery-implementation-or-acceptance, replay-or-retention-guarantee, consumer-acknowledgement, runtime-admission]
 ownerDefinedEventRules:
   - id: media.events.request-fact-finality-boundary.v1
     sourceRefs: [.product-experience/pdp-2-design-interface-system/events/conventions.yaml#committedFactsAndRequests/proposalRules, .product-experience/pdp-2-design-interface-system/events/conventions.yaml#deliveryAndFailure, .product-experience/pdp-1-domain-data/transitions.yaml#ownerDefinedTransitionRecords]
@@ -216,11 +233,31 @@ ownerDefinedEventRules:
     negativeCases: [client-listener-start-promoted-to-durable-event,client-error-name-matched-to-runtime-failure-event,source-count-treated-as-complete-domain-taxonomy]
   - id: media.events.external-delivery-guarantees-unestablished.v1
     sourceRefs: [.product-experience/pdp-2-design-interface-system/events/conventions.yaml#deliveryAndFailure, .product-experience/pdp-2-design-interface-system/events/conventions.yaml#producerAndOwnerAuthority, .product-experience/pdp-2-design-interface-system/events/conventions.yaml#verification]
-    rule: A transactional V016 outbox is source-bound for the canonical media.job.accepted event only. It does not establish end-to-end durable Event Plane delivery, consumer replay, retention, downstream ordering, delivery cardinality, consumer acknowledgement, or consumer-effect finality. Keep those guarantees dependent on exact accepted platform and event-owner contracts; never derive them from HTTP acceptance, local return, or a registry entry.
-    negativeCases: [http-201-promoted-to-durable-delivery,V016-local-outbox-promoted-to-consumer-acknowledgement,local-publisher-return-promoted-to-consumer-processing,registry-entry-promoted-to-replay-retention]
+    rule: The V016 family is the Media-native lifecycle event-intent family for the nine P1 contracts; only media.job.accepted currently has a source-bound transactional V016 write, and the remaining per-transition writer or payload gaps are BUILD work identified in the P1 map. This does not establish end-to-end durable Event Plane delivery, consumer replay, retention, downstream ordering, delivery cardinality, consumer acknowledgement, or consumer-effect finality. Keep those guarantees dependent on exact accepted platform and event-owner contracts; never derive them from HTTP acceptance, local return, or a registry entry.
+    negativeCases: [http-201-promoted-to-durable-delivery,V016-local-outbox-promoted-to-consumer-acknowledgement,local-publisher-return-promoted-to-consumer-processing,registry-entry-promoted-to-replay-retention,unmapped-native-meaning-inferred-from-external-projection-gap]
+  - id: media.events.standalone-native-delivery-boundary.v1
+    sourceRefs: [.product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor, .product-experience/decision-log.md#PXD-268]
+    rule: Standalone Media requires native PostgreSQL-backed lifecycle event persistence and local delivery independent of Event Plane. Required event intent commits atomically with its owning canonical Media transition. Native delivery failure after commit remains pending or unknown for recovery and does not rewrite canonical job finality; a failed database transaction commits neither transition nor event fact.
+    negativeCases: [event-plane-required-for-core-startup,external-append-receipt-promoted-to-local-consumer-effect,local-delivery-receipt-promoted-to-job-finality,failed-transaction-reported-as-committed-event]
+  - id: media.events.outbox-family-separation.v1
+    sourceRefs: [.product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/eventFamilyMap, .product-experience/decision-log.md#PXD-268]
+    rule: Preserve the V011/V014 Shared-publication family separately from the V016 Media-native lifecycle family for all nine P1 contracts. PXD-268 binds no lifecycle event identity to V011 and does not forward, merge, delete, backfill, or cut over either family. The P1 successor identifies each native owner transaction; only media.job.accepted currently has a source-bound V016 write, while other missing or payload-incomplete V016 writes remain BUILD work and external Event Plane projection remains unresolved for eight identities.
+    negativeCases: [V011-forwarded-to-V016,V011-pending-rows-discarded,V016-family-membership-mistaken-for-nine-implemented-writes,unresolved-external-projection-treated-as-unresolved-native-meaning,unresolved-writer-mapped-to-guessed-transaction]
+  - id: media.events.artifact-registration-event.v1
+    sourceRefs: [.product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/eventFamilyMap/records/media.artifact.completed, providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/S3PostgresqlMediaArtifactStore.java#resolveOrInsertArtifact, runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaRuntimeContracts.java#MediaArtifact.version]
+    rule: Emit media.artifact.completed only for the first persisted content-addressed artifact-row registration. A hash-dedup reuse of an existing artifact row is not another artifact registration and emits no duplicate artifact identity. Bind artifactVersionId to MediaArtifact.version() (sha256:<MediaArtifact.sha256>); for the one-time registration, aggregateVersion 1 and event identity media:media.artifact.completed:{artifactId}:1 denote that first registration only. The native write must share the artifact insert transaction.
+    negativeCases: [upload-completion-treated-as-new-artifact-registration,duplicate-event-on-content-addressed-reuse,raw-sha256-used-as-artifactId,inferred-artifact-revision-after-registration]
+  - id: media.events.native-public-v1-crosswalk-boundary.v1
+    sourceRefs: [.product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk, runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaPublicLifecycleEvent.java, runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaLifecycleIdentifierRedactor.java]
+    rule: P1 per-event payload schemas do not map automatically to the envelope-only public-v1 type. Explicitly bind processing-job/stream-session to public job/stream aggregate names and define how redacted IDs support authorized terminal readback before exposing a native public-v1 feed. Keep native feed position, local delivery receipt, consumer checkpoint, and effect state separate from V043 Event Plane receipt/cursor fields and published_at.
+    negativeCases: [P1-payload-silently-dropped-from-public-v1,aggregate-name-equivalence-inferred,redacted-event-reference-used-as-canonical-jobId,V043-offset-reused-as-native-feed-position,published_at-treated-as-native-checkpoint]
 normativeRuleRecords:
   - {id: media.p2.rule.event-request-fact-finality-boundary.v1, ruleRef: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#/ownerDefinedEventRules/@id=media.events.request-fact-finality-boundary.v1, sourceAuthority: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#mediaOwnerDefinitionDecision, acceptanceEffect: none}
   - {id: media.p2.rule.event-identity-ordering-limits.v1, ruleRef: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#/ownerDefinedEventRules/@id=media.events.identity-and-ordering-limits.v1, sourceAuthority: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#mediaOwnerDefinitionDecision, acceptanceEffect: none}
   - {id: media.p2.rule.event-privacy-provenance-minimization.v1, ruleRef: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#/ownerDefinedEventRules/@id=media.events.privacy-and-provenance-minimization.v1, sourceAuthority: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#mediaOwnerDefinitionDecision, acceptanceEffect: none}
   - {id: media.p2.rule.event-runtime-client-separation.v1, ruleRef: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#/ownerDefinedEventRules/@id=media.events.runtime-and-client-notification-separation.v1, sourceAuthority: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#mediaOwnerDefinitionDecision, acceptanceEffect: none}
   - {id: media.p2.rule.event-delivery-guarantees-unestablished.v1, ruleRef: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#/ownerDefinedEventRules/@id=media.events.external-delivery-guarantees-unestablished.v1, sourceAuthority: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#mediaOwnerDefinitionDecision, acceptanceEffect: none}
+  - {id: media.p2.rule.standalone-native-delivery-boundary.v1, ruleRef: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#/ownerDefinedEventRules/@id=media.events.standalone-native-delivery-boundary.v1, sourceAuthority: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#mediaOwnerDefinitionDecision, acceptanceEffect: none}
+  - {id: media.p2.rule.outbox-family-separation.v1, ruleRef: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#/ownerDefinedEventRules/@id=media.events.outbox-family-separation.v1, sourceAuthority: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#mediaOwnerDefinitionDecision, acceptanceEffect: none}
+  - {id: media.p2.rule.artifact-registration-event.v1, ruleRef: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#/ownerDefinedEventRules/@id=media.events.artifact-registration-event.v1, sourceAuthority: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#mediaOwnerDefinitionDecision, acceptanceEffect: none}
+  - {id: media.p2.rule.native-public-v1-crosswalk-boundary.v1, ruleRef: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#/ownerDefinedEventRules/@id=media.events.native-public-v1-crosswalk-boundary.v1, sourceAuthority: .product-experience/pdp-2-design-interface-system/events/conventions.yaml#mediaOwnerDefinitionDecision, acceptanceEffect: none}

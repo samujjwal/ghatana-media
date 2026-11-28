@@ -59,6 +59,7 @@ import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaTranscriptContracts.MediaTranscriptStore;
 import com.ghatana.media.runtime.MediaJobView;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaLifecycleEventPublisher;
 import com.ghatana.media.runtime.MediaLifecycleOutboxSource;
 import com.ghatana.media.runtime.MediaLifecycleProjection;
@@ -505,18 +506,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw new IllegalArgumentException(
                     "Media artifact exceeds MEDIA_MAX_ARTIFACT_BYTES");
         }
-        var begin = artifactStore.beginWithDisposition(request, idempotencyKey);
+        var begin = artifactStore.supportsAtomicUploadStartedLifecycleEvent()
+                ? artifactStore.beginWithLifecycleIntent(
+                        request, idempotencyKey, acceptedEventClassification(request.classification()))
+                : artifactStore.beginWithDisposition(request, idempotencyKey);
         UploadSession session = begin.session();
         audit.info("MEDIA_UPLOAD_STARTED tenantId={} uploadId={} contentType={} expectedSize={} classification={}",
                 request.tenantId(), session.uploadId(), request.contentType(), request.expectedSizeBytes(),
                 request.classification());
-        if (begin.created()) {
-            publishLifecycle("media.upload.started", request.tenantId(), request.principalId(),
-                    session.uploadId(), "", "upload", session.uploadId(), 1L,
-                    request.classification(), Map.of(
-                            "contentType", request.contentType(),
-                            "expectedSizeBytes", request.expectedSizeBytes()));
-        }
         return session;
     }
 
@@ -570,20 +567,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (!upload.principalId().equals(principalId)) {
             throw new IllegalArgumentException("Media upload not found: " + uploadId);
         }
-        var completion = artifactStore.completeWithDisposition(tenantId, principalId, uploadId);
-        MediaArtifact artifact = completion.artifact();
+        MediaArtifact artifact = artifactStore.supportsAtomicArtifactCompletedLifecycleEvent()
+                ? artifactStore.completeWithLifecycleIntent(
+                        tenantId, principalId, uploadId, acceptedEventClassification(upload.classification())).artifact()
+                : artifactStore.completeWithDisposition(tenantId, principalId, uploadId).artifact();
         audit.info("MEDIA_UPLOAD_COMPLETED tenantId={} uploadId={} artifactId={} size={} sha256={} classification={}",
                 tenantId, uploadId, artifact.artifactId(), artifact.sizeBytes(), artifact.sha256(),
                 artifact.classification());
-        if (completion.completedNow()) {
-            publishLifecycle("media.artifact.completed", tenantId, artifact.principalId(),
-                    uploadId, uploadId, "artifact", artifact.artifactId(), 1L,
-                    artifact.classification(), Map.of(
-                            "contentType", artifact.contentType(),
-                            "sizeBytes", artifact.sizeBytes(),
-                            "sourceUploadId", uploadId,
-                            "sha256", artifact.sha256()));
-        }
         return artifact;
     }
 
@@ -2421,22 +2411,31 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         String token = connectionToken();
         Instant now = Instant.now();
         Map<String, Object> metadata = governedStreamMetadata(request.metadata(), request.governanceContext(), consent);
-        StreamSession session = streamStore.create(new StreamSession(
+        StreamSession opening = new StreamSession(
                 authenticated.tenantId(), sessionId, authenticated.principalId(), request.streamKind(),
                 provider.providerId(), StreamState.OPEN, sequenceStart - 1, 0L, request.maximumBufferedBytes(), 0,
                 now.plus(request.leaseDuration()), now, now, null, metadata, 1,
                 "", 0, StreamFinality.NONE, null, "", null, null, null, request.clockDomainRef(),
-                sourceRef, sequenceStart), hash(token));
+                sourceRef, sequenceStart);
+        MediaLifecycleEventIntent openedEvent = new MediaLifecycleEventIntent(
+                "media:media.stream.opened:" + sessionId + ":" + opening.version(),
+                "media.stream.opened", MediaLifecycleEventIntent.EVENT_VERSION,
+                opening.tenantId(), null, request.correlationId(), "",
+                "stream-session", opening.sessionId(), opening.version(), opening.createdAt(),
+                acceptedEventClassification(request.governanceContext().classification().name()),
+                Map.of(
+                        "streamSessionId", opening.sessionId(),
+                        "streamKind", opening.streamKind().name(),
+                        "streamState", StreamState.OPEN.name()));
+        boolean atomicOpenEvent = streamStore.supportsAtomicStreamOpenedLifecycleEvent();
+        StreamSession session = atomicOpenEvent
+                ? streamStore.createWithLifecycleIntent(opening, hash(token), openedEvent)
+                : streamStore.create(opening, hash(token));
         activeStreams.put(streamKey(authenticated.tenantId(), sessionId),
                 new StreamControl(new Cancellation(), provider, request.governanceContext(), consent));
         audit.info("MEDIA_STREAM_OPENED tenantId={} sessionId={} kind={} provider={} maxBufferedBytes={} consentAuthority={}",
                 authenticated.tenantId(), sessionId, request.streamKind(), provider.providerId(),
                 request.maximumBufferedBytes(), consent.authorityId());
-        publishLifecycle("media.stream.opened", authenticated.tenantId(), authenticated.principalId(),
-                request.correlationId(), "", "stream", sessionId, session.version(),
-                request.governanceContext().classification().name(), Map.of(
-                        "streamKind", request.streamKind().name(),
-                        "providerId", provider.providerId()));
         return new StreamSessionRegistration(session, token);
     }
 
@@ -2746,13 +2745,6 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             streamOperationLocks.remove(streamKey(tenantId, sessionId), lock);
             audit.info("MEDIA_STREAM_CLOSED tenantId={} sessionId={} lastSequence={} consentAuthority={}",
                     tenantId, sessionId, closed.lastSequence(), terminationConsent.authorityId());
-            publishLifecycle("media.stream.closed", tenantId, closed.principalId(), sessionId,
-                    sessionId, "stream", sessionId, closed.version(),
-                    governance.classification().name(), Map.of(
-                            "streamKind", closed.streamKind().name(),
-                            "providerId", closed.providerId(),
-                            "lastSequence", closed.lastSequence(),
-                            "state", closed.state().name()));
             return closed;
         }
     }
@@ -4701,20 +4693,24 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             long aggregateVersion,
             String classification,
             Map<String, Object> attributes) {
-        if (!lifecyclePublisher.ready()) return;
         String eventId = "media:" + eventType + ":" + aggregateId + ":" + aggregateVersion;
+        publishLifecycleEvent(new MediaLifecycleEvent(
+                eventId, eventType, tenantId, principalId, correlationId, causationId,
+                aggregateType, aggregateId, aggregateVersion, classification, Instant.now(), attributes));
+    }
+
+    private void publishLifecycleEvent(MediaLifecycleEvent event) {
+        if (!lifecyclePublisher.ready()) return;
         io.micrometer.core.instrument.Timer.Sample outboxSample = workflowMetrics.startTimer();
         try {
-            lifecyclePublisher.publish(new MediaLifecycleEvent(
-                    eventId, eventType, tenantId, principalId, correlationId, causationId,
-                    aggregateType, aggregateId, aggregateVersion, classification, Instant.now(), attributes));
+            lifecyclePublisher.publish(event);
         } catch (RuntimeException failure) {
             workflowMetrics.record(MediaWorkflowMetrics.Event.PUBLICATION_AMBIGUOUS);
             audit.error(
                     "MEDIA_LIFECYCLE_PUBLICATION_UNCONFIRMED tenantId={} eventId={} eventType={} aggregateType={} aggregateId={} failureType={}",
-                    tenantId, eventId, eventType, aggregateType, aggregateId,
+                    event.tenantId(), event.eventId(), event.eventType(), event.aggregateType(), event.aggregateId(),
                     failure.getClass().getSimpleName());
-            log.error("Media lifecycle publication is unconfirmed eventId={}", eventId, failure);
+            log.error("Media lifecycle publication is unconfirmed eventId={}", event.eventId(), failure);
         } finally {
             workflowMetrics.stopTimer(outboxSample, MediaWorkflowMetrics.Stage.OUTBOX);
         }
