@@ -198,7 +198,7 @@ final class MediaDevInteractiveDemoRuntime {
         return video.requestLedger().run(tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs, headline),
                 () -> produce(tenantId, principalId, request, resolved, resolutions),
-                result -> List.of(new OutputRef("package", result.artifact().artifactId(), result.artifact().version().value())),
+                result -> List.of(new OutputRef("package", result.artifact().artifactId(), result.artifact().versionId())),
                 MediaDevVideoRuntime.VideoRequestReusedException::new);
     }
 
@@ -257,7 +257,7 @@ final class MediaDevInteractiveDemoRuntime {
                                                     Resolution headline) {
         OutputRef ref = outputs.getFirst();
         return find(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .map(found -> new MediaDevVideoRuntime.VideoResult(found.artifact(), found.lineage(), true, headline))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }

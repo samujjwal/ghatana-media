@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-11-28T03:33:19.586Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="12.37">
+  <properties/>
+  <testcase name="cancellationRequestedEventIdentityConflictRollsBackJobReservation()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="6.317"/>
+  <testcase name="cancellationRequestedIntentCommitsWithJobAndReadsBackExactP1Payload()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.281"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

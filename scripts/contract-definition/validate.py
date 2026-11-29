@@ -192,8 +192,8 @@ def closure_descriptor_errors(descriptor):
  if unknown: errors.append('invalid extension namespace')
  return errors
 
-def upload_size_type_errors(value_type='integer', maximum=1_099_511_627_776):
- return [] if value_type=='integer' and maximum==1_099_511_627_776 else ['incompatible exported type']
+def upload_size_type_errors(value_type='integer', maximum=2_147_483_648):
+ return [] if value_type=='integer' and maximum==2_147_483_648 else ['incompatible exported type']
 def incompatible_media_export():
  if repo!='ghatana-media': return []
  import yaml
@@ -250,7 +250,7 @@ def self_tests(m):
   broken=copy.deepcopy(m); logical=next(x for x in broken['surfaces'] if x['surfaceId']=='media.product-definition'); record=next(x for x in logical['individualOperationContractRecords'] if x.get('wireBinding',{}).get('operationId')); record['wireBinding']['operationId']='inventedOperation'
   actual=semantic_coverage_errors(broken)
   out.append({'case':'individual operation wire binding drift','result':'PASS' if any('wire binding does not match exact OpenAPI' in x for x in actual) else 'FAIL','observedFinding':next((x for x in actual if 'wire binding does not match exact OpenAPI' in x),None)})
-  actual=upload_size_type_errors('string',1_099_511_627_776)
+  actual=upload_size_type_errors('string',2_147_483_648)
   out.append({'case':'incompatible exported type','result':'PASS' if 'incompatible exported type' in actual else 'FAIL','observedFinding':actual[0] if actual else None})
  return out
 

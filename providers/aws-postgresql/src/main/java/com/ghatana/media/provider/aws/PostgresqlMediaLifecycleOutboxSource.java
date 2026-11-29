@@ -18,12 +18,13 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.DoubleSupplier;
 
-/** Publishes outbox events using fenced claims, bounded backoff, and terminal dead-lettering. */
+/** Publishes using fenced claims and quarantines ambiguous outcomes for readback-only recovery. */
 public final class PostgresqlMediaLifecycleOutboxSource implements MediaLifecycleOutboxSource {
     private static final String CANONICAL_JOB_ACCEPTED_EVENT_TYPE = "media.job.accepted";
     private static final Duration DEFAULT_CLAIM_LEASE = Duration.ofMinutes(2);
@@ -154,6 +155,34 @@ public final class PostgresqlMediaLifecycleOutboxSource implements MediaLifecycl
     }
 
     @Override
+    public int reconcileUnknown(MediaLifecycleEventPublisher publisher, int limit) {
+        ensureOpen();
+        if (limit < 1 || limit > 1_000) throw new IllegalArgumentException("limit must be between 1 and 1000");
+        if (publisher == null || !publisher.ready()) return 0;
+        int reconciled = 0;
+        for (String id : unknownIds(limit)) {
+            Claim claim = claim(id, true);
+            if (claim == null) continue;
+            try {
+                MediaLifecycleEvent event = state.mapper().readValue(claim.payload(), MediaLifecycleEvent.class);
+                validatePayloadMatchesClaim(claim, event);
+                Optional<MediaLifecyclePublicationReceipt> exactReceipt = publisher.lookupExactReceipt(event);
+                if (exactReceipt == null || exactReceipt.isEmpty()) {
+                    deferUnknown(claim, "ExactReceiptAbsent");
+                    continue;
+                }
+                MediaLifecyclePublicationReceipt receipt = exactReceipt.get();
+                validateReceiptMatchesClaim(claim, receipt);
+                if (acknowledge(claim, receipt)) reconciled++;
+                else deferUnknown(claim, "ExactReceiptAckFenceLost");
+            } catch (Exception failure) {
+                deferUnknown(claim, failure.getClass().getSimpleName());
+            }
+        }
+        return reconciled;
+    }
+
+    @Override
     public long countOverdueClaims(Instant now) {
         ensureOpen();
         java.util.Objects.requireNonNull(now, "now");
@@ -169,6 +198,37 @@ public final class PostgresqlMediaLifecycleOutboxSource implements MediaLifecycl
             }
         } catch (SQLException failure) {
             throw new IllegalStateException("Unable to count overdue Media outbox claims", failure);
+        }
+    }
+
+    @Override
+    public long countUnknownOutcomes() {
+        ensureOpen();
+        return metricsSnapshot(Instant.now()).unknownOutcomes();
+    }
+
+    @Override
+    public MediaLifecycleOutboxSource.MetricsSnapshot metricsSnapshot(Instant now) {
+        ensureOpen();
+        java.util.Objects.requireNonNull(now, "now");
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT COALESCE(SUM(CASE WHEN dead_lettered_at IS NULL AND claim_owner IS NOT NULL "
+                             + "AND claim_expires_at IS NOT NULL AND claim_expires_at<=? THEN 1 ELSE 0 END),0) "
+                             + "AS overdue_claims,COALESCE(SUM(CASE WHEN dead_lettered_at IS NOT NULL "
+                             + "AND dead_letter_reason='OUTCOME_UNKNOWN' THEN 1 ELSE 0 END),0) "
+                             + "AS unknown_outcomes FROM media_processing_lifecycle_outbox WHERE published_at IS NULL "
+                             + "AND ((dead_lettered_at IS NULL AND claim_owner IS NOT NULL "
+                             + "AND claim_expires_at IS NOT NULL) OR (dead_lettered_at IS NOT NULL "
+                             + "AND dead_letter_reason='OUTCOME_UNKNOWN'))")) {
+            query.setLong(1, now.toEpochMilli());
+            try (ResultSet rows = query.executeQuery()) {
+                if (!rows.next()) return new MediaLifecycleOutboxSource.MetricsSnapshot(0, 0, true);
+                return new MediaLifecycleOutboxSource.MetricsSnapshot(
+                        rows.getLong("overdue_claims"), rows.getLong("unknown_outcomes"), true);
+            }
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Unable to count Media outbox operational states", failure);
         }
     }
 
@@ -196,9 +256,41 @@ public final class PostgresqlMediaLifecycleOutboxSource implements MediaLifecycl
         }
     }
 
+    private List<String> unknownIds(int limit) {
+        long now = System.currentTimeMillis();
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT event_id FROM media_processing_lifecycle_outbox WHERE published_at IS NULL "
+                             + "AND dead_lettered_at IS NOT NULL AND dead_letter_reason='OUTCOME_UNKNOWN' "
+                             + "AND event_type IN (" + eventTypePlaceholders() + ") AND next_attempt_at<=? "
+                             + "AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at<=?) "
+                             + "ORDER BY dead_lettered_at,event_id LIMIT ?")) {
+            int parameter = 1;
+            for (String eventType : publishableEventTypes) query.setString(parameter++, eventType);
+            query.setLong(parameter++, now);
+            query.setLong(parameter++, now);
+            query.setInt(parameter, limit);
+            List<String> ids = new ArrayList<>();
+            try (ResultSet rows = query.executeQuery()) {
+                while (rows.next()) ids.add(rows.getString(1));
+            }
+            return List.copyOf(ids);
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Unable to list unknown Media lifecycle outcomes", failure);
+        }
+    }
+
     /** Claim is committed before I/O; any prior attempt requires exact lookup before another append. */
     private Claim claim(String eventId) {
+        return claim(eventId, false);
+    }
+
+    /** Readback recovery claims only OUTCOME_UNKNOWN rows; ordinary publishing keeps dead letters excluded. */
+    private Claim claim(String eventId, boolean unknownOnly) {
         long now = System.currentTimeMillis();
+        String eligibility = unknownOnly
+                ? "dead_lettered_at IS NOT NULL AND dead_letter_reason='OUTCOME_UNKNOWN'"
+                : "dead_lettered_at IS NULL";
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
             try {
@@ -219,7 +311,7 @@ public final class PostgresqlMediaLifecycleOutboxSource implements MediaLifecycl
                                 + "classification,created_at,claim_token,attempts,claim_owner,claim_expires_at "
                                 + "FROM media_processing_lifecycle_outbox "
                                 + "WHERE event_id=? AND event_type IN (" + eventTypePlaceholders() + ") "
-                                + "AND published_at IS NULL AND dead_lettered_at IS NULL "
+                                + "AND published_at IS NULL AND " + eligibility + " "
                                 + "AND next_attempt_at<=? AND (claim_owner IS NULL OR claim_expires_at IS NULL "
                                 + "OR claim_expires_at<=?) FOR UPDATE SKIP LOCKED")) {
                     int parameter = 1;
@@ -266,7 +358,7 @@ public final class PostgresqlMediaLifecycleOutboxSource implements MediaLifecycl
                 long claimExpiresAt = Math.addExact(now, claimLease.toMillis());
                 try (PreparedStatement update = connection.prepareStatement(
                         "UPDATE media_processing_lifecycle_outbox SET claim_owner=?,claim_token=?,claim_expires_at=? "
-                                + "WHERE event_id=? AND claim_token=? AND published_at IS NULL AND dead_lettered_at IS NULL")) {
+                                + "WHERE event_id=? AND claim_token=? AND published_at IS NULL AND " + eligibility)) {
                     update.setString(1, claimOwner);
                     update.setLong(2, token);
                     update.setLong(3, claimExpiresAt);
@@ -380,7 +472,8 @@ public final class PostgresqlMediaLifecycleOutboxSource implements MediaLifecycl
                 try (PreparedStatement ack = connection.prepareStatement(
                         "UPDATE media_processing_lifecycle_outbox SET published_at=?,event_plane_stored_event_id=?,"
                                 + "event_plane_stream_id=?,event_plane_offset=?,attempts=attempts+1,last_error=NULL,"
-                                + "claim_owner=NULL,claim_expires_at=NULL,next_attempt_at=0 "
+                                + "dead_lettered_at=NULL,dead_letter_reason=NULL,claim_owner=NULL,"
+                                + "claim_expires_at=NULL,next_attempt_at=0 "
                                 + "WHERE event_id=? AND published_at IS NULL AND claim_owner=? AND claim_token=? "
                                 + "AND claim_expires_at>?")) {
                     ack.setLong(1, now);
@@ -474,22 +567,50 @@ public final class PostgresqlMediaLifecycleOutboxSource implements MediaLifecycl
         long now = System.currentTimeMillis();
         String reason = failure.getClass().getSimpleName();
         if (reason.length() > 255) reason = reason.substring(0, 255);
+        long nextAt = retryAtMillis(now, retryDelayMillis(claim.attempts()));
         try (Connection connection = state.connection();
              PreparedStatement unknown = connection.prepareStatement(
                      "UPDATE media_processing_lifecycle_outbox SET attempts=attempts+1,last_error=?,"
                              + "dead_lettered_at=?,dead_letter_reason='OUTCOME_UNKNOWN',claim_owner=NULL,"
-                             + "claim_expires_at=NULL,next_attempt_at=0 "
+                             + "claim_expires_at=NULL,next_attempt_at=? "
                              + "WHERE event_id=? AND published_at IS NULL AND claim_owner=? AND claim_token=? "
                              + "AND claim_expires_at>?")) {
             unknown.setString(1, reason);
             unknown.setLong(2, now);
-            unknown.setString(3, claim.eventId());
-            unknown.setString(4, claimOwner);
-            unknown.setLong(5, claim.token());
-            unknown.setLong(6, now);
+            unknown.setLong(3, nextAt);
+            unknown.setString(4, claim.eventId());
+            unknown.setString(5, claimOwner);
+            unknown.setLong(6, claim.token());
+            unknown.setLong(7, now);
             unknown.executeUpdate(); // A replaced claim's owner cannot persist its stale observation.
         } catch (SQLException storeFailure) {
             throw new IllegalStateException("Unable to persist unknown Media lifecycle append outcome", storeFailure);
+        }
+    }
+
+    private void deferUnknown(Claim claim, String reason) {
+        long now = System.currentTimeMillis();
+        String boundedReason = reason == null || reason.isBlank() ? "ExactReadbackIndeterminate" : reason;
+        if (boundedReason.length() > 255) boundedReason = boundedReason.substring(0, 255);
+        int nextAttempt = claim.attempts() >= maxAttempts ? maxAttempts : claim.attempts() + 1;
+        long nextAt = retryAtMillis(now, retryDelayMillis(claim.attempts()));
+        try (Connection connection = state.connection();
+             PreparedStatement defer = connection.prepareStatement(
+                     "UPDATE media_processing_lifecycle_outbox SET attempts=?,last_error=?,next_attempt_at=?,"
+                             + "claim_owner=NULL,claim_expires_at=NULL "
+                             + "WHERE event_id=? AND published_at IS NULL AND dead_lettered_at IS NOT NULL "
+                             + "AND dead_letter_reason='OUTCOME_UNKNOWN' AND claim_owner=? AND claim_token=? "
+                             + "AND claim_expires_at>?")) {
+            defer.setInt(1, nextAttempt);
+            defer.setString(2, boundedReason);
+            defer.setLong(3, nextAt);
+            defer.setString(4, claim.eventId());
+            defer.setString(5, claimOwner);
+            defer.setLong(6, claim.token());
+            defer.setLong(7, now);
+            defer.executeUpdate(); // A replaced claim's owner cannot alter the newer reconciliation state.
+        } catch (SQLException storeFailure) {
+            throw new IllegalStateException("Unable to defer unknown Media lifecycle outcome", storeFailure);
         }
     }
 

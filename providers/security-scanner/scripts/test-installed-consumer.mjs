@@ -58,7 +58,7 @@ try {
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
-  const content = Buffer.from('installed-consumer-bytes');
+  const content = Buffer.from('%PDF-1.4\ninstalled-consumer-bytes\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
   const signer = lib.hmacSha256Signer('consumer-test-key', Buffer.alloc(32, 3));
   const clock = () => new Date('2025-11-12T12:00:00Z');
   const mk = (p) => new lib.SecurityScannerProvider({

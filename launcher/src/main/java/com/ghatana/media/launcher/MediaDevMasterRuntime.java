@@ -191,7 +191,7 @@ final class MediaDevMasterRuntime {
             return ledger.run(tenantId, principalId, LANE_STEM, request.requestId(), fingerprint,
                     outputs -> replayStem(tenantId, principalId, outputs),
                     () -> produceStem(tenantId, principalId, request.stem(), specSha),
-                    result -> List.of(new OutputRef("stem", result.artifact().artifactId(), result.artifact().version().value())),
+                    result -> List.of(new OutputRef("stem", result.artifact().artifactId(), result.artifact().versionId())),
                     MasterRequestReusedException::new);
         });
     }
@@ -241,7 +241,7 @@ final class MediaDevMasterRuntime {
     private StemResult replayStem(String tenantId, String principalId, List<OutputRef> outputs) {
         OutputRef ref = outputs.getFirst();
         return reopenStem(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_STEM));
     }
 
@@ -314,9 +314,9 @@ final class MediaDevMasterRuntime {
                 outputs -> replayMaster(tenantId, principalId, outputs),
                 () -> produceMaster(tenantId, principalId, request, byKey, masterFrames, specSha, fingerprint),
                 result -> List.of(
-                        new OutputRef("report", result.report().artifactId(), result.report().version().value()),
-                        new OutputRef("wav", result.wav().artifactId(), result.wav().version().value()),
-                        new OutputRef("flac", result.flac().artifactId(), result.flac().version().value())),
+                        new OutputRef("report", result.report().artifactId(), result.report().versionId()),
+                        new OutputRef("wav", result.wav().artifactId(), result.wav().versionId()),
+                        new OutputRef("flac", result.flac().artifactId(), result.flac().versionId())),
                 MasterRequestReusedException::new);
     }
 
@@ -580,7 +580,7 @@ final class MediaDevMasterRuntime {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("report")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_MASTER));
         return reopenMaster(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.report().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.report(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_MASTER));
     }
 

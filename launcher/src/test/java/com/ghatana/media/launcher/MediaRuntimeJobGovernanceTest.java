@@ -16,6 +16,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint.ProviderDescriptor;
+import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -274,6 +275,60 @@ class MediaRuntimeJobGovernanceTest {
 
         assertThat(firstDigest).isEqualTo(reorderedDigest).matches("[0-9a-f]{64}");
         assertThat(changedProviderDigest).isNotEqualTo(firstDigest);
+
+        var detectTarget = new ProcessingJobRequest(
+                first.requestId(), first.tenantId(), first.principalId(), first.correlationId(),
+                first.artifactId(), first.expectedArtifactVersion(), first.jobType(), first.providerHint(),
+                first.parameters(), first.governanceContext(),
+                "media.operation.capability.media-vision-detect", 1L);
+        var classifyTarget = new ProcessingJobRequest(
+                first.requestId(), first.tenantId(), first.principalId(), first.correlationId(),
+                first.artifactId(), first.expectedArtifactVersion(), first.jobType(), first.providerHint(),
+                first.parameters(), first.governanceContext(),
+                "media.operation.capability.media-vision-classify", 1L);
+        assertThat(MediaSubmissionDigest.compute(
+                detectTarget, detectTarget.expectedArtifactVersion(), List.of(provider)))
+                .isNotEqualTo(firstDigest)
+                .isNotEqualTo(MediaSubmissionDigest.compute(
+                        classifyTarget, classifyTarget.expectedArtifactVersion(), List.of(provider)));
+
+        var source = new com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact(
+                "tenant-a", "principal-a", "artifact-a", "av1_fixture", "artifact.bin",
+                "application/octet-stream", 1, "a".repeat(64), "object://fixture/artifact",
+                "CONFIDENTIAL", Instant.now(), Instant.now().plusSeconds(300), Map.of());
+        assertThat(MediaRuntime.attemptFingerprint(detectTarget, source, provider))
+                .isNotEqualTo(MediaRuntime.attemptFingerprint(classifyTarget, source, provider));
+    }
+
+    @Test
+    void localJobStoreTreatsTargetOperationBindingAsImmutableSubmissionIdentity() {
+        var store = new LocalMediaRuntimeSupport.JobStore();
+        Instant createdAt = Instant.parse("2026-01-01T00:00:00Z");
+        String detectOperation = "media.operation.capability.media-vision-detect";
+        String classifyOperation = "media.operation.capability.media-vision-classify";
+        var accepted = new com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob(
+                "job-1", "request-1", "tenant-a", "principal-a", "artifact-a", JobType.VISION,
+                "provider", JobStatus.ACCEPTED, createdAt, null, null, Map.of(), "", 1,
+                "sha256:" + "a".repeat(64), "f".repeat(64), detectOperation, 1L);
+        store.create(accepted);
+
+        var changedReplay = new com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob(
+                "job-2", "request-1", "tenant-a", "principal-a", "artifact-a", JobType.VISION,
+                "provider", JobStatus.ACCEPTED, createdAt, null, null, Map.of(), "", 1,
+                "sha256:" + "a".repeat(64), "f".repeat(64), classifyOperation, 1L);
+        assertThatThrownBy(() -> store.create(changedReplay, "f".repeat(64)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("different submission");
+
+        var changedUpdate = new com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob(
+                accepted.jobId(), accepted.requestId(), accepted.tenantId(), accepted.principalId(),
+                accepted.artifactId(), accepted.jobType(), accepted.providerId(), JobStatus.ACCEPTED,
+                accepted.createdAt(), accepted.startedAt(), accepted.completedAt(), accepted.result(),
+                accepted.failureCode(), accepted.version() + 1, accepted.expectedArtifactVersion(),
+                accepted.requestFingerprint(), classifyOperation, 1L);
+        assertThatThrownBy(() -> store.update(accepted, changedUpdate))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("identity/version");
     }
 
     @Test
@@ -600,9 +655,8 @@ class MediaRuntimeJobGovernanceTest {
             var terminal = awaitTerminal(runtime, accepted.jobId());
 
             assertThat(terminal.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
-            assertThat(terminal.failureCode()).isEqualTo("PROCESSING_CANCELLED_UNCONFIRMED");
+            assertThat(terminal.failureCode()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
             assertThat(terminal.result())
-                    .containsEntry("cancellationOutcome", "UNCONFIRMED")
                     .containsEntry("providerOutcome", "UNKNOWN");
             assertThat(providerCalls).hasValue(1);
         } finally {
@@ -611,7 +665,7 @@ class MediaRuntimeJobGovernanceTest {
     }
 
     @Test
-    void confirmedCancellationIsTerminalAndCarriesProviderConfirmation() throws Exception {
+    void providerCancellationConfirmationWithoutAttemptProofRemainsUnknown() throws Exception {
         CompletableFuture<Map<String, Object>> pending = new CompletableFuture<>();
         MediaProcessingProvider provider = provider(
                 "remote", 0, new AtomicInteger(), pending,
@@ -624,19 +678,24 @@ class MediaRuntimeJobGovernanceTest {
                     "request-cancel-confirmed", "tenant-a", "principal-a", "correlation-a",
                     artifact.artifactId(), JobType.VISION, "remote", Map.of()));
 
-            var cancelled = runtime.cancel("tenant-a", "principal-a", accepted.jobId());
+            var beforeCancellation = runtime.job("tenant-a", "principal-a", accepted.jobId()).orElseThrow();
+            var requested = runtime.requestJobCancellation("tenant-a", "principal-a", accepted.jobId(),
+                    "cancel-confirmed", beforeCancellation.version(), "USER_REQUEST");
+            assertThat(requested.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
+            var terminal = awaitTerminal(runtime, accepted.jobId());
 
-            assertThat(cancelled.status()).isEqualTo(JobStatus.CANCELLED);
-            assertThat(cancelled.failureCode()).isEqualTo("CANCELLED");
-            assertThat(cancelled.result())
-                    .containsEntry("cancellationOutcome", "CONFIRMED");
+            assertThat(terminal.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
+            assertThat(terminal.failureCode()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
+            assertThat(terminal.result()).containsEntry("providerOutcome", "UNKNOWN");
+            assertThat(((Map<?, ?>) terminal.result().get("cancellationRequest"))
+                    .get("providerOutcome")).isEqualTo("CONFIRMED");
         } finally {
             runtime.close();
         }
     }
 
     @Test
-    void portCancelJobReportsCancelledOnlyWhenStateIsCancelledAndScopesByOwner() throws Exception {
+    void legacyPortCancelFailsClosedAndProviderAckDoesNotProveTerminalCancellation() throws Exception {
         var provider = provider("remote", 0, new AtomicInteger(), new CompletableFuture<>(), CancellationOutcome.CONFIRMED);
         var runtime = runtime(Files.createTempDirectory("media-port-cancel-confirmed-"), List.of(provider));
         try {
@@ -645,20 +704,31 @@ class MediaRuntimeJobGovernanceTest {
                     "request-port-cancel", "tenant-a", "principal-a", "correlation-a",
                     artifact.artifactId(), JobType.VISION, "remote", Map.of()));
 
-            assertThat(runtime.cancelJob("tenant-b", "principal-a", accepted.jobId()).outcome())
-                    .isEqualTo(com.ghatana.media.runtime.MediaProcessingRuntimePort.CancelOutcome.NOT_FOUND);
-            assertThat(runtime.cancelJob("tenant-a", "principal-b", accepted.jobId()).outcome())
-                    .isEqualTo(com.ghatana.media.runtime.MediaProcessingRuntimePort.CancelOutcome.NOT_FOUND);
+            assertThatThrownBy(() -> runtime.cancelJob("tenant-a", "principal-a", accepted.jobId()))
+                    .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                    .hasMessageContaining("stable requestId and expected job version");
+            assertThatThrownBy(() -> runtime.requestJobCancellation(
+                    "tenant-b", "principal-a", accepted.jobId(), "wrong-tenant", accepted.version(), "USER_REQUEST"))
+                    .isInstanceOf(MediaRuntime.JobCancellationNotFoundException.class);
+            assertThatThrownBy(() -> runtime.requestJobCancellation(
+                    "tenant-a", "principal-b", accepted.jobId(), "wrong-principal", accepted.version(), "USER_REQUEST"))
+                    .isInstanceOf(MediaRuntime.JobCancellationNotFoundException.class);
             assertThat(runtime.job("tenant-a", "principal-a", accepted.jobId()).orElseThrow().status())
                     .isNotEqualTo(JobStatus.CANCELLED);
 
-            var cancelled = runtime.cancelJob("tenant-a", "principal-a", accepted.jobId());
-            assertThat(cancelled.outcome())
-                    .isEqualTo(com.ghatana.media.runtime.MediaProcessingRuntimePort.CancelOutcome.CANCELLED);
-            assertThat(cancelled.job().orElseThrow().status()).isEqualTo(JobStatus.CANCELLED);
-            // idempotent repeat stays CANCELLED
-            assertThat(runtime.cancelJob("tenant-a", "principal-a", accepted.jobId()).outcome())
-                    .isEqualTo(com.ghatana.media.runtime.MediaProcessingRuntimePort.CancelOutcome.CANCELLED);
+            var beforeCancellation = runtime.job("tenant-a", "principal-a", accepted.jobId()).orElseThrow();
+            var requested = runtime.requestJobCancellation("tenant-a", "principal-a", accepted.jobId(),
+                    "cancel-port-confirmed", beforeCancellation.version(), "USER_REQUEST");
+            assertThat(requested.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
+            var terminal = awaitTerminal(runtime, accepted.jobId());
+            assertThat(terminal.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
+            assertThat(terminal.failureCode()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
+            assertThat(((Map<?, ?>) terminal.result().get("cancellationRequest"))
+                    .get("providerOutcome")).isEqualTo("CONFIRMED");
+            var replay = runtime.requestJobCancellation("tenant-a", "principal-a", accepted.jobId(),
+                    "cancel-port-confirmed", beforeCancellation.version(), "USER_REQUEST");
+            assertThat(replay.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
+            assertThat(replay.replayed()).isTrue();
         } finally {
             runtime.close();
         }
@@ -673,12 +743,18 @@ class MediaRuntimeJobGovernanceTest {
             var accepted = runtime.submit(new ProcessingJobRequest(
                     "request-port-cancel-unknown", "tenant-a", "principal-a", "correlation-a",
                     artifact.artifactId(), JobType.VISION, "remote", Map.of()));
-            var result = runtime.cancelJob("tenant-a", "principal-a", accepted.jobId());
-            assertThat(result.outcome())
-                    .isEqualTo(com.ghatana.media.runtime.MediaProcessingRuntimePort.CancelOutcome.UNKNOWN);
-            assertThat(result.job().orElseThrow().status()).isNotEqualTo(JobStatus.CANCELLED);
-            assertThat(runtime.cancelJob("tenant-a", "principal-a", "no-such-job").outcome())
-                    .isEqualTo(com.ghatana.media.runtime.MediaProcessingRuntimePort.CancelOutcome.NOT_FOUND);
+            assertThatThrownBy(() -> runtime.cancelJob("tenant-a", "principal-a", accepted.jobId()))
+                    .isInstanceOf(MediaCapabilityNotAdmittedException.class);
+            var beforeCancellation = runtime.job("tenant-a", "principal-a", accepted.jobId()).orElseThrow();
+            var requested = runtime.requestJobCancellation("tenant-a", "principal-a", accepted.jobId(),
+                    "cancel-port-unsupported", beforeCancellation.version(), "USER_REQUEST");
+            assertThat(requested.state()).isIn(
+                    MediaRuntime.JobCancellationState.CANCEL_REQUESTED,
+                    MediaRuntime.JobCancellationState.UNKNOWN_OUTCOME);
+            assertThat(awaitTerminal(runtime, accepted.jobId()).status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
+            assertThatThrownBy(() -> runtime.requestJobCancellation(
+                    "tenant-a", "principal-a", "no-such-job", "cancel-missing", 1L, "USER_REQUEST"))
+                    .isInstanceOf(MediaRuntime.JobCancellationNotFoundException.class);
         } finally {
             runtime.close();
         }
@@ -696,10 +772,11 @@ class MediaRuntimeJobGovernanceTest {
                     artifact.artifactId(), JobType.VISION, "remote", Map.of()));
             var terminal = awaitTerminal(runtime, accepted.jobId());
             assertThat(terminal.status()).isEqualTo(JobStatus.COMPLETED);
-            var result = runtime.cancelJob("tenant-a", "principal-a", accepted.jobId());
-            assertThat(result.outcome())
-                    .isEqualTo(com.ghatana.media.runtime.MediaProcessingRuntimePort.CancelOutcome.ALREADY_TERMINAL);
-            assertThat(result.job().orElseThrow().status()).isEqualTo(JobStatus.COMPLETED);
+            var terminalVersion = runtime.job("tenant-a", "principal-a", accepted.jobId()).orElseThrow().version();
+            var result = runtime.requestJobCancellation("tenant-a", "principal-a", accepted.jobId(),
+                    "cancel-already-completed", terminalVersion, "USER_REQUEST");
+            assertThat(result.state()).isEqualTo(MediaRuntime.JobCancellationState.ALREADY_TERMINAL);
+            assertThat(result.job().status()).isEqualTo(JobStatus.COMPLETED);
         } finally {
             runtime.close();
         }
@@ -807,7 +884,10 @@ class MediaRuntimeJobGovernanceTest {
             var accepted = runtime.submit(new ProcessingJobRequest(
                     "request-cancel-race", "tenant-a", "principal-a", "correlation-a",
                     artifact.artifactId(), JobType.VISION, "remote", Map.of()));
-            var cancellation = cancelExecutor.submit(() -> runtime.cancel("tenant-a", "principal-a", accepted.jobId()));
+            var beforeCancellation = runtime.job("tenant-a", "principal-a", accepted.jobId()).orElseThrow();
+            var cancellation = cancelExecutor.submit(() -> runtime.requestJobCancellation(
+                    "tenant-a", "principal-a", accepted.jobId(), "cancel-completion-race",
+                    beforeCancellation.version(), "USER_REQUEST"));
             assertThat(cancellationEntered.await(5, TimeUnit.SECONDS)).isTrue();
 
             pending.complete(Map.of("labels", List.of("completed")));
@@ -815,7 +895,7 @@ class MediaRuntimeJobGovernanceTest {
             assertThat(completed.status()).isEqualTo(JobStatus.COMPLETED);
             allowCancellationReturn.countDown();
 
-            assertThat(cancellation.get(5, TimeUnit.SECONDS).status()).isEqualTo(JobStatus.COMPLETED);
+            assertThat(cancellation.get(5, TimeUnit.SECONDS).job().status()).isEqualTo(JobStatus.COMPLETED);
             assertThat(runtime.job("tenant-a", "principal-a", accepted.jobId()).orElseThrow().status())
                     .isEqualTo(JobStatus.COMPLETED);
             assertThat(calls).hasValue(1);

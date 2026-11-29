@@ -1,6 +1,7 @@
 package com.ghatana.media.provider.aws;
 
 import tools.jackson.core.type.TypeReference;
+import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamSessionStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
@@ -96,7 +97,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 persistable = withCreatedAt(persistable, currentDatabaseTime(connection));
                 insertSession(connection, persistable, connectionTokenHash);
                 PostgresqlMediaLifecycleOutboxWriter.insertIntent(
-                        connection, state.mapper(), event.withOccurredAt(persistable.createdAt()));
+                        connection, state.mapper(), event.withOccurredAt(persistable.createdAt()),
+                        state.lifecycleIdentifierRedactor());
                 connection.commit();
                 return persistable;
             } catch (SQLException | RuntimeException failure) {
@@ -573,6 +575,74 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart()));
         update(expected, updated, null, null);
         return updated;
+    }
+
+    @Override
+    public boolean supportsAtomicStreamClosedLifecycleEvent() {
+        return true;
+    }
+
+    @Override
+    public StreamSession closeWithLifecycleIntent(StreamSession expected) {
+        ensureOpen();
+        java.util.Objects.requireNonNull(expected, "expected");
+        if (!allowed(expected.state(), StreamState.CLOSED)) {
+            throw new IllegalStateException("Invalid Media stream transition " + expected.state() + " -> CLOSED");
+        }
+        try (Connection connection = state.connection()) {
+            boolean originalAutoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                StreamRow current = read(connection, expected.tenantId(), expected.sessionId(), true);
+                if (current == null || !current.session().equals(expected)) {
+                    throw new IllegalStateException("Media stream session version or ownership changed");
+                }
+                Instant occurredAt = currentDatabaseTime(connection);
+                StreamSession closed = persistedPrecision(new StreamSession(
+                        expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
+                        expected.providerId(), StreamState.CLOSED, expected.lastSequence(), expected.bufferedBytes(),
+                        expected.maximumBufferedBytes(), expected.reconnectCount(), expected.leaseExpiresAt(),
+                        expected.createdAt(), occurredAt, occurredAt, expected.metadata(), expected.version() + 1,
+                        expected.sequenceTokenHash(), expected.acknowledgementRevision() + 1,
+                        expected.finality() == StreamFinality.NONE || expected.inFlightSequence() != null
+                                ? StreamFinality.UNKNOWN : expected.finality(),
+                        expected.inFlightSequence(), expected.inFlightAttemptId(), expected.sourceVersion(),
+                        expected.sourceCursor(), expected.sourcePresentationTime(), expected.clockDomainRef(),
+                        expected.sourceRef(), expected.sequenceStart()));
+                MediaLifecycleEvent origin = PostgresqlMediaLifecycleOutboxWriter.findOrigin(
+                        connection, state.mapper(), expected.tenantId(), "media.stream.opened",
+                        "stream-session", expected.sessionId());
+                if (origin == null || !expected.principalId().equals(origin.principalId())
+                        || origin.correlationId().isBlank()) {
+                    throw new SQLException("persisted stream-open origin identity is unavailable for close");
+                }
+                update(connection, expected, closed, null, null, false, null);
+                MediaLifecycleEventIntent intent = new MediaLifecycleEventIntent(
+                        "media:media.stream.closed:" + expected.sessionId() + ":" + closed.version(),
+                        "media.stream.closed", MediaLifecycleEventIntent.EVENT_VERSION,
+                        expected.tenantId(), expected.principalId(), origin.correlationId(), origin.eventId(),
+                        "stream-session", expected.sessionId(), closed.version(), occurredAt,
+                        origin.classification(), java.util.Map.of(
+                                "streamSessionId", expected.sessionId(),
+                                "lastAcceptedSequence", closed.lastSequence(),
+                                "streamState", "CLOSED"));
+                PostgresqlMediaLifecycleOutboxWriter.insertIntent(
+                        connection, state.mapper(), intent, state.lifecycleIdentifierRedactor());
+                connection.commit();
+                return closed;
+            } catch (SQLException | RuntimeException failure) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+                throw failure;
+            } finally {
+                connection.setAutoCommit(originalAutoCommit);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("close Media stream with native lifecycle intent", failure);
+        }
     }
 
     @Override

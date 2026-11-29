@@ -264,6 +264,92 @@ ownerDefinedDevelopmentOnlyApiCandidate:
           journeyAcceptance: OPEN
     - path: /dev/v1/simulations
       disposition: simulation creation route; excluded from PXD-232's seven operations
+      ownerDefinedConsumerBindings:
+        - id: media.dev.http-support.j15-hosted-simulation-run.v1
+          decisionRef: .product-experience/decision-log.md#PXD-244
+          journeyRef: J-15
+          method: POST
+          path: /dev/v1/simulations
+          sdkSource: libs/audio-video-client/src/dev-simulation.ts
+          sdkClass: MediaDevOnlySimulationClient
+          sdkMethod: runSimulation
+          sdkTestSelector: libs/audio-video-client/src/dev-simulation.test.ts
+          hostIntegrationSelector: integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSimulationIT.java#realLauncherSolvesAgainstAnalyticTruthAbstainsWhenUntrustworthyAndSurvivesTheFaultSuite
+          request:
+            contentType: application/json
+            requiredFields: [requestId, scenario]
+            requestId: bounded opaque ID scoped by the authenticated DEV_ONLY tenant and principal
+            scenario:
+              schema: media.dev.simulation-scenario.v1
+              requiredFields: [model, initial, solver]
+              optionalFields: [constraints, validation, render]
+              unknownFields: rejected before solver work or artifact registration
+              unitValues: explicit quantity value and unit; dimensions checked by the solver boundary
+              bounds: maxAcceptedSteps=10000; maxIterations=100000; maxConstraints=16; duration<=100000s; duration/minStep<=4000000
+            identity: authenticated DEV_ONLY host tenant and principal; caller identity is not accepted from the body
+            permissions: [media:artifact:read, media:artifact:create]
+            idempotency: same authenticated scope, requestId and canonical scenario returns the stored output; changed scenario returns 409
+          response:
+            contentType: application/json
+            firstRunStatus: 201
+            exactReplayStatus: 200
+            schema: media.dev.simulation.v1
+            scope: DEV_ONLY
+            outcomeValues: [COMPLETED, ABSTAINED]
+            identity: simulationId equals resultArtifact.artifactId; lineage requestId and scenarioSha256 bind the submitted scenario
+            artifacts: immutable result JSON and optional exact-version PNG/MP4 siblings; no raw bytes are embedded
+            evidenceClass: SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
+            productionEligible: false
+          refusal:
+            - 403 when DEV_ONLY artifact read/create permission is absent
+            - 409 SIMULATION_REQUEST_ID_REUSED when the same scoped requestId carries a different canonical scenario
+            - 422 with the invalid scenario path for unit, dimension, non-finite, model, or budget violations before solver/artifact effects
+            - 429 when bounded DEV_ONLY simulation capacity is exhausted
+            - 502 SIMULATION_OUTPUT_REGISTRATION_FAILED when immutable output registration is not confirmed
+            - 503 SIMULATION_OUTCOME_UNKNOWN when the encoder/worker outcome cannot be confirmed; retry uses the exact same requestId and scenario
+          canonicalOperationRef: null
+          canonicalOperationEquivalence: NOT_ESTABLISHED; P1 media.operation.action.submit-simulation (action media.action.submit-simulation) requests versioned world/plan admission with different request and finality semantics
+          scope: PXD-244 J-15 DEV_ONLY hosted spring example and its same-route fault/replay coverage; excluded from PXD-232 and production HTTP/OpenAPI denominators
+          runtimeAdmission: NOT_ADMITTED
+          journeyAcceptance: OPEN
+        - id: media.dev.http-support.j14-pxd252-newton-simulation-run.v1
+          decisionRef: .product-experience/decision-log.md#PXD-252
+          journeyRef: J-14
+          method: POST
+          path: /dev/v1/simulations
+          sdkSource: libs/audio-video-client/src/dev-simulation.ts
+          sdkClass: MediaDevOnlySimulationClient
+          sdkMethod: runSimulation
+          sdkTestSelector: libs/audio-video-client/src/dev-simulation.test.ts
+          hostIntegrationSelector: integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSimulationIT.java#realLauncherSolvesAgainstAnalyticTruthAbstainsWhenUntrustworthyAndSurvivesTheFaultSuite
+          exactScenario: PXD-252 one-dimensional constant net force; mass=2000g; force=6000mN; initial position=0m and velocity=0m/s; duration=2000ms; ADAPTIVE solver with maxStep=0.5s, minStep=0.0001s, position/velocity tolerances=1e-9, maxAcceptedSteps=1000 and maxIterations=100000
+          expectedModelOutput: acceleration=3m/s2; velocity=6m/s; position=6m
+          request:
+            contentType: application/json
+            requiredFields: [requestId, scenario]
+            requestId: bounded opaque ID scoped by the authenticated DEV_ONLY tenant and principal
+            scenario:
+              schema: media.dev.simulation-scenario.v1
+              requiredFields: [model, initial, solver]
+              optionalFields: [constraints, validation, render]
+            identity: authenticated DEV_ONLY host tenant and principal; caller identity is not accepted from the body
+            permissions: [media:artifact:read, media:artifact:create]
+          response:
+            contentType: application/json
+            firstRunStatus: 201
+            exactReplayStatus: 200
+            scope: DEV_ONLY
+            outcomeValues: [COMPLETED, ABSTAINED]
+            evidenceClass: SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
+            productionEligible: false
+          idempotency: same authenticated scope, requestId and canonical scenario returns the stored output; changed scenario conflicts; no automatic client retry after an unconfirmed response
+          canonicalActionRef: null
+          canonicalOperationRef: null
+          canonicalOperationEquivalence: NOT_ESTABLISHED; the P1 media.action.submit-simulation command requires versioned world/plan admission with different request and finality semantics
+          p1MachineState: NONE; the synchronous DEV_ONLY solver route does not create a canonical processing job
+          scope: PXD-252 J-14 source-free Newton seed only; excluded from PXD-232 and production HTTP/OpenAPI denominators
+          runtimeAdmission: NOT_ADMITTED
+          journeyAcceptance: OPEN
     - path: /dev/v1/creative-outputs/{audio-repairs,simulations,spatial-glb}
       disposition: creative-output creation routes; excluded from PXD-232's seven operations
   acceptanceEffect: none

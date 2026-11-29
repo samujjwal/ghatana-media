@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
  */
 public final class MediaRegionEditLedgerContracts {
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
-    private static final Pattern VERSION = Pattern.compile("sha256:[0-9a-f]{64}");
+    private static final Pattern LEGACY_VERSION = Pattern.compile("sha256:[0-9a-f]{64}");
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
 
     private MediaRegionEditLedgerContracts() { }
@@ -41,11 +41,14 @@ public final class MediaRegionEditLedgerContracts {
             Objects.requireNonNull(kind, "kind");
             requireId(requestId, "requestId");
             Objects.requireNonNull(artifactId, "artifactId");
-            if (!VERSION.matcher(artifactVersionId).matches()) throw new IllegalArgumentException("artifactVersionId is invalid");
+            artifactVersionId = requireArtifactVersionId(artifactVersionId, contentSha256);
             if (!SHA256.matcher(contentSha256).matches()) throw new IllegalArgumentException("contentSha256 is invalid");
             if (sizeBytes < 1) throw new IllegalArgumentException("sizeBytes must be positive");
             if ((manifestArtifactId == null) != (manifestArtifactVersionId == null)) {
                 throw new IllegalArgumentException("manifest artifact id and version go together");
+            }
+            if (manifestArtifactVersionId != null) {
+                manifestArtifactVersionId = requireArtifactVersionId(manifestArtifactVersionId);
             }
             switch (kind) {
                 case BASE -> {
@@ -78,7 +81,37 @@ public final class MediaRegionEditLedgerContracts {
         public Proposal {
             Objects.requireNonNull(kind, "kind");
             if (kind == Kind.BASE) throw new IllegalArgumentException("a BASE version is created with createLineage");
+            Objects.requireNonNull(artifactId, "artifactId");
+            if (!SHA256.matcher(contentSha256).matches()) throw new IllegalArgumentException("contentSha256 is invalid");
+            artifactVersionId = requireArtifactVersionId(artifactVersionId, contentSha256);
+            if ((manifestArtifactId == null) != (manifestArtifactVersionId == null)) {
+                throw new IllegalArgumentException("manifest artifact id and version go together");
+            }
+            if (manifestArtifactVersionId != null) {
+                manifestArtifactVersionId = requireArtifactVersionId(manifestArtifactVersionId);
+            }
         }
+    }
+
+    private static String requireArtifactVersionId(String value) {
+        if (value != null && LEGACY_VERSION.matcher(value).matches()) return value;
+        if (value != null && value.startsWith("sha256:")) {
+            throw new IllegalArgumentException("legacy artifactVersionId is invalid");
+        }
+        return MediaRuntimeContracts.requireOpaqueArtifactVersionId(value);
+    }
+
+    private static String requireArtifactVersionId(String value, String contentSha256) {
+        if (value != null && LEGACY_VERSION.matcher(value).matches()) {
+            if (contentSha256 == null || !value.equals("sha256:" + contentSha256)) {
+                throw new IllegalArgumentException("legacy artifactVersionId must match contentSha256");
+            }
+            return value;
+        }
+        if (value != null && value.startsWith("sha256:")) {
+            throw new IllegalArgumentException("legacy artifactVersionId is invalid");
+        }
+        return MediaRuntimeContracts.requireOpaqueArtifactVersionId(value);
     }
 
     /** {@code deduplicated} is true when the lineage already held this request and nothing was appended. */

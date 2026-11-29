@@ -8,6 +8,7 @@ const PERMISSION_ALLOWLIST = new Set([
   'media:consent:create', 'media:consent:read', 'media:consent:revoke',
   'media:artifact:create', 'media:artifact:read', 'media:artifact:write',
   'media:job:create', 'media:job:read', 'media:job:cancel',
+  'media:event:read', 'media:event:checkpoint',
   'media:stream:create', 'media:stream:read', 'media:stream:write', 'media:stream:close',
   'media:provider:read', 'media:caption-version:write', 'media:caption-version:read',
   'media:project:dev:create', 'media:project:dev:read', 'media:project:dev:write',

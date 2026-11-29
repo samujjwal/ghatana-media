@@ -35,6 +35,10 @@ final class MediaSubmissionDigest {
         submission.put("jobType", request.jobType().name());
         submission.put("providerHint", request.providerHint().toLowerCase(java.util.Locale.ROOT));
         submission.put("parameters", request.parameters());
+        if (request.canonicalTargetOperationRef() != null) {
+            submission.put("targetOperationRef", request.canonicalTargetOperationRef());
+            submission.put("targetOperationVersion", request.canonicalTargetOperationVersion());
+        }
 
         var governance = request.governanceContext();
         Map<String, Object> governanceFields = new TreeMap<>();

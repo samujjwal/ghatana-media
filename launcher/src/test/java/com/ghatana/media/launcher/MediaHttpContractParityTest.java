@@ -112,6 +112,17 @@ class MediaHttpContractParityTest {
             }
         }
         JsonNode jobRead = openApi.path("paths").path("/api/v1/jobs/{jobId}").path("get");
+        assertThat(jobRead.path("responses").has("400"))
+                .as("job reads must document malformed or unsupported query requests")
+                .isTrue();
+        JsonNode jobList = openApi.path("paths").path("/api/v1/jobs").path("get");
+        assertThat(jobList.path("responses").has("400"))
+                .as("job lists must document invalid limit requests")
+                .isTrue();
+        JsonNode consentList = openApi.path("paths").path("/api/v1/consents").path("get");
+        assertThat(consentList.path("responses").has("400"))
+                .as("consent lists must document invalid limit requests")
+                .isTrue();
         boolean hasRequestId = false;
         for (JsonNode parameter : jobRead.path("parameters")) {
             if ("requestId".equals(parameter.path("name").asText())
@@ -122,6 +133,223 @@ class MediaHttpContractParityTest {
         }
         assertThat(hasRequestId).as("job reconciliation requestId query must be documented").isTrue();
 
+        JsonNode jobSubmit = openApi.path("paths").path("/api/v1/jobs").path("post");
+        assertThat(jobSubmit.path("responses").has("400"))
+                .as("job submission must document invalid requests")
+                .isTrue();
+        assertThat(jobSubmit.path("responses").has("422"))
+                .as("job submission must document unadmitted capability requests")
+                .isTrue();
+        boolean hasJobSubmitQuery = false;
+        for (JsonNode parameter : jobSubmit.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasJobSubmitQuery = true;
+                break;
+            }
+        }
+        assertThat(hasJobSubmitQuery).as("job submission declares no query parameters").isFalse();
+
+        JsonNode artifactRead = openApi.path("paths").path("/api/v1/artifacts/{artifactId}").path("get");
+        assertThat(artifactRead.path("responses").has("400"))
+                .as("artifact reads must document invalid path/query requests")
+                .isTrue();
+        boolean hasArtifactQuery = false;
+        for (JsonNode parameter : artifactRead.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasArtifactQuery = true;
+                break;
+            }
+        }
+        assertThat(hasArtifactQuery).as("artifact reads declare no query parameters").isFalse();
+
+        JsonNode uploadRead = openApi.path("paths").path("/api/v1/artifacts/uploads/{uploadId}").path("get");
+        assertThat(uploadRead.path("responses").has("400"))
+                .as("upload reads must document invalid path/query requests")
+                .isTrue();
+        boolean hasUploadQuery = false;
+        for (JsonNode parameter : uploadRead.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasUploadQuery = true;
+                break;
+            }
+        }
+        assertThat(hasUploadQuery).as("upload reads declare no query parameters").isFalse();
+
+        JsonNode uploadBegin = openApi.path("paths").path("/api/v1/artifacts/uploads").path("post");
+        assertThat(uploadBegin.path("responses").has("400"))
+                .as("upload creation must document invalid requests")
+                .isTrue();
+        boolean hasUploadBeginQuery = false;
+        for (JsonNode parameter : uploadBegin.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasUploadBeginQuery = true;
+                break;
+            }
+        }
+        assertThat(hasUploadBeginQuery).as("upload creation declares no query parameters").isFalse();
+
+        JsonNode uploadChunk = openApi.path("paths")
+                .path("/api/v1/artifacts/uploads/{uploadId}/chunks/{chunkIndex}").path("put");
+        assertThat(uploadChunk.path("responses").has("404"))
+                .as("upload chunk writes must document missing uploads")
+                .isTrue();
+        boolean hasUploadChunkQuery = false;
+        for (JsonNode parameter : uploadChunk.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasUploadChunkQuery = true;
+                break;
+            }
+        }
+        assertThat(hasUploadChunkQuery).as("upload chunk writes declare no query parameters").isFalse();
+
+        JsonNode uploadComplete = openApi.path("paths")
+                .path("/api/v1/artifacts/uploads/{uploadId}/complete").path("post");
+        assertThat(uploadComplete.path("responses").has("404"))
+                .as("upload completion must document missing uploads")
+                .isTrue();
+        assertThat(uploadComplete.path("responses").has("400"))
+                .as("upload completion must document invalid path/query requests")
+                .isTrue();
+        boolean hasUploadCompleteQuery = false;
+        for (JsonNode parameter : uploadComplete.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasUploadCompleteQuery = true;
+                break;
+            }
+        }
+        assertThat(hasUploadCompleteQuery).as("upload completion declares no query parameters").isFalse();
+
+        JsonNode consentRead = openApi.path("paths").path("/api/v1/consents/{consentId}").path("get");
+        assertThat(consentRead.path("responses").has("400"))
+                .as("consent reads must document invalid path/query requests")
+                .isTrue();
+        boolean hasConsentQuery = false;
+        for (JsonNode parameter : consentRead.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasConsentQuery = true;
+                break;
+            }
+        }
+        assertThat(hasConsentQuery).as("consent reads declare no query parameters").isFalse();
+
+        JsonNode consentRevoke = openApi.path("paths").path("/api/v1/consents/{consentId}").path("delete");
+        assertThat(consentRevoke.path("responses").has("400"))
+                .as("consent revoke must document invalid path/query requests")
+                .isTrue();
+        boolean hasConsentRevokeQuery = false;
+        for (JsonNode parameter : consentRevoke.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasConsentRevokeQuery = true;
+                break;
+            }
+        }
+        assertThat(hasConsentRevokeQuery).as("consent revoke declares no query parameters").isFalse();
+
+        JsonNode captionVersionRead = openApi.path("paths")
+                .path("/api/v1/caption-versions/{captionVersionId}").path("get");
+        assertThat(captionVersionRead.path("responses").has("400"))
+                .as("caption-version reads must document invalid path/query requests")
+                .isTrue();
+        boolean hasCaptionVersionQuery = false;
+        for (JsonNode parameter : captionVersionRead.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasCaptionVersionQuery = true;
+                break;
+            }
+        }
+        assertThat(hasCaptionVersionQuery).as("caption-version reads declare no query parameters").isFalse();
+
+        JsonNode captionVersionRegistration = openApi.path("paths")
+                .path("/api/v1/caption-versions").path("post");
+        assertThat(captionVersionRegistration.path("responses").has("400"))
+                .as("caption-version registration must document invalid requests")
+                .isTrue();
+        boolean hasCaptionVersionRegistrationQuery = false;
+        for (JsonNode parameter : captionVersionRegistration.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasCaptionVersionRegistrationQuery = true;
+                break;
+            }
+        }
+        assertThat(hasCaptionVersionRegistrationQuery)
+                .as("caption-version registration declares no query parameters")
+                .isFalse();
+
+        JsonNode streamRead = openApi.path("paths").path("/api/v1/streams/{sessionId}").path("get");
+        assertThat(streamRead.path("responses").has("400"))
+                .as("stream reads must document invalid path/query requests")
+                .isTrue();
+        boolean hasStreamQuery = false;
+        for (JsonNode parameter : streamRead.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasStreamQuery = true;
+                break;
+            }
+        }
+        assertThat(hasStreamQuery).as("stream reads declare no query parameters").isFalse();
+
+        JsonNode streamConnect = openApi.path("paths").path("/api/v1/streams/{sessionId}/connect").path("post");
+        assertThat(streamConnect.path("responses").has("400"))
+                .as("stream connects must document invalid query requests")
+                .isTrue();
+        assertThat(streamConnect.path("responses").has("404"))
+                .as("stream connects must document missing or inaccessible sessions")
+                .isTrue();
+        boolean hasStreamConnectQuery = false;
+        for (JsonNode parameter : streamConnect.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasStreamConnectQuery = true;
+                break;
+            }
+        }
+        assertThat(hasStreamConnectQuery).as("stream connects declare no query parameters").isFalse();
+
+        JsonNode streamFrame = openApi.path("paths")
+                .path("/api/v1/streams/{sessionId}/frames/{sequence}").path("post");
+        assertThat(streamFrame.path("responses").has("400"))
+                .as("stream frames must document invalid query requests")
+                .isTrue();
+        assertThat(streamFrame.path("responses").has("404"))
+                .as("stream frames must document missing or inaccessible sessions")
+                .isTrue();
+        boolean hasStreamFrameQuery = false;
+        for (JsonNode parameter : streamFrame.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasStreamFrameQuery = true;
+                break;
+            }
+        }
+        assertThat(hasStreamFrameQuery).as("stream frames declare no query parameters").isFalse();
+
+        JsonNode streamClose = openApi.path("paths").path("/api/v1/streams/{sessionId}/close").path("post");
+        assertThat(streamClose.path("responses").has("400"))
+                .as("stream closes must document invalid query requests")
+                .isTrue();
+        assertThat(streamClose.path("responses").has("404"))
+                .as("stream closes must document missing or inaccessible sessions")
+                .isTrue();
+        boolean hasStreamCloseQuery = false;
+        for (JsonNode parameter : streamClose.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasStreamCloseQuery = true;
+                break;
+            }
+        }
+        assertThat(hasStreamCloseQuery).as("stream closes declare no query parameters").isFalse();
+
+        JsonNode providersRead = openApi.path("paths").path("/api/v1/providers").path("get");
+        assertThat(providersRead.path("responses").has("400"))
+                .as("provider catalog reads must document invalid requests")
+                .isTrue();
+        boolean hasProvidersQuery = false;
+        for (JsonNode parameter : providersRead.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasProvidersQuery = true;
+                break;
+            }
+        }
+        assertThat(hasProvidersQuery).as("provider catalog reads declare no query parameters").isFalse();
+
         JsonNode jobListSchema = openApi.path("paths").path("/api/v1/jobs").path("get")
                 .path("responses").path("200").path("content").path("application/json").path("schema");
         assertThat(jobListSchema.path("required").toString())
@@ -129,6 +357,51 @@ class MediaHttpContractParityTest {
                 .contains("jobs", "observedAt", "readVersion");
         assertThat(jobListSchema.path("properties").has("readVersion")).isTrue();
         assertThat(jobListSchema.path("properties").has("observedAt")).isTrue();
+    }
+
+    @Test
+    void consentGrantDeclaresNoQueryParameters() throws Exception {
+        JsonNode openApi = YAML.readTree(Files.readString(repositoryFile("contracts/openapi/media.yaml")));
+        JsonNode consentGrant = openApi.path("paths").path("/api/v1/consents").path("post");
+        boolean hasQuery = false;
+        for (JsonNode parameter : consentGrant.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasQuery = true;
+                break;
+            }
+        }
+        assertThat(hasQuery).as("consent grants declare no query parameters").isFalse();
+    }
+
+    @Test
+    void streamOpenDeclaresNoQueryParameters() throws Exception {
+        JsonNode openApi = YAML.readTree(Files.readString(repositoryFile("contracts/openapi/media.yaml")));
+        JsonNode streamOpen = openApi.path("paths").path("/api/v1/streams").path("post");
+        boolean hasQuery = false;
+        for (JsonNode parameter : streamOpen.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasQuery = true;
+                break;
+            }
+        }
+        assertThat(hasQuery).as("stream creation declares no query parameters").isFalse();
+    }
+
+    @Test
+    void jobCancellationDeclaresNoQueryParameters() throws Exception {
+        JsonNode openApi = YAML.readTree(Files.readString(repositoryFile("contracts/openapi/media.yaml")));
+        JsonNode jobCancellation = openApi.path("paths").path("/api/v1/jobs/{jobId}/cancel").path("post");
+        assertThat(jobCancellation.path("responses").has("400"))
+                .as("job cancellation must document invalid path/query requests")
+                .isTrue();
+        boolean hasQuery = false;
+        for (JsonNode parameter : jobCancellation.path("parameters")) {
+            if ("query".equals(parameter.path("in").asText())) {
+                hasQuery = true;
+                break;
+            }
+        }
+        assertThat(hasQuery).as("job cancellation declares no query parameters").isFalse();
     }
 
     @Test

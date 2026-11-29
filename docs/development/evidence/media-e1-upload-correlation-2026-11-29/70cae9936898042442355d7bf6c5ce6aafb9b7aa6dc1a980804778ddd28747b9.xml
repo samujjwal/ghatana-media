@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaRuntimeUploadStartedIntentTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-29T13:13:44.320Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="1.057">
+  <properties/>
+  <testcase name="uploadBeginRoutesToAtomicStoreAndDoesNotPublishDirectly()" classname="com.ghatana.media.launcher.MediaRuntimeUploadStartedIntentTest" time="1.03"/>
+  <system-out><![CDATA[{"instant":{"epochSecond":1795958025,"nanoOfSecond":139090745},"thread":"Test worker","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_STARTED tenantId=tenant-upload-start uploadId=355113bd-f7ef-4f5b-b44a-d1947cb033cd contentType=application/octet-stream expectedSize=17 classification=PUBLIC","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795958025,"nanoOfSecond":263966906},"thread":"Test worker","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_STARTED tenantId=tenant-upload-start uploadId=355113bd-f7ef-4f5b-b44a-d1947cb033cd contentType=application/octet-stream expectedSize=17 classification=PUBLIC","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795958025,"nanoOfSecond":268937066},"thread":"Test worker","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_STARTED tenantId=tenant-upload-start uploadId=2a5ae578-6c70-44f1-ba44-08e57a7c34ab contentType=application/octet-stream expectedSize=17 classification=PUBLIC","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

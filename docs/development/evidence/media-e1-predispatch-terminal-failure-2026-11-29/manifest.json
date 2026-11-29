@@ -1,0 +1,150 @@
+{
+  "schema": "media.dev.focused-selector-evidence.v1",
+  "generatedAtUtc": "2026-11-29T16:40:34.921Z",
+  "taskId": "media.dev.transactional-event-outbox",
+  "scope": "Media E1 native producer increment: atomic pre-dispatch terminal failure; source-bound stream open/close operation triggers; no Event Plane qualification",
+  "repository": "/home/samujjwal/Developments/ghatana-media",
+  "sourceCut": "18e9988b822b379c70704905846dacc653c9f209",
+  "worktree": "dirty; changed inputs listed by SHA-256 below",
+  "profile": {
+    "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+    "compositeScope": "FULL"
+  },
+  "runtime": {
+    "gradle": "9.8.2",
+    "java": "27",
+    "os": "Linux",
+    "architecture": "x86_64",
+    "database": "PostgreSQL 16 Testcontainers; test fixture also starts LocalStack 3.8"
+  },
+  "environment": {
+    "GRADLE_USER_HOME": "/tmp/media-event-gradle",
+    "network": "offline"
+  },
+  "command": {
+    "argv": [
+      "/home/samujjwal/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle",
+      "--offline",
+      "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
+      "-Pghatana.media.compositeScope=FULL",
+      ":services:media:providers:aws-postgresql:test",
+      "--tests",
+      "com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest.persistsNativeFailureForPreDispatchUpdateOnlyWhenAcceptedOriginExists"
+    ],
+    "additionalEnvironment": [
+      "JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2",
+      "PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH",
+      "GRADLE_USER_HOME=/tmp/media-event-gradle"
+    ]
+  },
+  "result": {
+    "status": "PASS",
+    "tests": 1,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "actionableTasks": 52,
+    "executed": 7,
+    "upToDate": 45
+  },
+  "reports": [
+    {
+      "sourceReport": "providers/aws-postgresql/build/test-results/test/TEST-com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest.xml",
+      "artifact": "docs/development/evidence/media-e1-predispatch-terminal-failure-2026-11-29/7e3f371fae410105cd1aa66b5073a67d3e322662fb6ad15efd220f1bd3d4f4d3.xml",
+      "sha256": "7e3f371fae410105cd1aa66b5073a67d3e322662fb6ad15efd220f1bd3d4f4d3",
+      "tests": 1,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "cases": [
+        {
+          "class": "com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest",
+          "name": "persistsNativeFailureForPreDispatchUpdateOnlyWhenAcceptedOriginExists()"
+        }
+      ]
+    }
+  ],
+  "materialInputs": [
+    {
+      "path": "providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaJobStore.java",
+      "sha256": "f3f6db885ea4a9c94b93afdceba4eee40bea559a925a7bd13b46c8553262f027"
+    },
+    {
+      "path": "providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaLifecycleOutboxWriter.java",
+      "sha256": "cd3aaf337788eb559da879440bebfe2a34dfdb12d9f9ec32cd193b3b6ceb9a72"
+    },
+    {
+      "path": "providers/aws-postgresql/src/test/java/com/ghatana/media/provider/aws/PostgresqlMediaTerminalOutputManifestTest.java",
+      "sha256": "5a826df99b6476eb25bae232a2c57e84a453dfb1a4e5a75fbf5ad26567fbd78a"
+    },
+    {
+      "path": "runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaLifecycleEvent.java",
+      "sha256": "b2f9d17388e16cfa24695c866edba0767df48de33c8721d812f045ae75ed8850"
+    },
+    {
+      "path": "runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaLifecycleEventIntent.java",
+      "sha256": "6a8e151b9d4022e099a9deee6360f18da220bd5b712cdbe264513db7a0c04166"
+    },
+    {
+      "path": "runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaRuntimeContracts.java",
+      "sha256": "16a730385c69094c2a546b1111c04e1c5e363589f865f1c25d538a33754c411f"
+    },
+    {
+      "path": ".product-experience/decision-log.md",
+      "sha256": "755e434dfdb6c5f8718f73ea8127856de178960238863b438898f3c644913789"
+    },
+    {
+      "path": ".product-experience/pdp-1-domain-data/events.yaml",
+      "sha256": "eb1df887a46f058be9d2db948fc7c94a059d2af96124d23f283f973d15b7cc35"
+    },
+    {
+      "path": ".product-experience/pdp-1-domain-data/operations.yaml",
+      "sha256": "ea7a10eb8927b7dae86c7adffa34ab4f793dab6817504ecaed73211ce3761b31"
+    },
+    {
+      "path": "providers/aws-postgresql/build.gradle.kts",
+      "sha256": "a0aa37ed9f5aefa7c928e5790b18b5588998bebfa63c76e3f7aa907ecb13f4a3"
+    },
+    {
+      "path": "settings.gradle.kts",
+      "sha256": "fed0d03ee6d488b3d9e4ba1df3125eb2708d18e8e8175d328769841d436debc6"
+    },
+    {
+      "path": "gradle/libs.versions.toml",
+      "sha256": "ed3a83e43554d58af6de5cc03b86d7c2fcc629f0bfeff7cb1915c8b9a209c21d"
+    },
+    {
+      "path": "gradle/wrapper/gradle-wrapper.properties",
+      "sha256": "16e84b1122b7987801043a426a5aa7ce5f6991fe47f6dbcb0a371925b1066c2b"
+    },
+    {
+      "path": "scripts/check-product-experience-local.mjs",
+      "sha256": "cd47dcc0585a9b4d3ac3b39b0dc87a5d6a1bc460c42729c2c8f25da451085107"
+    },
+    {
+      "path": ".product-experience/pdp-2-design-interface-system/events/conventions.yaml",
+      "sha256": "5ee35717c8e38826033e0e7be9166451fd769b82b7a1a0becd9dd28a81f60cf4"
+    },
+    {
+      "path": ".product-experience/pdp-3-product-experience/events/event-registry.yaml",
+      "sha256": "5b822f27315a788104fa89a8cd44528209659110fd0afef254d24d7e742d170c"
+    }
+  ],
+  "materialInputTrees": [
+    {
+      "root": "providers/aws-postgresql/src/main/resources/db/media-runtime",
+      "files": 44,
+      "sha256": "cccde895357b51c419ebea70e948e5d7429ffe499cdcab428006301742300137"
+    }
+  ],
+  "sourceDefinitionValidation": {
+    "command": "node scripts/check-product-experience-local.mjs",
+    "status": "PASS",
+    "summary": "Media Product Definition local structural check passed; operation and event identifiers resolve. This does not establish independent or semantic acceptance."
+  },
+  "taskDisposition": {
+    "state": "OPEN",
+    "denominatorChanged": false,
+    "note": "This is one local native-writer increment. Production identity/policy/effect, remaining producer/readback mappings, migration ownership, and optional bridge admission remain open."
+  }
+}

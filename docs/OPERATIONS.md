@@ -30,7 +30,7 @@ provider state, provider clients, and gRPC transport policy — shares it.
 | Enablement | MEDIA_RUNTIME_ENABLED | false; must be true to bind HTTP |
 | HTTP/body | MEDIA_HTTP_PORT, MEDIA_MAX_BODY_BYTES, MEDIA_MAX_CHUNK_BYTES | Port 8093; body 8 MiB max 32 MiB; chunk 4 MiB and no larger than body |
 | Transcription cache | `modules/infrastructure/cache` | Serialized cache entry limit 1 MiB UTF-8; service bounds outgoing serialization and rejects oversized incoming values before decode, but the cache adapter may materialize an inbound string before this check |
-| Artifact/job bounds | MEDIA_MAX_ARTIFACT_BYTES, MEDIA_JOB_TIMEOUT_MS, MEDIA_MAX_CONCURRENT_JOBS | Artifact 10 GiB max 1 TiB; job timeout 900000 ms max 24h; concurrency 64 max 10000 |
+| Artifact/job bounds | MEDIA_MAX_ARTIFACT_BYTES, MEDIA_JOB_TIMEOUT_MS, MEDIA_MAX_CONCURRENT_JOBS | Artifact 2 GiB maximum (deployment may configure lower); job timeout 900000 ms max 24h; concurrency 64 max 10000 |
 | Store selection | MEDIA_ARTIFACT_STORE_ID, MEDIA_JOB_STORE_ID, MEDIA_STREAM_STORE_ID | Required durable store IDs in production-like profiles (staging/production/prod/sovereign/integration/e2e) |
 | Local stores | MEDIA_LOCAL_STORES_ENABLED, MEDIA_LOCAL_PROVIDER_ENABLED, MEDIA_LOCAL_STORAGE_ROOT | Disabled by default; root build/media-runtime-local; local stores/providers are non-durable/non-production-eligible |
 | External provider | MEDIA_HTTP_PROVIDER_ENDPOINT, MEDIA_HTTP_PROVIDER_TIMEOUT_MS, MEDIA_HTTP_PROVIDER_PRIORITY, MEDIA_HTTP_PROVIDER_MAX_RESPONSE_BYTES, MEDIA_HTTP_PROVIDER_REGION, MEDIA_HTTP_PROVIDER_DATA_RETENTION, MEDIA_HTTP_PROVIDER_TOKEN_REFERENCE, MEDIA_HTTP_PROVIDER_JOB_TYPES | Endpoint blank means unconfigured; production requires HTTPS, token reference, region, and known retention; remote fallback is not safe for ambiguous timeouts |
@@ -38,7 +38,7 @@ provider state, provider clients, and gRPC transport policy — shares it.
 | Durable object store | MEDIA_S3_BUCKET, MEDIA_S3_PREFIX, MEDIA_S3_REGION, MEDIA_S3_ENDPOINT, MEDIA_S3_PATH_STYLE, MEDIA_S3_REQUEST_CHECKSUM_CALCULATION, MEDIA_S3_ACCESS_KEY_REFERENCE, MEDIA_S3_SECRET_KEY_REFERENCE | Prefix default media-runtime, region default us-east-1; use encrypted object storage and typed references |
 | Consent/admin | MEDIA_CONSENT_ADMINISTRATION_ID, MEDIA_PRIVACY_MAINTENANCE_ID, MEDIA_PRIVACY_MAINTENANCE_INTERVAL_SECONDS, MEDIA_PRIVACY_PURGE_BATCH_SIZE | Consent authority and privacy maintenance must be selected for durable operation; maintenance interval default is one day |
 | Retention | MEDIA_JOB_RETENTION_DAYS, MEDIA_STREAM_RETENTION_DAYS | Configure according to approved retention policy; maintenance must remove physical data, not only metadata |
-| Event Plane | MEDIA_EVENT_PLANE_URL, _STREAM_ID, _TOKEN_REFERENCE, _TIMEOUT_MS | Optional locally; stream ID default media-lifecycle, timeout default 5000 ms; local publisher is synchronous best-effort, while production-like profiles require the contract's durable queue-and-retry adapter |
+| Event Plane bridge | MEDIA_EVENT_PLANE_ENABLED, _URL, _STREAM_ID, _TOKEN_REFERENCE, _READ_TOKEN_REFERENCE, _TIMEOUT_MS | Optional outbound DEV_ONLY bridge; defaults off and never gates core readiness. If enabled, set separate append/read secret references and an explicit enable flag when legacy bridge settings are present. Missing configuration is NOT_CONFIGURED; observed transport failure is DEGRADED. Persistent hosts require Media's native PostgreSQL feed and policy. If explicitly enabled in a production-like profile, the bridge is NOT_ADMITTED and not production-eligible. |
 | Redaction | MEDIA_SEMANTIC_REDACTION_PROVIDER_ID | Required when a request demands semantic de-identification |
 | Auth | MEDIA_API_KEY, bootstrap API-key settings, MEDIA_JWT_HMAC_SECRET_REFERENCE, MEDIA_JWT_ISSUER, MEDIA_JWT_AUDIENCE | Business routes require tenant/principal identity and permission; use typed secret references |
 | DEV_ONLY project timeline | MEDIA_DEV_IDENTITY_ENABLED, MEDIA_PROJECT_TIMELINE_DEV_ENABLED, MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL, MEDIA_PROJECT_TIMELINE_SCHEMA, MEDIA_PROJECT_TIMELINE_POSTGRES_USER, MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE | Both flags must be true, profile exactly `dev`, loopback PostgreSQL only, isolated `media_dev_*` schema; applies only the local project migration |
@@ -271,14 +271,16 @@ provider health or quality, production receiver delivery, or deployment.
 The current Media Runtime Prometheus scrape emits durable workflow metrics from
 `MediaWorkflowMetrics`: request/event counts, workflow-stage durations, queue
 depth, `OUTCOME_UNKNOWN` backlog, overdue job leases, and expired durable
-outbox claim leases. Job-store queue/backlog/lease alerts require
+outbox claim leases and unresolved Event Plane append outcomes. Job-store queue/backlog/lease alerts require
 `media_workflow_aggregate_store_queries_supported == 1`; the outbox claim alert
-requires `media_workflow_outbox_aggregate_store_queries_supported == 1`. An
+requires `media_workflow_outbox_aggregate_store_queries_supported == 1`, and
+unknown receipt alerts require `media_workflow_outbox_unknown_store_queries_supported == 1`. An
 unavailable query clears only its own gauges to NaN, and its explicit
 unavailable alert fires only for a reported `0`. Initial or missing data is
 unknown, not a zero backlog and not a healthy provider result. The outbox gauge
 counts unacknowledged, non-dead-lettered claims whose stored lease has expired;
-it does not estimate total pending-event age or provider health.
+`media_workflow_outbox_unknown` separately counts unresolved `OUTCOME_UNKNOWN`
+append receipts. It does not estimate total pending-event age or provider health.
 
 Provider readiness and model quality are different telemetry sources. Each
 modality gRPC server constructs `AudioVideoHealthService` with required provider
@@ -335,17 +337,21 @@ of a healthy model. The latency thresholds in candidate rules are not approved
 reference-host budgets or model-quality claims.
 
 The test-only `MediaResourceProfileHarness` records the JVM version, OS,
-architecture, processor count, heap/thread samples, process RSS samples, and
-readable Linux cgroup-v2 memory, CPU, and process limits. Linux RSS is sampled
-from `/proc/self/status`; macOS RSS is sampled with `ps` every 250 ms. The
-reported RSS is the maximum observed sample, so shorter workloads may miss
-transient peaks. RSS is total resident process memory, not native-only memory
-or a worker-isolation limit. An absent or unlimited cgroup value is emitted as
-`NOT_MEASURED` with its reason; host processor count is not substituted for a
-CPU quota. GPU, native allocator, network, FFmpeg-child, and model-specific
-values remain `NOT_MEASURED` until an owning probe exists. The platform-matrix
-JSON separately records the Docker limit arguments for its Linux test lane.
-These fixtures do not measure real model throughput or qualify a provider.
+architecture, processor count, heap/thread samples, process RSS samples, sampled
+open file descriptors, the process file-descriptor limit, and readable Linux
+cgroup-v2 memory, CPU, and process limits. Linux RSS is sampled from
+`/proc/self/status`; macOS RSS is sampled with `ps` every 250 ms. The process
+open-file-descriptor count shares that 250 ms sampler; both descriptor readings
+describe the current JVM process, not child processes such as FFmpeg. The
+reported RSS and descriptor peak are maximum observed samples, so shorter
+workloads may miss transient peaks. RSS is total resident process memory, not
+native-only memory or a worker-isolation limit. An unavailable descriptor or
+cgroup value is emitted as `NOT_MEASURED` with its reason; host processor count
+is not substituted for a CPU quota. GPU, native allocator, network,
+FFmpeg-child, and model-specific values remain `NOT_MEASURED` until an owning
+probe exists. The platform-matrix JSON separately records the Docker limit
+arguments for its Linux test lane. These fixtures do not measure real model
+throughput or qualify a provider.
 
 Provider profile readiness exports the source-reported status and check time by
 bounded provider/model revision labels. Degraded, unavailable, and checks older
@@ -457,16 +463,19 @@ cutover procedure.
 - Publication claims are leased and fenced. Only one publisher/writer may be
   active; never run a second runtime instance against the same outbox.
 - Failed publications retry with bounded backoff until the retry budget is
-  exhausted, after which the event is dead-lettered rather than dropped or
-  retried forever. A growing dead-letter set is an alert condition.
-- Restoring Event Plane connectivity lets the publisher reclaim eligible
-  pending rows. Dead-lettered rows are terminal in the current Media publisher:
-  claim selection excludes them and there is no operator replay API. Do not
-  reset their database fields or edit the payload to force delivery. Record the
-  event ID and dead-letter reason, investigate the failure, and use an
-  owner-approved recovery procedure once one exists. Until then, report the
-  event as unresolved and reconcile downstream state from the durable Media
-  source of truth where an authorized read path exists.
+  exhausted, after which the event is dead-lettered rather than blindly retried.
+  A growing dead-letter set is an alert condition.
+- `OUTCOME_UNKNOWN` rows remain quarantined from normal publication. When the
+  optional Event Plane bridge is ready, a dedicated bounded reconciliation
+  worker runs separately from the normal publication drain and performs exact
+  GET-only receipt checks. It acknowledges a row only after the publisher
+  validates the immutable event identity and receipt; an absent, unavailable,
+  malformed, or mismatched readback stays unresolved for a later probe. This
+  path never POSTs or rearms a row. Other dead-letter reasons remain terminal
+  until an owner-approved recovery procedure exists. Do not reset database
+  fields or edit payloads to force delivery. Use the unknown-outcome gauge and
+  alert to track unresolved rows, and reconcile downstream state from the
+  durable Media source of truth where an authorized read path exists.
 - Do not edit, delete, or synthesize outbox rows by hand to force delivery.
   If Media local/durable state and Event Plane diverge, reconcile from the
   durable Media state as the source of truth and record the discrepancy.

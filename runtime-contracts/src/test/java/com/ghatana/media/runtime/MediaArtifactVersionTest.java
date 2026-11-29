@@ -25,6 +25,9 @@ class MediaArtifactVersionTest {
 
         assertThat(artifact.version()).isEqualTo(new ArtifactVersion("sha256:" + DIGEST));
         assertThat(ArtifactVersion.fromSha256(DIGEST).value()).isEqualTo("sha256:" + DIGEST);
+        assertThat(artifact.versionId()).startsWith("av1_").isNotEqualTo("sha256:" + DIGEST);
+        assertThat(new MediaArtifactVersionReference(artifact.artifactId(), artifact.versionId()).versionId())
+                .isEqualTo(artifact.versionId());
     }
 
     @Test
@@ -33,6 +36,12 @@ class MediaArtifactVersionTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new ArtifactVersion("sha256:abc"))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new MediaArtifact(
+                "tenant-a", "principal-a", "artifact-a", "sha256:" + DIGEST, "clip.wav", "audio/wav", 4,
+                DIGEST, "s3://bucket/key", "confidential", Instant.EPOCH,
+                Instant.parse("2030-01-01T00:00:00Z"), Map.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("opaque non-digest");
     }
 
     @Test
@@ -63,11 +72,23 @@ class MediaArtifactVersionTest {
                 .hasMessageContaining("expectedVersion");
     }
 
+    @Test
+    void exactOpaqueVersionReferenceLookupRejectsExpiredArtifactByDefault() {
+        MediaArtifact expired = artifact(DIGEST, Instant.now().minusSeconds(1));
+        MediaArtifactStore store = new ArtifactOnlyStore(expired);
+
+        assertThat(store.artifact("tenant-a", MediaArtifactVersionReference.from(expired))).isEmpty();
+    }
+
     private static MediaArtifact artifact(String sha256) {
+        return artifact(sha256, Instant.parse("2030-01-01T00:00:00Z"));
+    }
+
+    private static MediaArtifact artifact(String sha256, Instant expiresAt) {
         return new MediaArtifact(
                 "tenant-a", "principal-a", "artifact-a", "clip.wav", "audio/wav", 4,
                 sha256, "s3://bucket/key", "confidential", Instant.EPOCH,
-                Instant.parse("2030-01-01T00:00:00Z"), Map.of());
+                expiresAt, Map.of());
     }
 
     private record ArtifactOnlyStore(MediaArtifact value) implements MediaArtifactStore {

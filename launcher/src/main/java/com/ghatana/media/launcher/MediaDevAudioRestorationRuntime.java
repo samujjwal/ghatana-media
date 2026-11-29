@@ -518,7 +518,7 @@ public final class MediaDevAudioRestorationRuntime {
                     Map.of("profileRef", PROFILE_RMS_BLOCK_GATE_V1));
         }
         NoiseInput input = request.input1();
-        MediaArtifact source = exactVersion(tenantId, principalId, input.artifactId(), input.versionId());
+        MediaArtifact source = exactOwnerVersion(tenantId, principalId, input.artifactId(), input.versionId());
         if (input.declaredMediaType() != null && !input.declaredMediaType().equalsIgnoreCase(source.contentType())) {
             throw invalid("input1.payload.declaredMediaType does not match the exact source artifact version");
         }
@@ -542,7 +542,7 @@ public final class MediaDevAudioRestorationRuntime {
         lineage.put("scope", "DEV_ONLY");
         lineage.put("kind", KIND_RESTORED);
         lineage.put("requestId", request.requestId());
-        lineage.put("source", sourceRef(source));
+        lineage.put("source", ownerVersionSourceRef(source));
         lineage.put("input1", request.input1().view());
         lineage.put("input2", request.input2().view());
         lineage.put("input2AuthorityState", "NOT_EVALUATED; references are retained as request context only");
@@ -562,7 +562,7 @@ public final class MediaDevAudioRestorationRuntime {
         return ledger.run(tenantId, principalId, LANE_NOISE_SUPPRESSION, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs, LANE_NOISE_SUPPRESSION),
                 () -> produceNoiseSuppression(tenantId, principalId, request, source, sourceBytes, pcm, engine, lineage),
-                output -> List.of(new OutputRef("candidate", output.artifact().artifactId(), output.artifact().version().value())),
+                output -> List.of(new OutputRef("candidate", output.artifact().artifactId(), output.artifact().versionId())),
                 () -> new AudioRequestReusedException());
     }
 
@@ -579,7 +579,7 @@ public final class MediaDevAudioRestorationRuntime {
         Map<String, Object> provenance = new LinkedHashMap<>();
         provenance.put("operationRef", OP_RMS_NOISE_SUPPRESSION);
         provenance.put("observedAt", Instant.now().toString());
-        provenance.put("sourceRefs", List.of(source.artifactId() + ":" + source.version().value()));
+        provenance.put("sourceRefs", List.of(source.artifactId() + ":" + source.versionId()));
         provenance.put("inputDigest", "sha256:" + source.sha256());
         provenance.put("outputDigest", "sha256:" + outputSha);
         provenance.put("profileRef", PROFILE_RMS_BLOCK_GATE_V1);
@@ -822,7 +822,7 @@ public final class MediaDevAudioRestorationRuntime {
         return ledger.run(tenantId, principalId, LANE_RESTORE, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs, LANE_RESTORE),
                 () -> produceRestoration(tenantId, principalId, request, source, pcm, filterGraph, lineage),
-                output -> List.of(new OutputRef("restored", output.artifact().artifactId(), output.artifact().version().value())),
+                output -> List.of(new OutputRef("restored", output.artifact().artifactId(), output.artifact().versionId())),
                 () -> new AudioRequestReusedException());
     }
 
@@ -949,7 +949,7 @@ public final class MediaDevAudioRestorationRuntime {
                 outputs -> replay(tenantId, principalId, outputs, LANE_COMPARE),
                 () -> produceComparison(tenantId, principalId, request, source, restored, reference, sourcePcm,
                         restoredPcm, referencePcm, sourceRights, referenceRights, whisper),
-                output -> List.of(new OutputRef("comparison", output.artifact().artifactId(), output.artifact().version().value())),
+                output -> List.of(new OutputRef("comparison", output.artifact().artifactId(), output.artifact().versionId())),
                 () -> new AudioRequestReusedException());
     }
 
@@ -1188,7 +1188,7 @@ public final class MediaDevAudioRestorationRuntime {
     private AudioOutput replay(String tenantId, String principalId, List<OutputRef> outputs, String lane) {
         OutputRef ref = outputs.getFirst();
         return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
     }
 
@@ -1201,6 +1201,17 @@ public final class MediaDevAudioRestorationRuntime {
             throw new AudioRefusedException(409, "SOURCE_VERSION_STALE",
                     "the named version is not the current version of this artifact; reload it",
                     Map.of("requestedVersionId", versionId, "currentVersionId", found.version().value()));
+        }
+        return found;
+    }
+
+    private MediaArtifact exactOwnerVersion(String tenantId, String principalId, String artifactId, String versionId) {
+        MediaArtifact found = runtime.artifact(tenantId, principalId, artifactId)
+                .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+        if (!found.versionId().equals(versionId)) {
+            throw new AudioRefusedException(409, "SOURCE_VERSION_STALE",
+                    "the named owner-issued version is not the current version of this artifact; reload it",
+                    Map.of("requestedVersionId", versionId, "currentVersionId", found.versionId()));
         }
         return found;
     }
@@ -1302,6 +1313,15 @@ public final class MediaDevAudioRestorationRuntime {
         Map<String, Object> ref = new LinkedHashMap<>();
         ref.put("artifactId", artifact.artifactId());
         ref.put("artifactVersionId", artifact.version().value());
+        ref.put("sha256", artifact.sha256());
+        ref.put("contentType", artifact.contentType());
+        return ref;
+    }
+
+    private static Map<String, Object> ownerVersionSourceRef(MediaArtifact artifact) {
+        Map<String, Object> ref = new LinkedHashMap<>();
+        ref.put("artifactId", artifact.artifactId());
+        ref.put("artifactVersionId", artifact.versionId());
         ref.put("sha256", artifact.sha256());
         ref.put("contentType", artifact.contentType());
         return ref;

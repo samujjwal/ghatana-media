@@ -43,14 +43,14 @@ test("Lane A reconciles the current PDP-0 product clocks without promoting decod
 });
 
 test("Lane A populations remain distinct and current relationship endpoints resolve to exact tenant-scoped identities", () => {
-  assert.equal(objects.objects.length, 39);
-  assert.equal(objects.ownerTypedIdentityContracts.records.length, 38);
+  assert.equal(objects.objects.length, 40);
+  assert.equal(objects.ownerTypedIdentityContracts.records.length, 39);
   assert.equal(values.values.length, 13);
   assert.equal(relations.relationships.length, 17);
   assert.equal(review.population.historicalRelationshipCount, 11);
   assert.deepEqual(review.objectReview.map(({ objectId }) => objectId), objects.objects.map(({ id }) => id));
-  assert.equal(review.objectReview.length, 39, "every catalog object has an explicit identity and remaining-scope disposition");
-  assert.equal(review.objectReview.filter(({ classification }) => classification.startsWith("MEDIA_LOGICAL_IDENTITY_DEFINED")).length, 37);
+  assert.equal(review.objectReview.length, 40, "every catalog object has an explicit identity and remaining-scope disposition");
+  assert.equal(review.objectReview.filter(({ classification }) => classification.startsWith("MEDIA_LOGICAL_IDENTITY_DEFINED")).length, 38);
   assert.equal(review.objectReview.filter(({ classification }) => classification.startsWith("SOURCE_OBSERVATION_ONLY")).length, 1);
   assert.equal(review.objectReview.filter(({ classification }) => classification.startsWith("LEGACY_OBSERVATION_EXCLUDED")).length, 1);
   assert.deepEqual(review.relationshipReview.map(({ relationshipId }) => relationshipId), relations.relationships.map(({ id }) => id));

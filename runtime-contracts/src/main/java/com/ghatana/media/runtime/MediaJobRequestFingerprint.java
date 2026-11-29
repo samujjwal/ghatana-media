@@ -39,6 +39,10 @@ public final class MediaJobRequestFingerprint {
         envelope.put("jobType", request.jobType().name());
         envelope.put("providerHint", request.providerHint());
         envelope.put("parameters", request.parameters());
+        if (request.canonicalTargetOperationRef() != null) {
+            envelope.put("targetOperationRef", request.canonicalTargetOperationRef());
+            envelope.put("targetOperationVersion", request.canonicalTargetOperationVersion());
+        }
         envelope.put("governance", governance);
         envelope.put("providers", (providerDescriptors == null ? List.<ProviderDescriptor>of() : providerDescriptors)
                 .stream().map(provider -> Map.of(

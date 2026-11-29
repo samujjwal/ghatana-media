@@ -1,0 +1,102 @@
+package com.ghatana.media.launcher;
+
+import com.ghatana.media.runtime.MediaLifecycleEvent;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
+import com.ghatana.media.runtime.MediaLifecycleEventPublisher;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class MediaRuntimeJobCancellationIntentTest {
+
+    @Test
+    void cancellationRequestUsesNativeIntentAndReplayDoesNotPublishOrWriteAgain() throws Exception {
+        var root = Files.createTempDirectory("media-cancel-request-intent-");
+        var backingStore = new LocalMediaRuntimeSupport.JobStore();
+        var intent = new AtomicReference<MediaLifecycleEventIntent>();
+        var atomicWrites = new AtomicInteger();
+        var directPublications = new AtomicInteger();
+        MediaJobStore jobStore = (MediaJobStore) Proxy.newProxyInstance(
+                MediaJobStore.class.getClassLoader(),
+                new Class<?>[] {MediaJobStore.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("supportsAtomicCancellationRequestLifecycleIntent")) return true;
+                    if (method.getName().equals("updateWithCancellationRequestIntent")) {
+                        intent.set((MediaLifecycleEventIntent) arguments[2]);
+                        atomicWrites.incrementAndGet();
+                        return backingStore.update(
+                                (ProcessingJob) arguments[0], (ProcessingJob) arguments[1]);
+                    }
+                    try {
+                        return method.invoke(backingStore, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        MediaLifecycleEventPublisher publisher = new MediaLifecycleEventPublisher() {
+            @Override public String publisherId() { return "test-event-plane"; }
+            @Override public boolean ready() { return true; }
+            @Override public boolean productionEligible() { return false; }
+            @Override public void publish(MediaLifecycleEvent event) { directPublications.incrementAndGet(); }
+        };
+        var config = new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                Duration.ofSeconds(2), 1, "", "", true, false, root);
+        var runtime = new MediaRuntime(
+                config, new LocalMediaRuntimeSupport.FileArtifactStore(root), jobStore,
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(config.jobTimeout()), publisher,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(), List.of());
+        ProcessingJob job = new ProcessingJob(
+                "job-cancel-native", "submit-cancel-native", "tenant-cancel-native", "principal-cancel-native",
+                "artifact-cancel-native", JobType.VISION, "local", JobStatus.ACCEPTED, Instant.now(),
+                null, null, Map.of(), "", 1L, "", "a".repeat(64));
+        backingStore.create(job);
+
+        try {
+            var first = runtime.requestJobCancellation(
+                    job.tenantId(), job.principalId(), job.jobId(), "cancel-request-native", 1L, "USER_REQUEST");
+            var replay = runtime.requestJobCancellation(
+                    job.tenantId(), job.principalId(), job.jobId(), "cancel-request-native", 1L, "USER_REQUEST");
+
+            assertThat(first.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
+            assertThat(first.replayed()).isFalse();
+            assertThat(replay.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
+            assertThat(replay.replayed()).isTrue();
+            assertThat(atomicWrites).hasValue(1);
+            assertThat(intent).hasValueSatisfying(event -> {
+                assertThat(event.eventType()).isEqualTo("media.job.cancel_requested");
+                assertThat(event.tenantId()).isEqualTo(job.tenantId());
+                assertThat(event.principalRef()).isEqualTo(job.principalId());
+                assertThat(event.correlationId()).isNotBlank().isNotEqualTo("cancel-request-native");
+                assertThat(event.aggregateType()).isEqualTo("processing-job");
+                assertThat(event.aggregateId()).isEqualTo(job.jobId());
+                assertThat(event.aggregateVersion()).isEqualTo(2L);
+                assertThat(event.dataClassification()).isEqualTo("RESTRICTED");
+                assertThat(event.payload()).containsExactlyInAnyOrderEntriesOf(Map.of(
+                        "jobId", job.jobId(),
+                        "cancellationRequestId", "cancel-request-native",
+                        "cancellationDisposition", "REQUESTED_NOT_FINAL"));
+                assertThat(event.toPayload()).containsEntry("principalRef", job.principalId())
+                        .containsEntry("correlationId", event.correlationId());
+            });
+            assertThat(backingStore.find(job.tenantId(), job.jobId()).orElseThrow().version()).isEqualTo(2L);
+            assertThat(directPublications).hasValue(0);
+        } finally {
+            runtime.close();
+        }
+    }
+}

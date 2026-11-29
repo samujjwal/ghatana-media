@@ -175,10 +175,14 @@ public final class PostgresqlMediaPrivacyMaintenance implements MediaPrivacyMain
                 }
                 int removed = 0;
                 for (ArtifactNode node : reverse) {
-                    try (PreparedStatement artifact = connection.prepareStatement(
+                    try (PreparedStatement attemptOutputs = connection.prepareStatement(
+                                 "DELETE FROM media_processing_attempt_outputs WHERE tenant_id=? AND artifact_id=?");
+                         PreparedStatement artifact = connection.prepareStatement(
                             "DELETE FROM media_artifacts WHERE tenant_id=? AND artifact_id=? AND legal_hold=FALSE"
                                     + (node.artifactId().equals(rootArtifactId) && requireExpiredRoot
                                             ? " AND expires_at<=?" : ""))) {
+                        attemptOutputs.setString(1, tenantId); attemptOutputs.setString(2, node.artifactId());
+                        attemptOutputs.executeUpdate();
                         artifact.setString(1, tenantId); artifact.setString(2, node.artifactId());
                         if (node.artifactId().equals(rootArtifactId) && requireExpiredRoot) artifact.setLong(3, now);
                         removed += artifact.executeUpdate();
@@ -415,6 +419,8 @@ public final class PostgresqlMediaPrivacyMaintenance implements MediaPrivacyMain
                             "DELETE FROM media_transcript_revisions WHERE tenant_id=? AND job_id=?");
                          PreparedStatement lineage = connection.prepareStatement(
                                  "DELETE FROM media_artifact_lineage WHERE tenant_id=? AND job_id=?");
+                         PreparedStatement outputs = connection.prepareStatement(
+                                 "DELETE FROM media_processing_attempt_outputs WHERE tenant_id=? AND job_id=?");
                          PreparedStatement attempts = connection.prepareStatement(
                                  "DELETE FROM media_processing_attempts WHERE tenant_id=? AND job_id=?");
                          PreparedStatement delete = connection.prepareStatement(
@@ -424,6 +430,8 @@ public final class PostgresqlMediaPrivacyMaintenance implements MediaPrivacyMain
                         transcripts.executeUpdate();
                         lineage.setString(1, job.tenantId()); lineage.setString(2, job.jobId());
                         lineage.executeUpdate();
+                        outputs.setString(1, job.tenantId()); outputs.setString(2, job.jobId());
+                        outputs.executeUpdate();
                         attempts.setString(1, job.tenantId()); attempts.setString(2, job.jobId());
                         attempts.executeUpdate();
                         delete.setString(1, job.tenantId()); delete.setString(2, job.jobId());

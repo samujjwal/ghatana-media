@@ -6534,8 +6534,7 @@ individualOperationContracts:
             Missing, stale, or conflicting child evidence remains UNKNOWN for
             that child and prevents a final parent cancellation claim; reconcile
             the same child job and attempt identities before any retry.
-          scopeStatus: DEFINITION_ONLY; graph persistence, fan-out execution, provider
-            stop, and runtime qualification are NOT_EVALUATED
+          scopeStatus: DEFINITION_ONLY; a single active-child request identity/cause and PostgreSQL request intent are locally verified across restart; complete fan-out, current attempt/fence and current-authority revalidation before provider stop, child-specific terminal proof, and production/runtime qualification remain NOT_EVALUATED
         resultSchema:
           fields:
             - jobId
@@ -44125,6 +44124,216 @@ capabilityOperationContracts:
       sourceTypeRef: capabilities.yaml#artifactType:timestamped-scene-text-observation-with-source-reference
       ownerDefinition: Exact type discriminator plus closed typed payload; no
         free-form or untyped payload is accepted.
+    - id: media.typed-output.timestamped-scene-text-observation-create.v1
+      artifactType: timestamped-scene-text-observation-with-source-reference
+      payloadKind: IMMUTABLE_ARTIFACT_OR_SOURCE_REFERENCE
+      contentSchemaRef: media.vision.scene-text-observation.v1
+      contentSchema:
+        id: media.vision.scene-text-observation.v1
+        sourceDecisionRef: .product-experience/decision-log.md#PXD-270
+        mediaType: application/vnd.ghatana.media.scene-text-observation+json
+        maximumBytes: 65536
+        bindingRules:
+          operationRef: media.operation.capability.media-vision-scene-text-observation-create
+          operationVersion: 1
+          observedAt:
+            contentPointer: $.observedAt
+            authority: MEDIA
+            assignmentMoment: FIRST_DURABLE_ACCEPTANCE_OF_EXACT_OPERATION_REQUEST
+            requestIdentity: EXACT_OPERATION_IDEMPOTENCY_IDENTITY_AND_PAYLOAD_FINGERPRINT
+            retryRecovery: PERSIST_AND_REUSE_FOR_SAME_IDEMPOTENCY_IDENTITY
+            meaning: ACCEPTANCE_AND_REFERENCE_BINDING_TIME
+            excludes: [SOURCE_MEDIA_TIME, EXTERNAL_DI_TIME]
+          inputVersionResolution:
+            requiredBefore: SUCCESSFUL_ARTIFACT_COMMIT
+            exactAuthorizedCurrentOwnerVersionRequired: true
+            inputs:
+              - slotId: input1
+                sourceType: video-or-frame-reference
+                unresolvedFrameReference: FAIL_CLOSED_NO_SUCCESSFUL_ARTIFACT
+              - slotId: input3
+                sourceType: public-document-intelligence-result-reference
+                identityFields: [artifactId, versionId]
+                unresolvedOrUnauthorizedVersion: FAIL_CLOSED_NO_SUCCESSFUL_ARTIFACT
+          outputArtifactMetadata:
+            classification:
+              inputSlots: [input1, input3]
+              rule: MOST_RESTRICTIVE_OF_EXACT_INPUT_CLASSIFICATIONS
+              policyRef: .product-experience/pdp-1-domain-data/privacy.yaml#ownerDefinedPdp10Boundary/classificationAndDisclosure
+              authoritativeValueRequired: true
+              missingAuthority: NO_SUCCESSFUL_ARTIFACT
+              missingValue: NO_SUCCESSFUL_ARTIFACT
+            expiry:
+              inputSlots: [input1, input3]
+              rule: NO_LATER_THAN_EARLIEST_EXACT_INPUT_EXPIRY
+              policyRef: .product-experience/pdp-1-domain-data/privacy.yaml#ownerDefinedPdp10Boundary/retentionAndErasure
+              authoritativeValueRequired: true
+              missingAuthority: NO_SUCCESSFUL_ARTIFACT
+              missingValue: NO_SUCCESSFUL_ARTIFACT
+          lineage:
+            contentClassification: REFERENCE_ONLY_NON_DERIVED_OBSERVATION
+            preservesExactDeclaredReferences: true
+            copiesSourceContentOrCorrection: false
+            sourceDerivedLineageEdge: NONE
+            sourceRelationshipClaim: NONE
+        schema:
+          type: object
+          additionalProperties: false
+          required: [schemaVersion, observedAt, input1, input2, input3]
+          properties:
+            schemaVersion:
+              const: media.vision.scene-text-observation.v1
+            observedAt:
+              type: string
+              format: date-time
+              pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$
+            input1:
+              type: object
+              additionalProperties: false
+              required: [artifactType, payload]
+              properties:
+                artifactType:
+                  const: video-or-frame-reference
+                payload:
+                  oneOf:
+                    - type: object
+                      additionalProperties: false
+                      required: [kind, artifactId, versionId]
+                      properties:
+                        kind:
+                          const: video
+                        artifactId:
+                          type: string
+                          format: opaque-id
+                          pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+                          minLength: 1
+                          maxLength: 128
+                        versionId:
+                          type: string
+                          format: opaque-version-id
+                          pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]*$
+                          minLength: 1
+                          maxLength: 128
+                        sourceRef:
+                          type: string
+                          format: opaque-versioned-reference
+                          minLength: 1
+                          maxLength: 384
+                    - type: object
+                      additionalProperties: false
+                      required: [kind, reference]
+                      properties:
+                        kind:
+                          const: frame-reference
+                        reference:
+                          type: string
+                          format: opaque-versioned-reference
+                          minLength: 1
+                          maxLength: 384
+            input2:
+              type: object
+              additionalProperties: false
+              required: [artifactType, payload]
+              properties:
+                artifactType:
+                  const: time-range-and-region-context
+                payload:
+                  type: object
+                  additionalProperties: false
+                  required: [timeRange]
+                  properties:
+                    timeRange:
+                      type: object
+                      additionalProperties: false
+                      required: [start, end, clockDomainRef]
+                      properties:
+                        start:
+                          type: integer
+                          minimum: 0
+                        end:
+                          type: integer
+                          minimum: 0
+                        clockDomainRef:
+                          type: string
+                          format: opaque-reference
+                          minLength: 1
+                          maxLength: 256
+                    region:
+                      type: object
+                      additionalProperties: false
+                      required: [coordinateSystemRef, coordinates]
+                      properties:
+                        coordinateSystemRef:
+                          type: string
+                          format: opaque-reference
+                          minLength: 1
+                          maxLength: 256
+                        coordinates:
+                          type: array
+                          minItems: 2
+                          maxItems: 32
+                          items:
+                            type: number
+            input3:
+              type: object
+              additionalProperties: false
+              required: [artifactType, payload]
+              properties:
+                artifactType:
+                  const: public-document-intelligence-result-reference
+                payload:
+                  type: object
+                  additionalProperties: false
+                  required: [artifactId, versionId]
+                  properties:
+                    artifactId:
+                      type: string
+                      format: opaque-id
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+                      minLength: 1
+                      maxLength: 128
+                    versionId:
+                      type: string
+                      format: opaque-version-id
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]*$
+                      minLength: 1
+                      maxLength: 128
+        ownerDefinition: Applies only to media.operation.capability.media-vision-scene-text-observation-create v1. Copy input1 and input2 references exactly and bind input3 by its exact artifactId/versionId. Assign observedAt once at first durable acceptance and reuse it for the same idempotency identity on retry/recovery. Before success resolve both source refs to exact authorized current owner versions; unresolved frame refs fail closed. The artifact inherits the most restrictive input classification and expires no later than the earliest input expiry; missing authority, classification, or expiry prevents success. Require timeRange.start < timeRange.end; both values remain ticks in clockDomainRef without implicit conversion or clock qualification. This is a reference-only, non-derived observation with no source content/correction copy, source-derived lineage edge, or relationship claim. It contains no recognized text, OCR blocks, DI payload, crop, or raw media and proves no rights or text correctness. The shared scene-text output type used by region.track remains on its generic output schema; this contract does not define region.track content.
+      schema:
+        type: object
+        additionalProperties: false
+        required: [artifactType, payload]
+        properties:
+          artifactType:
+            const: timestamped-scene-text-observation-with-source-reference
+          payload:
+            type: object
+            additionalProperties: false
+            required: [artifactId, versionId, contentSchemaRef, declaredMediaType, declaredByteLength]
+            properties:
+              artifactId:
+                type: string
+                format: opaque-id
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+                minLength: 1
+                maxLength: 128
+              versionId:
+                type: string
+                format: opaque-version-id
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]*$
+                minLength: 1
+                maxLength: 128
+              contentSchemaRef:
+                const: media.vision.scene-text-observation.v1
+              declaredMediaType:
+                const: application/vnd.ghatana.media.scene-text-observation+json
+              declaredByteLength:
+                type: integer
+                minimum: 1
+                maximum: 65536
+      sourceTypeRef: capabilities.yaml#artifactType:timestamped-scene-text-observation-with-source-reference
+      sourceDecisionRef: .product-experience/decision-log.md#PXD-270
+      ownerDefinition: Operation-specific typed output schema for observation.create v1 only; the owner-issued artifactId/versionId and declared byte length must match the committed artifact. Do not bind this content schema to scene-text.region.track.
     - id: media.typed-output.owner-issued-transcription-job-reference
       artifactType: owner-issued-transcription-job-reference
       payloadKind: JOB_OR_EXECUTION_REFERENCE
@@ -86330,6 +86539,9 @@ capabilityOperationContracts:
                       required:
                         - artifactId
                         - versionId
+                        - contentSchemaRef
+                        - declaredMediaType
+                        - declaredByteLength
                       properties:
                         artifactId:
                           type: string
@@ -86343,21 +86555,19 @@ capabilityOperationContracts:
                           pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]*$
                           minLength: 1
                           maxLength: 128
+                        contentSchemaRef:
+                          const: media.vision.scene-text-observation.v1
                         sourceRef:
                           type: string
                           format: opaque-versioned-reference
                           minLength: 1
                           maxLength: 384
                         declaredMediaType:
-                          type: string
-                          format: iana-media-type
-                          pattern: ^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$
-                          minLength: 3
-                          maxLength: 127
+                          const: application/vnd.ghatana.media.scene-text-observation+json
                         declaredByteLength:
                           type: integer
-                          minimum: 0
-                          maximum: 2147483648
+                          minimum: 1
+                          maximum: 65536
           provenance:
             type: object
             additionalProperties: false
@@ -86401,7 +86611,7 @@ capabilityOperationContracts:
           runtimeAvailability:
             const: UNKNOWN
         outcomeRules:
-          SUCCEEDED: exactly 1 declared typed output(s)
+          SUCCEEDED: exactly 1 declared typed output whose contentSchemaRef and MIME are exact and whose artifactId, versionId, and declaredByteLength match the committed owner-issued artifact and bounded content
           REJECTED: zero output claims
           UNKNOWN_OUTCOME: zero output claims; reconcile before retry
         allOf:
@@ -86433,6 +86643,9 @@ capabilityOperationContracts:
                             required:
                               - artifactId
                               - versionId
+                              - contentSchemaRef
+                              - declaredMediaType
+                              - declaredByteLength
                             properties:
                               artifactId:
                                 type: string
@@ -86446,21 +86659,19 @@ capabilityOperationContracts:
                                 pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]*$
                                 minLength: 1
                                 maxLength: 128
+                              contentSchemaRef:
+                                const: media.vision.scene-text-observation.v1
                               sourceRef:
                                 type: string
                                 format: opaque-versioned-reference
                                 minLength: 1
                                 maxLength: 384
                               declaredMediaType:
-                                type: string
-                                format: iana-media-type
-                                pattern: ^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$
-                                minLength: 3
-                                maxLength: 127
+                                const: application/vnd.ghatana.media.scene-text-observation+json
                               declaredByteLength:
                                 type: integer
-                                minimum: 0
-                                maximum: 2147483648
+                                minimum: 1
+                                maximum: 65536
                   allOf:
                     - contains:
                         properties:
@@ -86511,7 +86722,8 @@ capabilityOperationContracts:
       parameterSchema: *a220_scope_1_scope_1_scope_1_scope_1_scope_1
       successOutputs:
         - artifactType: timestamped-scene-text-observation-with-source-reference
-          payloadSchemaRef: media.typed-output.timestamped-scene-text-observation-with-source-reference
+          payloadSchemaRef: media.typed-output.timestamped-scene-text-observation-create.v1
+          contentSchemaRef: media.vision.scene-text-observation.v1
           requiredOnSuccess: true
       nonSuccessOutputs:
         REJECTED: []
@@ -86521,6 +86733,9 @@ capabilityOperationContracts:
           - Verified actor/workspace and required delegated authority.
           - Inputs and references are available, validated, rights/consent
             eligible, and within declared bounds.
+          - input1 and input3 resolve to their exact authorized current owner versions before success; an unresolved input1 frame reference fails closed.
+          - The committed observation artifact inherits the most restrictive classification of exact input1 and input3 versions and expires no later than their earliest expiry; missing input authority, classification, or expiry blocks successful artifact creation.
+          - input2.payload.timeRange.start is strictly less than input2.payload.timeRange.end; both integers are unchanged ticks in the exact declared clockDomainRef, with no implicit unit conversion or clock qualification.
           - Capability, profile, license, policy, resource, and deployment
             admission are checked at the effect boundary.
         authorityRefs:
@@ -86552,9 +86767,7 @@ capabilityOperationContracts:
         noSilentFallback: true
         mutationBoundary: no effect until all admission guards pass; authoritative state
           receipt required
-      finality: success requires authoritative owner receipt and exact output version
-        references; transport acknowledgement or dispatch is not completion;
-        ambiguous finality is UNKNOWN_OUTCOME
+      finality: success requires authoritative owner receipt, exact authorized current owner versions for input1 and input3, authoritative classification and expiry metadata for both inputs, and exactly one committed owner-issued artifact whose exact artifactId, versionId, declaredByteLength, contentSchemaRef, and MIME match the typed output and whose classification/expiry satisfy the contentSchema.bindingRules; transport acknowledgement or dispatch is not completion; ambiguous finality is UNKNOWN_OUTCOME
       idempotency: tenant+principal+operationRef+requestId+canonical-payload-fingerprint;
         exact replay returns same receipt; key reuse with different payload
         conflicts.

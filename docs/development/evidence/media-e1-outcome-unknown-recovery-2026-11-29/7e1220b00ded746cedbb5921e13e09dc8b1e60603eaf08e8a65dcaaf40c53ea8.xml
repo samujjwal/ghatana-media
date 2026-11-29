@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" tests="36" skipped="0" failures="0" errors="0" timestamp="2026-11-29T12:35:47.650Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="4.433">
+  <properties/>
+  <testcase name="emptyQualityRefreshGroupsAndMetricIdentitiesAreBounded()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="1.034"/>
+  <testcase name="heapUtilizationIsUnknownWithoutADeclaredLimitAndScrapedWithFixedLabels()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.171"/>
+  <testcase name="captureMetricRegistryFailureDoesNotEscapeIntoFrameOutcomePath()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.01"/>
+  <testcase name="concurrentOutOfOrderProviderCompletionsKeepTheNewestObservationTuple()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.045"/>
+  <testcase name="requestCounterFailureDoesNotEscapeIntoWorkflowOutcomePath()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="2.244"/>
+  <testcase name="qualityRefreshValidatesAndPublishesOneSnapshotOfMutableInput()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.037"/>
+  <testcase name="workflowStageTimerFailureDoesNotEscapeIntoOutcomePath()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.327"/>
+  <testcase name="qualityRefreshRejectsConflictingEqualTimeAndFutureMeasurements()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.01"/>
+  <testcase name="prometheusScrapePreservesUnknownQualityAsNanWithoutIdentityLabels()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.023"/>
+  <testcase name="eventCounterFailureDoesNotEscapeIntoWorkflowOutcomePath()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.011"/>
+  <testcase name="providerQualityGaugeRegistrationFailureDoesNotPublishPartialRefresh()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.006"/>
+  <testcase name="modalityBoundariesRecordMonotonicDurationsWithBoundedPhaseAndOutcomeTags()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.105"/>
+  <testcase name="rejectedProviderObservationRemainsRejectedWhenDiagnosticCounterFails()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.006"/>
+  <testcase name="distinguishesMeasuredOutboxLeaseZeroFromUnsupportedSource()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.003"/>
+  <testcase name="qualityRefreshRejectsOversizedInputAfterOnlyOneRowBeyondTheCap()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.006"/>
+  <testcase name="providerCredentialShapedIdentitiesAreRejectedWithoutExportingTheValue()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.006"/>
+  <testcase name="adversarialServiceLabelsCollapseToSingleBoundedVocabularyValue()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.201"/>
+  <testcase name="distinguishesMeasuredUnknownOutboxZeroFromUnsupportedSource()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.003"/>
+  <testcase name="clampsNegativeBacklogsAndRejectsUnboundedServiceTags()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.003"/>
+  <testcase name="measuredQualitySeriesAcceptsSourceLocaleTagsUsedByCommonVoiceV27()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.007"/>
+  <testcase name="processCpuGaugeReportsUnknownWhenTheOptionalJvmProbeFailsOrIsOutOfRange()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.01"/>
+  <testcase name="lateUnknownProviderPollCannotEraseNewerProfileOrQualitySnapshot()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.006"/>
+  <testcase name="modalityTimerRegistryFailureDoesNotEscapeIntoRpcOutcomePath()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.007"/>
+  <testcase name="measuredQualitySeriesUsesBoundedVocabularyAndHonestAbsence()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.013"/>
+  <testcase name="rejectsOutOfOrderAndConflictingEqualTimeProviderObservationsUntilNewerCheck()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.005"/>
+  <testcase name="distinguishesMeasuredZeroFromUnknownAndClearsStaleValuesWhenSourceUnavailable()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.003"/>
+  <testcase name="rejectsUnboundedProviderMetricIdentitiesAndFutureQualityReadings()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.016"/>
+  <testcase name="exportsProviderRevisionReadinessAndQualityFreshnessWithoutInventingQuality()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.006"/>
+  <testcase name="providerProfileGaugeRegistrationFailureIsContainedAndLeavesReadinessUnknown()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.013"/>
+  <testcase name="recordsBoundedWorkflowEventsStagesAndTenantAgnosticGauges()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.005"/>
+  <testcase name="jwtShapedProviderIdentityIsRejectedWithoutExportingTokenSegments()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.005"/>
+  <testcase name="optionalEventPlaneBridgeStatusUsesFixedOneHotGauges()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.007"/>
+  <testcase name="unknownProviderPollClearsCurrentValuesButRetainsOrderingTimestamps()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.004"/>
+  <testcase name="captureFrameCountersUseFixedLabelsAndKeepUnknownDistinct()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.02"/>
+  <testcase name="rejectedProviderQualitySeriesRemainsRejectedWhenDiagnosticCounterFails()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.004"/>
+  <testcase name="registersLiveRuntimeResourcesWithOnlyBoundedServiceLabels()" classname="com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest" time="0.004"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+WARNING: A Java agent has been loaded dynamically (/home/samujjwal/.gradle/caches/modules-2/files-2.1/net.bytebuddy/byte-buddy-agent/1.18.8/ed5c6c9b3a146b4aa376df3b6770d6cabed20482/byte-buddy-agent-1.18.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+]]></system-err>
+</testsuite>

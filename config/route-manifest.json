@@ -138,6 +138,34 @@
       "visibility": "authenticated"
     },
     {
+      "id": "GET /api/v1/lifecycle-events",
+      "method": "GET",
+      "path": "/api/v1/lifecycle-events",
+      "operationId": "listMediaLifecycleEvents",
+      "visibility": "authenticated"
+    },
+    {
+      "id": "GET /api/v1/lifecycle-events/checkpoint",
+      "method": "GET",
+      "path": "/api/v1/lifecycle-events/checkpoint",
+      "operationId": "getMediaLifecycleCheckpoint",
+      "visibility": "authenticated"
+    },
+    {
+      "id": "PUT /api/v1/lifecycle-events/checkpoint",
+      "method": "PUT",
+      "path": "/api/v1/lifecycle-events/checkpoint",
+      "operationId": "acknowledgeMediaLifecycleEvents",
+      "visibility": "authenticated"
+    },
+    {
+      "id": "GET /api/v1/jobs/by-lifecycle-ref/{aggregateRef}",
+      "method": "GET",
+      "path": "/api/v1/jobs/by-lifecycle-ref/{aggregateRef}",
+      "operationId": "getMediaJobByLifecycleRef",
+      "visibility": "authenticated"
+    },
+    {
       "id": "GET /api/v1/jobs/{jobId}",
       "method": "GET",
       "path": "/api/v1/jobs/{jobId}",

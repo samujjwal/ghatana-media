@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaLifecyclePublisherTest" tests="18" skipped="0" failures="0" errors="0" timestamp="2026-11-28T06:08:53.522Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="2.981">
+  <properties/>
+  <testcase name="configuredEventPlaneDoesNotStartRelayWithoutExplicitDevOnlyHostIdentity()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.278"/>
+  <testcase name="lostAppendResponseUsesExactReadbackWithoutDuplicatePost()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="1.303"/>
+  <testcase name="doesNotAcceptAppendWithoutExactEventPlaneReceipt()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.082"/>
+  <testcase name="incompleteLookupNeverRepostsAmbiguousAppend()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.1"/>
+  <testcase name="priorAttemptGetsAtMostOnePostAfterPreflightAbsence()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.057"/>
+  <testcase name="definitiveAppendRejectionDoesNotTriggerReadbackOrImmediateReplay()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.035"/>
+  <testcase name="synchronousHttpsPublisherIsNotProductionEligibleWithoutDurableOutbox()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.004"/>
+  <testcase name="productionBridgeRemainsNotAdmittedAndMissingConfigurationIsNonBlocking()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.01"/>
+  <testcase name="publishesNeutralIdempotentEventPlaneContractWithoutRawMedia()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.098"/>
+  <testcase name="devOnlyRelayRequiresAuthenticatedDestinationAndLoopbackOrHttps()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.01"/>
+  <testcase name="completeAbsenceAllowsOneReplayWithTheSameTenantScopedKey()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.066"/>
+  <testcase name="unreachableBridgeIsDegradedButRemainsConfiguredForBoundedRetry()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.029"/>
+  <testcase name="bridgeIsOptInAndMissingConfigurationDoesNotBlockCoreComposition()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.004"/>
+  <testcase name="rejectsEventPlaneIdentifierOverflowBeforeSending()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.041"/>
+  <testcase name="mismatchedExactReadbackNeverRepostsAmbiguousAppend()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.061"/>
+  <testcase name="rejectsMalformedAcceptedJobPayloadBeforeAppend()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.007"/>
+  <testcase name="doesNotTreatNonContractSuccessStatusAsDurableAcceptance()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.07"/>
+  <testcase name="acceptedJobUsesCanonicalPayloadAndRelayWorkloadIdentityOnExactReadback()" classname="com.ghatana.media.launcher.MediaLifecyclePublisherTest" time="0.048"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

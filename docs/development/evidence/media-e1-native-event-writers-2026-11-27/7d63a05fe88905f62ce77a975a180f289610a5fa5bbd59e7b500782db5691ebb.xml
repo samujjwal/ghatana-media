@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-11-28T14:42:52.022Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="0.377">
+  <properties/>
+  <testcase name="rejectsTranscodeVariantReferenceOrManifestMismatch()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.111"/>
+  <testcase name="terminalFailedAndCancelledRecordsAllowOmittedAttemptOnlyForNoAttemptSourceCase()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.044"/>
+  <testcase name="artifactCompletedRedactsPersistedOpaqueVersionAndRejectsDigestIdentity()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.017"/>
+  <testcase name="rejectsUnknownP1PayloadFieldsAndAggregateIdentityMismatch()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.015"/>
+  <testcase name="rejectsNonCanonicalAcceptedOperationReference()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.005"/>
+  <testcase name="projectsP1JobDataIntoTheUnchangedPublicEnvelopeAndReusesAggregateAlias()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.068"/>
+  <testcase name="optionalTerminalAttemptIdStillRequiresAValidOpaqueIdentityWhenPresent()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.007"/>
+  <testcase name="rejectsMissingRequiredPublicIdentityAndUnknownAggregateMapping()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.009"/>
+  <testcase name="completedTranscodeVariantsRedactTheirReferencesWithDifferentPurposes()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.015"/>
+  <testcase name="completedEventAcceptsAnExplicitEmptyOutputSetAndRedactsCanonicalArtifactVersions()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.025"/>
+  <testcase name="rejectsUnregisteredTypesAndOutOfContractSizes()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.015"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

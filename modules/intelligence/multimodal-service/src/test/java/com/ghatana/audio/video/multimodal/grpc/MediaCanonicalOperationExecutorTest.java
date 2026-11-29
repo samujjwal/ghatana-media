@@ -51,6 +51,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaCanonicalOperationExecutorTest {
 
     private static final String SHA = "ab".repeat(32);
+    private static final String MULTIMODAL_CAPABILITY_REF = "media.multimodal.describe";
+    private static final String MULTIMODAL_OPERATION_REF =
+            "media.operation.capability.media-multimodal-describe";
     private static final String CROSS_MODAL_CAPABILITY_REF = "media.multimodal.analyze.cross-modal";
     private static final String CROSS_MODAL_OPERATION_REF =
             "media.operation.capability.media-multimodal-analyze-cross-modal";
@@ -115,7 +118,7 @@ class MediaCanonicalOperationExecutorTest {
         AtomicReference<Throwable> failure = new AtomicReference<>();
         Thread execution = Thread.startVirtualThread(() -> {
             try {
-                executor.execute(binding(), "op", inlineOperation(payload), AUTH);
+                executor.execute(binding(), MULTIMODAL_OPERATION_REF, inlineOperation(payload), AUTH);
             } catch (Throwable thrown) {
                 failure.set(thrown);
             }
@@ -145,11 +148,13 @@ class MediaCanonicalOperationExecutorTest {
         CanonicalOperation<CanonicalOperationOutcome> operation = operation();
 
         CanonicalOperationOutcome outcome = executor.execute(
-                binding(), "op", operation, AUTH);
+                binding(), MULTIMODAL_OPERATION_REF, operation, AUTH);
 
         assertThat(outcome.status()).isEqualTo(JobStatus.COMPLETED);
         ProcessingJobRequest submitted = port.submitted.peek();
         assertThat(submitted.jobType()).isEqualTo(JobType.MULTIMODAL);
+        assertThat(submitted.canonicalTargetOperationRef()).isEqualTo(MULTIMODAL_OPERATION_REF);
+        assertThat(submitted.canonicalTargetOperationVersion()).isEqualTo(1L);
         MultimodalOperationSpec spec = MultimodalOperationSpec.from(submitted);
         MultimodalOperationSpec.SourceClockBinding clock = spec.sourceClock();
         assertThat(clock).isNotNull();
@@ -159,6 +164,28 @@ class MediaCanonicalOperationExecutorTest {
         assertThat(clock.durationTicks()).isEqualTo(96_000);
         assertThat(spec.children()).hasSize(1);
         assertThat(spec.plan()).isEqualTo(Map.of("purpose", "mm-observe"));
+    }
+
+    @Test
+    void targetOperationIdentityMustMatchBeforeAnySourceReadOrSubmission() {
+        var port = new FixturePort().withSource(Map.of());
+        var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
+
+        assertThatThrownBy(() -> executor.execute(
+                binding(), "media.operation.capability.media-multimodal-summarize", operation(), AUTH))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("target operation reference and version");
+        assertThat(port.artifactReads).hasValue(0);
+        assertThat(port.uploads).isEmpty();
+        assertThat(port.submitted).isEmpty();
+
+        CanonicalOperationBinding unsupportedVersion = binding().toBuilder().setOperationVersion(2).build();
+        assertThatThrownBy(() -> executor.execute(
+                unsupportedVersion, MULTIMODAL_OPERATION_REF, operation(), AUTH))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("target operation reference and version");
+        assertThat(port.artifactReads).hasValue(0);
+        assertThat(port.submitted).isEmpty();
     }
 
     @Test
@@ -347,7 +374,7 @@ class MediaCanonicalOperationExecutorTest {
         var port = new FixturePort().withSource(Map.of())
                 .thenStatuses(JobStatus.RUNNING);
         var executor = executor(port, Duration.ofMillis(40), Duration.ofMillis(5));
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation(), AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
                 .isInstanceOf(CanonicalOperationUnknownException.class)
                 .satisfies(error -> assertThat(
                         ((CanonicalOperationUnknownException) error).jobId()).isEqualTo("job-1"));
@@ -360,7 +387,7 @@ class MediaCanonicalOperationExecutorTest {
         Context request = Context.current().withDeadline(Deadline.after(150, TimeUnit.MILLISECONDS), DEADLINE_TIMER);
         Context previous = request.attach();
         try {
-            assertThatThrownBy(() -> executor.execute(binding(), "op", operation(), AUTH))
+            assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
                     .isInstanceOf(CanonicalOperationUnknownException.class)
                     .satisfies(error -> assertThat(
                             ((CanonicalOperationUnknownException) error).jobId()).isEqualTo("job-1"));
@@ -389,12 +416,12 @@ class MediaCanonicalOperationExecutorTest {
         port.withSource(Map.of());
         var executor = executor(port, Duration.ofMillis(100), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childArtifact("stt", JobType.SPEECH_TO_TEXT, "child-art"))),
                 () -> null, outcome -> { fused.set(true); return outcome; });
 
         try {
-            assertThatThrownBy(() -> executor.execute(binding(), "op", operation, AUTH))
+            assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
                     .isInstanceOf(io.grpc.StatusRuntimeException.class)
                     .satisfies(failure -> assertThat(io.grpc.Status.fromThrowable((Throwable) failure).getCode())
                             .isEqualTo(io.grpc.Status.Code.DEADLINE_EXCEEDED));
@@ -416,7 +443,7 @@ class MediaCanonicalOperationExecutorTest {
                 .withDeadline(Deadline.after(-1, TimeUnit.MILLISECONDS), DEADLINE_TIMER);
         Context previous = request.attach();
         try {
-            assertThatThrownBy(() -> executor.execute(binding(), "op", operation(), AUTH))
+            assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
                     .isInstanceOf(io.grpc.StatusRuntimeException.class)
                     .satisfies(failure -> assertThat(io.grpc.Status.fromThrowable((Throwable) failure).getCode())
                             .isEqualTo(io.grpc.Status.Code.DEADLINE_EXCEEDED));
@@ -447,12 +474,12 @@ class MediaCanonicalOperationExecutorTest {
         port.withSource(Map.of());
         var executor = executor(port, Duration.ofMillis(100), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childArtifact("stt", JobType.SPEECH_TO_TEXT, "child-art"))),
                 () -> null, outcome -> { fused.set(true); return outcome; });
 
         try {
-            assertThatThrownBy(() -> executor.execute(binding(), "op", operation, AUTH))
+            assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
                     .isInstanceOf(CanonicalOperationUnknownException.class)
                     .satisfies(failure -> assertThat(
                             ((CanonicalOperationUnknownException) failure).jobId()).isNull());
@@ -486,7 +513,7 @@ class MediaCanonicalOperationExecutorTest {
         var executor = executor(port, Duration.ofMillis(100), Duration.ofMillis(5));
 
         try {
-            assertThatThrownBy(() -> executor.execute(binding(), "op", inlineOperation(payload), AUTH))
+            assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, inlineOperation(payload), AUTH))
                     .isInstanceOf(CanonicalOperationUnknownException.class)
                     .satisfies(failure -> assertThat(
                             ((CanonicalOperationUnknownException) failure).jobId()).isNull());
@@ -537,7 +564,7 @@ class MediaCanonicalOperationExecutorTest {
             }
             assertThat(boundedWorkers.getQueue()).hasSize(1);
 
-            assertThatThrownBy(() -> executor.execute(staleBinding, "op", operation(), AUTH))
+            assertThatThrownBy(() -> executor.execute(staleBinding, MULTIMODAL_OPERATION_REF, operation(), AUTH))
                     .isInstanceOf(io.grpc.StatusRuntimeException.class)
                     .satisfies(failure -> assertThat(io.grpc.Status.fromThrowable((Throwable) failure).getCode())
                             .isEqualTo(io.grpc.Status.Code.RESOURCE_EXHAUSTED));
@@ -574,7 +601,7 @@ class MediaCanonicalOperationExecutorTest {
         port.withSource(Map.of());
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childArtifact("stt", JobType.SPEECH_TO_TEXT, "child-art"))),
                 () -> null, outcome -> { fused.set(true); return outcome; });
         Context.CancellableContext request = Context.current().withCancellation();
@@ -582,7 +609,7 @@ class MediaCanonicalOperationExecutorTest {
         Thread caller = Thread.startVirtualThread(() -> {
             Context previous = request.attach();
             try {
-                executor.execute(binding(), "op", operation, AUTH);
+                executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH);
             } catch (Throwable thrown) {
                 failure.set(thrown);
             } finally {
@@ -644,7 +671,7 @@ class MediaCanonicalOperationExecutorTest {
             queued = Thread.startVirtualThread(() -> {
                 Context previous = cancelledRequest.attach();
                 try {
-                    executor.execute(staleBinding, "op", operation(), AUTH);
+                    executor.execute(staleBinding, MULTIMODAL_OPERATION_REF, operation(), AUTH);
                 } catch (Throwable failure) {
                     cancelledFailure.set(failure);
                 } finally {
@@ -684,7 +711,7 @@ class MediaCanonicalOperationExecutorTest {
         var port = new FixturePort().withSource(Map.of())
                 .thenStatuses(JobStatus.OUTCOME_UNKNOWN);
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation(), AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
                 .isInstanceOf(CanonicalOperationUnknownException.class)
                 .satisfies(error -> assertThat(
                         ((CanonicalOperationUnknownException) error).jobId()).isEqualTo("job-1"));
@@ -696,11 +723,11 @@ class MediaCanonicalOperationExecutorTest {
                 .thenStatuses(JobStatus.FAILED);
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<Object> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childArtifact("stt", JobType.SPEECH_TO_TEXT, "child-art"))),
                 () -> null,
                 outcome -> CanonicalOperations.toVideoAudioResult(outcome, true, false));
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation, AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
                 .isInstanceOf(CanonicalOperationFailedException.class)
                 .satisfies(error -> {
                     assertThat(((CanonicalOperationFailedException) error).jobId()).isEqualTo("job-1");
@@ -715,7 +742,7 @@ class MediaCanonicalOperationExecutorTest {
                 .thenStatuses(JobStatus.CANCELLED);
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<Object> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childArtifact("stt", JobType.SPEECH_TO_TEXT, "child-art"))),
                 () -> null,
                 outcome -> {
@@ -723,7 +750,7 @@ class MediaCanonicalOperationExecutorTest {
                     return CanonicalOperations.toVideoAudioResult(outcome, true, false);
                 });
 
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation, AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
                 .isInstanceOf(CanonicalOperationFailedException.class)
                 .satisfies(error -> {
                     var failure = (CanonicalOperationFailedException) error;
@@ -737,7 +764,7 @@ class MediaCanonicalOperationExecutorTest {
         var port = new FixturePort().withSource(Map.of());
         port.jobFailure = new IllegalStateException("readback lost");
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation(), AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
                 .isInstanceOf(CanonicalOperationUnknownException.class)
                 .satisfies(error -> assertThat(
                         ((CanonicalOperationUnknownException) error).jobId()).isEqualTo("job-1"));
@@ -747,7 +774,7 @@ class MediaCanonicalOperationExecutorTest {
     void missingSourceArtifactFailsValidationBeforeSubmit() {
         var port = new FixturePort();
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation(), AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(port.submitted).isEmpty();
     }
@@ -758,13 +785,13 @@ class MediaCanonicalOperationExecutorTest {
         denied.submitFailure = new MediaCapabilityNotAdmittedException(
                 MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL", "denied");
         var executor = executor(denied, Duration.ofSeconds(5), Duration.ofMillis(5));
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation(), AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
                 .isInstanceOf(MediaCapabilityNotAdmittedException.class);
 
         var ambiguous = new FixturePort().withSource(Map.of());
         ambiguous.submitFailure = new IllegalStateException("connection lost mid-submit");
         var executor2 = executor(ambiguous, Duration.ofSeconds(5), Duration.ofMillis(5));
-        assertThatThrownBy(() -> executor2.execute(binding(), "op", operation(), AUTH))
+        assertThatThrownBy(() -> executor2.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
                 .isInstanceOf(CanonicalOperationUnknownException.class)
                 .satisfies(error -> assertThat(
                         ((CanonicalOperationUnknownException) error).jobId()).isNull());
@@ -778,12 +805,12 @@ class MediaCanonicalOperationExecutorTest {
                 "sourceClockTicksPerSecond", "not-a-number"));
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childInline(
                                 "stt", JobType.SPEECH_TO_TEXT, payload, "audio/wav"))),
                 () -> null, outcome -> outcome);
 
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation, AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(port.uploads).isEmpty();
         assertThat(port.submitted).isEmpty();
@@ -801,12 +828,12 @@ class MediaCanonicalOperationExecutorTest {
             var port = new FixturePort().withSource(metadata);
             var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
             CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                    CanonicalOperations.plan("cap", List.of(
+                    CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                             CanonicalOperations.childInline(
                                     "stt", JobType.SPEECH_TO_TEXT, payload, "audio/wav"))),
                     () -> null, outcome -> outcome);
 
-            assertThatThrownBy(() -> executor.execute(binding(), "op", operation, AUTH))
+            assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
                     .as("partial source clock metadata %s", metadata)
                     .isInstanceOf(IllegalArgumentException.class);
             assertThat(port.uploads).as("uploads for %s", metadata).isEmpty();
@@ -829,12 +856,12 @@ class MediaCanonicalOperationExecutorTest {
             var port = new FixturePort().withSource(metadata);
             var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
             CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                    CanonicalOperations.plan("cap", List.of(
+                    CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                             CanonicalOperations.childInline(
                                     "stt", JobType.SPEECH_TO_TEXT, payload, "audio/wav"))),
                     () -> null, outcome -> outcome);
 
-            assertThatThrownBy(() -> executor.execute(binding(), "op", operation, AUTH))
+            assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
                     .as("malformed declared source clock metadata %s", metadata)
                     .isInstanceOf(IllegalArgumentException.class);
             assertThat(port.artifactReads).as("artifact reads for %s", metadata).hasValue(1);
@@ -862,13 +889,13 @@ class MediaCanonicalOperationExecutorTest {
         var port = new FixturePort().withSource(Map.of());
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childInline(
                                 "stt", JobType.SPEECH_TO_TEXT, payload, "audio/wav"))),
                 () -> null, outcome -> outcome);
         CanonicalOperationBinding noPurpose = binding().toBuilder().setPurpose(" ").build();
 
-        assertThatThrownBy(() -> executor.execute(noPurpose, "op", operation, AUTH))
+        assertThatThrownBy(() -> executor.execute(noPurpose, MULTIMODAL_OPERATION_REF, operation, AUTH))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("purpose");
 
@@ -882,13 +909,13 @@ class MediaCanonicalOperationExecutorTest {
         var port = new FixturePort().withSource(Map.of());
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childInline(
                                 "stt", JobType.SPEECH_TO_TEXT, payload, "audio/wav"),
                         CanonicalOperations.childArtifact("vision", JobType.VISION, "missing-vision"))),
                 () -> null, outcome -> outcome);
 
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation, AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("missing-vision");
 
@@ -903,12 +930,12 @@ class MediaCanonicalOperationExecutorTest {
                 .thenStatuses(JobStatus.COMPLETED);
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childInline(
                                 "stt", JobType.SPEECH_TO_TEXT, payload, "audio/wav"))),
                 () -> null, outcome -> outcome);
 
-        executor.execute(binding(), "op", operation, AUTH);
+        executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH);
 
         assertThat(port.uploads).hasSize(1);
         assertThat(port.uploads.peek().expectedSha256()).isEqualTo(sha256(payload));
@@ -952,8 +979,8 @@ class MediaCanonicalOperationExecutorTest {
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = inlineOperation(payload);
 
-        executor.execute(binding(), "op", operation, AUTH);
-        executor.execute(binding(), "op", operation, AUTH);
+        executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH);
+        executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH);
 
         assertThat(beginCalls).hasValue(2);
         assertThat(appendCalls).hasValue(1);
@@ -1001,9 +1028,9 @@ class MediaCanonicalOperationExecutorTest {
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = inlineOperation(payload);
 
-        executor.execute(binding(), "op", operation, AUTH);
+        executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH);
 
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation, AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
                 .isInstanceOf(CanonicalOperationUnknownException.class)
                 .satisfies(failure -> assertThat(
                         ((CanonicalOperationUnknownException) failure).jobId()).isNull());
@@ -1021,7 +1048,7 @@ class MediaCanonicalOperationExecutorTest {
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = inlineOperation(payload);
 
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation, AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
                 .isInstanceOf(CanonicalOperationUnknownException.class)
                 .satisfies(failure -> {
                     CanonicalOperationUnknownException unknown = (CanonicalOperationUnknownException) failure;
@@ -1041,7 +1068,7 @@ class MediaCanonicalOperationExecutorTest {
                 MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "MULTIMODAL", "denied");
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
 
-        assertThatThrownBy(() -> executor.execute(binding(), "op", inlineOperation(payload), AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, inlineOperation(payload), AUTH))
                 .isInstanceOf(CanonicalOperationUnknownException.class)
                 .satisfies(failure -> {
                     CanonicalOperationUnknownException unknown = (CanonicalOperationUnknownException) failure;
@@ -1060,13 +1087,13 @@ class MediaCanonicalOperationExecutorTest {
                 .thenStatuses(JobStatus.COMPLETED);
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childInline(
                                 "stt", JobType.SPEECH_TO_TEXT, payload, "audio/wav"),
                         CanonicalOperations.childArtifact("vision", JobType.VISION, "child-art"))),
                 () -> null, outcome -> outcome);
 
-        executor.execute(binding(), "op", operation, AUTH);
+        executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH);
 
         MultimodalOperationSpec spec = MultimodalOperationSpec.from(port.submitted.peek());
         assertThat(spec.children()).extracting(MultimodalOperationSpec.ChildOperationSpec::childKey)
@@ -1081,7 +1108,7 @@ class MediaCanonicalOperationExecutorTest {
         var port = new FixturePort().withSource(Map.of());
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childInline(
                                 "stt", JobType.SPEECH_TO_TEXT, payload, "audio/wav"))),
                 () -> null, outcome -> outcome);
@@ -1089,7 +1116,23 @@ class MediaCanonicalOperationExecutorTest {
                 .setSourceVersionId("sha256:" + "cd".repeat(32))
                 .build();
 
-        assertThatThrownBy(() -> executor.execute(staleBinding, "op", operation, AUTH))
+        assertThatThrownBy(() -> executor.execute(staleBinding, MULTIMODAL_OPERATION_REF, operation, AUTH))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("source artifact version does not match");
+
+        assertThat(port.uploads).isEmpty();
+        assertThat(port.submitted).isEmpty();
+    }
+
+    @Test
+    void shaDerivedCompatibilityVersionCannotStandInForOwnerIssuedSourceVersionId() {
+        var port = new FixturePort().withSource(Map.of()).thenStatuses(JobStatus.COMPLETED);
+        var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
+        CanonicalOperationBinding digestAlias = binding().toBuilder()
+                .setSourceVersionId("sha256:" + SHA)
+                .build();
+
+        assertThatThrownBy(() -> executor.execute(digestAlias, MULTIMODAL_OPERATION_REF, operation(), AUTH))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("source artifact version does not match");
 
@@ -1113,7 +1156,7 @@ class MediaCanonicalOperationExecutorTest {
         };
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
 
-        assertThatThrownBy(() -> executor.execute(binding(), "op", inlineOperation(
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, inlineOperation(
                 "inline-child".getBytes(java.nio.charset.StandardCharsets.UTF_8)), AUTH))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("authenticated owner and requested identity");
@@ -1141,14 +1184,14 @@ class MediaCanonicalOperationExecutorTest {
         var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
         AtomicBoolean fused = new AtomicBoolean();
         CanonicalOperation<CanonicalOperationOutcome> operation = CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childArtifact("stt", JobType.SPEECH_TO_TEXT, "child-art"))),
                 () -> null, outcome -> {
                     fused.set(true);
                     return outcome;
                 });
 
-        assertThatThrownBy(() -> executor.execute(binding(), "op", operation, AUTH))
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation, AUTH))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("authenticated owner and requested identity");
 
@@ -1171,7 +1214,7 @@ class MediaCanonicalOperationExecutorTest {
             AtomicReference<Throwable> failure) {
         return Thread.startVirtualThread(() -> {
             try {
-                executor.execute(binding, "op", operation(), AUTH);
+                executor.execute(binding, MULTIMODAL_OPERATION_REF, operation(), AUTH);
             } catch (Throwable thrown) {
                 failure.set(thrown);
             }
@@ -1193,14 +1236,14 @@ class MediaCanonicalOperationExecutorTest {
 
     private static CanonicalOperation<CanonicalOperationOutcome> operation() {
         return CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childArtifact("stt", JobType.SPEECH_TO_TEXT, "child-art"))),
                 () -> null, outcome -> outcome);
     }
 
     private static CanonicalOperation<CanonicalOperationOutcome> inlineOperation(byte[] payload) {
         return CanonicalOperations.of(
-                CanonicalOperations.plan("cap", List.of(
+                CanonicalOperations.plan(MULTIMODAL_CAPABILITY_REF, List.of(
                         CanonicalOperations.childInline(
                                 "stt", JobType.SPEECH_TO_TEXT, payload, "audio/wav"))),
                 () -> null, outcome -> outcome);
@@ -1239,12 +1282,12 @@ class MediaCanonicalOperationExecutorTest {
 
     private static CanonicalOperationBinding binding() {
         return CanonicalOperationBinding.newBuilder()
-                .setCapabilityRef("cap")
-                .setOperationRef("op")
+                .setCapabilityRef(MULTIMODAL_CAPABILITY_REF)
+                .setOperationRef(MULTIMODAL_OPERATION_REF)
                 .setOperationVersion(1)
                 .setRequestId("req-mm-1")
                 .setSourceArtifactId("src")
-                .setSourceVersionId("sha256:" + SHA)
+                .setSourceVersionId("src-owner-version-1")
                 .setPurpose("mm-observe")
                 .build();
     }
@@ -1286,7 +1329,7 @@ class MediaCanonicalOperationExecutorTest {
         }
 
         private static MediaArtifact artifact(String id, String sha, Map<String, Object> metadata) {
-            return new MediaArtifact("tenant-a", "principal-a", id, id + ".bin",
+            return new MediaArtifact("tenant-a", "principal-a", id, id + "-owner-version-1", id + ".bin",
                     "application/octet-stream", 4, sha, "ref", "CONFIDENTIAL",
                     Instant.now(), Instant.now().plusSeconds(3_600), metadata);
         }

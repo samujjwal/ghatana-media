@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-11-29T04:39:36.191Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="10.692">
+  <properties/>
+  <testcase name="pullReplayAndConcurrentSameReceiptAckAreTenantPrincipalScopedAndDurable()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="4.997"/>
+  <testcase name="nativeFeedConsumerEffectCommitsBeforeAckAndReplaysAfterProjectionStoreRestart()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="0.314"/>
+  <testcase name="persistedStreamOpenAndCloseIntentsArePulledAfterNativeFeedStoreReconstruction()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="0.197"/>
+  <testcase name="unpositionedLegacyRowsBlockOnlyTheirTenantFeedAndKeepTheStoreReady()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="0.299"/>
+  <testcase name="laterCursorPageCannotBeAckedBeforeEarlierPosition()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="0.291"/>
+  <testcase name="firstAckStartsAtRetainedFloorAndStaleCursorRequiresReset()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="0.319"/>
+  <testcase name="nativeFeedDoesNotSkipAnEarlierUncommittedConcurrentEvent()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="0.323"/>
+  <testcase name="ackRechecksForLegacyUnpositionedRowsAddedAfterPull()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="0.226"/>
+  <testcase name="streamCloseIntentReusesPersistedOpenOwnerAndCorrelationAtomically()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="0.193"/>
+  <testcase name="persistedStreamOpenIntentIsPulledAfterNativeFeedStoreReconstruction()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="0.233"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

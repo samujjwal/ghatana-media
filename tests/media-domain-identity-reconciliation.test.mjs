@@ -28,9 +28,9 @@ test("PDP-1 canonical references resolve only to catalogued domain objects", () 
   const objectIdSet = new Set(objectIds);
 
   assert.equal(new Set(objectIds).size, objectIds.length, "domain object IDs must be unique");
-  assert.equal(objectIds.length, 39, "count only the canonical objects collection, not nested owner indexes");
-  assert.equal(domainObjects.canonicalIdentityAdjudication.registeredObjectIdentityCount, 38,
-    "the separate 38-identity owner population remains distinct from the 39 source object records");
+  assert.equal(objectIds.length, 40, "count only the canonical objects collection, not nested owner indexes");
+  assert.equal(domainObjects.canonicalIdentityAdjudication.registeredObjectIdentityCount, 39,
+    "the separate 39-identity owner population remains distinct from the 40 source object records");
 
   for (const concept of reconciliation.concepts) {
     assert.ok(objectIdSet.has(concept.canonicalRef), `canonical reconciliation ref ${concept.canonicalRef} has no domain-object record`);
@@ -80,10 +80,10 @@ test("PDP-1 overview reports exact registry count and separates bounded definiti
   const overview = readFileSync(".product-experience/pdp-1-domain-data/DOMAIN-MODEL.md", "utf8");
   const objectIds = domainObjects.objects.map(({ id }) => id);
 
-  assert.equal(objectIds.length, 39);
+  assert.equal(objectIds.length, 40);
   assert.equal(valueObjects.values.length, 13);
-  assert.equal(domainObjects.canonicalIdentityAdjudication.registeredObjectIdentityCount, 38);
-  assert.match(overview, /39 domain-object records, 13 value-object/u);
+  assert.equal(domainObjects.canonicalIdentityAdjudication.registeredObjectIdentityCount, 39);
+  assert.match(overview, /40 domain-object records, 13 value-object/u);
   assert.match(overview, /bounded canonical caption\/transcript version definitions/u);
   assert.match(overview, /local simulation projection\nremains synthetic, not an observed runtime or persistence record/u);
   assert.match(overview, /Legacy transcription UUIDs and provider result IDs do not establish\nthat identity/u);
@@ -142,7 +142,8 @@ test("artifact, job, and lease identities preserve the source-specific keys with
 
   assert.match(artifact, /identity: bounded-canonical-key-\(tenantId,artifactId\); Java-store-and-PostgreSQL-use-that-pair; TypeScript-and-OpenAPI-observations-retain-tenantId-and-artifactId; caller-scope-also-requires-owning-principal/u);
   assert.match(artifactVersion, /identity: bounded-owner-key-\(tenantId,artifactId,versionId\); versionId-is-a-stable-opaque-immutable-version-identity-separate-from-content-digest/u);
-  assert.match(artifactVersion, /separate-runtime-record-and-wire-versionId-not-observed; runtime-NOT_ADMITTED/u);
+  assert.match(artifactVersion,
+    /internal-runtime-record-and-persisted-store-versionId-observed; artifact-wire-versionId-remains-outside-PXD-051; runtime-NOT_ADMITTED/u);
   assert.match(blockForId(domainObjects, "media.domain.upload-session"), /identity: bounded-canonical-key-\(tenantId,uploadId\); owner-scope-adds-principalId; client-request-key-is-separately-scoped-by-\(tenantId,principalId,idempotencyKey\)/u);
   assert.match(job, /identity: canonical-owner-tuple-\(tenantId,jobId\); stable-opaque-jobId-is-issued-within-tenant; render-and-verification-jobs-share-this-identity-namespace/u);
   assert.match(job, /TypeScript fields `\(tenantId, id\)`; `id` requires an explicit adapter to canonical `jobId`/u);

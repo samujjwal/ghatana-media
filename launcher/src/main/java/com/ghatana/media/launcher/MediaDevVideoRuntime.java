@@ -443,7 +443,7 @@ public final class MediaDevVideoRuntime {
                 outputs -> replay(tenantId, principalId, outputs, resolution, ENHANCEMENT_SCHEMA, LANE_ENHANCE),
                 () -> produceEnhancement(tenantId, principalId, request, source, resolution, graph),
                 result -> List.of(new OutputRef("result", result.artifact().artifactId(),
-                        result.artifact().version().value())),
+                        result.artifact().versionId())),
                 VideoRequestReusedException::new);
     }
 
@@ -451,7 +451,7 @@ public final class MediaDevVideoRuntime {
                                String schema, String lane) {
         OutputRef ref = outputs.getFirst();
         return reopen(tenantId, principalId, ref.artifactId(), schema)
-                .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .map(found -> new VideoResult(found.artifact(), found.lineage(), true, resolution))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
     }
@@ -658,7 +658,7 @@ public final class MediaDevVideoRuntime {
                 outputs -> replay(tenantId, principalId, outputs, finalResolution, COMPARISON_SCHEMA, LANE_COMPARE),
                 () -> produceComparison(tenantId, principalId, request, subjectSources, reference, finalResolution),
                 result -> List.of(new OutputRef("result", result.artifact().artifactId(),
-                        result.artifact().version().value())),
+                        result.artifact().versionId())),
                 VideoRequestReusedException::new);
     }
 

@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { MediaDevOnlySimulationClient } from "./dev-simulation.js";
+import {
+  MediaDevOnlySimulationClient,
+  type DevSimulationRequest,
+  type DevSimulationScenario,
+} from "./dev-simulation.js";
 
 const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const pngSha = createHash("sha256").update(pngBytes).digest("hex");
@@ -68,7 +72,232 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
+function springScenario(): DevSimulationScenario {
+  return {
+    model: {
+      type: "DAMPED_SPRING",
+      mass: { value: 0.5, unit: "kg" },
+      springConstant: { value: 200, unit: "N/m" },
+      damping: { value: 0, unit: "kg/s" },
+    },
+    initial: {
+      position: { value: 0.1, unit: "m" },
+      velocity: { value: 0.3, unit: "m/s" },
+    },
+    solver: {
+      duration: { value: 2, unit: "s" },
+      maxStep: { value: 0.05, unit: "s" },
+      minStep: { value: 1e-5, unit: "s" },
+      positionTolerance: { value: 1e-9, unit: "m" },
+      velocityTolerance: { value: 1e-9, unit: "m/s" },
+      maxAcceptedSteps: 5000,
+      maxIterations: 100000,
+      mode: "ADAPTIVE",
+    },
+    render: { plot: true, video: false },
+  };
+}
+
+function newtonScenario(): DevSimulationScenario {
+  return {
+    model: {
+      type: "NEWTON_CONSTANT_FORCE",
+      mass: { value: 2000, unit: "g" },
+      force: { value: 6000, unit: "mN" },
+    },
+    initial: {
+      position: { value: 0, unit: "m" },
+      velocity: { value: 0, unit: "m/s" },
+    },
+    solver: {
+      duration: { value: 2000, unit: "ms" },
+      maxStep: { value: 0.5, unit: "s" },
+      minStep: { value: 1e-4, unit: "s" },
+      positionTolerance: { value: 1e-9, unit: "m" },
+      velocityTolerance: { value: 1e-9, unit: "m/s" },
+      maxAcceptedSteps: 1000,
+      maxIterations: 100000,
+      mode: "ADAPTIVE",
+    },
+    render: { plot: true, video: false },
+  };
+}
+
 describe("MediaDevOnlySimulationClient", () => {
+  it("dispatches the exact PXD-252 Newton seed through the DEV_ONLY run route", async () => {
+    const request = { requestId: "j14-newton-seed-1", scenario: newtonScenario() };
+    const baseline = simulationResponse();
+    const body = simulationResponse({
+      result: { ...baseline.result, requestId: request.requestId },
+      lineage: {
+        ...baseline.lineage,
+        requestId: request.requestId,
+        inputs: [{ model: "NEWTON_CONSTANT_FORCE" }],
+      },
+    });
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const client = new MediaDevOnlySimulationClient(config(async (input, init) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      return json(body, 201);
+    }));
+
+    await expect(client.runSimulation(request)).resolves.toMatchObject({
+      result: { requestId: request.requestId, productionEligible: false },
+      lineage: {
+        requestId: request.requestId,
+        inputs: [{ model: "NEWTON_CONSTANT_FORCE" }],
+        evidenceClass: "SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
+        productionEligible: false,
+      },
+      replayed: false,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("http://127.0.0.1:8080/dev/v1/simulations");
+    expect(calls[0]?.init.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual(request);
+  });
+
+  it("dispatches a DEV_ONLY scenario once and binds result and lineage to the caller requestId", async () => {
+    const request = { requestId: "caller:simulation-1", scenario: springScenario() };
+    const baseline = simulationResponse();
+    const body = simulationResponse({
+      result: { ...baseline.result, requestId: request.requestId },
+      lineage: { ...baseline.lineage, requestId: request.requestId },
+    });
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const client = new MediaDevOnlySimulationClient(config(async (input, init) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      return json(body, 201);
+    }));
+
+    await expect(client.runSimulation(request)).resolves.toMatchObject({
+      result: { requestId: request.requestId, productionEligible: false },
+      lineage: {
+        requestId: request.requestId,
+        evidenceClass: "SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
+        productionEligible: false,
+      },
+      replayed: false,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("http://127.0.0.1:8080/dev/v1/simulations");
+    expect(calls[0]?.init.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual(request);
+    const headers = new Headers(calls[0]?.init.headers);
+    expect(headers.get("Content-Type")).toBe("application/json");
+    expect(headers.get("Authorization")).toBe("Bearer dev-token");
+    expect(headers.get("X-Principal-Id")).toBe("principal-1");
+  });
+
+  it("returns the durable replay acknowledgement without dispatching a retry", async () => {
+    const request = { requestId: "replay:simulation-1", scenario: springScenario() };
+    const baseline = simulationResponse();
+    const body = simulationResponse({
+      result: { ...baseline.result, requestId: request.requestId },
+      lineage: { ...baseline.lineage, requestId: request.requestId },
+      replayed: true,
+    });
+    let calls = 0;
+    const client = new MediaDevOnlySimulationClient(config(async () => {
+      calls++;
+      return json(body, 200);
+    }));
+
+    await expect(client.runSimulation(request)).resolves.toMatchObject({
+      result: { requestId: request.requestId },
+      lineage: { requestId: request.requestId },
+      replayed: true,
+    });
+    expect(calls).toBe(1);
+  });
+
+  it("preserves a known scenario refusal as definitive and does not retry", async () => {
+    let calls = 0;
+    const client = new MediaDevOnlySimulationClient(config(async () => {
+      calls++;
+      return json({
+        code: "SIMULATION_SCENARIO_INVALID",
+        message: "The DEV_ONLY simulation scenario is invalid",
+        correlationId: "correlation-1",
+        retryable: false,
+        category: "VALIDATION",
+      }, 422);
+    }));
+
+    const unsupported = springScenario();
+    const request: DevSimulationRequest = {
+      requestId: "refused-1",
+      scenario: { ...unsupported, model: { ...unsupported.model, type: "UNSUPPORTED_MODEL" } },
+    };
+    await expect(client.runSimulation(request))
+      .rejects.toMatchObject({ name: "MediaClientError", statusCode: 422 });
+    expect(calls).toBe(1);
+  });
+
+  it("rejects a missing required root field before dispatch", async () => {
+    let calls = 0;
+    const client = new MediaDevOnlySimulationClient(config(async () => {
+      calls++;
+      return json(simulationResponse());
+    }));
+    const missingSolver: Record<string, unknown> = { ...springScenario() };
+    delete missingSolver.solver;
+    const request = {
+      requestId: "missing-solver-1",
+      scenario: missingSolver,
+    } as unknown as DevSimulationRequest;
+
+    await expect(client.runSimulation(request)).rejects.toThrow(/requires model, initial, and solver/u);
+    expect(calls).toBe(0);
+  });
+
+  it("reports mismatched result or lineage requestId as ambiguous with the exact submitted identity", async () => {
+    const requestId = "caller:exact-request-1";
+    const baseline = simulationResponse();
+    const invalidBodies = [
+      simulationResponse(),
+      simulationResponse({
+        result: { ...baseline.result, requestId },
+        // The lineage remains bound to request-1 instead of the submitted request.
+      }),
+    ];
+    for (const body of invalidBodies) {
+      let calls = 0;
+      const client = new MediaDevOnlySimulationClient(config(async () => {
+        calls++;
+        return json(body, 201);
+      }));
+
+      await expect(client.runSimulation({ requestId, scenario: springScenario() }))
+        .rejects.toMatchObject({
+          name: "MediaOperationAmbiguousError",
+          requestId,
+          path: "/dev/v1/simulations",
+        });
+      expect(calls).toBe(1);
+    }
+  });
+
+  it("reports a lost acknowledgement as ambiguous and never automatically retries", async () => {
+    const requestId = "caller:lost-ack-1";
+    const request = { requestId, scenario: springScenario() };
+    let calls = 0;
+    const client = new MediaDevOnlySimulationClient(config(async () => {
+      calls++;
+      throw new Error("connection reset after dispatch");
+    }));
+
+    const outcome = client.runSimulation(request);
+    request.requestId = "mutated-after-dispatch";
+    await expect(outcome)
+      .rejects.toMatchObject({
+        name: "MediaOperationAmbiguousError",
+        requestId,
+        path: "/dev/v1/simulations",
+      });
+    expect(calls).toBe(1);
+  });
+
   it("reads the source-bound simulation and exact-version PNG plot bytes", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const client = new MediaDevOnlySimulationClient(config(async (input, init) => {

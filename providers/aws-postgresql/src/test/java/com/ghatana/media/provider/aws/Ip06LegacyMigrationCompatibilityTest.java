@@ -258,7 +258,7 @@ class Ip06LegacyMigrationCompatibilityTest {
         assertSnapshotBaselineRows(schema);
 
         // The snapshot carries a manifest-backed history projection, not Flyway's runtime
-        // history table. Baseline at V016, then exercise checked-in V017-V029 and additive V031-V033, V035-V036, the PostgreSQL V037 append-only guard, V038-V042 and V043 lifecycle receipts/cursor.
+        // history table. Baseline at V016, then exercise the current checked-in forward chain through V054.
         var forward = Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .locations(MediaRuntimeMigrations.locations(MediaRuntimeMigrations.POSTGRESQL))
@@ -268,7 +268,7 @@ class Ip06LegacyMigrationCompatibilityTest {
                 .baselineVersion("16")
                 .validateMigrationNaming(true)
                 .load();
-        assertThat(forward.migrate().migrationsExecuted).isEqualTo(25);
+        assertThat(forward.migrate().migrationsExecuted).isEqualTo(36);
         assertSnapshotBaselineRows(schema);
         assertForwardSnapshotSchema(schema);
         assertThat(forward.migrate().migrationsExecuted).isZero();
@@ -348,7 +348,9 @@ class Ip06LegacyMigrationCompatibilityTest {
              ResultSet rows = statement.executeQuery(
                      "SELECT version::integer, success FROM " + schema
                              + ".flyway_schema_history WHERE version IS NOT NULL ORDER BY version::integer")) {
-            int[] expectedVersions = {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43};
+            int[] expectedVersions = {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+                    31, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                    48, 49, 50, 51, 52, 53, 54};
             int count = 0;
             while (rows.next()) {
                 assertThat(count).isLessThan(expectedVersions.length);
@@ -356,7 +358,7 @@ class Ip06LegacyMigrationCompatibilityTest {
                 assertThat(rows.getBoolean("success")).isTrue();
                 count++;
             }
-            // Flyway records a baseline at V016, V017-V029, then additive V031-V033, V035-V036, V037-V043.
+            // Flyway records a baseline at V016, then the current additive chain through V054.
             assertThat(count).isEqualTo(expectedVersions.length);
         }
     }
@@ -365,6 +367,8 @@ class Ip06LegacyMigrationCompatibilityTest {
         try (Connection connection = connection()) {
             assertThat(hasColumn(connection, schema, "media_processing_jobs", "stt_request_snapshot")).isTrue();
             assertThat(hasColumn(connection, schema, "media_processing_jobs", "mm_operation_snapshot")).isTrue();
+            assertThat(hasColumn(connection, schema, "media_processing_jobs", "canonical_target_operation_ref")).isTrue();
+            assertThat(hasColumn(connection, schema, "media_processing_jobs", "canonical_target_operation_version")).isTrue();
             assertThat(hasColumn(connection, schema, "media_processing_lifecycle_outbox", "claim_owner")).isTrue();
             assertThat(hasColumn(connection, schema, "media_transcript_revisions", "processing_purpose")).isTrue();
             assertThat(hasColumn(connection, schema, "media_transcript_revisions", "segments_json")).isTrue();
@@ -377,6 +381,11 @@ class Ip06LegacyMigrationCompatibilityTest {
             assertThat(hasTable(connection, schema, "media_rights_attestations")).isTrue();
             assertThat(hasTable(connection, schema, "media_rights_attestation_events")).isTrue();
             assertThat(hasTable(connection, schema, "media_dev_request_ledger")).isTrue();
+            assertThat(hasColumn(connection, schema, "media_artifacts", "version_id")).isTrue();
+            assertThat(hasColumn(connection, schema, "media_processing_attempt_outputs", "artifact_version_id")).isTrue();
+            assertThat(stringValue(connection, "SELECT version_id FROM " + schema
+                    + ".media_artifacts WHERE artifact_id='ip06-artifact'"))
+                    .startsWith("av1_").doesNotContain("aaaaaaaaaaaaaaaa");
             // Pre-existing revisions remain explicitly unresolved for fields introduced later.
             assertThat(stringValue(connection, "SELECT processing_purpose FROM " + schema
                     + ".media_transcript_revisions WHERE transcript_id='ip06-transcript'"))

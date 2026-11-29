@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-11-28T09:14:42.674Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="0.118">
+  <properties/>
+  <testcase name="terminalFailedAndCancelledRecordsAllowOmittedAttemptOnlyForNoAttemptSourceCase()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.06"/>
+  <testcase name="rejectsUnknownP1PayloadFieldsAndAggregateIdentityMismatch()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.006"/>
+  <testcase name="rejectsNonCanonicalAcceptedOperationReference()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.004"/>
+  <testcase name="projectsP1JobDataIntoTheUnchangedPublicEnvelopeAndReusesAggregateAlias()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.016"/>
+  <testcase name="optionalTerminalAttemptIdStillRequiresAValidOpaqueIdentityWhenPresent()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.004"/>
+  <testcase name="rejectsMissingRequiredPublicIdentityAndUnknownAggregateMapping()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.003"/>
+  <testcase name="completedEventAcceptsAnExplicitEmptyOutputSetAndRedactsCanonicalArtifactVersions()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.007"/>
+  <testcase name="rejectsUnregisteredTypesAndOutOfContractSizes()" classname="com.ghatana.media.runtime.MediaNativeLifecycleFeedRecordTest" time="0.009"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

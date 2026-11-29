@@ -14,6 +14,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaStreamOutcomeUnknownException;
@@ -41,6 +42,29 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaRuntimeActiveTest {
 
     @Test
+    void disabledOptionalEventPlaneDoesNotGateLocalCoreReadiness() throws Exception {
+        var root = Files.createTempDirectory("media-runtime-no-event-plane-");
+        MediaRuntimeConfig config = MediaRuntimeConfig.fromEnvironment(localEnvironment(root));
+        MediaRuntime runtime = new MediaRuntime(config,
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(), new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        try {
+            assertThat(config.eventPlaneEnabled()).isFalse();
+            assertThat(runtime.ready()).isTrue();
+            @SuppressWarnings("unchecked")
+            Map<String, Object> components = (Map<String, Object>) runtime.readinessSnapshot().get("components");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> bridge = (Map<String, Object>) components.get("eventPlaneBridge");
+            assertThat(bridge).containsEntry("status", "DISABLED")
+                    .containsEntry("requiredForCoreReadiness", false);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void localJobSubmissionDoesNotDirectlyPublishCanonicalAcceptedEvent() throws Exception {
         var root = Files.createTempDirectory("media-runtime-local-accepted-event-");
         byte[] content = "accepted-job".getBytes(StandardCharsets.UTF_8);
@@ -61,8 +85,15 @@ class MediaRuntimeActiveTest {
             var job = runtime.submit(new ProcessingJobRequest("accepted-event-request", "tenant-job-event",
                     "principal-a", "accepted-event-correlation", artifact.artifactId(), JobType.VISION,
                     "local-diagnostic", Map.of()));
-            assertThat(job.status()).isIn(JobStatus.ACCEPTED, JobStatus.COMPLETED);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!Set.of(JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED,
+                    JobStatus.OUTCOME_UNKNOWN).contains(job.status()) && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+                job = runtime.job("tenant-job-event", "principal-a", job.jobId()).orElseThrow();
+            }
+            assertThat(job.status()).isEqualTo(JobStatus.COMPLETED);
             assertThat(eventTypes).doesNotContain("media.artifact.completed", "media.job.accepted");
+            assertThat(eventTypes).doesNotContain("media.job.completed");
         } finally {
             runtime.close();
         }
@@ -1181,6 +1212,44 @@ class MediaRuntimeActiveTest {
                     .hasMessageContaining("MEDIA_MAX_ARTIFACT_BYTES");
         } finally {
             runtime.close();
+        }
+    }
+
+    @Test
+    void resumedUploadUsesTheCurrentDeploymentSizeCapBeforeAppendOrCompletion() throws Exception {
+        var root = Files.createTempDirectory("media-runtime-resumed-size-bound-");
+        Map<String, String> initialEnvironment = new java.util.HashMap<>(localEnvironment(root));
+        initialEnvironment.put("MEDIA_MAX_CHUNK_BYTES", "4");
+        initialEnvironment.put("MEDIA_MAX_ARTIFACT_BYTES", "16");
+        MediaRuntime initialRuntime = MediaRuntime.compose(initialEnvironment);
+        UploadSession upload;
+        try {
+            upload = initialRuntime.beginUpload(new UploadRequest(
+                    "tenant-a", "principal-a", "resumed.bin", "application/octet-stream", 16,
+                    "0".repeat(64), "RESTRICTED", Duration.ofMinutes(10), Map.of()), "resumed-size-bound");
+        } finally {
+            initialRuntime.close();
+        }
+
+        Map<String, String> reducedEnvironment = new java.util.HashMap<>(localEnvironment(root));
+        reducedEnvironment.put("MEDIA_MAX_CHUNK_BYTES", "4");
+        reducedEnvironment.put("MEDIA_MAX_ARTIFACT_BYTES", "8");
+        MediaRuntime resumedRuntime = MediaRuntime.compose(reducedEnvironment);
+        try {
+            assertThatThrownBy(() -> resumedRuntime.appendChunk(
+                    "tenant-a", "principal-a", upload.uploadId(), 0, new byte[] {1, 2, 3, 4}))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("MEDIA_MAX_ARTIFACT_BYTES");
+            assertThat(resumedRuntime.upload("tenant-a", "principal-a", upload.uploadId()).orElseThrow())
+                    .satisfies(session -> {
+                        assertThat(session.bytesReceived()).isZero();
+                        assertThat(session.status()).isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus.OPEN);
+                    });
+            assertThatThrownBy(() -> resumedRuntime.completeUpload("tenant-a", "principal-a", upload.uploadId()))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("MEDIA_MAX_ARTIFACT_BYTES");
+        } finally {
+            resumedRuntime.close();
         }
     }
 

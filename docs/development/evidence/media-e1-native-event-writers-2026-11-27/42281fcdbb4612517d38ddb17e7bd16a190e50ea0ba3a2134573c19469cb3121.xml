@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaRuntimeJobCancellationIntentTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-28T05:37:45.803Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="0.097">
+  <properties/>
+  <testcase name="cancellationRequestUsesNativeIntentAndReplayDoesNotPublishOrWriteAgain()" classname="com.ghatana.media.launcher.MediaRuntimeJobCancellationIntentTest" time="0.092"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

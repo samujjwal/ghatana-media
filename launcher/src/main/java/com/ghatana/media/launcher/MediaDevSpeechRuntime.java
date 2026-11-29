@@ -454,9 +454,9 @@ public final class MediaDevSpeechRuntime {
                 () -> produceTranscription(tenantId, principalId, request, runner, source, rights),
                 result -> List.of(
                         new OutputRef("transcript", result.transcript().artifact().artifactId(),
-                                result.transcript().artifact().version().value()),
+                                result.transcript().artifact().versionId()),
                         new OutputRef("captions", result.captions().artifact().artifactId(),
-                                result.captions().artifact().version().value())),
+                                result.captions().artifact().versionId())),
                 () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
     }
 
@@ -481,7 +481,7 @@ public final class MediaDevSpeechRuntime {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals(role)).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_TRANSCRIBE));
         return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_TRANSCRIBE));
     }
 
@@ -630,12 +630,12 @@ public final class MediaDevSpeechRuntime {
                     OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("audio")).findFirst()
                             .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_SYNTHESIZE));
                     return reopen(tenantId, principalId, ref.artifactId())
-                            .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                            .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                             .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_SYNTHESIZE));
                 },
                 () -> produceSynthesis(tenantId, principalId, request, synthesizer, rights, spoolKey, spoolFingerprint),
                 output -> List.of(new OutputRef("audio", output.artifact().artifactId(),
-                        output.artifact().version().value())),
+                        output.artifact().versionId())),
                 () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
     }
 

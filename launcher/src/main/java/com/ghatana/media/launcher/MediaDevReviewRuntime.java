@@ -428,7 +428,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
 
     private boolean ownVersion(String tenantId, String principalId, ExactVersionRef subject) {
         return runtime.artifact(tenantId, principalId, subject.objectId())
-                .filter(found -> found.version().value().equals(subject.versionId())).isPresent();
+                .filter(found -> found.versionId().equals(subject.versionId())).isPresent();
     }
 
     /** The exact subject version is not available to this DEV_ONLY owner. */

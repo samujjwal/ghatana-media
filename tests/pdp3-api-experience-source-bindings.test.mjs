@@ -7,7 +7,7 @@ import test from "node:test";
 const parse = createRequire(new URL("../../ghatana-tools/package.json", import.meta.url))("yaml").parse;
 const p1 = ".product-experience/pdp-1-domain-data";
 const p3 = ".product-experience/pdp-3-product-experience";
-const [mapping, actionRegistry, ownerWire, operations, p3ApiRegistry, sdkRegistry, p2Conventions, devOpenApi, routeManifest, publicOpenApi] = await Promise.all([
+const [mapping, actionRegistry, ownerWire, operations, p3ApiRegistry, sdkRegistry, p2Conventions, devOpenApi, routeManifest, publicOpenApi, p1Events, p3EventRegistry, declarativeExperience] = await Promise.all([
   readFile(`${p3}/api-experience-mapping.yaml`, "utf8").then(parse),
   readFile(`${p3}/action-registry.yaml`, "utf8").then(parse),
   readFile(`${p1}/owner-action-wire-contracts.yaml`, "utf8").then(parse),
@@ -18,6 +18,9 @@ const [mapping, actionRegistry, ownerWire, operations, p3ApiRegistry, sdkRegistr
   readFile("contracts/openapi/media-dev.v1.yaml", "utf8").then(parse),
   readFile("config/route-manifest.json", "utf8").then(JSON.parse),
   readFile("contracts/openapi/media.yaml", "utf8").then(parse),
+  readFile(`${p1}/events.yaml`, "utf8").then(parse),
+  readFile(`${p3}/events/event-registry.yaml`, "utf8").then(parse),
+  readFile(`${p3}/declarative-production-experience.yaml`, "utf8").then(parse),
 ]);
 
 function collectIds(value, result = new Set()) {
@@ -82,7 +85,7 @@ test("PXD-232 keeps seven DEV_ONLY route operations one-to-one with their canoni
   assert.equal(sdk.runtimeAdmission, "NOT_ADMITTED");
   assert.equal(api.productionRouteManifest, "excluded");
   assert.equal(api.productionOpenApi, "excluded");
-  assert.equal(p3ApiRegistry.operations.length, 30, "the production API inventory count remains unchanged");
+  assert.equal(p3ApiRegistry.operations.length, 34, "the production API inventory includes 30 existing plus four PXD-268 source-defined routes");
 
   const methodIdentity = (method, path) => `${method.toUpperCase()} ${path}`;
   assert.equal(new Set(api.operations.map(({ id }) => id)).size, 7, "candidate API identities are unique");
@@ -92,6 +95,8 @@ test("PXD-232 keeps seven DEV_ONLY route operations one-to-one with their canoni
     "each candidate route maps to one distinct SDK method");
 
   for (const operation of api.operations) {
+    assert.equal(p3ApiRegistry.operations.some(({ id }) => id === operation.id), false,
+      `${operation.id} stays outside the production API inventory`);
     const sdkMethod = sdk.methods.find(({ apiOperationRef }) => apiOperationRef === operation.id);
     const p2Binding = p2.routeSdkBindings.find(({ apiOperationId }) => apiOperationId === operation.id);
     const openApiOperation = devOpenApi.paths[operation.path]?.[operation.method.toLowerCase()];
@@ -120,4 +125,186 @@ test("PXD-232 keeps seven DEV_ONLY route operations one-to-one with their canoni
     "candidate development routes remain outside the production route manifest");
   assert.equal(Object.keys(publicOpenApi.paths).some((path) => path.startsWith("/dev/v1/")), false,
     "candidate development routes remain outside the production OpenAPI document");
+});
+
+test("J-15 simulation POST is a DEV_ONLY supporting route without canonical action equivalence", () => {
+  const p2 = p2Conventions.ownerDefinedDevelopmentOnlyApiCandidate;
+  const route = p2.excludedSupportingRoutes.find(({ path }) => path === "/dev/v1/simulations");
+  assert.ok(route, "simulation creation remains outside PXD-232's seven operations");
+  const binding = route.ownerDefinedConsumerBindings.find(({ id }) =>
+    id === "media.dev.http-support.j15-hosted-simulation-run.v1");
+  assert.ok(binding, "J-15 PXD-244 has a source-bound DEV_ONLY run request");
+  assert.equal(binding.decisionRef, ".product-experience/decision-log.md#PXD-244");
+  assert.equal(binding.journeyRef, "J-15");
+  assert.equal(binding.method, "POST");
+  assert.equal(binding.path, "/dev/v1/simulations");
+  assert.deepEqual(binding.request.requiredFields, ["requestId", "scenario"]);
+  assert.equal(binding.request.scenario.schema, "media.dev.simulation-scenario.v1");
+  assert.deepEqual(binding.response.outcomeValues, ["COMPLETED", "ABSTAINED"]);
+  assert.equal(binding.response.firstRunStatus, 201);
+  assert.equal(binding.response.exactReplayStatus, 200);
+  assert.equal(binding.canonicalOperationRef, null);
+  assert.match(binding.canonicalOperationEquivalence, /^NOT_ESTABLISHED;/u);
+  assert.equal(binding.runtimeAdmission, "NOT_ADMITTED");
+  assert.equal(binding.journeyAcceptance, "OPEN");
+  assert.equal(p2.routeSdkBindings.length, 7, "supporting simulation POST does not change PXD-232's denominator");
+
+  const scenario = declarativeExperience.sourceBoundScenarios.find(({ id }) =>
+    id === "media.declarative.p3.scenario.j15-hosted-simulation-output.v1");
+  assert.ok(scenario, "the existing PXD-244 J-15 scenario remains the experience owner");
+  const run = scenario.developmentOnlyExample.runRequestBinding;
+  assert.equal(run.transportBindingRef,
+    ".product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/@path=/dev/v1/simulations/ownerDefinedConsumerBindings/@id=media.dev.http-support.j15-hosted-simulation-run.v1");
+  assert.equal(run.method, "POST");
+  assert.equal(run.canonicalActionRef, null);
+  assert.equal(run.canonicalOperationRef, null);
+  assert.match(run.canonicalOperationEquivalence, /^NOT_ESTABLISHED;/u);
+  assert.equal(run.runtimeAdmission, "NOT_ADMITTED");
+  assert.equal(run.journeyAcceptance, "OPEN");
+  assert.equal(p3ApiRegistry.operations.some(({ id }) => id === "media.dev.http.runSimulation"), false,
+    "the local run route remains outside the production API inventory");
+});
+
+test("J-14 PXD-252 Newton run uses the DEV_ONLY supporting route without changing PXD-232", () => {
+  const p2 = p2Conventions.ownerDefinedDevelopmentOnlyApiCandidate;
+  const route = p2.excludedSupportingRoutes.find(({ path }) => path === "/dev/v1/simulations");
+  assert.ok(route, "simulation creation remains a supporting route");
+  const binding = route.ownerDefinedConsumerBindings.find(({ id }) =>
+    id === "media.dev.http-support.j14-pxd252-newton-simulation-run.v1");
+  assert.ok(binding, "PXD-252 J-14 has a separately scoped DEV_ONLY run binding");
+  assert.equal(binding.decisionRef, ".product-experience/decision-log.md#PXD-252");
+  assert.equal(binding.journeyRef, "J-14");
+  assert.equal(binding.method, "POST");
+  assert.equal(binding.path, "/dev/v1/simulations");
+  assert.equal(binding.sdkClass, "MediaDevOnlySimulationClient");
+  assert.equal(binding.sdkMethod, "runSimulation");
+  assert.deepEqual(binding.request.requiredFields, ["requestId", "scenario"]);
+  assert.equal(binding.request.scenario.schema, "media.dev.simulation-scenario.v1");
+  assert.deepEqual(binding.request.scenario.requiredFields, ["model", "initial", "solver"]);
+  assert.match(binding.exactScenario, /mass=2000g; force=6000mN/u);
+  assert.match(binding.exactScenario, /initial position=0m and velocity=0m\/s; duration=2000ms/u);
+  assert.match(binding.exactScenario, /maxStep=0\.5s, minStep=0\.0001s/u);
+  assert.match(binding.expectedModelOutput, /acceleration=3m\/s2; velocity=6m\/s; position=6m/u);
+  assert.deepEqual(binding.response.outcomeValues, ["COMPLETED", "ABSTAINED"]);
+  assert.equal(binding.response.firstRunStatus, 201);
+  assert.equal(binding.response.exactReplayStatus, 200);
+  assert.equal(binding.response.evidenceClass, "SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE");
+  assert.equal(binding.response.productionEligible, false);
+  assert.equal(binding.canonicalActionRef, null);
+  assert.equal(binding.canonicalOperationRef, null);
+  assert.match(binding.canonicalOperationEquivalence, /^NOT_ESTABLISHED;/u);
+  assert.match(binding.p1MachineState, /^NONE;/u);
+  assert.match(binding.scope, /excluded from PXD-232/u);
+  assert.equal(binding.runtimeAdmission, "NOT_ADMITTED");
+  assert.equal(binding.journeyAcceptance, "OPEN");
+  assert.equal(p2.routeSdkBindings.length, 7, "the supporting route does not change PXD-232's denominator");
+
+  const scenario = declarativeExperience.sourceBoundScenarios.find(({ id }) =>
+    id === "media.declarative.p3.scenario.newton-constant-force.v1");
+  assert.ok(scenario, "the existing PXD-252 Newton scenario remains the experience owner");
+  const run = scenario.developmentOnlyExample.runRequestBinding;
+  assert.equal(run.sourceRef, binding.decisionRef);
+  assert.equal(run.transportBindingRef,
+    ".product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/@path=/dev/v1/simulations/ownerDefinedConsumerBindings/@id=media.dev.http-support.j14-pxd252-newton-simulation-run.v1");
+  assert.equal(run.method, binding.method);
+  assert.equal(run.route, binding.path);
+  assert.equal(run.sdkSource, "libs/audio-video-client/src/dev-simulation.ts#MediaDevOnlySimulationClient.runSimulation");
+  assert.equal(run.exactScenario, binding.exactScenario);
+  assert.equal(run.expectedModelOutput, binding.expectedModelOutput);
+  assert.equal(run.canonicalActionRef, null);
+  assert.equal(run.canonicalOperationRef, null);
+  assert.match(run.canonicalOperationEquivalence, /^NOT_ESTABLISHED;/u);
+  assert.match(run.p1MachineState, /^NONE;/u);
+  assert.equal(run.evidenceClass, "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE");
+  assert.equal(run.productionEligible, false);
+  assert.equal(run.runtimeAdmission, "NOT_ADMITTED");
+  assert.equal(run.journeyAcceptance, "OPEN");
+  assert.equal(p3ApiRegistry.operations.some(({ id }) => id === "media.dev.http.runSimulation"), false,
+    "the local run route remains outside the production API inventory");
+  assert.equal(routeManifest.routes.some(({ path }) => path.startsWith("/dev/v1/")), false);
+  assert.equal(Object.keys(publicOpenApi.paths).some((path) => path.startsWith("/dev/v1/")), false);
+});
+
+test("PXD-268 lifecycle routes cross-reference exact P1/P3 definitions and remain NOT_ADMITTED", () => {
+  const successor = p1Events.ownerEventContracts.standaloneDeliverySuccessor;
+  const p1Operations = successor.nativeDelivery.operations;
+  const p3Crosswalk = p3EventRegistry.publicV1NativeFeedCrosswalk;
+  const expectedRoutes = [
+    {
+      p1Key: "feedRead",
+      p3Key: "feed",
+      id: "media.http.listMediaLifecycleEvents",
+      operationId: "listMediaLifecycleEvents",
+      method: "GET",
+      path: "/api/v1/lifecycle-events",
+      permission: "media:event:read",
+      admissionMarker: "runtime-not-admitted",
+    },
+    {
+      p1Key: "checkpointRead",
+      p3Key: "checkpointRead",
+      id: "media.http.getMediaLifecycleCheckpoint",
+      operationId: "getMediaLifecycleCheckpoint",
+      method: "GET",
+      path: "/api/v1/lifecycle-events/checkpoint",
+      permission: "media:event:read",
+      admissionMarker: "runtime-not-admitted",
+    },
+    {
+      p1Key: "checkpointAck",
+      p3Key: "checkpointAck",
+      id: "media.http.acknowledgeMediaLifecycleEvents",
+      operationId: "acknowledgeMediaLifecycleEvents",
+      method: "PUT",
+      path: "/api/v1/lifecycle-events/checkpoint",
+      permission: "media:event:checkpoint",
+      admissionMarker: "delivery-receipt-only; runtime-not-admitted",
+    },
+    {
+      p1Key: "terminalJobReadback",
+      p3Key: "terminalReadback",
+      id: "media.http.getMediaJobByLifecycleRef",
+      operationId: "getMediaJobByLifecycleRef",
+      method: "GET",
+      path: "/api/v1/jobs/by-lifecycle-ref/{aggregateRef}",
+      permission: "media:job:read",
+      admissionMarker: "runtime-not-admitted",
+    },
+  ];
+
+  assert.equal(successor.decisionRef, ".product-experience/decision-log.md#PXD-268");
+  assert.equal(successor.status, "OWNER_DEFINED_DEFINITION_ONLY");
+  assert.match(p3Crosswalk.admission, /no native feed, consumer effect, route admission, or runtime qualification is claimed/u);
+  assert.equal(p3ApiRegistry.operations.length, 34);
+
+  for (const expected of expectedRoutes) {
+    const p1Binding = p1Operations[expected.p1Key];
+    const p3 = p3Crosswalk.operations[expected.p3Key];
+    const api = p3ApiRegistry.operations.find(({ id }) => id === expected.id);
+    const openApiOperation = publicOpenApi.paths[expected.path]?.[expected.method.toLowerCase()];
+    const route = routeManifest.routes.find(({ method, path }) => method === expected.method && path === expected.path);
+    assert.equal(p1Binding.experienceRef, expected.id, `${expected.id} matches the P1 native-delivery operation binding`);
+    assert.deepEqual(
+      { id: p3.id, method: p3.method, path: p3.path, permission: p3.permission },
+      { id: expected.id, method: expected.method, path: expected.path, permission: expected.permission },
+      `${expected.id} matches the P3 event crosswalk`,
+    );
+    assert.ok(api, `${expected.id} exists in the source API registry`);
+    assert.deepEqual(
+      { method: api.method, path: api.path, operationId: api.operationId },
+      { method: expected.method, path: expected.path, operationId: expected.operationId },
+      `${expected.id} API registry route identity matches P1/P3`,
+    );
+    assert.match(api.experienceBinding, /PXD-268/u);
+    assert.match(api.experienceBinding, new RegExp(expected.admissionMarker.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"));
+    assert.ok(api.requestSchema === "none" || api.requestSchema.startsWith(`${p1}/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/`),
+      `${expected.id} request schema is P1-bound when present`);
+    assert.ok(api.responseSchema.startsWith(`${p1}/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/`),
+      `${expected.id} response schema is P1-bound`);
+    assert.equal(openApiOperation?.operationId, expected.operationId, `${expected.id} OpenAPI declaration matches`);
+    assert.equal(openApiOperation?.["x-ghatana-routeId"], `${expected.method} ${expected.path}`);
+    assert.equal(openApiOperation?.["x-ghatana-operationId"], expected.operationId);
+    assert.deepEqual(openApiOperation?.["x-ghatana-security"]?.requiredPermissions, [expected.permission]);
+    assert.equal(route?.operationId, expected.operationId, `${expected.id} is listed in the source route manifest`);
+  }
 });

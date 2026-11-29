@@ -91,6 +91,30 @@ sourceBoundScenarios:
         identityAndRights: Synthetic TEST tenant/principal and DEV_ONLY token only; external currentness is not established
         channelBoundary: Local Explorer web readback only; channel equivalence and runtime admission remain UNBOUND and NOT_ADMITTED
         journeyAcceptance: OPEN
+      runRequestBinding:
+        sourceRef: .product-experience/decision-log.md#PXD-252
+        p0BindingSource: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-14/developmentOnlyExample
+        p1OracleSource: .product-experience/pdp-1-domain-data/declarative-production-contracts.yaml#scientificReferenceOracles/@id=media.declarative.oracle.force-motion.v1
+        transportBindingRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/@path=/dev/v1/simulations/ownerDefinedConsumerBindings/@id=media.dev.http-support.j14-pxd252-newton-simulation-run.v1
+        method: POST
+        route: /dev/v1/simulations
+        sdkSource: libs/audio-video-client/src/dev-simulation.ts#MediaDevOnlySimulationClient.runSimulation
+        sdkTestSelector: libs/audio-video-client/src/dev-simulation.test.ts
+        hostIntegrationSelector: integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSimulationIT.java#realLauncherSolvesAgainstAnalyticTruthAbstainsWhenUntrustworthyAndSurvivesTheFaultSuite
+        exactScenario: PXD-252 one-dimensional constant net force; mass=2000g; force=6000mN; initial position=0m and velocity=0m/s; duration=2000ms; ADAPTIVE solver with maxStep=0.5s, minStep=0.0001s, position/velocity tolerances=1e-9, maxAcceptedSteps=1000 and maxIterations=100000
+        expectedModelOutput: acceleration=3m/s2; velocity=6m/s; position=6m
+        identityAndPermissions: authenticated synthetic TEST tenant/principal with DEV_ONLY artifact-read and artifact-create permissions; caller identity is not supplied in the body; external rights and currentness are not established
+        idempotency: same scoped requestId and canonical scenario replays the exact stored result; changed scenario conflicts; no automatic client retry after an unconfirmed response
+        response: first run 201; exact replay 200; COMPLETED or ABSTAINED; result artifact identity and immutable version bind stored output
+        evidenceClass: DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
+        productionEligible: false
+        canonicalActionRef: null
+        canonicalOperationRef: null
+        canonicalOperationEquivalence: NOT_ESTABLISHED; the canonical submit-simulation operation requires versioned-world admission and has different request/finality semantics
+        p1MachineState: NONE; this synchronous DEV_ONLY solver route does not create a canonical processing job
+        channelBoundary: loopback DEV_ONLY route and SDK only; no production HTTP/API operation, canonical action, channel equivalence, or runtime admission is claimed
+        runtimeAdmission: NOT_ADMITTED
+        journeyAcceptance: OPEN
   - id: media.declarative.p3.scenario.story-pause-does-not-step-physics.v1
     journeyRef: J-14
     screenRef: media.view.explore-simulation
@@ -152,6 +176,24 @@ sourceBoundScenarios:
       productionEligible: false
       independentScientificQualification: NOT_ESTABLISHED
       journeyAcceptance: OPEN
+      runRequestBinding:
+        sourceRef: .product-experience/decision-log.md#PXD-244
+        transportBindingRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/@path=/dev/v1/simulations/ownerDefinedConsumerBindings/@id=media.dev.http-support.j15-hosted-simulation-run.v1
+        method: POST
+        route: /dev/v1/simulations
+        sdkSource: libs/audio-video-client/src/dev-simulation.ts#MediaDevOnlySimulationClient.runSimulation
+        sdkTestSelector: libs/audio-video-client/src/dev-simulation.test.ts
+        exactScenario: PXD-244 undamped spring; mass=0.5kg; springConstant=200N/m; damping=0kg/s; initial position=0.1m; initial velocity=0.3m/s; duration=2s; max-amplitude<=0.2m; final-energy>=0.01J
+        identityAndPermissions: authenticated synthetic TEST tenant/principal with DEV_ONLY artifact-read and artifact-create permissions; caller identity is not supplied in the body
+        idempotency: same scoped requestId and canonical scenario replays the exact stored result; changed scenario conflicts; no automatic retry after an unconfirmed response
+        response: first run 201; exact replay 200; COMPLETED or ABSTAINED; result artifact identity and immutable version bind stored output
+        canonicalActionRef: null
+        canonicalOperationRef: null
+        canonicalOperationEquivalence: NOT_ESTABLISHED; the canonical submit-simulation operation has a different versioned-world admission contract
+        p1MachineState: NONE; the DEV_ONLY synchronous solver route does not create a canonical processing job
+        channelBoundary: loopback DEV_ONLY route and client only; no production HTTP/API operation, canonical action, channel equivalence, or runtime admission is claimed
+        runtimeAdmission: NOT_ADMITTED
+        journeyAcceptance: OPEN
       readbackActionBinding:
         decisionRef: PXD-264
         p0BindingSource: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/developmentOnlyExample/primaryHosted/readbackActionBinding
@@ -173,19 +215,19 @@ sourceBoundScenarios:
     journeyRef: J-20
     screenRef: media.view.job-status
     given: a per-run synthetic source and exact TRANSCODE request are observed through the DEV_ONLY launcher, CLI, and Explorer watcher
-    then: keep the same requestId, jobId, attempt and source/output digests across process restart; surface COMPLETED only from the committed provider receipt and exact readback
-    denial: absent provider evidence remains OUTCOME_UNKNOWN without redispatch; proven no-effect boundaries remain FAILED; foreign tenant/principal reads reveal no job detail; cancellation never fabricates a terminal state
+    then: keep the same requestId, jobId, attempt and source/output receipt across process restart; surface COMPLETED only from the committed provider receipt, current ingress-authenticated identity, current source-rights evidence, exact package registration, and readback
+    denial: absent provider evidence or current source authority remains OUTCOME_UNKNOWN without package registration or redispatch; proven no-effect boundaries remain FAILED; foreign tenant/principal reads reveal no job detail; cancellation never fabricates a terminal state
     evidence: DEV_ONLY_REAL_LAUNCHER_POSTGRESQL_LOCALSTACK_FFMPEG_CLI_CHROMIUM; NO_PRODUCTION_AUTHORITY_OR_EXTERNAL_FINALITY
     developmentOnlyExample:
-      decisionRef: PXD-256
+      decisionRef: PXD-269
       p0BindingSource: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-20/developmentOnlyExample
       evidenceRefs:
         - integration-tests/src/test/java/com/ghatana/media/integration/MediaDevJobRestartRecoveryIT.java
         - integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherProcessFixtures.java
-      testSelector: MediaDevJobRestartRecoveryIT; 3 tests
+      testSelector: MediaDevJobRestartRecoveryIT; five focused methods including source-authority-unavailable recovery
       durableStores: POSTGRESQL_16_AND_LOCALSTACK_S3_TESTCONTAINERS
       provider: LOCAL_FFMPEG_TRANSCODE_ONLY
-      identityAndRights: SYNTHETIC_TEST_FIXTURE_ONLY
+      identityAndRights: SYNTHETIC_TEST_FIXTURE_ONLY; no current source-rights evidence is available to recovery after process death
       channelAdmission: UNCHANGED; DEV_ONLY_TESTS_DO_NOT_ADMIT_PRODUCTION_HTTP_CLI_OR_WEB
       journeyAcceptance: OPEN
   - id: media.declarative.p3.scenario.solver-divergence-and-unit-mismatch.v1

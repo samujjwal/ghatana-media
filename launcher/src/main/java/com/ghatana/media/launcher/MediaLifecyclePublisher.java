@@ -20,11 +20,14 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Typed Event Plane client for neutral Media lifecycle events. */
 final class MediaLifecyclePublisher implements MediaLifecycleEventPublisher {
+    enum BridgeStatus { DISABLED, NOT_CONFIGURED, NOT_ADMITTED, READY, DEGRADED }
+
     private static final int MAX_EVENT_PLANE_IDENTIFIER_LENGTH = 255;
     private static final int MAX_APPEND_RECEIPT_BYTES = 8 * 1024;
     private static final int MAX_EVENT_READBACK_BYTES = 64 * 1024;
@@ -41,11 +44,12 @@ final class MediaLifecyclePublisher implements MediaLifecycleEventPublisher {
     private final String readerBearerToken;
     private final Duration timeout;
     private final boolean relayEnabled;
+    private volatile BridgeStatus bridgeStatus;
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     private MediaLifecyclePublisher(
             URI endpoint, URI readEndpoint, String streamId, String bearerToken, String readerBearerToken,
-            Duration timeout, boolean relayEnabled) {
+            Duration timeout, boolean relayEnabled, BridgeStatus bridgeStatus) {
         this.endpoint = endpoint;
         this.readEndpoint = readEndpoint;
         this.streamId = streamId;
@@ -53,82 +57,103 @@ final class MediaLifecyclePublisher implements MediaLifecycleEventPublisher {
         this.readerBearerToken = readerBearerToken;
         this.timeout = timeout;
         this.relayEnabled = relayEnabled;
+        this.bridgeStatus = java.util.Objects.requireNonNull(bridgeStatus, "bridgeStatus");
         this.client = endpoint == null ? null : HttpClient.newBuilder()
                 .connectTimeout(timeout).followRedirects(HttpClient.Redirect.NEVER).build();
     }
 
     static MediaLifecyclePublisher compose(Map<String, String> environment, boolean productionLike) {
+        return compose(environment, productionLike, MediaRuntimeConfig.eventPlaneEnabled(environment));
+    }
+
+    static MediaLifecyclePublisher compose(
+            Map<String, String> environment, boolean productionLike, boolean eventPlaneEnabled) {
+        if (!eventPlaneEnabled) return disabled();
         String profile = environment.getOrDefault(
                 "MEDIA_RUNTIME_ENVIRONMENT", environment.getOrDefault("MEDIA_PROFILE", "local"))
                 .trim().toLowerCase(java.util.Locale.ROOT);
-        boolean devOnlyHost = !productionLike && "dev".equals(profile)
-                && strictBoolean(environment, "MEDIA_DEV_IDENTITY_ENABLED", false);
-        if (!productionLike && !devOnlyHost) return disabled();
+        boolean devOnlyHost;
+        try {
+            devOnlyHost = !productionLike && "dev".equals(profile)
+                    && strictBoolean(environment, "MEDIA_DEV_IDENTITY_ENABLED", false);
+        } catch (IllegalArgumentException invalidIdentityConfiguration) {
+            return notAdmitted();
+        }
 
         String base = environment.getOrDefault("MEDIA_EVENT_PLANE_URL", "").trim();
-        if (base.isBlank()) {
-            if (productionLike) {
-                throw new IllegalStateException(
-                        "MEDIA_EVENT_PLANE_URL is required for production Media lifecycle publication");
-            }
-            return disabled();
+        String appendTokenReference = environment.getOrDefault("MEDIA_EVENT_PLANE_TOKEN_REFERENCE", "").trim();
+        String readTokenReference = environment.getOrDefault("MEDIA_EVENT_PLANE_READ_TOKEN_REFERENCE", "").trim();
+        if (base.isBlank() || appendTokenReference.isBlank() || readTokenReference.isBlank()) {
+            return notConfigured();
         }
-        URI baseUri = URI.create(base.endsWith("/") ? base : base + "/");
+        if (productionLike || !devOnlyHost) return notAdmitted();
+
+        URI baseUri;
+        try {
+            baseUri = URI.create(base.endsWith("/") ? base : base + "/");
+        } catch (IllegalArgumentException invalidUri) {
+            return notConfigured();
+        }
         if (!baseUri.isAbsolute() || baseUri.getHost() == null
                 || !("http".equalsIgnoreCase(baseUri.getScheme())
-                || "https".equalsIgnoreCase(baseUri.getScheme()))) {
-            throw new IllegalArgumentException("MEDIA_EVENT_PLANE_URL must be an absolute HTTP(S) URI");
-        }
-        if (productionLike && !"https".equalsIgnoreCase(baseUri.getScheme())) {
-            throw new IllegalStateException("Production Media Event Plane publication requires HTTPS");
-        }
-        if (!productionLike && !"https".equalsIgnoreCase(baseUri.getScheme())
-                && !isLoopbackHost(baseUri.getHost())) {
-            throw new IllegalStateException(
-                    "DEV_ONLY Media Event Plane publication requires HTTPS or a loopback destination");
+                || "https".equalsIgnoreCase(baseUri.getScheme()))) return notConfigured();
+        if (!"https".equalsIgnoreCase(baseUri.getScheme()) && !isLoopbackHost(baseUri.getHost())) {
+            return notAdmitted();
         }
         String streamId = environment.getOrDefault(
                 "MEDIA_EVENT_PLANE_STREAM_ID", "media-lifecycle").trim();
-        if (streamId.isBlank() || streamId.length() > 255) {
-            throw new IllegalArgumentException("MEDIA_EVENT_PLANE_STREAM_ID must be bounded and non-blank");
+        if (streamId.isBlank() || streamId.length() > 255) return notConfigured();
+        if (readTokenReference.equals(appendTokenReference)) return notConfigured();
+        String token;
+        String readerToken;
+        try {
+            token = RuntimeSecretReference.resolveOptionalEnvironment(
+                    environment, appendTokenReference, "Media Event Plane bearer token", true);
+            readerToken = RuntimeSecretReference.resolveOptionalEnvironment(
+                    environment, readTokenReference, "Media Event Plane read bearer token", true);
+        } catch (RuntimeException unavailableCredential) {
+            return notConfigured();
         }
-        String appendTokenReference = environment.getOrDefault("MEDIA_EVENT_PLANE_TOKEN_REFERENCE", "").trim();
-        String readTokenReference = environment.getOrDefault("MEDIA_EVENT_PLANE_READ_TOKEN_REFERENCE", "").trim();
-        String token = RuntimeSecretReference.resolveOptionalEnvironment(
-                environment,
-                appendTokenReference,
-                "Media Event Plane bearer token",
-                devOnlyHost);
-        String readerToken = RuntimeSecretReference.resolveOptionalEnvironment(
-                environment,
-                readTokenReference,
-                "Media Event Plane read bearer token",
-                devOnlyHost);
-        if (devOnlyHost && readTokenReference.equals(appendTokenReference)) {
-            throw new IllegalArgumentException(
-                    "Media Event Plane append and exact-lookup authorities require separate secret references");
+        if (token.isBlank() || readerToken.isBlank()) return notConfigured();
+        Duration timeout;
+        try {
+            timeout = Duration.ofMillis(longValue(
+                    environment, "MEDIA_EVENT_PLANE_TIMEOUT_MS", 5_000L, 100L, 60_000L));
+        } catch (IllegalArgumentException invalidBridgeTimeout) {
+            return notConfigured();
         }
-        Duration timeout = Duration.ofMillis(longValue(
-                environment, "MEDIA_EVENT_PLANE_TIMEOUT_MS", 5_000L, 100L, 60_000L));
         String streamPath = "api/v1/streams/"
                 + URLEncoder.encode(streamId, StandardCharsets.UTF_8).replace("+", "%20")
                 + "/events";
         URI endpoint = baseUri.resolve(streamPath);
         URI readEndpoint = baseUri.resolve(streamPath + "/");
-        // Receipt persistence is owned by the V016 outbox source. Production remains disabled
-        // until its separate consumer-effect and host admission gates are satisfied.
+        // This adapter remains DEV_ONLY. Production Event Plane admission is a separate gate.
         return new MediaLifecyclePublisher(endpoint, readEndpoint, streamId, token, readerToken,
-                timeout, devOnlyHost);
+                timeout, true, BridgeStatus.READY);
     }
 
     static MediaLifecyclePublisher disabled() {
-        return new MediaLifecyclePublisher(null, null, null, "", "", Duration.ofSeconds(1), false);
+        return unavailable(BridgeStatus.DISABLED);
+    }
+
+    private static MediaLifecyclePublisher notConfigured() {
+        return unavailable(BridgeStatus.NOT_CONFIGURED);
+    }
+
+    private static MediaLifecyclePublisher notAdmitted() {
+        return unavailable(BridgeStatus.NOT_ADMITTED);
+    }
+
+    private static MediaLifecyclePublisher unavailable(BridgeStatus status) {
+        return new MediaLifecyclePublisher(null, null, null, "", "", Duration.ofSeconds(1), false, status);
     }
 
     @Override public String publisherId() {
         return !relayEnabled || endpoint == null ? "disabled" : "event-plane-http";
     }
     @Override public boolean ready() { return !closed.get() && relayEnabled && endpoint != null; }
+
+    BridgeStatus bridgeStatus() { return bridgeStatus; }
 
     /** HTTPS and credentials protect transport; only the V016 source persists append evidence. */
     @Override public boolean productionEligible() { return false; }
@@ -147,15 +172,42 @@ final class MediaLifecyclePublisher implements MediaLifecycleEventPublisher {
     public MediaLifecyclePublicationReceipt publishWithReceipt(
             MediaLifecycleEvent event, boolean exactReadbackRequired) {
         if (!ready()) return null;
-        java.util.Objects.requireNonNull(event, "event");
-        boolean acceptedJobEvent = isAcceptedJobEvent(event);
-        validateAcceptedJobEvent(event);
-        requireEventPlaneText(event.eventId(), "eventId");
-        requireEventPlaneText(event.eventType(), "eventType");
-        requireEventPlaneText(event.tenantId(), "tenantId");
-        if (!acceptedJobEvent) requireEventPlaneText(event.principalId(), "principalId");
-        requireEventPlaneText(event.correlationId(), "correlationId");
-        if (!event.causationId().isBlank()) requireEventPlaneText(event.causationId(), "causationId");
+        try {
+            MediaLifecyclePublicationReceipt receipt = publishConfigured(event, exactReadbackRequired);
+            if (receipt != null) bridgeStatus = BridgeStatus.READY;
+            return receipt;
+        } catch (RuntimeException failure) {
+            bridgeStatus = BridgeStatus.DEGRADED;
+            throw failure;
+        }
+    }
+
+    @Override
+    public Optional<MediaLifecyclePublicationReceipt> lookupExactReceipt(MediaLifecycleEvent event) {
+        if (!ready()) {
+            throw new MediaLifecyclePublicationOutcomeUnknownException(
+                    "Media lifecycle exact lookup is unavailable");
+        }
+        try {
+            validateLifecycleEvent(event);
+            LookupResult result = lookup(event, tenantScopedIdempotencyKey(event.tenantId(), event.eventId()));
+            bridgeStatus = BridgeStatus.READY;
+            return Optional.ofNullable(result.receipt());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            bridgeStatus = BridgeStatus.DEGRADED;
+            throw new MediaLifecyclePublicationOutcomeUnknownException(
+                    "Media lifecycle exact lookup was interrupted", interrupted);
+        } catch (Exception failure) {
+            bridgeStatus = BridgeStatus.DEGRADED;
+            throw new MediaLifecyclePublicationOutcomeUnknownException(
+                    "Media lifecycle exact lookup could not establish the prior append outcome", failure);
+        }
+    }
+
+    private MediaLifecyclePublicationReceipt publishConfigured(
+            MediaLifecycleEvent event, boolean exactReadbackRequired) {
+        boolean acceptedJobEvent = validateLifecycleEvent(event);
         byte[] requestBody;
         try {
             Map<String, Object> body = new LinkedHashMap<>();
@@ -278,6 +330,19 @@ final class MediaLifecyclePublisher implements MediaLifecycleEventPublisher {
         }
         throw new MediaLifecyclePublicationOutcomeUnknownException(
                 "Media lifecycle append exceeded its bounded reconciliation attempts");
+    }
+
+    private boolean validateLifecycleEvent(MediaLifecycleEvent event) {
+        java.util.Objects.requireNonNull(event, "event");
+        boolean acceptedJobEvent = isAcceptedJobEvent(event);
+        validateAcceptedJobEvent(event);
+        requireEventPlaneText(event.eventId(), "eventId");
+        requireEventPlaneText(event.eventType(), "eventType");
+        requireEventPlaneText(event.tenantId(), "tenantId");
+        if (!acceptedJobEvent) requireEventPlaneText(event.principalId(), "principalId");
+        requireEventPlaneText(event.correlationId(), "correlationId");
+        if (!event.causationId().isBlank()) requireEventPlaneText(event.causationId(), "causationId");
+        return acceptedJobEvent;
     }
 
     @Override public void close() { closed.set(true); }

@@ -83,6 +83,169 @@ class PostgresqlMediaMultimodalSnapshotTest {
     }
 
     @Test
+    void allCanonicalOperationPairsPersistAcrossStoreReconstruction() throws Exception {
+        String bucket = bucket();
+        List<Map.Entry<String, String>> canonicalPairs = List.of(
+                Map.entry("media.multimodal.analyze.cross-modal",
+                        "media.operation.capability.media-multimodal-analyze-cross-modal"),
+                Map.entry("media.multimodal.describe",
+                        "media.operation.capability.media-multimodal-describe"),
+                Map.entry("media.multimodal.summarize",
+                        "media.operation.capability.media-multimodal-summarize"),
+                Map.entry("media.multimodal.extract.structured",
+                        "media.operation.capability.media-multimodal-extract-structured"),
+                Map.entry("media.multimodal.associate.speaker-face",
+                        "media.operation.capability.media-multimodal-associate-speaker-face"),
+                Map.entry("media.multimodal.relate.scene-audio",
+                        "media.operation.capability.media-multimodal-relate-scene-audio"),
+                Map.entry("media.multimodal.observe.source-grounded",
+                        "media.operation.capability.media-multimodal-observe-source-grounded"));
+        List<ProcessingJob> jobs = new java.util.ArrayList<>();
+        List<MultimodalOperationSpec> specs = new java.util.ArrayList<>();
+
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(
+                integrationEnvironment(bucket))) {
+            try (PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+                for (int index = 0; index < canonicalPairs.size(); index++) {
+                    Map.Entry<String, String> pair = canonicalPairs.get(index);
+                    List<MultimodalOperationSpec.ChildOperationSpec> children =
+                            pair.getKey().equals("media.multimodal.analyze.cross-modal")
+                                    ? List.of(
+                                            new MultimodalOperationSpec.ChildOperationSpec(
+                                                    "stt", JobType.SPEECH_TO_TEXT, "artifact-stt-" + index,
+                                                    "sha256:" + SHA_B, SHA_B, "", Map.of()),
+                                            new MultimodalOperationSpec.ChildOperationSpec(
+                                                    "vision", JobType.VISION, "artifact-vision-" + index,
+                                                    "sha256:" + SHA_B, SHA_B, "", Map.of()))
+                                    : List.of(new MultimodalOperationSpec.ChildOperationSpec(
+                                            "stt", JobType.SPEECH_TO_TEXT, "artifact-stt-" + index,
+                                            "sha256:" + SHA_B, SHA_B, "", Map.of()));
+                    MultimodalOperationSpec spec = new MultimodalOperationSpec(
+                            MultimodalOperationSpec.SPEC_VERSION, pair.getKey(), pair.getValue(), 1,
+                            "artifact-src-" + index, "sha256:" + SHA_A, SHA_A, children, null,
+                            Map.of("purpose", "mm-canonical-pair-persistence"));
+                    ProcessingJob job = mmJob("request-mm-pair-" + index + "-" + runId());
+
+                    store.create(job, job.requestFingerprint(), null, snapshot(spec));
+                    jobs.add(job);
+                    specs.add(spec);
+                }
+
+                // Keep the shared Testcontainers state alive while replacing the store handle.
+                PostgresqlMediaJobStore restarted = new PostgresqlMediaJobStore();
+                store.close();
+                try (restarted) {
+                    for (int index = 0; index < canonicalPairs.size(); index++) {
+                        ProcessingJob job = jobs.get(index);
+                        MultimodalOperationSpec expected = specs.get(index);
+                        var readback = restarted.findMultimodalOperationSnapshot(
+                                job.tenantId(), job.jobId()).orElseThrow();
+                        MultimodalOperationSpec retained = readback.operationSpec();
+
+                        assertThat(restarted.find(job.tenantId(), job.jobId()).orElseThrow().status())
+                                .isEqualTo(JobStatus.ACCEPTED);
+                        assertThat(retained.capabilityRef()).isEqualTo(expected.capabilityRef());
+                        assertThat(retained.operationRef()).isEqualTo(expected.operationRef());
+                        assertThat(retained.operationVersion()).isEqualTo(1);
+                        assertThat(retained).isEqualTo(expected);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void canonicalTargetOperationBindingPersistsAcrossReadPathsAndStoreReconstruction() throws Exception {
+        String bucket = bucket();
+        String runId = runId();
+        String operationRef = "media.operation.capability.media-multimodal-observe-source-grounded";
+        ProcessingJob accepted = mmJob("request-target-operation-" + runId);
+        ProcessingJob bound = new ProcessingJob(
+                accepted.jobId(), accepted.requestId(), accepted.tenantId(), accepted.principalId(),
+                accepted.artifactId(), accepted.jobType(), accepted.providerId(), accepted.status(),
+                accepted.createdAt(), accepted.startedAt(), accepted.completedAt(), accepted.result(),
+                accepted.failureCode(), accepted.version(), accepted.expectedArtifactVersion(),
+                accepted.requestFingerprint(), operationRef, 1L);
+
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(
+                integrationEnvironment(bucket))) {
+            try (PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+                store.create(bound, bound.requestFingerprint(), null, snapshot(spec(1)));
+                assertTargetOperationBinding(store.find(bound.tenantId(), bound.jobId()).orElseThrow(), operationRef, 1L);
+                assertTargetOperationBinding(
+                        store.findByRequest(bound.tenantId(), bound.requestId()).orElseThrow(), operationRef, 1L);
+                assertTargetOperationBinding(
+                        store.list(bound.tenantId(), 10).stream()
+                                .filter(value -> value.jobId().equals(bound.jobId())).findFirst().orElseThrow(),
+                        operationRef, 1L);
+                assertTargetOperationBinding(
+                        store.create(bound, bound.requestFingerprint(), null, snapshot(spec(1))), operationRef, 1L);
+
+                ProcessingJob changedTarget = new ProcessingJob(
+                        bound.jobId(), bound.requestId(), bound.tenantId(), bound.principalId(),
+                        bound.artifactId(), bound.jobType(), bound.providerId(), JobStatus.RUNNING,
+                        bound.createdAt(), Instant.now(), null, Map.of(), "", bound.version() + 1,
+                        bound.expectedArtifactVersion(), bound.requestFingerprint(), operationRef, 2L);
+                assertThatThrownBy(() -> store.update(bound, changedTarget))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("identity/version");
+
+                var lease = store.claim(bound, "target-operation-worker", Instant.now().plusSeconds(60));
+                assertTargetOperationBinding(
+                        store.find(bound.tenantId(), bound.jobId()).orElseThrow(), operationRef, 1L);
+                ProcessingJob running = new ProcessingJob(
+                        bound.jobId(), bound.requestId(), bound.tenantId(), bound.principalId(),
+                        bound.artifactId(), bound.jobType(), bound.providerId(), JobStatus.RUNNING,
+                        bound.createdAt(), Instant.now(), null, Map.of(), "", bound.version() + 1,
+                        bound.expectedArtifactVersion(), bound.requestFingerprint(), operationRef, 1L);
+                store.update(lease, bound, running);
+                assertTargetOperationBinding(
+                        store.find(bound.tenantId(), bound.jobId()).orElseThrow(), operationRef, 1L);
+
+                ProcessingJob replayWithDifferentTarget = new ProcessingJob(
+                        bound.jobId() + "-other", bound.requestId(), bound.tenantId(), bound.principalId(),
+                        bound.artifactId(), bound.jobType(), bound.providerId(), bound.status(), bound.createdAt(),
+                        null, null, Map.of(), "", 1, bound.expectedArtifactVersion(),
+                        bound.requestFingerprint(), operationRef, 2L);
+                assertThatThrownBy(() -> store.create(
+                        replayWithDifferentTarget, replayWithDifferentTarget.requestFingerprint(), null,
+                        snapshot(spec(1))))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("different submission");
+
+                // Keep the testing state configured while replacing the store handle, as a process restart
+                // would do while the host's database configuration remains available.
+                PostgresqlMediaJobStore restarted = new PostgresqlMediaJobStore();
+                store.close();
+                try (restarted) {
+                assertTargetOperationBinding(
+                        restarted.find(bound.tenantId(), bound.jobId()).orElseThrow(), operationRef, 1L);
+                }
+            }
+        }
+    }
+
+    @Test
+    void multimodalSnapshotDoesNotImplyFirstClassTargetOperationBinding() throws Exception {
+        ProcessingJob legacy = mmJob("request-target-operation-unbound-" + runId());
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(
+                     integrationEnvironment(bucket()));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            store.create(legacy, legacy.requestFingerprint(), null, snapshot(spec(1)));
+
+            ProcessingJob readback = store.find(legacy.tenantId(), legacy.jobId()).orElseThrow();
+            assertThat(readback.canonicalTargetOperationRef()).isNull();
+            assertThat(readback.canonicalTargetOperationVersion()).isNull();
+        }
+    }
+
+    private static void assertTargetOperationBinding(
+            ProcessingJob job, String expectedOperationRef, long expectedOperationVersion) {
+        assertThat(job.canonicalTargetOperationRef()).isEqualTo(expectedOperationRef);
+        assertThat(job.canonicalTargetOperationVersion()).isEqualTo(expectedOperationVersion);
+    }
+
+    @Test
     void jobReadbackKeepsCanonicalRequestFingerprintDistinctFromSubmissionDigest() throws Exception {
         try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(
                      integrationEnvironment(bucket()));

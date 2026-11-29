@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaHttpStreamIdentityTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-29T14:14:22.755Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="1.638">
+  <properties/>
+  <testcase name="jwtIdentityScopesStreamSessionAndForgedPrincipalCannotReadOrAdvanceIt()" classname="com.ghatana.media.launcher.MediaHttpStreamIdentityTest" time="1.633"/>
+  <system-out><![CDATA[{"instant":{"epochSecond":1795961663,"nanoOfSecond":905700679},"thread":"HTTP-Dispatcher","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_STREAM_OPENED tenantId=tenant-stream-identity sessionId=8e768b2c-5a0a-4f62-8e36-60c439f3b041 kind=AUDIO provider=local-stream-identity-provider maxBufferedBytes=128 consentAuthority=","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":47,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795961664,"nanoOfSecond":278736066},"thread":"HTTP-Dispatcher","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_STREAM_CONNECTED tenantId=tenant-stream-identity sessionId=8e768b2c-5a0a-4f62-8e36-60c439f3b041 reconnectCount=1 consentAuthority=","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":47,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

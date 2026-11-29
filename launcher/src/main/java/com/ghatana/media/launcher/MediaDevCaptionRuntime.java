@@ -230,12 +230,12 @@ public final class MediaDevCaptionRuntime {
                 outputs -> {
                     OutputRef ref = outputs.getFirst();
                     return reopen(tenantId, principalId, ref.artifactId())
-                            .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                            .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                             .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_CORRECT));
                 },
                 () -> registerCorrection(tenantId, principalId, request, base, lineage, cues, bytes),
                 version -> List.of(new OutputRef("caption", version.artifact().artifactId(),
-                        version.artifact().version().value())),
+                        version.artifact().versionId())),
                 () -> new CaptionRefusedException(409, "CAPTION_REQUEST_ID_REUSED",
                         "this requestId was already used with a different caption correction",
                         Map.of("expectedVersionId", request.expectedVersionId())));

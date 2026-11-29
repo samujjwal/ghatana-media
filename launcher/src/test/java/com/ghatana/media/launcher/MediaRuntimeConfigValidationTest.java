@@ -5,10 +5,48 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Verifies runtime profile typos and disabled production composition fail closed. */
 class MediaRuntimeConfigValidationTest {
+
+    @Test
+    void artifactServiceMaximumMatchesTheProductUploadBound() {
+        long maximum = com.ghatana.media.runtime.MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES;
+        MediaRuntimeConfig defaults = MediaRuntimeConfig.fromEnvironment(localEnvironment());
+        assertThat(defaults.maximumArtifactBytes()).isEqualTo(maximum);
+
+        Map<String, String> exactLimit = localEnvironment();
+        exactLimit.put("MEDIA_MAX_ARTIFACT_BYTES", Long.toString(maximum));
+        assertThat(MediaRuntimeConfig.fromEnvironment(exactLimit).maximumArtifactBytes()).isEqualTo(maximum);
+
+        Map<String, String> aboveLimit = localEnvironment();
+        aboveLimit.put("MEDIA_MAX_ARTIFACT_BYTES", Long.toString(maximum + 1));
+        assertThatThrownBy(() -> MediaRuntimeConfig.fromEnvironment(aboveLimit))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("at most " + maximum);
+    }
+
+    @Test
+    void eventPlaneDefaultsOffAndRejectsInvalidOrAmbiguousLegacyConfiguration() {
+        assertThat(MediaRuntimeConfig.fromEnvironment(localEnvironment()).eventPlaneEnabled()).isFalse();
+
+        Map<String, String> invalid = localEnvironment();
+        invalid.put("MEDIA_EVENT_PLANE_ENABLED", "sometimes");
+        assertThatThrownBy(() -> MediaRuntimeConfig.fromEnvironment(invalid))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("MEDIA_EVENT_PLANE_ENABLED must be true or false");
+
+        Map<String, String> ambiguousLegacy = localEnvironment();
+        ambiguousLegacy.put("MEDIA_EVENT_PLANE_URL", "https://event-plane.example");
+        assertThatThrownBy(() -> MediaRuntimeConfig.fromEnvironment(ambiguousLegacy))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("must be set explicitly when legacy Event Plane settings are present");
+
+        ambiguousLegacy.put("MEDIA_EVENT_PLANE_ENABLED", "false");
+        assertThat(MediaRuntimeConfig.fromEnvironment(ambiguousLegacy).eventPlaneEnabled()).isFalse();
+    }
 
     @Test
     void unknownProfileCannotSilentlyDowngradeProductionPosture() {

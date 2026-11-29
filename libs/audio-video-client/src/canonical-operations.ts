@@ -8,16 +8,27 @@ import {
   type RuntimeParser,
 } from "./http-core.js";
 import { canonicalMediaHttpRoutes } from "./canonical-routes.js";
-import type { MediaRuntimeStreamState } from "@audio-video/types/contracts";
+import type {
+  LifecycleCheckpointAck,
+  MediaLifecycleAlias,
+  MediaLifecycleCheckpoint,
+  MediaLifecycleEventPage,
+  MediaLifecycleEventType,
+  MediaLifecycleJobReadback,
+  MediaNativeLifecycleFeedRecord,
+  MediaPublicLifecycleEvent,
+  MediaRuntimeStreamState,
+  MediaTranscodeResult,
+} from "@audio-video/types/contracts";
 
 /**
- * Canonical `/api/v1/jobs` and `/api/v1/streams` client bound to
+ * Canonical `/api/v1/jobs`, native lifecycle pull, and `/api/v1/streams` client bound to
  * contracts/openapi/media.yaml. Every method validates the exact runtime
  * DTO: required fields, enums, bounds and response scope are verified, and
  * the caller's tenant/principal scope never comes from a request body.
  *
- * Operations absent from the admitted contract (watch, raw byte download,
- * cursor pagination) are explicit NOT_ADMITTED, never an invented route.
+ * Operations absent from the admitted contract (stream watch, raw byte download,
+ * and job-list cursor pagination) are explicit NOT_ADMITTED, never invented routes.
  */
 
 export type CanonicalJobType =
@@ -27,6 +38,8 @@ export type CanonicalJobStatus =
   | "ACCEPTED" | "RUNNING" | "OUTCOME_UNKNOWN" | "COMPLETED" | "FAILED" | "CANCELLED";
 
 export type CanonicalStreamKind = "AUDIO" | "VIDEO" | "MULTIMODAL";
+
+const MAX_CANONICAL_ARTIFACT_SIZE_BYTES = 1_099_511_627_776;
 
 /** Exact runtime artifact projection from GET /api/v1/artifacts/{artifactId}. */
 export interface CanonicalMediaArtifact {
@@ -85,6 +98,15 @@ export interface CanonicalJobListResult {
   /** Opaque store-issued read identity; never interpreted by the client. */
   readonly readVersion: string;
 }
+
+export type CanonicalLifecycleEventType = MediaLifecycleEventType;
+export type CanonicalPublicLifecycleEvent = MediaPublicLifecycleEvent;
+export type CanonicalNativeLifecycleFeedRecord = MediaNativeLifecycleFeedRecord;
+export type CanonicalLifecycleEventPage = MediaLifecycleEventPage;
+export type CanonicalLifecycleCheckpoint = MediaLifecycleCheckpoint;
+export type CanonicalLifecycleCheckpointAck = LifecycleCheckpointAck;
+export type CanonicalLifecycleJobReadback = MediaLifecycleJobReadback;
+export type CanonicalTranscodeResult = MediaTranscodeResult;
 
 /** Exact runtime StreamSession projection (additionalProperties: false). */
 export interface CanonicalStreamSession {
@@ -172,6 +194,17 @@ const STREAM_KINDS = new Set(["AUDIO", "VIDEO", "MULTIMODAL"]);
 const STREAM_STATES = new Set(["OPEN", "CONNECTED", "DEGRADED", "DRAINING", "CLOSED", "FAILED"]);
 const FINALITIES = new Set(["NONE", "FINAL_ACKNOWLEDGED", "UNKNOWN"]);
 const ARTIFACT_CLASSIFICATIONS = new Set(["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"]);
+const LIFECYCLE_EVENT_TYPES = new Set([
+  "media.upload.started", "media.artifact.completed", "media.job.accepted", "media.job.cancelled",
+  "media.job.cancel_requested", "media.stream.opened", "media.stream.closed",
+  "media.job.completed", "media.job.failed",
+]);
+const LIFECYCLE_AGGREGATES: Readonly<Record<string, string>> = Object.freeze({
+  "media.upload.started": "upload", "media.artifact.completed": "artifact",
+  "media.job.accepted": "job", "media.job.cancelled": "job", "media.job.cancel_requested": "job",
+  "media.stream.opened": "stream", "media.stream.closed": "stream",
+  "media.job.completed": "job", "media.job.failed": "job",
+});
 
 /** Only explicit no-effect client statuses and idempotency conflicts are definitive. */
 function isDefinitiveClientRejection(failure: unknown): failure is MediaClientError {
@@ -218,7 +251,8 @@ function parseCanonicalMediaArtifact(input: unknown): CanonicalMediaArtifact {
     throw new TypeError("Canonical Media artifact classification is outside the runtime enum.");
   }
   const sizeBytes = value.sizeBytes;
-  if (typeof sizeBytes !== "number" || !Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > 1_099_511_627_776) {
+  if (typeof sizeBytes !== "number" || !Number.isSafeInteger(sizeBytes)
+      || sizeBytes < 1 || sizeBytes > MAX_CANONICAL_ARTIFACT_SIZE_BYTES) {
     throw new TypeError("Canonical Media artifact sizeBytes must be a positive bounded integer.");
   }
   const metadata = requiredObject(value, "metadata", "Canonical Media artifact");
@@ -318,6 +352,216 @@ function asRecord(input: unknown, dto: string): Record<string, unknown> {
   return input as Record<string, unknown>;
 }
 
+const R1_ALIAS = /^r1_[0-9a-f]{64}$/u;
+const MEDIA_ARTIFACT_VERSION_REF = /^media-artifact-version:v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/u;
+const TRANSCODE_NO_PACKAGE_REF = /^media-transcode-no-package:v1:media-attempt-v1:[0-9a-f]{64}$/u;
+function exactFields(value: Record<string, unknown>, required: readonly string[], optional: readonly string[], dto: string): void {
+  const allowed = new Set([...required, ...optional]);
+  if (required.some((key) => !Object.hasOwn(value, key)) || Object.keys(value).some((key) => !allowed.has(key))) {
+    throw new TypeError(`${dto} fields do not match the strict contract.`);
+  }
+}
+
+export function parseCanonicalNativeLifecycleFeedRecord(input: unknown): CanonicalNativeLifecycleFeedRecord {
+  const value = asRecord(input, "Native Media lifecycle record");
+  exactFields(value, ["recordVersion", "event", "data"], [], "Native Media lifecycle record");
+  if (value.recordVersion !== 1) throw new TypeError("Native Media lifecycle recordVersion must be 1.");
+  const rawEvent = asRecord(value.event, "Public Media lifecycle event");
+  const eventFields = ["schemaVersion", "eventRef", "eventType", "tenantRef", "principalRef", "correlationRef",
+    "causationRef", "aggregateType", "aggregateRef", "aggregateVersion", "classification", "occurredAt",
+    "appendFinality", "terminalReadbackRequired"];
+  exactFields(rawEvent, eventFields, [], "Public Media lifecycle event");
+  const eventType = requiredText(rawEvent, "eventType", "Public Media lifecycle event");
+  const aggregateType = requiredText(rawEvent, "aggregateType", "Public Media lifecycle event");
+  if (rawEvent.schemaVersion !== "1.0.0" || !LIFECYCLE_EVENT_TYPES.has(eventType)
+    || LIFECYCLE_AGGREGATES[eventType] !== aggregateType
+    || !R1_ALIAS.test(requiredText(rawEvent, "eventRef", "Public Media lifecycle event"))
+    || !R1_ALIAS.test(requiredText(rawEvent, "tenantRef", "Public Media lifecycle event"))
+    || !R1_ALIAS.test(requiredText(rawEvent, "principalRef", "Public Media lifecycle event"))
+    || !R1_ALIAS.test(requiredText(rawEvent, "correlationRef", "Public Media lifecycle event"))
+    || !R1_ALIAS.test(requiredText(rawEvent, "aggregateRef", "Public Media lifecycle event"))
+    || !(rawEvent.causationRef === "" || typeof rawEvent.causationRef === "string" && R1_ALIAS.test(rawEvent.causationRef))
+    || !ARTIFACT_CLASSIFICATIONS.has(String(rawEvent.classification))
+    || rawEvent.appendFinality !== "NON_FINAL_APPEND"
+    || rawEvent.terminalReadbackRequired !== ["media.job.cancelled", "media.job.completed", "media.job.failed"].includes(eventType)) {
+    throw new TypeError("Public Media lifecycle event is outside its unchanged v1 envelope.");
+  }
+  const event = {
+    schemaVersion: "1.0.0",
+    eventRef: rawEvent.eventRef as string,
+    eventType: eventType as CanonicalLifecycleEventType,
+    tenantRef: rawEvent.tenantRef as string,
+    principalRef: rawEvent.principalRef as string,
+    correlationRef: rawEvent.correlationRef as string,
+    causationRef: rawEvent.causationRef as string,
+    aggregateType: aggregateType as CanonicalPublicLifecycleEvent["aggregateType"],
+    aggregateRef: rawEvent.aggregateRef as string,
+    aggregateVersion: requiredInt(rawEvent, "aggregateVersion", 1, "Public Media lifecycle event"),
+    classification: rawEvent.classification as CanonicalPublicLifecycleEvent["classification"],
+    occurredAt: requiredDateTime(rawEvent.occurredAt, "occurredAt"),
+    appendFinality: "NON_FINAL_APPEND",
+    terminalReadbackRequired: rawEvent.terminalReadbackRequired as boolean,
+  } as unknown as CanonicalPublicLifecycleEvent;
+  const data = asRecord(value.data, "Native Media lifecycle data");
+  const aliasField = eventType === "media.upload.started" ? "uploadId"
+    : eventType === "media.artifact.completed" ? "artifactId"
+      : eventType === "media.stream.opened" || eventType === "media.stream.closed" ? "streamSessionId" : "jobId";
+  if (data[aliasField] !== event.aggregateRef) throw new TypeError("Lifecycle data must reuse the public aggregate alias.");
+  const assertAlias = (field: string) => {
+    if (typeof data[field] !== "string" || !R1_ALIAS.test(data[field] as string)) {
+      throw new TypeError(`Lifecycle ${field} must be a purpose-separated r1 alias.`);
+    }
+  };
+  const assertByteLength = (field: string) => {
+    const bytes = data[field];
+    if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > 2_147_483_648) {
+      throw new TypeError(`Lifecycle ${field} must satisfy the P1 two-GiB bound.`);
+    }
+  };
+  if (eventType === "media.upload.started") {
+    exactFields(data, ["uploadId", "expectedByteLength"], ["declaredMediaType"], "Upload-started data");
+    assertAlias("uploadId"); assertByteLength("expectedByteLength");
+    if (data.declaredMediaType !== undefined && (typeof data.declaredMediaType !== "string"
+      || !/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/u.test(data.declaredMediaType))) {
+      throw new TypeError("Lifecycle declaredMediaType must be an IANA media type token.");
+    }
+  } else if (eventType === "media.artifact.completed") {
+    exactFields(data, ["artifactId", "artifactVersionId", "byteLength"], [], "Artifact-completed data");
+    assertAlias("artifactId"); assertAlias("artifactVersionId"); assertByteLength("byteLength");
+  } else if (eventType === "media.job.accepted") {
+    exactFields(data, ["jobId", "operationRef", "admissionState"], [], "Job-accepted data");
+    assertAlias("jobId");
+    if (data.operationRef !== "media.operation-slice.submit-job" || data.admissionState !== "ACCEPTED") {
+      throw new TypeError("Job-accepted data does not match the canonical operation.");
+    }
+  } else if (eventType === "media.job.cancelled") {
+    exactFields(data, ["jobId", "cancellationDisposition"], ["attemptId"], "Job-cancelled data");
+    assertAlias("jobId");
+    if (data.attemptId !== undefined) assertAlias("attemptId");
+    if (data.cancellationDisposition !== "CONFIRMED_CANCELLED") throw new TypeError("Invalid cancellation disposition.");
+  } else if (eventType === "media.job.cancel_requested") {
+    exactFields(data, ["jobId", "cancellationRequestId", "cancellationDisposition"], [], "Cancel-requested data");
+    assertAlias("jobId"); assertAlias("cancellationRequestId");
+    if (data.cancellationDisposition !== "REQUESTED_NOT_FINAL") throw new TypeError("Invalid cancellation disposition.");
+  } else if (eventType === "media.stream.opened") {
+    exactFields(data, ["streamSessionId", "streamKind", "streamState"], [], "Stream-opened data");
+    assertAlias("streamSessionId");
+    if (!STREAM_KINDS.has(String(data.streamKind)) || data.streamState !== "OPEN") throw new TypeError("Invalid stream-opened data.");
+  } else if (eventType === "media.stream.closed") {
+    exactFields(data, ["streamSessionId", "lastAcceptedSequence", "streamState"], [], "Stream-closed data");
+    assertAlias("streamSessionId");
+    if (typeof data.lastAcceptedSequence !== "number" || !Number.isSafeInteger(data.lastAcceptedSequence)
+      || data.lastAcceptedSequence < -1 || data.streamState !== "CLOSED") throw new TypeError("Invalid stream-closed data.");
+  } else if (eventType === "media.job.completed") {
+    exactFields(data, ["jobId", "attemptId", "jobState", "outputVersionRefs"], ["transcodeResult"], "Job-completed data");
+    assertAlias("jobId"); assertAlias("attemptId");
+    if (data.jobState !== "COMPLETED" || !Array.isArray(data.outputVersionRefs)
+      || data.outputVersionRefs.length > 64
+      || data.outputVersionRefs.some((item) => typeof item !== "string" || !R1_ALIAS.test(item))
+      || new Set(data.outputVersionRefs).size !== data.outputVersionRefs.length) {
+      throw new TypeError("Invalid job-completed data.");
+    }
+    if (data.transcodeResult !== undefined) {
+      const transcodeResult = parseTranscodeResult(data.transcodeResult, true);
+      if (transcodeResult.artifactType === "DELIVERY_PACKAGE"
+        && (data.outputVersionRefs.length !== 1
+          || transcodeResult.result.artifactVersionRef !== data.outputVersionRefs[0])) {
+        throw new TypeError("DELIVERY_PACKAGE result must match its one public output reference.");
+      }
+      if (transcodeResult.artifactType === "EXPLICIT_DELIVERY_OUTCOME" && data.outputVersionRefs.length !== 0) {
+        throw new TypeError("EXPLICIT_DELIVERY_OUTCOME requires an empty public artifact manifest.");
+      }
+    }
+  } else {
+    exactFields(data, ["jobId", "jobState", "failureCode"], ["attemptId"], "Job-failed data");
+    assertAlias("jobId");
+    if (data.attemptId !== undefined) assertAlias("attemptId");
+    if (data.jobState !== "FAILED" || typeof data.failureCode !== "string"
+      || !/^[A-Z][A-Z0-9_]{0,127}$/u.test(data.failureCode)) throw new TypeError("Invalid job-failed data.");
+  }
+  return { recordVersion: 1, event, data: Object.freeze({ ...data }) } as unknown as CanonicalNativeLifecycleFeedRecord;
+}
+
+function parseCanonicalLifecycleEventPage(input: unknown, limit: number): CanonicalLifecycleEventPage {
+  const value = asRecord(input, "Media lifecycle event page");
+  exactFields(value, ["authorityRef", "records", "checkpointVersion"], ["nextCursor", "deliveryReceipt"], "Media lifecycle event page");
+  if (!Array.isArray(value.records) || value.records.length > limit) throw new TypeError("Media lifecycle records exceed the requested limit.");
+  const records = value.records.map(parseCanonicalNativeLifecycleFeedRecord);
+  const nextCursor = value.nextCursor === undefined ? undefined : requiredBoundedText(value, "nextCursor", "Media lifecycle event page", 16384);
+  const deliveryReceipt = value.deliveryReceipt === undefined ? undefined : requiredBoundedText(value, "deliveryReceipt", "Media lifecycle event page", 16384);
+  if (records.length === 0 ? nextCursor !== undefined || deliveryReceipt !== undefined : !deliveryReceipt) {
+    throw new TypeError("Media lifecycle page token presence does not match its records.");
+  }
+  return {
+    authorityRef: requiredText(value, "authorityRef", "Media lifecycle event page"),
+    records,
+    checkpointVersion: requiredInt(value, "checkpointVersion", 0, "Media lifecycle event page"),
+    ...(nextCursor === undefined ? {} : { nextCursor }),
+    ...(deliveryReceipt === undefined ? {} : { deliveryReceipt }),
+  };
+}
+
+function parseCanonicalLifecycleCheckpoint(input: unknown): CanonicalLifecycleCheckpoint {
+  const value = asRecord(input, "Media lifecycle checkpoint");
+  exactFields(value, ["authorityRef", "consumerGroup", "version", "nativePosition"], ["cursor"], "Media lifecycle checkpoint");
+  if (value.consumerGroup !== "media.lifecycle.v1") throw new TypeError("Media lifecycle consumerGroup is fixed.");
+  const version = requiredInt(value, "version", 0, "Media lifecycle checkpoint");
+  const nativePosition = requiredInt(value, "nativePosition", 0, "Media lifecycle checkpoint");
+  const cursor = value.cursor === undefined ? undefined : requiredBoundedText(value, "cursor", "Media lifecycle checkpoint", 16384);
+  if ((nativePosition === 0) !== (cursor === undefined) || (nativePosition === 0) !== (version === 0)) {
+    throw new TypeError("Media lifecycle checkpoint cursor and initial position do not match.");
+  }
+  return { authorityRef: requiredText(value, "authorityRef", "Media lifecycle checkpoint"),
+    consumerGroup: "media.lifecycle.v1", version, nativePosition, ...(cursor === undefined ? {} : { cursor }) };
+}
+
+function parseCanonicalLifecycleJobReadback(input: unknown): CanonicalLifecycleJobReadback {
+  const value = asRecord(input, "Media lifecycle job readback");
+  exactFields(value, ["authorityRef", "aggregateRef", "jobState", "aggregateVersion", "terminal"], ["transcodeResult"], "Media lifecycle job readback");
+  const state = requiredText(value, "jobState", "Media lifecycle job readback");
+  if (!R1_ALIAS.test(requiredText(value, "aggregateRef", "Media lifecycle job readback"))
+    || !["COMPLETED", "FAILED", "CANCELLED"].includes(state) || value.terminal !== true) {
+    throw new TypeError("Media lifecycle job readback is not canonical terminal state.");
+  }
+  const transcodeResult = value.transcodeResult === undefined
+    ? undefined : parseTranscodeResult(value.transcodeResult, false);
+  if (transcodeResult !== undefined && state !== "COMPLETED") {
+    throw new TypeError("Media transcode result is only valid on a completed job readback.");
+  }
+  return { authorityRef: requiredText(value, "authorityRef", "Media lifecycle job readback"),
+    aggregateRef: value.aggregateRef as MediaLifecycleAlias, jobState: state as CanonicalLifecycleJobReadback["jobState"],
+    aggregateVersion: requiredInt(value, "aggregateVersion", 1, "Media lifecycle job readback"), terminal: true,
+    ...(transcodeResult === undefined ? {} : { transcodeResult }) };
+}
+
+function parseTranscodeResult(input: unknown, publicAlias: boolean): CanonicalTranscodeResult {
+  const value = asRecord(input, "Media transcode result");
+  exactFields(value, ["operationRef", "artifactType", "result"], [], "Media transcode result");
+  if (value.operationRef !== "media.deliver.transcode") throw new TypeError("Media transcode result operationRef is invalid.");
+  const result = asRecord(value.result, "Media transcode result variant");
+  if (value.artifactType === "DELIVERY_PACKAGE") {
+    exactFields(result, ["kind", "artifactVersionRef"], [], "DELIVERY_PACKAGE result");
+    const artifactVersionRef = requiredBoundedText(result, "artifactVersionRef", "DELIVERY_PACKAGE result", 384);
+    if (result.kind !== "DELIVERY_PACKAGE"
+      || !(publicAlias ? R1_ALIAS.test(artifactVersionRef) : MEDIA_ARTIFACT_VERSION_REF.test(artifactVersionRef))) {
+      throw new TypeError("DELIVERY_PACKAGE result reference is invalid.");
+    }
+    return { operationRef: "media.deliver.transcode", artifactType: "DELIVERY_PACKAGE",
+      result: { kind: "DELIVERY_PACKAGE", artifactVersionRef } };
+  }
+  if (value.artifactType === "EXPLICIT_DELIVERY_OUTCOME") {
+    exactFields(result, ["kind", "reference", "disposition"], [], "EXPLICIT_DELIVERY_OUTCOME result");
+    const reference = requiredBoundedText(result, "reference", "EXPLICIT_DELIVERY_OUTCOME result", 384);
+    if (result.kind !== "EXPLICIT_DELIVERY_OUTCOME" || result.disposition !== "NO_RECONSTRUCTION_OR_INFERENCE"
+      || !(publicAlias ? R1_ALIAS.test(reference) : TRANSCODE_NO_PACKAGE_REF.test(reference))) {
+      throw new TypeError("EXPLICIT_DELIVERY_OUTCOME result is invalid.");
+    }
+    return { operationRef: "media.deliver.transcode", artifactType: "EXPLICIT_DELIVERY_OUTCOME",
+      result: { kind: "EXPLICIT_DELIVERY_OUTCOME", reference, disposition: "NO_RECONSTRUCTION_OR_INFERENCE" } };
+  }
+  throw new TypeError("Media transcode result artifactType is not registered.");
+}
+
 function requiredBoundedText(
   value: Record<string, unknown>,
   key: string,
@@ -329,6 +573,14 @@ function requiredBoundedText(
     throw new TypeError(`${dto} ${key} exceeds the ${maximumLength}-character contract bound.`);
   }
   return field;
+}
+
+function requiredOpaqueToken(value: unknown, name: string): string {
+  if (typeof value !== "string" || value.length < 1 || value.length > 16_384
+    || !/^[\x21-\x7e]+$/u.test(value)) {
+    throw new Error(`${name} must be a bounded visible-ASCII opaque token.`);
+  }
+  return value;
 }
 
 function parseCanonicalJobListItem(
@@ -711,6 +963,59 @@ export class MediaCanonicalClient {
     );
   }
 
+  /** GET /api/v1/lifecycle-events — bounded, replayable native records; this call never advances the checkpoint. */
+  public async listLifecycleEvents(
+    options: { readonly limit?: number; readonly cursor?: string; readonly signal?: AbortSignal } = {},
+  ): Promise<CanonicalLifecycleEventPage> {
+    this.requirePrincipalId("lifecycle event reads");
+    const limit = options.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new Error("listLifecycleEvents limit must be a safe integer in 1..100.");
+    }
+    const cursor = options.cursor === undefined ? "" : requiredOpaqueToken(options.cursor, "Lifecycle cursor");
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (cursor) query.set("cursor", cursor);
+    return this.transport.request(
+      "GET", `${canonicalMediaHttpRoutes.listLifecycleEvents}?${query.toString()}`, undefined,
+      { parse: (input: unknown) => parseCanonicalLifecycleEventPage(input, limit) }, options.signal,
+    );
+  }
+
+  /** GET /api/v1/lifecycle-events/checkpoint — reads only the fixed principal-scoped group checkpoint. */
+  public async getLifecycleCheckpoint(signal?: AbortSignal): Promise<CanonicalLifecycleCheckpoint> {
+    this.requirePrincipalId("lifecycle checkpoint reads");
+    return this.transport.request("GET", canonicalMediaHttpRoutes.getLifecycleCheckpoint, undefined,
+      { parse: parseCanonicalLifecycleCheckpoint }, signal);
+  }
+
+  /** PUT /api/v1/lifecycle-events/checkpoint — ACKs exactly the receipt range using its page version. */
+  public async acknowledgeLifecycleEvents(
+    request: CanonicalLifecycleCheckpointAck,
+    signal?: AbortSignal,
+  ): Promise<CanonicalLifecycleCheckpoint> {
+    this.requirePrincipalId("lifecycle checkpoint ACK");
+    if (!request || !Number.isSafeInteger(request.expectedVersion) || request.expectedVersion < 0) {
+      throw new Error("Lifecycle checkpoint ACK must contain a safe expectedVersion and opaque receipt.");
+    }
+    const deliveryReceipt = requiredOpaqueToken(request.deliveryReceipt, "Lifecycle delivery receipt");
+    return this.transport.request("PUT", canonicalMediaHttpRoutes.acknowledgeLifecycleEvents,
+      { expectedVersion: request.expectedVersion, deliveryReceipt },
+      { parse: parseCanonicalLifecycleCheckpoint }, signal);
+  }
+
+  /** GET /api/v1/jobs/by-lifecycle-ref/{aggregateRef}; returns no raw canonical job identifier. */
+  public async getJobByLifecycleRef(aggregateRef: string, signal?: AbortSignal): Promise<CanonicalLifecycleJobReadback> {
+    this.requirePrincipalId("lifecycle job readback");
+    const requested = safeIdentityHeader("aggregateRef", aggregateRef);
+    if (!requested || !R1_ALIAS.test(requested)) throw new Error("aggregateRef must be a public r1 alias.");
+    const path = canonicalMediaHttpRoutes.getJobByLifecycleRef
+      .replace("{aggregateRef}", encodeURIComponent(requested));
+    const result = await this.transport.request("GET", path, undefined,
+      { parse: parseCanonicalLifecycleJobReadback }, signal);
+    if (result.aggregateRef !== requested) throw new TypeError("Lifecycle job readback alias does not match the request.");
+    return result;
+  }
+
   /** POST /api/v1/jobs/{jobId}/cancel — durable request; finality remains on the job. */
   public async cancelJob(
     jobId: string,
@@ -961,8 +1266,7 @@ export class MediaCanonicalClient {
   }
 
   /**
-   * No watch/event-stream route exists in the admitted contract — this is an
-   * explicit NOT_ADMITTED, never an invented endpoint.
+   * No stream watch route exists; native lifecycle pulls remain separate from per-stream watch.
    */
   public watchStream(_sessionId: string): Promise<never> {
     return Promise.reject(new MediaOperationNotAdmittedError("media.stream.watch"));
@@ -973,7 +1277,7 @@ export class MediaCanonicalClient {
     return Promise.reject(new MediaOperationNotAdmittedError("media.operation.check-outcome"));
   }
 
-  /** No cursor pagination exists in the contract; use listJobs({limit}). */
+  /** No job-list cursor pagination exists in the contract; use listJobs({limit}). */
   public listJobsPage(_cursor: string): Promise<never> {
     return Promise.reject(new MediaOperationNotAdmittedError("media.job.list-cursor"));
   }

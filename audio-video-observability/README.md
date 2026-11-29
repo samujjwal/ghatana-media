@@ -14,15 +14,19 @@ The [Wave 2 plan](../docs/implementation/MEDIA-BACKEND-MODALITY-WAVE2-EXECUTION.
 
 ## Testing and change policy
 
-Run affected selectors with `-Pghatana.media.compositeScope=FOCUSED -Pghatana.media.focusedModules=observability` and the module's `test` task from the Media root. Required cases include empty/missing/slow health checks, configured and unknown service names for Check/Watch, startup/shutdown, trace scope cleanup, hostile labels, privacy markers, stale measurements and alert rules. Keep metric identities compatible with existing rules; changes require consumer tests. Fixtures do not prove deployed alert delivery or a real modality baseline.
+Run affected selectors with `-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FOCUSED -Pghatana.media.focusedModules=observability` and the module's `test` task from the Media root. Required cases include empty/missing/slow health checks, configured and unknown service names for Check/Watch, startup/shutdown, trace scope cleanup, hostile labels, privacy markers, stale measurements and alert rules. Keep metric identities compatible with existing rules; changes require consumer tests. Fixtures do not prove deployed alert delivery or a real modality baseline.
 
 ## Local resource profile fixture
 
 The test-only resource profiler runs bounded local workloads at concurrency 1, 16, and 64 and
-records operation p50/p95/p99, throughput, JVM process CPU time, and sampled maxima for JVM heap,
-process RSS, and thread count. Heap/thread samples are taken every 10 ms and process RSS samples
-every 250 ms, so a short-lived spike between samples can be missed; the TSV names these values
-`*_sampled_peak_*` to preserve that limitation in exported artifacts. It emits a row scoped as
+records operation p50/p95/p99, throughput, JVM process CPU time, sampled maxima for JVM heap,
+process RSS, open file descriptors, and thread count, plus the process file-descriptor limit. Heap
+and thread samples are taken every 10 ms. Process RSS and open file-descriptor samples share the
+existing 250 ms sampler, so a short-lived spike between samples can be missed; the TSV names these
+values `*_sampled_peak_*` to preserve that limitation in exported artifacts. The process
+file-descriptor limit is read from `UnixOperatingSystemMXBean` and is not sampled. Both descriptor
+readings describe only the current JVM process, not child processes such as FFmpeg. Unsupported or
+invalid readings stay `NOT_MEASURED` with a reason; the profiler never substitutes zero. It emits a row scoped as
 `local-test-workload-no-provider`, marked `NOT_ADMITTED`, with
 the requested operation count, configured time budget, runtime environment, and measured-resource
 caps/results. The model and corpus are `NOT_CONFIGURED`. This is a harness check, not a Media
@@ -32,7 +36,10 @@ Run the focused fixture from the Media repository root:
 
 ```sh
 MEDIA_RESOURCE_PROFILE_OUTPUT="$PWD/build/reports/media-resource-profile.tsv" \
-  ./gradlew :services:media:audio-video-observability:test \
+  ./gradlew --offline -Pghatana.media.compositeScope=FOCUSED \
+  -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE \
+  -Pghatana.media.focusedModules=observability \
+  :services:media:audio-video-observability:test \
   --tests 'com.ghatana.audiovideo.observability.performance.MediaResourceProfileHarnessTest'
 ```
 

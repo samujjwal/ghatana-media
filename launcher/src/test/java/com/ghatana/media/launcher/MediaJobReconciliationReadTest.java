@@ -53,7 +53,7 @@ class MediaJobReconciliationReadTest {
     @Test
     void jobReadReturnsUnknownOnlyForExactRequestIdAndNeverDispatchesWork() throws Exception {
         var root = Files.createTempDirectory("media-reconciliation-read-");
-        var jobs = new LocalMediaRuntimeSupport.JobStore();
+        var jobs = Mockito.spy(new LocalMediaRuntimeSupport.JobStore());
         var providerCalls = new AtomicInteger();
         jobs.create(new ProcessingJob(
                 "job-1", "request-1", "tenant-a", "principal-a", "artifact-1", JobType.VISION,
@@ -123,6 +123,16 @@ class MediaJobReconciliationReadTest {
             ExchangeResult duplicate = request(
                     handler, "/api/v1/jobs/job-1?requestId=request-1&requestId=request-1");
             assertThat(duplicate.status()).isEqualTo(400);
+
+            Mockito.clearInvocations(jobs);
+            ExchangeResult unsupportedOnly = request(handler, "/api/v1/jobs/job-1?cursor=x");
+            ExchangeResult unsupportedMixed = request(
+                    handler, "/api/v1/jobs/job-1?requestId=request-1&cursor=x");
+            assertThat(unsupportedOnly.status()).isEqualTo(400);
+            assertThat(unsupportedOnly.body()).contains("INVALID_REQUEST");
+            assertThat(unsupportedMixed.status()).isEqualTo(400);
+            assertThat(unsupportedMixed.body()).contains("INVALID_REQUEST");
+            Mockito.verify(jobs, Mockito.never()).find(Mockito.anyString(), Mockito.anyString());
             assertThat(providerCalls).hasValue(0);
 
             ExchangeResult scrape = request(handler, "/metrics", "text/plain; version=0.0.4");
@@ -172,26 +182,33 @@ class MediaJobReconciliationReadTest {
     @Test
     void listLimitRejectsDuplicateAndOutOfSchemaValuesWithoutChangingQueryMeaning() throws Exception {
         var root = Files.createTempDirectory("media-http-list-limit-");
+        var jobs = Mockito.spy(new LocalMediaRuntimeSupport.JobStore());
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
                 new LocalMediaRuntimeSupport.FileArtifactStore(root),
-                new LocalMediaRuntimeSupport.JobStore(),
+                jobs,
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 List.of(processingProvider(new AtomicInteger())),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
         try {
             MediaHttpHandler handler = new MediaHttpHandler(runtime);
-            assertThat(request(handler, "/api/v1/jobs?limit=1").status()).isEqualTo(200);
             for (String invalid : List.of(
                     "/api/v1/jobs?limit=0",
                     "/api/v1/jobs?limit=1001",
                     "/api/v1/jobs?limit=1&limit=2",
-                    "/api/v1/jobs?limit=")) {
+                    "/api/v1/jobs?limit=",
+                    "/api/v1/jobs?limit=1&",
+                    "/api/v1/jobs?status=COMPLETED",
+                    "/api/v1/jobs?page=2",
+                    "/api/v1/jobs?limit=1&status=COMPLETED")) {
                 ExchangeResult response = request(handler, invalid);
                 assertThat(response.status()).as("query %s", invalid).isEqualTo(400);
                 assertThat(response.body()).contains("INVALID_REQUEST");
             }
+            Mockito.verify(jobs, Mockito.never())
+                    .listSnapshot(Mockito.anyString(), Mockito.anyString(), Mockito.anyInt());
+            assertThat(request(handler, "/api/v1/jobs?limit=1").status()).isEqualTo(200);
         } finally {
             runtime.close();
         }
@@ -440,6 +457,7 @@ class MediaJobReconciliationReadTest {
     @Test
     void unadmittedSpeechToTextReturnsTypedZeroEffectApiError() throws Exception {
         var root = Files.createTempDirectory("media-stt-not-admitted-");
+        var providerCalls = new AtomicInteger();
         MediaProcessingProvider visionOnly = new MediaProcessingProvider() {
             @Override public String providerId() { return "vision-only"; }
             @Override public String providerVersion() { return "test-v1"; }
@@ -449,6 +467,7 @@ class MediaJobReconciliationReadTest {
             @Override public int priority() { return 0; }
             @Override public ProcessingBoundary processingBoundary() { return ProcessingBoundary.LOCAL; }
             @Override public CompletableFuture<Map<String, Object>> process(ProcessingContext context) {
+                providerCalls.incrementAndGet();
                 throw new AssertionError("an unadmitted STT request must not call a provider");
             }
             @Override public CancellationOutcome cancel(
@@ -477,11 +496,19 @@ class MediaJobReconciliationReadTest {
                     + "\"artifactId\":\"" + artifact.artifactId() + "\","
                     + "\"expectedArtifactVersion\":\"" + artifact.version().value() + "\","
                     + "\"jobType\":\"SPEECH_TO_TEXT\",\"parameters\":{}}";
+            ExchangeResult unsupportedQuery = post(runtime, "/api/v1/jobs?cursor=x", json);
+
+            assertThat(unsupportedQuery.status()).isEqualTo(400);
+            assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
+            assertThat(runtime.jobs("tenant-a", "principal-a", 10)).isEmpty();
+            assertThat(providerCalls).hasValue(0);
+
             ExchangeResult response = post(runtime, "/api/v1/jobs", json);
 
             assertThat(response.status()).isEqualTo(422);
             assertThat(response.body()).contains("MEDIA_CAPABILITY_NOT_ADMITTED", "NOT_ADMITTED", "SPEECH_TO_TEXT");
             assertThat(runtime.jobs("tenant-a", "principal-a", 10)).isEmpty();
+            assertThat(providerCalls).hasValue(0);
         } finally {
             runtime.close();
         }

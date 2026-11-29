@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaHttpUploadJourneyTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-29T14:29:55.744Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="1.828">
+  <properties/>
+  <testcase name="authenticatedUploadResumesExactChunkAndPublishesOnlyMatchingArtifactVersion()" classname="com.ghatana.media.launcher.MediaHttpUploadJourneyTest" time="1.816"/>
+  <system-out><![CDATA[{"instant":{"epochSecond":1795962596,"nanoOfSecond":967565409},"thread":"HTTP-Dispatcher","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_STARTED tenantId=http-upload-tenant uploadId=56757016-70b1-437d-9573-9e8a7b621e2f contentType=audio/wav expectedSize=38 classification=INTERNAL","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":47,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795962597,"nanoOfSecond":534231265},"thread":"HTTP-Dispatcher","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_COMPLETED tenantId=http-upload-tenant uploadId=56757016-70b1-437d-9573-9e8a7b621e2f artifactId=2e29685c-3f61-4aa6-b4b5-90cae75986fe size=38 sha256=2fba4ec09f1018cc45fb2cd63ec3dafc2a5c68063ef9081fd3d3274bd67fb13c classification=INTERNAL","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":86,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

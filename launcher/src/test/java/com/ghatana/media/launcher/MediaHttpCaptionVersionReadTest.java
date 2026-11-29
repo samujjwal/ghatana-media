@@ -66,10 +66,15 @@ class MediaHttpCaptionVersionReadTest {
             ExchangeResult maximumLength = request(handler,
                     "/api/v1/caption-versions?sourceArtifactId=" + maximumSourceId
                             + "&sourceArtifactVersionId=" + maximumVersionId);
+            ExchangeResult unsupportedParameter = request(handler,
+                    "/api/v1/caption-versions?sourceArtifactId=source-a"
+                            + "&sourceArtifactVersionId=version-a&cursor=ignored");
 
             assertThat(rawPlus.status()).as(rawPlus.body()).isEqualTo(200);
             assertThat(escapedPlus.status()).as(escapedPlus.body()).isEqualTo(200);
             assertThat(maximumLength.status()).as(maximumLength.body()).isEqualTo(200);
+            assertThat(unsupportedParameter.status()).as(unsupportedParameter.body()).isEqualTo(400);
+            org.mockito.Mockito.verify(captionStore, org.mockito.Mockito.times(3)).ready();
             org.mockito.ArgumentCaptor<String> artifactIds = org.mockito.ArgumentCaptor.forClass(String.class);
             org.mockito.ArgumentCaptor<String> versionIds = org.mockito.ArgumentCaptor.forClass(String.class);
             org.mockito.Mockito.verify(captionStore, org.mockito.Mockito.times(3))
@@ -77,6 +82,11 @@ class MediaHttpCaptionVersionReadTest {
                             org.mockito.ArgumentMatchers.eq("principal-a"), artifactIds.capture(), versionIds.capture());
             assertThat(artifactIds.getAllValues()).containsExactly("source+one", "source+one", maximumSourceId);
             assertThat(versionIds.getAllValues()).containsExactly("version+one", "version+one", maximumVersionId);
+            org.mockito.Mockito.verify(captionStore, org.mockito.Mockito.never()).versions(
+                    org.mockito.ArgumentMatchers.eq("tenant-a"),
+                    org.mockito.ArgumentMatchers.eq("principal-a"),
+                    org.mockito.ArgumentMatchers.eq("source-a"),
+                    org.mockito.ArgumentMatchers.eq("version-a"));
         } finally {
             captions.close();
             runtime.close();
@@ -194,6 +204,16 @@ class MediaHttpCaptionVersionReadTest {
             org.mockito.Mockito.verify(captionStore).version("tenant-a", "principal-a", maximumId);
             org.mockito.Mockito.verify(captionStore, org.mockito.Mockito.never())
                     .version("tenant-a", "principal-a", "v".repeat(256));
+
+            org.mockito.Mockito.clearInvocations(captionStore, rights);
+            ExchangeResult unsupportedQuery = request(
+                    handler, "/api/v1/caption-versions/" + maximumId + "?cursor=x");
+            assertThat(unsupportedQuery.status()).as(unsupportedQuery.body()).isEqualTo(400);
+            assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
+            org.mockito.Mockito.verify(captionStore, org.mockito.Mockito.never()).ready();
+            org.mockito.Mockito.verify(captionStore, org.mockito.Mockito.never())
+                    .version(anyString(), anyString(), anyString());
+            org.mockito.Mockito.verify(rights, org.mockito.Mockito.never()).ready();
         } finally {
             captions.close();
             runtime.close();

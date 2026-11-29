@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.runtime.MultimodalOperationSpecTest" tests="25" skipped="0" failures="0" errors="0" timestamp="2026-11-28T23:36:11.401Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="1.451">
+  <properties/>
+  <testcase name="canonicalCrossModalSpecRequiresTwoDistinctChildModalities()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.586"/>
+  <testcase name="extentMappingIsExactRationalOrAbsent()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.037"/>
+  <testcase name="specRoundTripsThroughParametersAndDigestIsStable()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.082"/>
+  <testcase name="fusedResultHashesFullChildInputAndReportsCharacterBudgetTruncation()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.093"/>
+  <testcase name="specIsRequiredForMultimodalJobs()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.041"/>
+  <testcase name="allSevenCanonicalOperationsRoundTripWithoutAddingChildCardinalityRules()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.023"/>
+  <testcase name="fusedResultGroundsTimedObservationsOnTheBoundSourceClock()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.072"/>
+  <testcase name="crossModalMinimumIsLimitedToTheExactCapabilityOperationPair()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.027"/>
+  <testcase name="childListsAreBoundedByIterationEvenWhenReportedSizeLies()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.107"/>
+  <testcase name="timedObservationProjectionRespectsGlobalBudgetWithoutReadingExcessItems()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.019"/>
+  <testcase name="malformedTimedObservationsAreNotTreatedAsAbsent()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.004"/>
+  <testcase name="childRequestIdsAreDeterministicAndBounded()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.007"/>
+  <testcase name="fusedResultRejectsExcessChildJobsWithoutReadingTheNinth()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.005"/>
+  <testcase name="malformedSpecsFailClosed()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.017"/>
+  <testcase name="timedObservationProjectionCapsPerChildEntriesWithoutReadingTheExcessItem()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.022"/>
+  <testcase name="fusedResultSortsProjectedFieldsAndKeepsDigestIndependentOfInsertionOrder()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.018"/>
+  <testcase name="fusedResultRejectsOversizedNonTimingFieldsInsteadOfReturningPartialSuccess()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.013"/>
+  <testcase name="declaredSourceClockRequiresTheExactMetadataQuadruple()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.017"/>
+  <testcase name="timedObservationEntriesAreBoundedAndGroundable()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.017"/>
+  <testcase name="unknownCrossedAndUnsupportedVersionedOperationPairsFailClosed()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.007"/>
+  <testcase name="nestedMultimodalChildrenAreRejected()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.002"/>
+  <testcase name="specBindingRequiresExactRequestAndArtifact()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.019"/>
+  <testcase name="timingBudgetDispositionRemainsExplicitWhenTheEmptyTimingFieldCannotFit()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.027"/>
+  <testcase name="sourceClockBindingRoundTripsWithOptionalFields()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.018"/>
+  <testcase name="fusedResultReportsUndeterminedForNoncomparableOrMissingClocks()" classname="com.ghatana.media.runtime.MultimodalOperationSpecTest" time="0.012"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

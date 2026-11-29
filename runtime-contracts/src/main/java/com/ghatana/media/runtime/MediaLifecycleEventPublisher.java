@@ -1,5 +1,7 @@
 package com.ghatana.media.runtime;
 
+import java.util.Optional;
+
 /**
  * Event Plane publication boundary for neutral Media lifecycle facts.
  *
@@ -26,5 +28,15 @@ public interface MediaLifecycleEventPublisher extends AutoCloseable {
         }
         return publishWithReceipt(event);
     }
+
+    /**
+     * Performs exact readback without publishing. Empty means the exact key is absent;
+     * transport, malformed, and mismatched responses must remain indeterminate.
+     */
+    default Optional<MediaLifecyclePublicationReceipt> lookupExactReceipt(MediaLifecycleEvent event) {
+        throw new MediaLifecyclePublicationOutcomeUnknownException(
+                "Lifecycle publisher does not support read-only exact receipt lookup");
+    }
+
     @Override default void close() { }
 }

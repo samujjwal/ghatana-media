@@ -96,15 +96,34 @@ function exactAgentDefinitionBoundary(input) {
       || new Set(contracts.map((row) => row.toolId)).size !== 4
       || new Set(tools.map((row) => row.id)).size !== 4) return false;
     const contractByTool = new Map(contracts.map((row) => [row.toolId, row]));
+    const operationBindingProfiles = {
+      "owner-defined-operation-candidate; adapter-mapping-and-runtime-pending": {
+        contractStatus: "OWNER_DEFINED_OPERATION_CANDIDATE; adapter mapping and runtime admission pending",
+        requestAdapterStatus: "NOT_IMPLEMENTED",
+        resultAdapterStatus: "NOT_IMPLEMENTED",
+      },
+      "source-bound-by-PXD-238/PXD-240; request-mapping-implemented-but-not-wired; result-and-runtime-pending": {
+        contractStatus: "OWNER_DEFINED_CANONICAL_OPERATION_BINDING; request mapping implemented but not wired, result adapter, independent review, and runtime admission pending",
+        requestAdapterStatus: "SOURCE_BOUND_IMPLEMENTED_NOT_WIRED",
+        resultAdapterStatus: "SOURCE_BOUND_NOT_IMPLEMENTED",
+        sourceDecisionRefs: [".product-experience/decision-log.md#PXD-238", ".product-experience/decision-log.md#PXD-239"],
+        artifactMetadataDecisionRef: ".product-experience/decision-log.md#PXD-240",
+      },
+    };
     for (const tool of tools) {
       const contract = contractByTool.get(tool.id);
+      const operationBindingProfile = operationBindingProfiles[tool.operationBinding?.status];
       if (!contract || tool.mediaDefinitionContractRef !== `${TOOL_CONVENTIONS_PATH}#mediaOwnedToolDefinitionContracts/contracts/@id=${contract.id}`
         || tool.executionAdmitted !== false
-        || tool.operationBinding?.status !== "owner-defined-operation-candidate; adapter-mapping-and-runtime-pending"
+        || !operationBindingProfile
+        || contract.operationBindingStatus !== operationBindingProfile.contractStatus
         || contract.runtimeAdmission !== "NOT_ADMITTED"
-        || contract.operationBindingStatus !== "OWNER_DEFINED_OPERATION_CANDIDATE; adapter mapping and runtime admission pending"
-        || contract.requestAdapter?.status !== "NOT_IMPLEMENTED"
-        || contract.resultAdapter?.status !== "NOT_IMPLEMENTED") return false;
+        || contract.requestAdapter?.status !== operationBindingProfile.requestAdapterStatus
+        || contract.resultAdapter?.status !== operationBindingProfile.resultAdapterStatus) return false;
+      if (operationBindingProfile.sourceDecisionRefs
+        && (!operationBindingProfile.sourceDecisionRefs.includes(contract.sourceDecisionRef)
+          || !operationBindingProfile.sourceDecisionRefs.includes(contract.resultContentDecisionRef)
+          || contract.requestAdapter?.artifactMetadataDecisionRef !== operationBindingProfile.artifactMetadataDecisionRef)) return false;
       const ref = contract.canonicalOperationRef;
       const [sourcePath, selector] = typeof ref === "string" ? ref.split("#", 2) : [];
       const operation = sourcePath === ".product-experience/pdp-1-domain-data/operations.yaml"
@@ -127,9 +146,99 @@ function exactOperationSourceReview(input) {
     const operations = parseYamlSource(input.pdp1Operations ?? "");
     const wire = parseYamlSource(input.ownerActionWireContracts ?? "");
     const reconciliations = review?.currentSemanticReconciliation?.records;
+    const currentDelta = review?.currentSourceDeltaReview;
+    const currentDeltaGroups = currentDelta?.sourceChangeGroups;
+    const currentDeltaRefs = [
+      ".product-experience/decision-log.md#PXD-238",
+      ".product-experience/decision-log.md#PXD-239",
+      ".product-experience/decision-log.md#PXD-242",
+      ".product-experience/decision-log.md#PXD-250",
+      ".product-experience/decision-log.md#PXD-258",
+      ".product-experience/decision-log.md#PXD-260",
+    ];
+    const currentDeltaTestPaths = [
+      "tests/media-agent-tool-definition-contracts.test.mjs",
+      "tests/pdp1-requiredness-regression.test.mjs",
+      "tests/pdp1-pxd250-noise-suppression-source-binding.test.mjs",
+      "tests/pdp1-stream-source-binding-delta.test.mjs",
+    ];
+    const currentDeltaTestPins = currentDelta?.focusedVerification?.testSourcePins;
+    const operationCatalog = operations?.capabilityOperationContracts;
+    const jobListOperation = operations?.ownerDefinedOperationContracts?.records?.find(
+      ({ id }) => id === "media.operation.job-list.v1",
+    );
+    const crossModalOperation = operationCatalog?.records?.find(
+      ({ id }) => id === "media.operation.capability.media-multimodal-analyze-cross-modal",
+    );
+    const crossModalOutput = operationCatalog?.outputPayloadSchemas?.find(
+      ({ id }) => id === "media.typed-output.source-grounded-cross-modal-result-with-provenance-and-uncertainty",
+    );
+    const noiseOperation = operationCatalog?.records?.find(
+      ({ id }) => id === "media.operation.capability.media-enhance-audio-noise-suppression",
+    );
+    const streamOpenOperation = operationCatalog?.records?.find(
+      ({ id }) => id === "media.operation.capability.media-stream-session-open",
+    );
+    const streamInput = operationCatalog?.inputPayloadSchemas?.find(
+      ({ id }) => id === "media.typed-input.stream-session-request",
+    );
+    const streamReconnectInput = operationCatalog?.inputPayloadSchemas?.find(
+      ({ id }) => id === "media.typed-input.stream-session-reconnect-request",
+    );
+    const streamClockDomain = streamInput?.schema?.properties?.payload?.properties?.clockDomainRef;
+    const childCancellationScope = operations?.individualOperationContracts?.records?.find(
+      ({ id }) => id === "media.operation-slice.cancel-job",
+    )?.ownerDefinition?.childCancellationRule?.scopeStatus;
+    const exactCurrentDeltaReview = currentDelta?.reviewId === "PDP1-OPERATIONS-CURRENT-SOURCE-DELTA-2026-11-29"
+      && currentDelta.status === "INTERNAL_SOURCE_REVIEW_COMPLETE; PHASE_ACCEPTANCE_NOT_CLAIMED"
+      && currentDelta.sourcePath === ".product-experience/pdp-1-domain-data/operations.yaml"
+      && currentDelta.currentSourceSha256 === sha256
+      && currentDelta.baseline?.commit === "ebcbdfca77aecfd8a1d1b3b252259fe914fd0208"
+      && currentDelta.baseline?.sourceSha256 === "3e11254e703f6a827891f3523007144d93979ef009e41dec1ca2c1077e90516b"
+      && currentDelta.relatedOwnerSource?.path === ".product-experience/pdp-1-domain-data/owner-action-wire-contracts.yaml"
+      && currentDelta.relatedOwnerSource?.recordCount === 79
+      && currentDelta.relatedOwnerSource?.currentSourceSha256 === wireSha256
+      && Array.isArray(currentDeltaGroups)
+      && currentDeltaGroups.length === currentDeltaRefs.length
+      && currentDeltaRefs.every((id) => currentDeltaGroups.some((row) => row?.decisionRef === id))
+      && currentDeltaGroups.every((row) => row?.selectors?.length > 0 && row?.reconciledMeaning?.length > 40
+        && row?.focusedTests?.length > 0 && row.focusedTests.every((path) => currentDeltaTestPaths.includes(path)))
+      && Array.isArray(currentDeltaTestPins)
+      && currentDeltaTestPins.length === currentDeltaTestPaths.length
+      && currentDeltaTestPaths.every((path) => currentDeltaTestPins.some((pin) => pin?.path === path
+        && pin.sha256 === createHash("sha256").update(read(path)).digest("hex")))
+      && currentDelta.focusedVerification?.aggregate?.tests === 14
+      && currentDelta.focusedVerification.aggregate.failures === 0
+      && currentDelta.focusedVerification.aggregate.errors === 0
+      && currentDelta.focusedVerification.aggregate.skipped === 0
+      && currentDelta.focusedVerification.aggregate.status === "PASS"
+      && currentDelta.boundaries?.definitionStatus === "SOURCE_RECONCILED_FOR_DEVELOPMENT"
+      && currentDelta.boundaries?.ownerAcceptance === "NOT_CLAIMED"
+      && currentDelta.boundaries?.independentReview === "OPEN"
+      && currentDelta.boundaries?.runtimeAdmission === "NOT_ADMITTED"
+      && currentDelta.boundaries?.transportAdmission === "NOT_ADMITTED"
+      && currentDelta.boundaries?.phaseAcceptanceClaim === "NONE"
+      && currentDelta.boundaries?.denominatorChanged === false
+      && jobListOperation?.decisionRef === ".product-experience/decision-log.md#PXD-242"
+      && /one coherent store snapshot for the exact bounded query/u.test(jobListOperation.readSemantics ?? "")
+      && crossModalOperation?.requestSchema?.required?.includes("input2")
+      && crossModalOperation.requestSchema.properties?.input2?.properties?.payload?.required?.includes("criteria")
+      && crossModalOutput?.contentSchemaRef === "media.multimodal.result-content.cross-modal.v1"
+      && crossModalOutput.contentSchema?.sourceDecisionRef === ".product-experience/decision-log.md#PXD-239"
+      && noiseOperation?.requestSchema?.properties?.parameters?.properties?.profileRef?.const === "RMS_BLOCK_GATE_V1"
+      && noiseOperation.requestSchema.properties?.parameters?.properties?.noiseOnlyFrameRange?.additionalProperties === false
+      && streamOpenOperation?.decisionRef === ".product-experience/decision-log.md#PXD-260"
+      && ["sessionDisposition", "sourceRef", "sequenceStart", "clockDomainRef"].every((field) =>
+        streamInput?.schema?.properties?.payload?.required?.includes(field))
+      && streamClockDomain?.maxLength === 128
+      && streamClockDomain?.pattern === "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      && JSON.stringify(streamReconnectInput?.schema?.properties?.payload?.properties?.clockDomainRef) === JSON.stringify(streamClockDomain)
+      && currentDelta.implementationStatusOnlyDelta?.currentValue === childCancellationScope
+      && /IMPLEMENTATION_STATUS_ONLY/u.test(currentDelta.implementationStatusOnlyDelta?.disposition ?? "");
     return review?.schemaVersion === "media.pdp1-operation-current-source-review.v1"
       && review.sourcePath === ".product-experience/pdp-1-domain-data/operations.yaml"
       && review.currentSourceSha256 === sha256
+      && exactCurrentDeltaReview
       && review.relatedOwnerSourceReconciliation?.sourcePath === ".product-experience/pdp-1-domain-data/owner-action-wire-contracts.yaml"
       && review.relatedOwnerSourceReconciliation?.recordCount === 79
       && review.relatedOwnerSourceReconciliation?.currentSourceSha256 === wireSha256
@@ -503,6 +612,7 @@ export function parseNotAdmittedSdkRoutes(parityMatrix) {
       // for older/parity test fixtures without the new field.
       && (entry.pathIdentityStatus !== undefined
         ? entry.pathIdentityStatus === "RETAINED_LEGACY_CANDIDATE"
+          && entry.methodDispatchStatus === "DISPATCHABLE"
         : !String(entry.currentObservation ?? "").startsWith("RETIRED_FROM_SOURCE")))
     .map((entry) => ({ source: String(entry.source).trim(), method: entry.method, path: entry.path, disposition: "NOT_ADMITTED" }));
 }
@@ -902,6 +1012,9 @@ export function analyzeContractParity(input, { mode = "strict" } = {}) {
           finding: dispositionedToolFinding.finding,
           reason: "All four exact handler boundaries are deliberately unsupported and NOT_ADMITTED; execution and Shared admission are separate from development definition completion.",
         });
+      } else if (dispositionedToolFinding && toolIds.length === 4) {
+        reconciledFindings.splice(reconciledFindings.indexOf(dispositionedToolFinding), 1);
+        gaps.push("definition-only prerequisite failed: exact four-tool source definitions, operation joins, or NOT_ADMITTED/NOT_BOUND boundary are invalid");
       }
     }
     const operationFinding = gaps.find((gap) => gap === `semantic binding unresolved: PDP-1 operations remain ${operationStatus}; structural identities are not accepted mappings`);

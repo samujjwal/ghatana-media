@@ -1,0 +1,32 @@
+schemaVersion: media.api-operation.v1
+operationId: acknowledgeMediaLifecycleEvents
+route: { method: PUT, path: /api/v1/lifecycle-events/checkpoint }
+decisionRef: .product-experience/decision-log.md#PXD-268
+authorityRefs:
+  - .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor
+  - .product-experience/pdp-2-design-interface-system/api/auth.yaml#nativeLifecycleEventOperations
+authentication: verified-host-identity
+permission: media:event:checkpoint
+consumerKey: [trustedTenant, verifiedPrincipal]
+request:
+  schema: LifecycleCheckpointAck.v1
+  schemaRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/LifecycleCheckpointAck.v1
+  required: [expectedVersion, deliveryReceipt]
+  expectedVersion: { type: integer, minimum: 0 }
+  deliveryReceipt: { type: string, format: opaque-signed-receipt }
+response:
+  status: 200
+  schema: MediaLifecycleCheckpoint.v1
+  schemaRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/MediaLifecycleCheckpoint.v1
+  fields: [authorityRef, consumerGroup, version, nativePosition, "cursor?"]
+  update: receipt-range-must-start-immediately-after-current-nativePosition; no-gap-monotonic-advance; same-receipt-replay-is-idempotent
+  concurrency: stale-expectedVersion-or-regression-returns-409; checkpoint-readback-reconciles-ambiguous-ACK
+errors:
+  400: malformed-or-forged-receipt
+  401: missing-or-invalid-verified-identity
+  403: missing-current-exact-PolicyEngine-ALLOW
+  409: stale-version-regressing-or-skipped-checkpoint
+  410: RESET_REQUIRED-for-expired-receipt-or-retention-floor
+  503: authoritative-PolicyEngine-or-checkpoint-store-unavailable; no-advance-on-policy-unavailability
+negativeCases: [receipt-from-other-tenant-or-principal,receipt-with-mutated-event-fingerprint,skipped-position,checkpoint-regression,duplicate-effect-claimed-by-delivery-receipt]
+status: owner-defined-contract; implementation-and-runtime-admission-open

@@ -8,9 +8,14 @@ import {
   createMediaCanonicalClient,
   parseCanonicalProcessingJob,
   parseCanonicalStreamSession,
+  parseCanonicalNativeLifecycleFeedRecord,
   type CanonicalProcessingJob,
   type CanonicalStreamSession,
 } from "./canonical-operations";
+import type {
+  MediaLifecycleEventPage,
+  MediaLifecycleJobReadback,
+} from "@audio-video/types/contracts";
 
 const timestamp = "2026-10-30T12:00:00.000Z";
 const connectionToken = "a".repeat(32) + "-one-time";
@@ -474,6 +479,101 @@ describe("MediaCanonicalClient job operations", () => {
     await expect(client.getJob("job-1")).resolves.toMatchObject({ jobId: "job-1" });
     expect(new Headers(calls[0]!.init.headers).get("X-API-Key")).toBe("configured-api-key");
   });
+
+  it("uses the native lifecycle pull, checkpoint, ACK, and alias readback routes", async () => {
+    const alias = `r1_${"a".repeat(64)}`;
+    const cursor = "opaque+/=";
+    const record = {
+      recordVersion: 1,
+      event: {
+        schemaVersion: "1.0.0", eventRef: `r1_${"b".repeat(64)}`, eventType: "media.upload.started",
+        tenantRef: `r1_${"c".repeat(64)}`, principalRef: `r1_${"d".repeat(64)}`,
+        correlationRef: `r1_${"e".repeat(64)}`, causationRef: "", aggregateType: "upload",
+        aggregateRef: alias, aggregateVersion: 1, classification: "INTERNAL", occurredAt: timestamp,
+        appendFinality: "NON_FINAL_APPEND", terminalReadbackRequired: false,
+      },
+      data: { uploadId: alias, expectedByteLength: 12 },
+    };
+    const checkpoint = { authorityRef: "policy-decision-1", consumerGroup: "media.lifecycle.v1", version: 0, nativePosition: 0 };
+    const { fetchImpl, calls } = recordedFetch((url, init) => {
+      if (url.includes("/api/v1/lifecycle-events?") && init.method === "GET") {
+        return jsonResponse({ authorityRef: "policy-decision-1", records: [record], checkpointVersion: 0, deliveryReceipt: "signed-receipt" });
+      }
+      if (url.endsWith("/api/v1/lifecycle-events/checkpoint") && init.method === "GET") return jsonResponse(checkpoint);
+      if (url.endsWith("/api/v1/lifecycle-events/checkpoint") && init.method === "PUT") {
+        return jsonResponse({ authorityRef: "policy-decision-2", consumerGroup: "media.lifecycle.v1", version: 1,
+          nativePosition: 1, cursor: "signed-cursor" });
+      }
+      if (url.endsWith(`/api/v1/jobs/by-lifecycle-ref/${alias}`)) {
+        return jsonResponse({ authorityRef: "policy-decision-3", aggregateRef: alias,
+          jobState: "COMPLETED", aggregateVersion: 4, terminal: true,
+          transcodeResult: { operationRef: "media.deliver.transcode", artifactType: "DELIVERY_PACKAGE",
+            result: { kind: "DELIVERY_PACKAGE", artifactVersionRef: "media-artifact-version:v1:YQ:dg" } } });
+      }
+      throw new Error(`unexpected request ${init.method} ${url}`);
+    });
+    const client = clientWith(fetchImpl);
+    const page = await client.listLifecycleEvents({ limit: 1, cursor });
+    const typedPage: MediaLifecycleEventPage = page;
+    expect(page.records).toHaveLength(1);
+    const firstRecord = typedPage.records[0]!;
+    expect(firstRecord.event.eventType).toBe("media.upload.started");
+    if ("uploadId" in firstRecord.data) {
+      expect(firstRecord.data.uploadId).toBe(alias);
+    }
+    expect(page.checkpointVersion).toBe(0);
+    expect(await client.getLifecycleCheckpoint()).toMatchObject(checkpoint);
+    expect(await client.acknowledgeLifecycleEvents({ expectedVersion: page.checkpointVersion,
+      deliveryReceipt: page.deliveryReceipt! })).toMatchObject({ version: 1, nativePosition: 1 });
+    const readback: MediaLifecycleJobReadback = await client.getJobByLifecycleRef(alias);
+    expect(readback).toMatchObject({ jobState: "COMPLETED", terminal: true,
+      transcodeResult: { artifactType: "DELIVERY_PACKAGE",
+        result: { artifactVersionRef: "media-artifact-version:v1:YQ:dg" } } });
+    expect(calls.map(({ url, init }) => [init.method, url])).toEqual([
+      ["GET", `https://media.example.test/api/v1/lifecycle-events?limit=1&cursor=${encodeURIComponent(cursor)}`],
+      ["GET", "https://media.example.test/api/v1/lifecycle-events/checkpoint"],
+      ["PUT", "https://media.example.test/api/v1/lifecycle-events/checkpoint"],
+      ["GET", `https://media.example.test/api/v1/jobs/by-lifecycle-ref/${encodeURIComponent(alias)}`],
+    ]);
+    expect(calls[0]!.init.body).toBeUndefined();
+    expect(calls[1]!.init.body).toBeUndefined();
+    expect(calls[3]!.init.body).toBeUndefined();
+    expect(JSON.parse(String(calls[2]!.init.body))).toEqual({ expectedVersion: 0, deliveryReceipt: "signed-receipt" });
+    for (const { init } of calls) {
+      const headers = new Headers(init.headers);
+      expect(headers.get("Authorization")).toBe("Bearer bearer-secret");
+      expect(headers.get("X-Tenant-ID")).toBe("tenant-1");
+      expect(headers.get("X-Principal-Id")).toBe("principal-1");
+    }
+  });
+
+  it("surfaces lifecycle authorization errors without retrying or acknowledging the page", async () => {
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse({
+      error: { code: "FORBIDDEN", message: "current event policy denied", retryable: false },
+      meta: { correlationId: "corr-lifecycle-denied" },
+    }, 403));
+    const client = clientWith(fetchImpl);
+
+    await expect(client.listLifecycleEvents({ limit: 5 })).rejects.toMatchObject({
+      name: "MediaClientError",
+      statusCode: 403,
+      detail: { code: "FORBIDDEN", category: "AUTHORIZATION" },
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.init.method).toBe("GET");
+    expect(calls[0]!.url).toBe("https://media.example.test/api/v1/lifecycle-events?limit=5");
+  });
+
+  it("rejects invalid lifecycle bounds and raw job IDs before dispatch", async () => {
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse({}));
+    const client = clientWith(fetchImpl);
+
+    await expect(client.listLifecycleEvents({ limit: 101 })).rejects.toThrow(/1\.\.100/u);
+    await expect(client.listLifecycleEvents({ cursor: "cursor with spaces" })).rejects.toThrow(/opaque token/u);
+    await expect(client.getJobByLifecycleRef("internal-job-id"))
+      .rejects.toThrow(/public r1 alias/u);
+    expect(calls).toHaveLength(0);
+  });
 });
 
 describe("MediaCanonicalClient artifact inspection", () => {
@@ -485,6 +585,21 @@ describe("MediaCanonicalClient artifact inspection", () => {
     expect(calls[0]?.url).toBe("https://media.example.test/api/v1/artifacts/art-1");
     expect(calls[0]?.init.method).toBe("GET");
     expect(calls[0]?.init.body).toBeUndefined();
+  });
+
+  it("preserves historical artifact metadata readback up to 1 TiB without widening upload limits", async () => {
+    const { fetchImpl } = recordedFetch(() => jsonResponse(artifact({ sizeBytes: 1_099_511_627_776 })));
+    await expect(clientWith(fetchImpl).getArtifact("art-1")).resolves.toMatchObject({
+      sizeBytes: 1_099_511_627_776,
+    });
+
+    const oversizedFetch = recordedFetch(() => jsonResponse(artifact({ sizeBytes: 1_099_511_627_777 })));
+    await expect(clientWith(oversizedFetch.fetchImpl).getArtifact("art-1"))
+      .rejects.toThrow(/sizeBytes must be a positive bounded integer/u);
+
+    const unsafeFetch = recordedFetch(() => jsonResponse(artifact({ sizeBytes: Number.MAX_SAFE_INTEGER + 1 })));
+    await expect(clientWith(unsafeFetch.fetchImpl).getArtifact("art-1"))
+      .rejects.toThrow(/sizeBytes must be a positive bounded integer/u);
   });
 
   it("rejects a response outside tenant/principal scope or with another artifact identity", async () => {
@@ -736,6 +851,101 @@ describe("MediaCanonicalClient stream operations", () => {
 });
 
 describe("canonical parsers", () => {
+  it("rejects unknown lifecycle fields, mismatched aliases, and malformed public identifiers", () => {
+    const alias = `r1_${"a".repeat(64)}`;
+    const event = { schemaVersion: "1.0.0", eventRef: `r1_${"b".repeat(64)}`, eventType: "media.upload.started",
+      tenantRef: `r1_${"c".repeat(64)}`, principalRef: `r1_${"d".repeat(64)}`,
+      correlationRef: `r1_${"e".repeat(64)}`, causationRef: "", aggregateType: "upload", aggregateRef: alias,
+      aggregateVersion: 1, classification: "INTERNAL", occurredAt: timestamp,
+      appendFinality: "NON_FINAL_APPEND", terminalReadbackRequired: false };
+    const valid = { recordVersion: 1, event, data: { uploadId: alias, expectedByteLength: 12 } };
+    const parsed = parseCanonicalNativeLifecycleFeedRecord(valid);
+    if (!("uploadId" in parsed.data)) throw new Error("expected upload-started event");
+    expect(parsed.data.uploadId).toBe(alias);
+    expect(() => parseCanonicalNativeLifecycleFeedRecord({ ...valid, data: { ...valid.data, rawUploadId: "upload-1" } }))
+      .toThrow(/strict contract/u);
+    expect(() => parseCanonicalNativeLifecycleFeedRecord({ ...valid, data: { uploadId: `r1_${"f".repeat(64)}`, expectedByteLength: 12 } }))
+      .toThrow(/aggregate alias/u);
+  });
+
+  it("accepts explicitly omitted attempt aliases on pre-attempt terminal events and empty completed outputs", () => {
+    const alias = `r1_${"a".repeat(64)}`;
+    const terminalRecord = (eventType: string, data: Record<string, unknown>) => ({
+      recordVersion: 1,
+      event: {
+        schemaVersion: "1.0.0", eventRef: `r1_${"b".repeat(64)}`, eventType,
+        tenantRef: `r1_${"c".repeat(64)}`, principalRef: `r1_${"d".repeat(64)}`,
+        correlationRef: `r1_${"e".repeat(64)}`, causationRef: "", aggregateType: "job", aggregateRef: alias,
+        aggregateVersion: 2, classification: "INTERNAL", occurredAt: timestamp,
+        appendFinality: "NON_FINAL_APPEND", terminalReadbackRequired: true,
+      },
+      data,
+    });
+
+    expect(parseCanonicalNativeLifecycleFeedRecord(terminalRecord("media.job.cancelled", {
+      jobId: alias, cancellationDisposition: "CONFIRMED_CANCELLED",
+    })).data).not.toHaveProperty("attemptId");
+    expect(parseCanonicalNativeLifecycleFeedRecord(terminalRecord("media.job.failed", {
+      jobId: alias, jobState: "FAILED", failureCode: "INPUT_UNAVAILABLE",
+    })).data).not.toHaveProperty("attemptId");
+    const emptyOutput = parseCanonicalNativeLifecycleFeedRecord(terminalRecord("media.job.completed", {
+      jobId: alias, attemptId: alias, jobState: "COMPLETED", outputVersionRefs: [],
+    }));
+    if (!("outputVersionRefs" in emptyOutput.data)) throw new Error("expected completed event");
+    expect(emptyOutput.data.outputVersionRefs).toEqual([]);
+    const packageResult = { operationRef: "media.deliver.transcode", artifactType: "DELIVERY_PACKAGE",
+      result: { kind: "DELIVERY_PACKAGE", artifactVersionRef: alias } };
+    const packageOutput = parseCanonicalNativeLifecycleFeedRecord(terminalRecord("media.job.completed", {
+      jobId: alias, attemptId: alias, jobState: "COMPLETED", outputVersionRefs: [alias],
+      transcodeResult: packageResult,
+    }));
+    if (!("transcodeResult" in packageOutput.data)) throw new Error("expected completed event");
+    expect(packageOutput.data.transcodeResult).toEqual(packageResult);
+    const noPackageRef = `r1_${"f".repeat(64)}`;
+    const noPackageResult = { operationRef: "media.deliver.transcode", artifactType: "EXPLICIT_DELIVERY_OUTCOME",
+      result: { kind: "EXPLICIT_DELIVERY_OUTCOME", reference: noPackageRef,
+        disposition: "NO_RECONSTRUCTION_OR_INFERENCE" } };
+    const noPackageOutput = parseCanonicalNativeLifecycleFeedRecord(terminalRecord("media.job.completed", {
+      jobId: alias, attemptId: alias, jobState: "COMPLETED", outputVersionRefs: [],
+      transcodeResult: noPackageResult,
+    }));
+    if (!("transcodeResult" in noPackageOutput.data)) throw new Error("expected completed event");
+    expect(noPackageOutput.data.transcodeResult).toEqual(noPackageResult);
+    expect(() => parseCanonicalNativeLifecycleFeedRecord(terminalRecord("media.job.completed", {
+      jobId: alias, attemptId: alias, jobState: "COMPLETED", outputVersionRefs: [],
+      transcodeResult: packageResult,
+    }))).toThrow(/one public output reference/u);
+    expect(() => parseCanonicalNativeLifecycleFeedRecord(terminalRecord("media.job.completed", {
+      jobId: alias, attemptId: alias, jobState: "COMPLETED", outputVersionRefs: [alias],
+      transcodeResult: noPackageResult,
+    }))).toThrow(/empty public artifact manifest/u);
+    expect(() => parseCanonicalNativeLifecycleFeedRecord(terminalRecord("media.job.failed", {
+      jobId: alias, attemptId: null, jobState: "FAILED", failureCode: "INPUT_UNAVAILABLE",
+    }))).toThrow(/r1 alias/u);
+  });
+
+  it("accepts the no-frame stream-close sentinel and rejects values below the P1 minimum", () => {
+    const alias = `r1_${"a".repeat(64)}`;
+    const closedRecord = (lastAcceptedSequence: unknown) => ({
+      recordVersion: 1,
+      event: {
+        schemaVersion: "1.0.0", eventRef: `r1_${"b".repeat(64)}`, eventType: "media.stream.closed",
+        tenantRef: `r1_${"c".repeat(64)}`, principalRef: `r1_${"d".repeat(64)}`,
+        correlationRef: `r1_${"e".repeat(64)}`, causationRef: "", aggregateType: "stream", aggregateRef: alias,
+        aggregateVersion: 2, classification: "INTERNAL", occurredAt: timestamp,
+        appendFinality: "NON_FINAL_APPEND", terminalReadbackRequired: false,
+      },
+      data: { streamSessionId: alias, lastAcceptedSequence, streamState: "CLOSED" },
+    });
+
+    expect(parseCanonicalNativeLifecycleFeedRecord(closedRecord(-1)).data)
+      .toHaveProperty("lastAcceptedSequence", -1);
+    expect(() => parseCanonicalNativeLifecycleFeedRecord(closedRecord(-2)))
+      .toThrow(/Invalid stream-closed data/u);
+    expect(() => parseCanonicalNativeLifecycleFeedRecord(closedRecord(1.5)))
+      .toThrow(/Invalid stream-closed data/u);
+  });
+
   it("ProcessingJob tolerates unknown properties but requires exact enums", () => {
     const parsed: CanonicalProcessingJob = parseCanonicalProcessingJob(
       job({ extraRuntimeField: { nested: true } }));

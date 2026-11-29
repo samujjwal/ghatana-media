@@ -8,7 +8,7 @@ purpose: >-
 denominators:
   guiScreens: 47
   guiScreenFilesIncludingJobFamilySpecialization: 48
-  httpOperations: 27
+  httpOperations: 31
   grpcRpcs: 43
   agentToolHandlers: 4
   planCliCommands: 11

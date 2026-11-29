@@ -97,6 +97,7 @@ val focusedModuleProjectClosure = mapOf(
     ),
     "observability" to setOf(
         ":services:media:audio-video-observability",
+        ":services:media:runtime-contracts",
         ":services:media:libs:common",
         ":services:media:libs:java:common"
     ),

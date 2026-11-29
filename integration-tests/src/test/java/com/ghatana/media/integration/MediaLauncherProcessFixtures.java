@@ -47,7 +47,31 @@ public final class MediaLauncherProcessFixtures {
         @Override public CompletionStage<PolicyDecisionRecord> evaluate(PolicyEvaluationRequest request) {
             String fixtureArtifactId = System.getenv("MEDIA_FIXTURE_ARTIFACT_ID");
             String fixtureSourceVersion = System.getenv("MEDIA_FIXTURE_SOURCE_VERSION");
-            boolean allowed = TENANT.equals(request.tenantId())
+            String nativeTenant = System.getenv("MEDIA_FIXTURE_NATIVE_LIFECYCLE_TENANT");
+            String nativePrincipal = System.getenv("MEDIA_FIXTURE_NATIVE_LIFECYCLE_PRINCIPAL");
+            String operation = request.attributes().get("operation");
+            String targetScope = request.attributes().get("targetScope");
+            boolean nativeLifecycleAllowed = nativeTenant != null && nativeTenant.equals(request.tenantId())
+                    && nativePrincipal != null && nativePrincipal.equals(request.principalId())
+                    && "media.lifecycle.v1".equals(request.targetId())
+                    && "media.lifecycle.v1".equals(targetScope)
+                    && (("media.http.listMediaLifecycleEvents".equals(operation)
+                                    && "READ".equals(request.actionClass())
+                                    && "MEDIA_LIFECYCLE_FEED".equals(request.targetType()))
+                            || ("media.http.getMediaLifecycleCheckpoint".equals(operation)
+                                    && "READ".equals(request.actionClass())
+                                    && "MEDIA_LIFECYCLE_CHECKPOINT".equals(request.targetType()))
+                            || ("media.http.acknowledgeMediaLifecycleEvents".equals(operation)
+                                    && "WRITE_REVERSIBLE".equals(request.actionClass())
+                                    && "MEDIA_LIFECYCLE_CHECKPOINT".equals(request.targetType())));
+            boolean nativeTerminalReadbackAllowed = nativeTenant != null && nativeTenant.equals(request.tenantId())
+                    && nativePrincipal != null && nativePrincipal.equals(request.principalId())
+                    && "media.http.getMediaJobByLifecycleRef".equals(operation)
+                    && "READ".equals(request.actionClass())
+                    && "MEDIA_JOB".equals(request.targetType())
+                    && request.targetId() != null
+                    && request.targetId().equals(targetScope);
+            boolean sourceProcessingAllowed = TENANT.equals(request.tenantId())
                     && PRINCIPAL.equals(request.principalId())
                     && "CALL_EXTERNAL".equals(request.actionClass())
                     && "MEDIA_SOURCE_ARTIFACT".equals(request.targetType())
@@ -58,6 +82,7 @@ public final class MediaLauncherProcessFixtures {
                     && "transcription".equals(request.attributes().get("purpose"))
                     && "NOT_APPLICABLE_HUMAN_CONSENT".equals(request.attributes().get("consentDisposition"))
                     && "fixture:launcher-synthetic-nonhuman".equals(request.attributes().get("provenanceRef"));
+            boolean allowed = nativeLifecycleAllowed || nativeTerminalReadbackAllowed || sourceProcessingAllowed;
             PolicyDecisionOutcome outcome = allowed ? PolicyDecisionOutcome.ALLOW : PolicyDecisionOutcome.DENY;
             PolicyEvaluationContext context = new PolicyEvaluationContext(
                     request.principalId(), request.tenantId(), request.actionClass(), request.targetType(),

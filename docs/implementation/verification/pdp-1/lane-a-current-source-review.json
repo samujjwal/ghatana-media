@@ -7,7 +7,7 @@
     "relationships": ".product-experience/decision-log.md#PXD-140 preserves the historical 14-record relationship review with acceptanceEffect:none; PXD-235 adds three bounded storyboard bindings and does not rewrite that decision."
   },
   "sourceFingerprints": {
-    ".product-experience/pdp-1-domain-data/domain-objects.yaml": "95dd51d72b77bb63c684b0ab468279b4b50983ae4e21712bc446c927a6f89b2f",
+    ".product-experience/pdp-1-domain-data/domain-objects.yaml": "b576a0abfc18322ab146fce48bcaee04ca99bfc097e20624712f40d2c3e86eeb",
     ".product-experience/pdp-1-domain-data/relationships.yaml": "dbbcd3114f42ff8a63a8afcb79c6fe63d4b0b462c1068d6a3d27329a31ec1791",
     ".product-experience/pdp-1-domain-data/canonical-reconciliation.yaml": "5915fff2d3eaa74a65aafd5f58edd15fc5faef42ca7195e6f96b6d75f013e746",
     ".product-experience/pdp-1-domain-data/value-objects.yaml": "d8c9ac7c376961705cb1abc3571f5027319411d9aefb6cbc9b01caebc43e6916",
@@ -27,9 +27,9 @@
     "currentRelationshipPopulationDecision": ".product-experience/pdp-1-domain-data/relationships.yaml#relationshipPopulationAdjudication"
   },
   "population": {
-    "domainObjectRecords": 39,
-    "identityContracts": 38,
-    "canonicalMediaIdentities": 37,
+    "domainObjectRecords": 40,
+    "identityContracts": 39,
+    "canonicalMediaIdentities": 38,
     "sourceObservationWithoutCanonicalIdentity": 1,
     "excludedLegacyTranscriptionIdentity": 1,
     "valueRecords": 13,
@@ -424,6 +424,17 @@
         "destinationRef"
       ],
       "currentScopeStatus": "proposed; pending-owner-review",
+      "classification": "MEDIA_LOGICAL_IDENTITY_DEFINED; OTHER_OBJECT_MEANING_RETAINS_EXPLICIT_SCOPE_STATUS"
+    },
+    {
+      "objectId": "media.domain.transcode-no-package-result",
+      "identityDisposition": "CANONICAL_MEDIA_IDENTITY",
+      "identityTuple": [
+        "tenantId",
+        "jobId",
+        "attemptId"
+      ],
+      "currentScopeStatus": "owner-defined-for-media.deliver.transcode-current-single-target-v1; persistence-writer-readback-and-runtime-qualification-remain-BUILD",
       "classification": "MEDIA_LOGICAL_IDENTITY_DEFINED; OTHER_OBJECT_MEANING_RETAINS_EXPLICIT_SCOPE_STATUS"
     },
     {
@@ -942,15 +953,15 @@
     }
   ],
   "sourceCutRefresh": {
-    "id": "PDP1-LANE-A-CURRENT-SOURCE-REFRESH-2026-11-22-R3",
-    "reviewedOn": "2026-11-22",
+    "id": "PDP1-LANE-A-CURRENT-SOURCE-REFRESH-2026-11-29-R4",
+    "reviewedOn": "2026-11-29",
     "phase": "PDP-1",
     "status": "INTERNAL_CURRENT_SOURCE_REINSPECTION; FULL_LANE_A_POPULATIONS_RETAINED; PHASE_ACCEPTANCE_NOT_CLAIMED",
     "authority": "Internal PDP-1 source-definition review under user-delegated Media definition authority; no owner receipt, independent certification, runtime admission, or phase closure is claimed.",
-    "method": "Re-read the 39 domain objects, 38 typed identity contracts, 17 current relationships, and 13 values. Reconciled only the exact ScenePlan/SceneGraph/ProjectRevision/Timeline mapping under PXD-235 and the affected owner scope statuses. Preserved the historical PXD-140 relationship decision, unrelated review findings, and all storage, runtime, rights, independent-review, and acceptance boundaries.",
+    "method": "Re-read the 40 domain-object records and 39 typed identity contracts. Reconciled only the missing registered reference for media.domain.transcode-no-package-result to its existing PXD-268 owner identity contract; the object and identity tuple were already source-defined. Preserved the excluded Transcription observation, the retained legacy audio persistence observation, historical pins, unrelated review findings, and all storage, runtime, rights, independent-review, and acceptance boundaries.",
     "previousSourceFingerprints": {
-      ".product-experience/pdp-1-domain-data/domain-objects.yaml": "f964f0b49cf125152faf26b0b28da63c7c8d96ad6a4ee71f4243e1b7f11de2d0",
-      ".product-experience/pdp-1-domain-data/relationships.yaml": "359cf7bc9555c4513f7eda5a22373dec0e590f78f8749385915ff24d886030d2",
+      ".product-experience/pdp-1-domain-data/domain-objects.yaml": "95dd51d72b77bb63c684b0ab468279b4b50983ae4e21712bc446c927a6f89b2f",
+      ".product-experience/pdp-1-domain-data/relationships.yaml": "dbbcd3114f42ff8a63a8afcb79c6fe63d4b0b462c1068d6a3d27329a31ec1791",
       ".product-experience/pdp-1-domain-data/canonical-reconciliation.yaml": "5915fff2d3eaa74a65aafd5f58edd15fc5faef42ca7195e6f96b6d75f013e746",
       ".product-experience/pdp-1-domain-data/value-objects.yaml": "d8c9ac7c376961705cb1abc3571f5027319411d9aefb6cbc9b01caebc43e6916",
       ".product-experience/pdp-1-domain-data/versioning.yaml": "5e7d02212416fc112d4ae17194a87bcdc42ca892b6a84104d63e04da5d93592b",
@@ -961,7 +972,7 @@
       ".product-experience/pdp-0-product-truth/schema-bindings.yaml": "32da5a7166a15d48a4653f4a0d49fbbc8d41c6ee2c27d72b0fabd8b53184564e"
     },
     "sourceFingerprints": {
-      ".product-experience/pdp-1-domain-data/domain-objects.yaml": "95dd51d72b77bb63c684b0ab468279b4b50983ae4e21712bc446c927a6f89b2f",
+      ".product-experience/pdp-1-domain-data/domain-objects.yaml": "b576a0abfc18322ab146fce48bcaee04ca99bfc097e20624712f40d2c3e86eeb",
       ".product-experience/pdp-1-domain-data/relationships.yaml": "dbbcd3114f42ff8a63a8afcb79c6fe63d4b0b462c1068d6a3d27329a31ec1791",
       ".product-experience/pdp-1-domain-data/canonical-reconciliation.yaml": "5915fff2d3eaa74a65aafd5f58edd15fc5faef42ca7195e6f96b6d75f013e746",
       ".product-experience/pdp-1-domain-data/value-objects.yaml": "d8c9ac7c376961705cb1abc3571f5027319411d9aefb6cbc9b01caebc43e6916",
@@ -974,12 +985,8 @@
     },
     "changedSourcePins": {
       ".product-experience/pdp-1-domain-data/domain-objects.yaml": {
-        "prior": "f964f0b49cf125152faf26b0b28da63c7c8d96ad6a4ee71f4243e1b7f11de2d0",
-        "current": "95dd51d72b77bb63c684b0ab468279b4b50983ae4e21712bc446c927a6f89b2f"
-      },
-      ".product-experience/pdp-1-domain-data/relationships.yaml": {
-        "prior": "359cf7bc9555c4513f7eda5a22373dec0e590f78f8749385915ff24d886030d2",
-        "current": "dbbcd3114f42ff8a63a8afcb79c6fe63d4b0b462c1068d6a3d27329a31ec1791"
+        "prior": "95dd51d72b77bb63c684b0ab468279b4b50983ae4e21712bc446c927a6f89b2f",
+        "current": "b576a0abfc18322ab146fce48bcaee04ca99bfc097e20624712f40d2c3e86eeb"
       }
     },
     "currentDefinitionReconciliationIds": [
@@ -991,7 +998,18 @@
     ],
     "ownerApproval": "NOT_CLAIMED",
     "independentAcceptance": "NOT_CLAIMED",
-    "runtimeAdmission": "NOT_ADMITTED"
+    "runtimeAdmission": "NOT_ADMITTED",
+    "ownerSourceReconciliation": {
+      "id": "PDP1-IDENTITY-POPULATION-PXD268-2026-11-29",
+      "sourceRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml#canonicalIdentityAdjudication/registeredObjectIdentityRefs",
+      "identitySourceRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.transcode-no-package-result",
+      "objectSourceRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml#objects/@id=media.domain.transcode-no-package-result",
+      "delta": "Added the already-defined transcode-no-package-result identity to the registered reference population; totals are 40 domain objects, 39 registered identity contracts, 38 canonical Media identities, and one retained legacy audio persistence observation. media.domain.transcription remains excluded.",
+      "disposition": "INTERNAL_OWNER_SOURCE_RECONCILIATION; POPULATION_INDEX_ONLY; NO_IDENTITY_SEMANTIC_CHANGE",
+      "acceptanceEffect": "none",
+      "independentReview": "NOT_CLAIMED",
+      "runtimeAdmission": "NOT_ADMITTED"
+    }
   },
   "currentPdp0TemporalReconciliation": {
     "reviewedOn": "2026-10-20",
@@ -1151,7 +1169,59 @@
       "ownerApproval": "NOT_CLAIMED",
       "independentAcceptance": "NOT_CLAIMED",
       "runtimeAdmission": "NOT_ADMITTED"
+    },
+    {
+      "id": "PDP1-LANE-A-CURRENT-SOURCE-REFRESH-2026-11-22-R3",
+      "reviewedOn": "2026-11-22",
+      "phase": "PDP-1",
+      "status": "INTERNAL_CURRENT_SOURCE_REINSPECTION; FULL_LANE_A_POPULATIONS_RETAINED; PHASE_ACCEPTANCE_NOT_CLAIMED",
+      "authority": "Internal PDP-1 source-definition review under user-delegated Media definition authority; no owner receipt, independent certification, runtime admission, or phase closure is claimed.",
+      "method": "Re-read the 39 domain objects, 38 typed identity contracts, 17 current relationships, and 13 values. Reconciled only the exact ScenePlan/SceneGraph/ProjectRevision/Timeline mapping under PXD-235 and the affected owner scope statuses. Preserved the historical PXD-140 relationship decision, unrelated review findings, and all storage, runtime, rights, independent-review, and acceptance boundaries.",
+      "previousSourceFingerprints": {
+        ".product-experience/pdp-1-domain-data/domain-objects.yaml": "f964f0b49cf125152faf26b0b28da63c7c8d96ad6a4ee71f4243e1b7f11de2d0",
+        ".product-experience/pdp-1-domain-data/relationships.yaml": "359cf7bc9555c4513f7eda5a22373dec0e590f78f8749385915ff24d886030d2",
+        ".product-experience/pdp-1-domain-data/canonical-reconciliation.yaml": "5915fff2d3eaa74a65aafd5f58edd15fc5faef42ca7195e6f96b6d75f013e746",
+        ".product-experience/pdp-1-domain-data/value-objects.yaml": "d8c9ac7c376961705cb1abc3571f5027319411d9aefb6cbc9b01caebc43e6916",
+        ".product-experience/pdp-1-domain-data/versioning.yaml": "5e7d02212416fc112d4ae17194a87bcdc42ca892b6a84104d63e04da5d93592b",
+        ".product-experience/pdp-1-domain-data/interoperability.yaml": "41d0938f9088112682c76886c0884ff058dd84e9dca920112c98f1227085f319",
+        ".product-experience/pdp-0-product-truth/domain-model.yaml": "18ddbf9b87f8c36a8903e11dfbf0da04e269c0a53ebb5d42439c3eae74631c2d",
+        ".product-experience/pdp-0-product-truth/state-models.yaml": "2622b7ce1f7007cb167816cd13403c30ae90049e3b407e0a40c88cb3e4e92fda",
+        ".product-experience/pdp-0-product-truth/time-units-fidelity.yaml": "8a50f8ed3a28e032d0bd0ef150fc50b2c4560f898f67add60d9fd4cb4d8fda96",
+        ".product-experience/pdp-0-product-truth/schema-bindings.yaml": "32da5a7166a15d48a4653f4a0d49fbbc8d41c6ee2c27d72b0fabd8b53184564e"
+      },
+      "sourceFingerprints": {
+        ".product-experience/pdp-1-domain-data/domain-objects.yaml": "95dd51d72b77bb63c684b0ab468279b4b50983ae4e21712bc446c927a6f89b2f",
+        ".product-experience/pdp-1-domain-data/relationships.yaml": "dbbcd3114f42ff8a63a8afcb79c6fe63d4b0b462c1068d6a3d27329a31ec1791",
+        ".product-experience/pdp-1-domain-data/canonical-reconciliation.yaml": "5915fff2d3eaa74a65aafd5f58edd15fc5faef42ca7195e6f96b6d75f013e746",
+        ".product-experience/pdp-1-domain-data/value-objects.yaml": "d8c9ac7c376961705cb1abc3571f5027319411d9aefb6cbc9b01caebc43e6916",
+        ".product-experience/pdp-1-domain-data/versioning.yaml": "5e7d02212416fc112d4ae17194a87bcdc42ca892b6a84104d63e04da5d93592b",
+        ".product-experience/pdp-1-domain-data/interoperability.yaml": "41d0938f9088112682c76886c0884ff058dd84e9dca920112c98f1227085f319",
+        ".product-experience/pdp-0-product-truth/domain-model.yaml": "18ddbf9b87f8c36a8903e11dfbf0da04e269c0a53ebb5d42439c3eae74631c2d",
+        ".product-experience/pdp-0-product-truth/state-models.yaml": "2622b7ce1f7007cb167816cd13403c30ae90049e3b407e0a40c88cb3e4e92fda",
+        ".product-experience/pdp-0-product-truth/time-units-fidelity.yaml": "8a50f8ed3a28e032d0bd0ef150fc50b2c4560f898f67add60d9fd4cb4d8fda96",
+        ".product-experience/pdp-0-product-truth/schema-bindings.yaml": "32da5a7166a15d48a4653f4a0d49fbbc8d41c6ee2c27d72b0fabd8b53184564e"
+      },
+      "changedSourcePins": {
+        ".product-experience/pdp-1-domain-data/domain-objects.yaml": {
+          "prior": "f964f0b49cf125152faf26b0b28da63c7c8d96ad6a4ee71f4243e1b7f11de2d0",
+          "current": "95dd51d72b77bb63c684b0ab468279b4b50983ae4e21712bc446c927a6f89b2f"
+        },
+        ".product-experience/pdp-1-domain-data/relationships.yaml": {
+          "prior": "359cf7bc9555c4513f7eda5a22373dec0e590f78f8749385915ff24d886030d2",
+          "current": "dbbcd3114f42ff8a63a8afcb79c6fe63d4b0b462c1068d6a3d27329a31ec1791"
+        }
+      },
+      "currentDefinitionReconciliationIds": [
+        "PDP1-PROJECT-REVISION-IDENTITY-CURRENT-SOURCE-RECONCILIATION-2026-10-23"
+      ],
+      "outstandingMeaningIds": [],
+      "decisionRefs": [
+        ".product-experience/decision-log.md#PXD-235"
+      ],
+      "ownerApproval": "NOT_CLAIMED",
+      "independentAcceptance": "NOT_CLAIMED",
+      "runtimeAdmission": "NOT_ADMITTED"
     }
   ],
-  "sourceCutRefreshSuccessor": "PDP1-LANE-A-CURRENT-SOURCE-REFRESH-2026-11-22-R3"
+  "sourceCutRefreshSuccessor": "PDP1-LANE-A-CURRENT-SOURCE-REFRESH-2026-11-29-R4"
 }

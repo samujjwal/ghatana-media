@@ -1,5 +1,6 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.runtime.MediaRuntimeContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.Cancellation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobLease;
@@ -57,6 +58,7 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -78,6 +80,7 @@ public final class LocalMediaRuntimeSupport {
     private LocalMediaRuntimeSupport() { }
 
     public static final class FileArtifactStore implements MediaArtifactStore {
+        private static final String ABSOLUTE_EXPIRY_METADATA_KEY = "__mediaRuntimeAbsoluteExpiresAtEpochMillis";
         @FunctionalInterface
         interface ManifestReplaceHook {
             void beforeReplace(Path manifest) throws IOException;
@@ -166,13 +169,18 @@ public final class LocalMediaRuntimeSupport {
                 }
                 String uploadId = UUID.randomUUID().toString();
                 Instant now = Instant.ofEpochMilli(System.currentTimeMillis());
+                Instant sessionExpiresAt = request.absoluteExpiresAt() == null
+                        ? now.plusSeconds(3_600) : request.absoluteExpiresAt();
+                if (!sessionExpiresAt.isAfter(now)) {
+                    throw new IllegalArgumentException("absolute upload expiry must be in the future");
+                }
                 UploadSession session = new UploadSession(
                         uploadId, request.tenantId(), request.principalId(), safeName(request.fileName()), request.contentType(),
                         request.expectedSizeBytes(), request.expectedSha256(), request.classification(),
-                        request.retention(), now, now.plusSeconds(3_600), 0L, 0, UploadStatus.OPEN, request.metadata());
+                        request.retention(), now, sessionExpiresAt, 0L, 0, UploadStatus.OPEN, request.metadata());
                 String uploadKey = key(request.tenantId(), uploadId);
                 LocalUploadManifest manifest = manifest(request, idempotencyKey, fingerprint, session,
-                        request.retention(), null, null, null);
+                        request.retention(), null, null, null, null);
                 saveManifest(manifest);
                 try { Files.createFile(uploadPath(uploadId)); }
                 catch (IOException failure) {
@@ -189,7 +197,19 @@ public final class LocalMediaRuntimeSupport {
 
         @Override
         public UploadSession append(String tenantId, String principalId, String uploadId, int chunkIndex, byte[] bytes) {
+            return append(tenantId, principalId, uploadId, chunkIndex, bytes,
+                    MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES);
+        }
+
+        @Override
+        public UploadSession append(
+                String tenantId, String principalId, String uploadId, int chunkIndex, byte[] bytes,
+                long maximumArtifactBytes) {
             ensureActive();
+            if (maximumArtifactBytes < 1
+                    || maximumArtifactBytes > MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES) {
+                throw new IllegalArgumentException("maximumArtifactBytes is outside the Media service limit");
+            }
             if (chunkIndex < 0) throw new IllegalArgumentException("chunkIndex must not be negative");
             if (bytes == null || bytes.length == 0) throw new IllegalArgumentException("chunk bytes are required");
             String key = key(tenantId, uploadId);
@@ -200,6 +220,9 @@ public final class LocalMediaRuntimeSupport {
                 }
                 if (current.status() != UploadStatus.OPEN) {
                     throw new IllegalStateException("Upload session is not open");
+                }
+                if (current.expectedSizeBytes() > maximumArtifactBytes) {
+                    throw new IllegalArgumentException("Media artifact exceeds MEDIA_MAX_ARTIFACT_BYTES");
                 }
                 if (!current.expiresAt().isAfter(Instant.now())) {
                     UploadSession expired = copy(current, current.bytesReceived(), current.nextChunkIndex(), UploadStatus.EXPIRED);
@@ -337,7 +360,12 @@ public final class LocalMediaRuntimeSupport {
                 }
                 long createdAt = Instant.now().toEpochMilli();
                 Duration requestedRetention = retention.getOrDefault(key, Duration.ofDays(1));
-                long expiresAt = Instant.ofEpochMilli(createdAt).plus(requestedRetention).toEpochMilli();
+                long expiresAt = absoluteExpiry(manifests.get(key)) == null
+                        ? Instant.ofEpochMilli(createdAt).plus(requestedRetention).toEpochMilli()
+                        : absoluteExpiry(manifests.get(key)).toEpochMilli();
+                if (expiresAt <= System.currentTimeMillis()) {
+                    throw new IllegalStateException("Absolute Media artifact expiry elapsed before finalization");
+                }
                 LocalUploadManifest pending = withFinalization(manifests.get(key), UUID.randomUUID().toString(),
                         createdAt, expiresAt);
                 saveManifest(pending);
@@ -463,13 +491,46 @@ public final class LocalMediaRuntimeSupport {
 
         private LocalUploadManifest manifest(
                 UploadRequest request, String idempotencyKey, String fingerprint, UploadSession session,
-                Duration requestedRetention, String artifactId, Long artifactCreatedAt, Long artifactExpiresAt) {
+                Duration requestedRetention, String artifactId, String artifactVersionId,
+                Long artifactCreatedAt, Long artifactExpiresAt) {
             return new LocalUploadManifest(2, session.tenantId(), session.principalId(), session.uploadId(),
                     request.fileName(), session.fileName(), session.contentType(), session.expectedSizeBytes(),
                     session.expectedSha256(), session.classification(), requestedRetention.getSeconds(),
                     requestedRetention.getNano(), session.createdAt().toEpochMilli(), session.expiresAt().toEpochMilli(),
-                    session.bytesReceived(), session.nextChunkIndex(), List.of(), session.status().name(), session.metadata(),
-                    idempotencyKey, fingerprint, artifactId, artifactCreatedAt, artifactExpiresAt);
+                    session.bytesReceived(), session.nextChunkIndex(), List.of(), session.status().name(),
+                    persistedUploadMetadata(request),
+                    idempotencyKey, fingerprint, artifactId, artifactVersionId, artifactCreatedAt, artifactExpiresAt);
+        }
+
+        private static Map<String, Object> persistedUploadMetadata(UploadRequest request) {
+            Map<String, Object> metadata = new LinkedHashMap<>(request.metadata());
+            if (request.absoluteExpiresAt() != null) {
+                if (metadata.containsKey(ABSOLUTE_EXPIRY_METADATA_KEY)) {
+                    throw new IllegalArgumentException("upload metadata contains a reserved runtime field");
+                }
+                metadata.put(ABSOLUTE_EXPIRY_METADATA_KEY, request.absoluteExpiresAt().toEpochMilli());
+            }
+            return Map.copyOf(metadata);
+        }
+
+        private static Instant absoluteExpiry(LocalUploadManifest manifest) {
+            Object value = manifest == null ? null : manifest.metadata().get(ABSOLUTE_EXPIRY_METADATA_KEY);
+            if (value == null) return null;
+            if (!(value instanceof Number number)) {
+                throw new IllegalStateException("Persisted absolute Media expiry is malformed");
+            }
+            try {
+                return Instant.ofEpochMilli(new java.math.BigDecimal(number.toString()).longValueExact());
+            } catch (RuntimeException malformed) {
+                throw new IllegalStateException("Persisted absolute Media expiry is malformed", malformed);
+            }
+        }
+
+        private static Map<String, Object> publicUploadMetadata(Map<String, Object> metadata) {
+            if (!metadata.containsKey(ABSOLUTE_EXPIRY_METADATA_KEY)) return metadata;
+            Map<String, Object> publicMetadata = new LinkedHashMap<>(metadata);
+            publicMetadata.remove(ABSOLUTE_EXPIRY_METADATA_KEY);
+            return Map.copyOf(publicMetadata);
         }
 
         private LocalUploadManifest withSession(LocalUploadManifest manifest, UploadSession session) {
@@ -485,7 +546,7 @@ public final class LocalMediaRuntimeSupport {
                     manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
                     session.bytesReceived(), session.nextChunkIndex(), chunkReceipts, session.status().name(), manifest.metadata(),
                     manifest.idempotencyKey(), manifest.requestFingerprint(), manifest.artifactId(),
-                    manifest.artifactCreatedAt(), manifest.artifactExpiresAt());
+                    manifest.artifactVersionId(), manifest.artifactCreatedAt(), manifest.artifactExpiresAt());
         }
 
         private LocalUploadManifest withFinalization(LocalUploadManifest manifest, String artifactId,
@@ -497,7 +558,7 @@ public final class LocalMediaRuntimeSupport {
                     manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
                     manifest.bytesReceived(), manifest.nextChunkIndex(), manifest.chunkReceipts(), UploadStatus.FINALIZING.name(),
                     manifest.metadata(), manifest.idempotencyKey(), manifest.requestFingerprint(), artifactId,
-                    artifactCreatedAt, artifactExpiresAt);
+                    MediaArtifact.issueVersionId(), artifactCreatedAt, artifactExpiresAt);
         }
 
         private LocalUploadManifest asCompleted(LocalUploadManifest manifest) {
@@ -507,7 +568,17 @@ public final class LocalMediaRuntimeSupport {
                     manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
                     manifest.bytesReceived(), manifest.nextChunkIndex(), manifest.chunkReceipts(), UploadStatus.COMPLETED.name(),
                     manifest.metadata(), manifest.idempotencyKey(), manifest.requestFingerprint(), manifest.artifactId(),
-                    manifest.artifactCreatedAt(), manifest.artifactExpiresAt());
+                    manifest.artifactVersionId(), manifest.artifactCreatedAt(), manifest.artifactExpiresAt());
+        }
+
+        private LocalUploadManifest withArtifactVersionId(LocalUploadManifest manifest, String artifactVersionId) {
+            return new LocalUploadManifest(manifest.manifestVersion(), manifest.tenantId(), manifest.principalId(),
+                    manifest.uploadId(), manifest.requestFileName(), manifest.fileName(), manifest.contentType(),
+                    manifest.expectedSizeBytes(), manifest.expectedSha256(), manifest.classification(),
+                    manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
+                    manifest.bytesReceived(), manifest.nextChunkIndex(), manifest.chunkReceipts(), manifest.status(),
+                    manifest.metadata(), manifest.idempotencyKey(), manifest.requestFingerprint(), manifest.artifactId(),
+                    artifactVersionId, manifest.artifactCreatedAt(), manifest.artifactExpiresAt());
         }
 
         private MediaArtifact finishLocalFinalization(String uploadKey, LocalUploadManifest pending) {
@@ -539,11 +610,12 @@ public final class LocalMediaRuntimeSupport {
                 }
             }
             MediaArtifact artifact = new MediaArtifact(
-                    pending.tenantId(), pending.principalId(), pending.artifactId(), pending.fileName(),
+                    pending.tenantId(), pending.principalId(), pending.artifactId(), pending.artifactVersionId(),
+                    pending.fileName(),
                     pending.contentType(), pending.expectedSizeBytes(), pending.expectedSha256(),
                     destination.toUri().toString(), pending.classification(),
                     Instant.ofEpochMilli(pending.artifactCreatedAt()), Instant.ofEpochMilli(pending.artifactExpiresAt()),
-                    pending.metadata());
+                    publicUploadMetadata(pending.metadata()));
             LocalUploadManifest completed = asCompleted(pending);
             saveManifest(completed);
             manifests.put(uploadKey, completed);
@@ -578,7 +650,8 @@ public final class LocalMediaRuntimeSupport {
             Duration duration = Duration.ofSeconds(manifest.retentionSeconds(), manifest.retentionNanos());
             UploadRequest request = new UploadRequest(manifest.tenantId(), manifest.principalId(),
                     manifest.requestFileName(), manifest.contentType(), manifest.expectedSizeBytes(),
-                    manifest.expectedSha256(), manifest.classification(), duration, manifest.metadata());
+                    manifest.expectedSha256(), manifest.classification(), duration,
+                    publicUploadMetadata(manifest.metadata()), absoluteExpiry(manifest));
             if (!MediaUploadRequestFingerprint.compute(request).equals(manifest.requestFingerprint())) {
                 throw new IllegalStateException("Local Media upload manifest request fingerprint is invalid");
             }
@@ -603,6 +676,10 @@ public final class LocalMediaRuntimeSupport {
                 manifest = completed;
             } else if (status == UploadStatus.COMPLETED) {
                 validateCompleted(manifest);
+                if (manifest.artifactVersionId() == null) {
+                    manifest = withArtifactVersionId(manifest, MediaArtifact.issueVersionId());
+                    saveManifest(manifest);
+                }
                 Path artifactPath = artifactPath(checkedUuid(manifest.artifactId()));
                 validateChunkReceipts(artifactPath, manifest);
                 artifacts.put(key(manifest.tenantId(), manifest.artifactId()), artifact(manifest, artifactPath));
@@ -650,6 +727,10 @@ public final class LocalMediaRuntimeSupport {
         }
 
         private LocalUploadManifest recoverFinalizingManifest(String uploadKey, LocalUploadManifest pending) {
+            if (pending.artifactVersionId() == null) {
+                pending = withArtifactVersionId(pending, MediaArtifact.issueVersionId());
+                saveManifest(pending);
+            }
             LocalUploadManifest completed = asCompleted(pending);
             finishLocalFinalization(uploadKey, pending);
             return completed;
@@ -670,10 +751,11 @@ public final class LocalMediaRuntimeSupport {
 
         private MediaArtifact artifact(LocalUploadManifest manifest, Path artifactPath) {
             return new MediaArtifact(manifest.tenantId(), manifest.principalId(), manifest.artifactId(),
+                    manifest.artifactVersionId(),
                     manifest.fileName(), manifest.contentType(), manifest.expectedSizeBytes(),
                     manifest.expectedSha256(), artifactPath.toUri().toString(), manifest.classification(),
                     Instant.ofEpochMilli(manifest.artifactCreatedAt()), Instant.ofEpochMilli(manifest.artifactExpiresAt()),
-                    manifest.metadata());
+                    publicUploadMetadata(manifest.metadata()));
         }
 
         private void saveManifest(LocalUploadManifest manifest) {
@@ -749,13 +831,13 @@ public final class LocalMediaRuntimeSupport {
                 long createdAt, long expiresAt, long bytesReceived, int nextChunkIndex,
                 List<ChunkReceipt> chunkReceipts, String status,
                 Map<String, Object> metadata, String idempotencyKey, String requestFingerprint,
-                String artifactId, Long artifactCreatedAt, Long artifactExpiresAt) {
+                String artifactId, String artifactVersionId, Long artifactCreatedAt, Long artifactExpiresAt) {
             UploadSession session() {
                 return new UploadSession(uploadId, tenantId, principalId, fileName, contentType,
                         expectedSizeBytes, expectedSha256, classification,
                         Duration.ofSeconds(retentionSeconds, retentionNanos), Instant.ofEpochMilli(createdAt),
                         Instant.ofEpochMilli(expiresAt), bytesReceived, nextChunkIndex,
-                        UploadStatus.valueOf(status), metadata);
+                        UploadStatus.valueOf(status), publicUploadMetadata(metadata));
             }
         }
 
@@ -907,6 +989,10 @@ public final class LocalMediaRuntimeSupport {
             if (!expected.jobId().equals(updated.jobId()) || !expected.tenantId().equals(updated.tenantId())
                     || !expected.expectedArtifactVersion().equals(updated.expectedArtifactVersion())
                     || !expected.requestFingerprint().equals(updated.requestFingerprint())
+                    || !java.util.Objects.equals(
+                            expected.canonicalTargetOperationRef(), updated.canonicalTargetOperationRef())
+                    || !java.util.Objects.equals(
+                            expected.canonicalTargetOperationVersion(), updated.canonicalTargetOperationVersion())
                     || updated.version() != expected.version() + 1) {
                 throw new IllegalArgumentException("Media job identity/version is invalid");
             }
@@ -1111,6 +1197,10 @@ public final class LocalMediaRuntimeSupport {
             if (!existing.principalId().equals(requested.principalId())
                     || !existing.artifactId().equals(requested.artifactId())
                     || existing.jobType() != requested.jobType()
+                    || !java.util.Objects.equals(
+                            existing.canonicalTargetOperationRef(), requested.canonicalTargetOperationRef())
+                    || !java.util.Objects.equals(
+                            existing.canonicalTargetOperationVersion(), requested.canonicalTargetOperationVersion())
                     || !existing.requestFingerprint().equals(requested.requestFingerprint())) {
                 throw new IllegalStateException("Media request ID was reused for a different submission");
             }

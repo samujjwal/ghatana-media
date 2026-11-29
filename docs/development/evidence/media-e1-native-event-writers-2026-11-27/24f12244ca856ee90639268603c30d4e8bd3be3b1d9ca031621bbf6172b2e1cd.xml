@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-28T23:13:42.060Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="39.939">
+  <properties/>
+  <testcase name="laterCursorPageCannotBeAckedBeforeEarlierPosition()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="30.566"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,10 +1,13 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
+import com.ghatana.media.runtime.MediaLifecycleEvent;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaChildJobDispatcher;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
@@ -15,6 +18,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
@@ -26,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -36,6 +42,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * dispatch coverage over the canonical runtime path.
  */
 class MediaRuntimeMultimodalAdmissionTest {
+
+    private static final String TARGET_OPERATION_REF =
+            "media.operation.capability.media-multimodal-observe-source-grounded";
+    private static final String TARGET_CAPABILITY_REF = "media.multimodal.observe.source-grounded";
 
     @Test
     void jobByRequestIdUsesTheAuthenticatedTenantAndPrincipalScope() throws Exception {
@@ -81,6 +91,64 @@ class MediaRuntimeMultimodalAdmissionTest {
     }
 
     @Test
+    void multimodalAdmissionRejectsTargetOperationThatDiffersFromValidatedSpec() throws Exception {
+        var root = Files.createTempDirectory("media-mm-operation-binding-");
+        var jobStore = new LocalMediaRuntimeSupport.JobStore();
+        AtomicInteger calls = new AtomicInteger();
+        var runtime = runtimeWithAuthority(
+                root, jobStore, List.of(mmProvider(calls)), allowAllAuthority());
+        try {
+            var source = artifact(runtime, "tenant-a", "principal-a");
+            var valid = mmRequest(source, spec(source, List.of()));
+            var mismatched = new ProcessingJobRequest(
+                    valid.requestId(), valid.tenantId(), valid.principalId(), valid.correlationId(),
+                    valid.artifactId(), valid.expectedArtifactVersion(), valid.jobType(), valid.providerHint(),
+                    valid.parameters(), valid.governanceContext(),
+                    "media.operation.capability.media-multimodal-describe", 1L);
+            var missingBinding = new ProcessingJobRequest(
+                    valid.requestId(), valid.tenantId(), valid.principalId(), valid.correlationId(),
+                    valid.artifactId(), valid.expectedArtifactVersion(), valid.jobType(), valid.providerHint(),
+                    valid.parameters(), valid.governanceContext());
+
+            assertThatThrownBy(() -> submitAuthenticated(runtime, mismatched))
+                    .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                    .hasMessageContaining("canonical target operation binding");
+            assertThatThrownBy(() -> submitAuthenticated(runtime, missingBinding))
+                    .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                    .hasMessageContaining("canonical target operation binding");
+            assertThat(jobStore.list("tenant-a", 100)).isEmpty();
+            assertThat(calls.get()).isZero();
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void visionTargetOperationWithoutTypedAdapterIsRejectedBeforeProviderDispatch() throws Exception {
+        var root = Files.createTempDirectory("media-vision-operation-binding-");
+        var jobStore = new LocalMediaRuntimeSupport.JobStore();
+        AtomicInteger calls = new AtomicInteger();
+        var runtime = runtime(root, jobStore, List.of(visionProvider(Map.of(), calls)), null);
+        try {
+            var source = artifact(runtime, "tenant-a", "principal-a");
+            var request = new ProcessingJobRequest(
+                    "req-vision-bound-operation", "tenant-a", "principal-a", "correlation-vision-bound-operation",
+                    source.artifactId(), source.version().value(), JobType.VISION, "", Map.of(), governance(),
+                    "media.operation.capability.media-vision-detect", 1L);
+
+            assertThatThrownBy(() -> submitAuthenticated(runtime, request))
+                    .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                    .satisfies(failure -> assertThat(((MediaCapabilityNotAdmittedException) failure).reason())
+                            .isEqualTo(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED))
+                    .hasMessageContaining("canonical VISION operation binding");
+            assertThat(jobStore.list("tenant-a", 100)).isEmpty();
+            assertThat(calls.get()).isZero();
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void multimodalJobWithoutAuthorityIsNotAdmitted() throws Exception {
         var root = Files.createTempDirectory("media-mm-noauth-");
         var jobStore = new LocalMediaRuntimeSupport.JobStore();
@@ -116,8 +184,12 @@ class MediaRuntimeMultimodalAdmissionTest {
                             child.artifactId(), child.version().value(), child.sha256(), "",
                             sttParameters())));
             var accepted = submitAuthenticated(runtime, mmRequest(source, spec));
+            assertThat(accepted.canonicalTargetOperationRef()).isEqualTo(spec.operationRef());
+            assertThat(accepted.canonicalTargetOperationVersion()).isEqualTo((long) spec.operationVersion());
             awaitTerminal(jobStore, accepted.jobId());
             var terminal = runtime.job("tenant-a", "principal-a", accepted.jobId()).orElseThrow();
+            assertThat(terminal.canonicalTargetOperationRef()).isEqualTo(spec.operationRef());
+            assertThat(terminal.canonicalTargetOperationVersion()).isEqualTo((long) spec.operationVersion());
             assertThat(terminal.status()).isEqualTo(JobStatus.COMPLETED);
             assertThat(terminal.result()).containsKey("observations");
             // The child ran as its own canonical job with deterministic request identity.
@@ -272,12 +344,14 @@ class MediaRuntimeMultimodalAdmissionTest {
     }
 
     @Test
-    void parentCancellationRequestsChildStopAndKeepsParentUnknownUntilChildFinality() throws Exception {
+    void parentCancellationPersistsChildRequestAndKeepsParentUnknownUntilChildFinality() throws Exception {
         var root = Files.createTempDirectory("media-mm-cancel-");
         var jobStore = new LocalMediaRuntimeSupport.JobStore();
+        var nativeCancellationEvents = new CopyOnWriteArrayList<CapturedNativeCancellationEvent>();
+        MediaJobStore recordingJobStore = recordingNativeCancellationStore(jobStore, nativeCancellationEvents);
         var mm = new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider();
         var stt = pendingCancellableSttProvider();
-        var runtime = runtimeWithAuthority(root, jobStore, List.of(mm, stt), allowAllAuthority());
+        var runtime = runtimeWithAuthority(root, recordingJobStore, List.of(mm, stt), allowAllAuthority());
         try {
             var source = artifact(runtime, "tenant-a", "principal-a");
             var child = artifact(runtime, "tenant-a", "principal-a", sourceClockMetadata());
@@ -294,15 +368,45 @@ class MediaRuntimeMultimodalAdmissionTest {
             assertThat(cancellationRequested.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
             assertThat(((Map<?, ?>) cancellationRequested.job().result().get("cancellationRequest"))
                     .get("providerOutcome")).isEqualTo("REQUESTED_UNCONFIRMED");
+            assertThat(runtime.requestJobCancellation("tenant-a", "principal-a", accepted.jobId(),
+                    "cancel-req-mm-parent-1", parentBeforeCancellation.version(), "USER_REQUEST").replayed())
+                    .isTrue();
             awaitTerminal(jobStore, accepted.jobId());
-            awaitTerminal(jobStore, childJob.jobId());
             var childAfter = jobStore.find("tenant-a", childJob.jobId()).orElseThrow();
-            assertThat(childAfter.status()).isEqualTo(JobStatus.CANCELLED);
+            assertThat(childAfter.status()).isEqualTo(JobStatus.RUNNING);
+            Map<?, ?> childCancellation = (Map<?, ?>) childAfter.result().get("cancellationRequest");
+            assertThat(childCancellation.get("providerOutcome")).isEqualTo("CONFIRMED");
             var parentAfter = jobStore.find("tenant-a", accepted.jobId()).orElseThrow();
             assertThat(parentAfter.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
             assertThat(parentAfter.result()).containsEntry("cancellationOutcome", "UNCONFIRMED")
                     .containsEntry("providerOutcome", "UNKNOWN");
             assertThat(parentAfter.result()).doesNotContainKey("observations");
+            var parentRequestEvent = nativeCancellationEvents.stream()
+                    .filter(event -> event.eventType().equals("media.job.cancel_requested"))
+                    .filter(event -> event.aggregateId().equals(accepted.jobId()))
+                    .findFirst().orElseThrow();
+            var childRequestEvent = nativeCancellationEvents.stream()
+                    .filter(event -> event.eventType().equals("media.job.cancel_requested"))
+                    .filter(event -> event.aggregateId().equals(childJob.jobId()))
+                    .findFirst().orElseThrow();
+            assertThat(childRequestEvent.eventId()).isNotBlank();
+            assertThat(childRequestEvent.causationId()).isEqualTo(parentRequestEvent.eventId());
+            assertThat(childRequestEvent.correlationId()).isEqualTo(parentRequestEvent.correlationId());
+            var childEvents = nativeCancellationEvents.stream()
+                    .filter(event -> event.eventType().equals("media.job.cancel_requested"))
+                    .filter(event -> event.aggregateId().equals(childJob.jobId())).toList();
+            assertThat(childEvents).hasSize(1);
+            assertThat(nativeCancellationEvents.stream()
+                    .filter(event -> event.aggregateId().equals(childJob.jobId()))
+                    .map(CapturedNativeCancellationEvent::eventType))
+                    .doesNotContain("media.job.cancelled");
+            assertThat(childCancellation.get("requestId").toString())
+                    .matches("media-child-cancel-v1-[0-9a-f]{64}");
+            Map<?, ?> parentCause = (Map<?, ?>) childCancellation.get("parentCancellationCause");
+            assertThat(parentCause.get("parentJobId")).isEqualTo(accepted.jobId());
+            assertThat(parentCause.get("parentCancellationRequestId"))
+                    .isEqualTo("cancel-req-mm-parent-1");
+            assertThat(parentCause.get("parentCancellationEventId")).isEqualTo(parentRequestEvent.eventId());
         } finally {
             runtime.close();
         }
@@ -339,7 +443,8 @@ class MediaRuntimeMultimodalAdmissionTest {
                     .containsEntry("providerOutcome", "UNKNOWN")
                     .doesNotContainKey("observations");
             assertThat(childAfter.status()).isEqualTo(JobStatus.RUNNING);
-            assertThat(childAfter.result()).containsEntry("cancellationOutcome", "REQUESTED_UNCONFIRMED");
+            assertThat(((Map<?, ?>) childAfter.result().get("cancellationRequest"))
+                    .get("providerOutcome")).isEqualTo("REQUESTED_UNCONFIRMED");
         } finally {
             runtime.close();
         }
@@ -348,11 +453,14 @@ class MediaRuntimeMultimodalAdmissionTest {
     @Test
     void deniedChildDuringFanoutCancelsAlreadySubmittedSiblings() throws Exception {
         var root = Files.createTempDirectory("media-mm-partial-");
-        var jobStore = new LocalMediaRuntimeSupport.JobStore();
+        var backingStore = new LocalMediaRuntimeSupport.JobStore();
+        var nativeCancellationEvents = new CopyOnWriteArrayList<CapturedNativeCancellationEvent>();
+        var directLifecycleEvents = new CopyOnWriteArrayList<String>();
+        MediaJobStore jobStore = recordingNativeCancellationStore(backingStore, nativeCancellationEvents);
         var mm = new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider();
         var stt = pendingCancellableSttProvider();
         var runtime = runtimeWithAuthority(root, jobStore, List.of(mm, stt),
-                denyOperationAuthority(JobType.VISION.name()));
+                denyOperationAuthority(JobType.VISION.name()), recordingLifecyclePublisher(directLifecycleEvents));
         try {
             var source = artifact(runtime, "tenant-a", "principal-a");
             var sttChild = artifact(runtime, "tenant-a", "principal-a", sourceClockMetadata());
@@ -365,14 +473,16 @@ class MediaRuntimeMultimodalAdmissionTest {
                             deniedChild.artifactId(), deniedChild.version().value(),
                             deniedChild.sha256(), "", Map.of())));
             var accepted = submitAuthenticated(runtime, mmRequest(source, spec));
-            awaitTerminal(jobStore, accepted.jobId());
+            awaitTerminal(backingStore, accepted.jobId());
             var parent = jobStore.find("tenant-a", accepted.jobId()).orElseThrow();
             assertThat(parent.status()).isEqualTo(JobStatus.FAILED);
             // The refused vision child never created a durable job; the submitted STT
             // sibling was cancelled rather than left running as a leaked effect.
-            assertThat(jobStore.findByRequest("tenant-a", "req-mm:vision")).isEmpty();
-            var sttJob = awaitJob(jobStore, "req-mm:stt");
+            assertThat(backingStore.findByRequest("tenant-a", "req-mm:vision")).isEmpty();
+            var sttJob = awaitJob(backingStore, "req-mm:stt");
             assertThat(sttJob.status()).isEqualTo(JobStatus.CANCELLED);
+            assertThat(nativeCancellationEvents).isEmpty();
+            assertThat(directLifecycleEvents).doesNotContain("media.job.cancelled");
         } finally {
             runtime.close();
         }
@@ -418,9 +528,17 @@ class MediaRuntimeMultimodalAdmissionTest {
     }
 
     private static MediaRuntime runtimeWithAuthority(
-            java.nio.file.Path root, LocalMediaRuntimeSupport.JobStore jobStore,
+            java.nio.file.Path root, MediaJobStore jobStore,
             List<MediaProcessingProvider> providers,
             MediaSourceAuthorizationContracts.Authority authority) {
+        return runtimeWithAuthority(root, jobStore, providers, authority, MediaLifecyclePublisher.disabled());
+    }
+
+    private static MediaRuntime runtimeWithAuthority(
+            java.nio.file.Path root, MediaJobStore jobStore,
+            List<MediaProcessingProvider> providers,
+            MediaSourceAuthorizationContracts.Authority authority,
+            com.ghatana.media.runtime.MediaLifecycleEventPublisher lifecyclePublisher) {
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
                         Duration.ofSeconds(10), 8, "", "", false, false, root),
@@ -429,11 +547,66 @@ class MediaRuntimeMultimodalAdmissionTest {
                 new LocalMediaRuntimeSupport.StreamStore(),
                 null,
                 com.ghatana.media.launcher.MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(10)),
-                MediaLifecyclePublisher.disabled(),
+                lifecyclePublisher,
                 providers,
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()),
                 List.of(), authority, transcriptStore(), Clock.systemUTC());
     }
+
+    private static MediaJobStore recordingNativeCancellationStore(
+            LocalMediaRuntimeSupport.JobStore backingStore,
+            List<CapturedNativeCancellationEvent> cancellationEvents) {
+        return (MediaJobStore) Proxy.newProxyInstance(
+                MediaJobStore.class.getClassLoader(),
+                new Class<?>[] {MediaJobStore.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("supportsAtomicCancellationRequestLifecycleIntent")) return true;
+                    if (method.getName().equals("updateWithCancellationRequestIntent")) {
+                        recordCancellationIntent(
+                                cancellationEvents, (MediaLifecycleEventIntent) arguments[2]);
+                        return backingStore.update(
+                                (ProcessingJob) arguments[0], (ProcessingJob) arguments[1]);
+                    }
+                    if (method.getName().startsWith("commitFinalOutcome")
+                            && arguments.length >= 5 && arguments[4] instanceof MediaLifecycleEvent event) {
+                        recordCancellationEvent(cancellationEvents, event.eventType(), event.aggregateId(),
+                                event.eventId(), event.causationId(), event.correlationId());
+                    }
+                    try {
+                        return method.invoke(backingStore, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+    }
+
+    private static com.ghatana.media.runtime.MediaLifecycleEventPublisher recordingLifecyclePublisher(
+            List<String> eventTypes) {
+        return new com.ghatana.media.runtime.MediaLifecycleEventPublisher() {
+            @Override public String publisherId() { return "test-direct-lifecycle-recorder"; }
+            @Override public boolean ready() { return true; }
+            @Override public boolean productionEligible() { return false; }
+            @Override public void publish(MediaLifecycleEvent event) { eventTypes.add(event.eventType()); }
+        };
+    }
+
+    private static void recordCancellationIntent(
+            List<CapturedNativeCancellationEvent> cancellationEvents, MediaLifecycleEventIntent event) {
+        recordCancellationEvent(cancellationEvents, event.eventType(), event.aggregateId(),
+                event.eventId(), event.causationId(), event.correlationId());
+    }
+
+    private static void recordCancellationEvent(
+            List<CapturedNativeCancellationEvent> cancellationEvents, String eventType, String aggregateId,
+            String eventId, String causationId, String correlationId) {
+        if ("media.job.cancel_requested".equals(eventType) || "media.job.cancelled".equals(eventType)) {
+            cancellationEvents.add(new CapturedNativeCancellationEvent(
+                    eventType, aggregateId, eventId, causationId, correlationId));
+        }
+    }
+
+    private record CapturedNativeCancellationEvent(
+            String eventType, String aggregateId, String eventId, String causationId, String correlationId) { }
 
     private static com.ghatana.media.runtime.MediaTranscriptContracts.MediaTranscriptStore
             transcriptStore() {
@@ -617,6 +790,10 @@ class MediaRuntimeMultimodalAdmissionTest {
 
     /** Vision test provider returning the supplied governed result. */
     private static MediaProcessingProvider visionProvider(Map<String, Object> result) {
+        return visionProvider(result, new AtomicInteger());
+    }
+
+    private static MediaProcessingProvider visionProvider(Map<String, Object> result, AtomicInteger calls) {
         return new MediaProcessingProvider() {
             @Override public String providerId() { return "test-vision"; }
             @Override public String providerVersion() { return "v1"; }
@@ -628,6 +805,7 @@ class MediaRuntimeMultimodalAdmissionTest {
             @Override public String processingRegion() { return "local"; }
             @Override public ProviderDataRetention providerDataRetention() { return ProviderDataRetention.NONE; }
             @Override public CompletableFuture<Map<String, Object>> process(ProcessingContext context) {
+                calls.incrementAndGet();
                 return CompletableFuture.completedFuture(result);
             }
         };
@@ -690,8 +868,8 @@ class MediaRuntimeMultimodalAdmissionTest {
             List<MultimodalOperationSpec.ChildOperationSpec> children) {
         return new MultimodalOperationSpec(
                 MultimodalOperationSpec.SPEC_VERSION,
-                "media.multimodal.observe.source-grounded",
-                "media.operation.capability.media-multimodal-observe-source-grounded",
+                TARGET_CAPABILITY_REF,
+                TARGET_OPERATION_REF,
                 1, source.artifactId(), source.version().value(), source.sha256(),
                 children,
                 new MultimodalOperationSpec.SourceClockBinding(
@@ -709,8 +887,8 @@ class MediaRuntimeMultimodalAdmissionTest {
                 : children;
         return new MultimodalOperationSpec(
                 MultimodalOperationSpec.SPEC_VERSION,
-                "media.multimodal.observe.source-grounded",
-                "media.operation.capability.media-multimodal-observe-source-grounded",
+                TARGET_CAPABILITY_REF,
+                TARGET_OPERATION_REF,
                 1, source.artifactId(), source.version().value(), source.sha256(),
                 actual, null, Map.of());
     }
@@ -721,7 +899,7 @@ class MediaRuntimeMultimodalAdmissionTest {
         return new ProcessingJobRequest("req-mm", "tenant-a", "principal-a", "correlation-mm",
                 source.artifactId(), source.version().value(), JobType.MULTIMODAL, "",
                 Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()),
-                governance());
+                governance(), spec.operationRef(), (long) spec.operationVersion());
     }
 
     private static MediaGovernanceContext governance() {

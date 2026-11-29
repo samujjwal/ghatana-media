@@ -42,6 +42,10 @@ public final class MediaRouteManifest {
             new RouteEntry("GET", "/api/v1/artifacts/{artifactId}", RouteCategory.APPLICATION, false, "Read artifact metadata"),
             new RouteEntry("POST", "/api/v1/jobs", RouteCategory.APPLICATION, false, "Submit processing job"),
             new RouteEntry("GET", "/api/v1/jobs", RouteCategory.APPLICATION, false, "List processing jobs"),
+            new RouteEntry("GET", "/api/v1/lifecycle-events", RouteCategory.APPLICATION, false, "Pull local Media lifecycle records"),
+            new RouteEntry("GET", "/api/v1/lifecycle-events/checkpoint", RouteCategory.APPLICATION, false, "Read local lifecycle checkpoint"),
+            new RouteEntry("PUT", "/api/v1/lifecycle-events/checkpoint", RouteCategory.APPLICATION, false, "Acknowledge local lifecycle delivery"),
+            new RouteEntry("GET", "/api/v1/jobs/by-lifecycle-ref/{aggregateRef}", RouteCategory.APPLICATION, false, "Read canonical job terminal state by lifecycle alias"),
             new RouteEntry("GET", "/api/v1/jobs/{jobId}", RouteCategory.APPLICATION, false, "Read processing job"),
             new RouteEntry("POST", "/api/v1/jobs/{jobId}/cancel", RouteCategory.APPLICATION, false, "Cancel processing job"),
             new RouteEntry("POST", "/api/v1/streams", RouteCategory.APPLICATION, false, "Open stream session"),
@@ -70,6 +74,10 @@ public final class MediaRouteManifest {
         if (("PUT".equals(method) && path.matches("^/api/v1/artifacts/uploads/[^/]+/chunks/[^/]+$"))
                 || ("POST".equals(method) && path.matches("^/api/v1/artifacts/uploads/[^/]+/complete$"))) return "media:artifact:write";
         if ("POST".equals(method) && "/api/v1/jobs".equals(path)) return "media:job:create";
+        if ("GET".equals(method) && "/api/v1/lifecycle-events".equals(path)) return "media:event:read";
+        if ("GET".equals(method) && "/api/v1/lifecycle-events/checkpoint".equals(path)) return "media:event:read";
+        if ("PUT".equals(method) && "/api/v1/lifecycle-events/checkpoint".equals(path)) return "media:event:checkpoint";
+        if ("GET".equals(method) && path.matches("^/api/v1/jobs/by-lifecycle-ref/[^/]+$")) return "media:job:read";
         if ("GET".equals(method) && path.matches("^/api/v1/jobs(?:/[^/]+)?$")) return "media:job:read";
         if ("POST".equals(method) && path.matches("^/api/v1/jobs/[^/]+/cancel$")) return "media:job:cancel";
         if ("POST".equals(method) && "/api/v1/streams".equals(path)) return "media:stream:create";

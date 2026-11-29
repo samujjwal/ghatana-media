@@ -4,6 +4,29 @@ import { z } from "zod";
 // subpath as well as the dedicated `@audio-video/types/production` subpath.
 // These are the same parsers, not a second wire-contract implementation.
 export * from "./production.js";
+export type {
+  LifecycleCheckpointAck,
+  MediaArtifactCompletedData,
+  MediaJobAcceptedData,
+  MediaJobCancelledData,
+  MediaJobCancelRequestedData,
+  MediaJobCompletedData,
+  MediaJobFailedData,
+  MediaLifecycleAlias,
+  MediaLifecycleCheckpoint,
+  MediaLifecycleClassification,
+  MediaLifecycleEventDataByType,
+  MediaLifecycleEventPage,
+  MediaLifecycleEventType,
+  MediaLifecycleJobReadback,
+  MediaNativeLifecycleFeedRecord,
+  MediaPublicLifecycleEvent,
+  MediaStreamClosedData,
+  MediaStreamOpenedData,
+  MediaTranscodeResult,
+  MediaTranscodeResultPublic,
+  MediaUploadStartedData,
+} from "./lifecycle-events.js";
 
 // Identity-bearing wire fields must contain a visible character. Keep the
 // original spelling intact (identifiers are opaque), but reject whitespace-only

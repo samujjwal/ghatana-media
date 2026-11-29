@@ -307,6 +307,31 @@ class MediaLifecyclePublisherTest {
     }
 
     @Test
+    void bridgeIsOptInAndMissingConfigurationDoesNotBlockCoreComposition() {
+        try (MediaLifecyclePublisher disabled = MediaLifecyclePublisher.compose(Map.of(), false)) {
+            assertThat(disabled.bridgeStatus()).isEqualTo(MediaLifecyclePublisher.BridgeStatus.DISABLED);
+            assertThat(disabled.ready()).isFalse();
+        }
+        try (MediaLifecyclePublisher notConfigured = MediaLifecyclePublisher.compose(
+                Map.of("MEDIA_EVENT_PLANE_ENABLED", "true"), true)) {
+            assertThat(notConfigured.bridgeStatus()).isEqualTo(MediaLifecyclePublisher.BridgeStatus.NOT_CONFIGURED);
+            assertThat(notConfigured.ready()).isFalse();
+        }
+    }
+
+    @Test
+    void unreachableBridgeIsDegradedButRemainsConfiguredForBoundedRetry() {
+        try (MediaLifecyclePublisher publisher = MediaLifecyclePublisher.compose(devRelayEnvironment(Map.of(
+                "MEDIA_EVENT_PLANE_URL", "http://127.0.0.1:1")), false)) {
+            assertThat(publisher.ready()).isTrue();
+            assertThatThrownBy(() -> publisher.publish(event()))
+                    .isInstanceOf(MediaLifecyclePublicationOutcomeUnknownException.class);
+            assertThat(publisher.bridgeStatus()).isEqualTo(MediaLifecyclePublisher.BridgeStatus.DEGRADED);
+            assertThat(publisher.ready()).isTrue();
+        }
+    }
+
+    @Test
     void configuredEventPlaneDoesNotStartRelayWithoutExplicitDevOnlyHostIdentity() throws Exception {
         AtomicReference<Boolean> called = new AtomicReference<>(false);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -319,6 +344,11 @@ class MediaLifecyclePublisherTest {
         });
         server.start();
         try (MediaLifecyclePublisher publisher = MediaLifecyclePublisher.compose(Map.of(
+                "MEDIA_EVENT_PLANE_ENABLED", "true",
+                "MEDIA_EVENT_PLANE_TOKEN_REFERENCE", "secret:env:MEDIA_EVENT_PLANE_TOKEN",
+                "MEDIA_EVENT_PLANE_TOKEN", "dev-event-plane-token",
+                "MEDIA_EVENT_PLANE_READ_TOKEN_REFERENCE", "secret:env:MEDIA_EVENT_PLANE_READ_TOKEN",
+                "MEDIA_EVENT_PLANE_READ_TOKEN", "dev-event-plane-read-token",
                 "MEDIA_EVENT_PLANE_URL", "http://127.0.0.1:" + server.getAddress().getPort()), false)) {
             assertThat(publisher.ready()).isFalse();
             publisher.publish(event());
@@ -334,29 +364,29 @@ class MediaLifecyclePublisherTest {
                 "MEDIA_EVENT_PLANE_URL", "http://127.0.0.1:8099")));
         unauthenticated.remove("MEDIA_EVENT_PLANE_TOKEN_REFERENCE");
         unauthenticated.remove("MEDIA_EVENT_PLANE_TOKEN");
-        assertThatThrownBy(() -> MediaLifecyclePublisher.compose(unauthenticated, false))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("bearer token reference is required");
+        try (MediaLifecyclePublisher publisher = MediaLifecyclePublisher.compose(unauthenticated, false)) {
+            assertThat(publisher.bridgeStatus()).isEqualTo(MediaLifecyclePublisher.BridgeStatus.NOT_CONFIGURED);
+        }
 
-        assertThatThrownBy(() -> MediaLifecyclePublisher.compose(devRelayEnvironment(Map.of(
-                "MEDIA_EVENT_PLANE_URL", "http://event-plane.example")), false))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("loopback destination");
+        try (MediaLifecyclePublisher publisher = MediaLifecyclePublisher.compose(devRelayEnvironment(Map.of(
+                "MEDIA_EVENT_PLANE_URL", "http://event-plane.example")), false)) {
+            assertThat(publisher.bridgeStatus()).isEqualTo(MediaLifecyclePublisher.BridgeStatus.NOT_ADMITTED);
+        }
 
         Map<String, String> noReader = new HashMap<>(devRelayEnvironment(Map.of(
                 "MEDIA_EVENT_PLANE_URL", "http://127.0.0.1:8099")));
         noReader.remove("MEDIA_EVENT_PLANE_READ_TOKEN_REFERENCE");
         noReader.remove("MEDIA_EVENT_PLANE_READ_TOKEN");
-        assertThatThrownBy(() -> MediaLifecyclePublisher.compose(noReader, false))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("read bearer token reference is required");
+        try (MediaLifecyclePublisher publisher = MediaLifecyclePublisher.compose(noReader, false)) {
+            assertThat(publisher.bridgeStatus()).isEqualTo(MediaLifecyclePublisher.BridgeStatus.NOT_CONFIGURED);
+        }
 
         Map<String, String> sameReaderAndWriter = new HashMap<>(devRelayEnvironment(Map.of(
                 "MEDIA_EVENT_PLANE_URL", "http://127.0.0.1:8099",
                 "MEDIA_EVENT_PLANE_READ_TOKEN_REFERENCE", "secret:env:MEDIA_EVENT_PLANE_TOKEN")));
-        assertThatThrownBy(() -> MediaLifecyclePublisher.compose(sameReaderAndWriter, false))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("separate secret references");
+        try (MediaLifecyclePublisher publisher = MediaLifecyclePublisher.compose(sameReaderAndWriter, false)) {
+            assertThat(publisher.bridgeStatus()).isEqualTo(MediaLifecyclePublisher.BridgeStatus.NOT_CONFIGURED);
+        }
     }
 
     @Test
@@ -588,19 +618,21 @@ class MediaLifecyclePublisherTest {
     }
 
     @Test
-    void productionRequiresConfiguredHttpsEventPlaneBoundary() {
-        assertThatThrownBy(() -> MediaLifecyclePublisher.compose(Map.of(), true))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("MEDIA_EVENT_PLANE_URL");
-        assertThatThrownBy(() -> MediaLifecyclePublisher.compose(
-                Map.of("MEDIA_EVENT_PLANE_URL", "http://event-plane.example"), true))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("HTTPS");
+    void productionBridgeRemainsNotAdmittedAndMissingConfigurationIsNonBlocking() {
+        try (MediaLifecyclePublisher notConfigured = MediaLifecyclePublisher.compose(
+                Map.of("MEDIA_EVENT_PLANE_ENABLED", "true"), true)) {
+            assertThat(notConfigured.bridgeStatus()).isEqualTo(MediaLifecyclePublisher.BridgeStatus.NOT_CONFIGURED);
+            assertThat(notConfigured.ready()).isFalse();
+        }
 
         try (MediaLifecyclePublisher publisher = MediaLifecyclePublisher.compose(Map.of(
+                "MEDIA_EVENT_PLANE_ENABLED", "true",
                 "MEDIA_EVENT_PLANE_URL", "https://event-plane.example",
                 "MEDIA_EVENT_PLANE_TOKEN_REFERENCE", "secret:env:MEDIA_EVENT_PLANE_TOKEN",
-                "MEDIA_EVENT_PLANE_TOKEN", "production-token"), true)) {
+                "MEDIA_EVENT_PLANE_TOKEN", "production-token",
+                "MEDIA_EVENT_PLANE_READ_TOKEN_REFERENCE", "secret:env:MEDIA_EVENT_PLANE_READ_TOKEN",
+                "MEDIA_EVENT_PLANE_READ_TOKEN", "production-read-token"), true)) {
+            assertThat(publisher.bridgeStatus()).isEqualTo(MediaLifecyclePublisher.BridgeStatus.NOT_ADMITTED);
             assertThat(publisher.ready()).isFalse();
             assertThat(publisher.productionEligible()).isFalse();
         }
@@ -610,6 +642,7 @@ class MediaLifecyclePublisherTest {
         Map<String, String> environment = new HashMap<>(Map.of(
                 "MEDIA_PROFILE", "dev",
                 "MEDIA_DEV_IDENTITY_ENABLED", "true",
+                "MEDIA_EVENT_PLANE_ENABLED", "true",
                 "MEDIA_EVENT_PLANE_TOKEN_REFERENCE", "secret:env:MEDIA_EVENT_PLANE_TOKEN",
                 "MEDIA_EVENT_PLANE_TOKEN", "dev-event-plane-token",
                 "MEDIA_EVENT_PLANE_READ_TOKEN_REFERENCE", "secret:env:MEDIA_EVENT_PLANE_READ_TOKEN",

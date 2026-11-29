@@ -21,12 +21,14 @@ const [p0, p1, p2, p3, actions, explorerClient, routeSource, browserTest, liveTe
   readFile(".product-experience/decision-log.md", "utf8"),
 ]);
 
-test("J-14 binds only its DEV_ONLY analytic result readback to the exact query route", () => {
+test("J-14 keeps its DEV_ONLY analytic result readback bound to the exact query route", () => {
   const journey = p0.journeys.find((record) => record.id === "J-14");
   const example = journey.developmentOnlyExample;
   const binding = example.readbackActionBinding;
   const scenario = p3.sourceBoundScenarios.find((record) => record.id === "media.declarative.p3.scenario.newton-constant-force.v1");
   const experienceBinding = scenario.developmentOnlyExample.readbackActionBinding;
+  const runBinding = scenario.developmentOnlyExample.runRequestBinding;
+  const experienceRunBinding = runBinding;
   const transport = p2.ownerDefinedDevelopmentOnlyApiCandidate.routeSdkBindings
     .find((record) => record.apiOperationId === binding.apiOperationId);
   const operation = p1.ownerDefinedOperationContracts.records.find((record) => record.id === binding.operationRef);
@@ -63,6 +65,18 @@ test("J-14 binds only its DEV_ONLY analytic result readback to the exact query r
   assert.equal(scenario.developmentOnlyExample.decisionRef, "PXD-252");
   assert.equal(scenario.developmentOnlyExample.independentScientificQualification, "NOT_ESTABLISHED");
   assert.equal(scenario.developmentOnlyExample.productionEligible, false);
+  assert.equal(runBinding.sourceRef, ".product-experience/decision-log.md#PXD-252");
+  assert.equal(runBinding.method, "POST");
+  assert.equal(runBinding.route, "/dev/v1/simulations");
+  assert.equal(runBinding.canonicalActionRef, null);
+  assert.equal(runBinding.canonicalOperationRef, null);
+  assert.match(runBinding.canonicalOperationEquivalence, /^NOT_ESTABLISHED;/u);
+  assert.match(runBinding.p1MachineState, /^NONE;/u);
+  assert.equal(runBinding.runtimeAdmission, "NOT_ADMITTED");
+  assert.equal(runBinding.journeyAcceptance, "OPEN");
+  assert.equal(experienceRunBinding.sourceRef, runBinding.sourceRef);
+  assert.equal(experienceRunBinding.route, "/dev/v1/simulations");
+  assert.equal(experienceRunBinding.canonicalOperationRef, null);
   assert.equal(experienceBinding.decisionRef, binding.decisionRef);
   assert.equal(experienceBinding.p0BindingSource, ".product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-14/developmentOnlyExample/readbackActionBinding");
   assert.equal(experienceBinding.operationRef, binding.operationRef);

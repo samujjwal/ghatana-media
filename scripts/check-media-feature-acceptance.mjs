@@ -86,5 +86,5 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   json("docs/development/capability-implementation-crosswalk.v1.json"),
   json("docs/development/feature-complete-map.json"));
  if(errors.length){console.error(errors.join("\n"));process.exitCode=1}
- else console.log("MEDIA_FEATURE_ACCEPTANCE_OK canonical=56 support=11 journeys=30 capabilities=469 HTTP=30 gRPC=45");
+ else console.log("MEDIA_FEATURE_ACCEPTANCE_OK canonical=56 support=11 journeys=30 capabilities=469 HTTP=34 gRPC=45");
 }

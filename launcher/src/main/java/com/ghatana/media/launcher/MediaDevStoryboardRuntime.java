@@ -235,14 +235,14 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
     }
 
     private static OutputRef output(StoryboardVersion version) {
-        return new OutputRef("version", version.artifact().artifactId(), version.artifact().version().value());
+        return new OutputRef("version", version.artifact().artifactId(), version.artifact().versionId());
     }
 
     private StoryboardVersion reopen(String tenantId, String principalId, List<OutputRef> outputs, String lane) {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("version")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
         MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found, ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
         String id = String.valueOf(artifact.metadata().get("storyboardId"));
         int number = ((Number) artifact.metadata().get("versionNumber")).intValue();
@@ -593,7 +593,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                 outputs -> replayRender(tenantId, principalId, head, outputs),
                 () -> produce(tenantId, principalId, head, readiness),
                 rendered -> List.of(new OutputRef("render", rendered.artifact().artifactId(),
-                        rendered.artifact().version().value())),
+                        rendered.artifact().versionId())),
                 reused());
     }
 
@@ -601,7 +601,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("render")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_RENDER));
         return composite.reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .map(found -> new Rendered(version, found.artifact(), found.lineage(), true))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_RENDER));
     }
@@ -778,7 +778,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         if (entry.isEmpty() || entry.get().state() != State.COMPLETED) return Optional.empty();
         return entry.get().outputs().stream().filter(ref -> ref.role().equals("render")).findFirst()
                 .flatMap(ref -> composite.reopen(tenantId, principalId, ref.artifactId())
-                        .filter(found -> found.artifact().version().value().equals(ref.versionId())));
+                        .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref)));
     }
 
     // ================================================================== review handoff

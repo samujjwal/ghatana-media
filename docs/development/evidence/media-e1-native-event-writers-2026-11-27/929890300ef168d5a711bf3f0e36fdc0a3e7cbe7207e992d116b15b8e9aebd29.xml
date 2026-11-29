@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-28T08:48:42.487Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="19.313">
+  <properties/>
+  <testcase name="nativeFeedDoesNotSkipAnEarlierUncommittedConcurrentEvent()" classname="com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleFeedStoreTest" time="11.514"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -208,6 +208,7 @@ paths:
               },
           }
         "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -250,6 +251,7 @@ paths:
                       type: array,
                       items: { $ref: "#/components/schemas/ConsentRecord" },
                     }
+        "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: GET /api/v1/consents
@@ -281,6 +283,7 @@ paths:
                   { schema: { $ref: "#/components/schemas/ConsentRecord" } },
               },
           }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -313,6 +316,7 @@ paths:
                   { schema: { $ref: "#/components/schemas/ConsentRecord" } },
               },
           }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -356,6 +360,7 @@ paths:
               },
           }
         "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -395,6 +400,7 @@ paths:
                   { schema: { $ref: "#/components/schemas/UploadSession" } },
               },
           }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -443,6 +449,7 @@ paths:
               },
           }
         "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -480,6 +487,8 @@ paths:
                   { schema: { $ref: "#/components/schemas/MediaArtifact" } },
               },
           }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -526,6 +535,7 @@ paths:
                   { schema: { $ref: "#/components/schemas/MediaArtifact" } },
               },
           }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -587,6 +597,7 @@ paths:
           }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: POST /api/v1/jobs
@@ -644,6 +655,7 @@ paths:
                         description: Opaque store-issued identifier for the exact tenant/principal/limit snapshot,
                       },
                   }
+        "400": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: GET /api/v1/jobs
@@ -657,6 +669,100 @@ paths:
           requiredPermissions: [],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
+  /api/v1/lifecycle-events:
+    get:
+      tags: [Events]
+      operationId: listMediaLifecycleEvents
+      parameters:
+        - { $ref: "#/components/parameters/TenantHeader" }
+        - { $ref: "#/components/parameters/PrincipalHeader" }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: cursor, in: query, required: false, schema: { type: string, minLength: 1, maxLength: 16384, format: opaque-signed-cursor } }
+      responses:
+        "200":
+          description: Tenant and verified-principal scoped, replayable native Media lifecycle page; pull never advances the durable checkpoint.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaLifecycleEventPage" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+      x-ghatana-routeId: GET /api/v1/lifecycle-events
+      x-ghatana-operationId: listMediaLifecycleEvents
+      x-ghatana-security: { sensitivity: SENSITIVE, requiredAccess: OPERATOR, requiresAuth: true, requiresTenant: true, requiredPermissions: [media:event:read] }
+      x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
+  /api/v1/lifecycle-events/checkpoint:
+    get:
+      tags: [Events]
+      operationId: getMediaLifecycleCheckpoint
+      parameters:
+        - { $ref: "#/components/parameters/TenantHeader" }
+        - { $ref: "#/components/parameters/PrincipalHeader" }
+      responses:
+        "200":
+          description: Fixed-group checkpoint for the verified tenant and principal; delivery progress does not imply a consumer effect.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaLifecycleCheckpoint" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+      x-ghatana-routeId: GET /api/v1/lifecycle-events/checkpoint
+      x-ghatana-operationId: getMediaLifecycleCheckpoint
+      x-ghatana-security: { sensitivity: SENSITIVE, requiredAccess: OPERATOR, requiresAuth: true, requiresTenant: true, requiredPermissions: [media:event:read] }
+      x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
+    put:
+      tags: [Events]
+      operationId: acknowledgeMediaLifecycleEvents
+      parameters:
+        - { $ref: "#/components/parameters/TenantHeader" }
+        - { $ref: "#/components/parameters/PrincipalHeader" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LifecycleCheckpointAck" }
+      responses:
+        "200":
+          description: Monotonic contiguous delivery ACK using the expected checkpoint version; does not claim a consumer effect.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaLifecycleCheckpoint" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+      x-ghatana-routeId: PUT /api/v1/lifecycle-events/checkpoint
+      x-ghatana-operationId: acknowledgeMediaLifecycleEvents
+      x-ghatana-security: { sensitivity: SENSITIVE, requiredAccess: OPERATOR, requiresAuth: true, requiresTenant: true, requiredPermissions: [media:event:checkpoint] }
+      x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
+  /api/v1/jobs/by-lifecycle-ref/{aggregateRef}:
+    get:
+      tags: [Jobs]
+      operationId: getMediaJobByLifecycleRef
+      parameters:
+        - { $ref: "#/components/parameters/TenantHeader" }
+        - { $ref: "#/components/parameters/PrincipalHeader" }
+        - { name: aggregateRef, in: path, required: true, schema: { type: string, pattern: '^r1_[0-9a-f]{64}$' } }
+      responses:
+        "200":
+          description: Current canonical terminal job state and version only; the raw job identifier is never returned.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaLifecycleJobReadback" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+      x-ghatana-routeId: GET /api/v1/jobs/by-lifecycle-ref/{aggregateRef}
+      x-ghatana-operationId: getMediaJobByLifecycleRef
+      x-ghatana-security: { sensitivity: SENSITIVE, requiredAccess: OPERATOR, requiresAuth: true, requiresTenant: true, requiredPermissions: [media:job:read] }
+      x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
   /api/v1/jobs/{jobId}:
     get:
       tags: [Jobs]
@@ -684,6 +790,7 @@ paths:
                   { schema: { $ref: "#/components/schemas/ProcessingJob" } },
               },
           }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -834,6 +941,7 @@ paths:
                   { schema: { $ref: "#/components/schemas/StreamSession" } },
               },
           }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -868,6 +976,8 @@ paths:
                   { schema: { $ref: "#/components/schemas/StreamSession" } },
               },
           }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
@@ -940,6 +1050,8 @@ paths:
                   },
               },
           }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
@@ -984,6 +1096,8 @@ paths:
                   { schema: { $ref: "#/components/schemas/StreamSession" } },
               },
           }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -1012,6 +1126,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MediaProviderResponse" }
+        "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
       x-ghatana-routeId: GET /api/v1/providers
@@ -1249,6 +1364,178 @@ components:
         minLength: 1
         maxLength: 255
   schemas:
+    MediaPublicLifecycleEvent:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, eventRef, eventType, tenantRef, principalRef, correlationRef, causationRef, aggregateType, aggregateRef, aggregateVersion, classification, occurredAt, appendFinality, terminalReadbackRequired]
+      properties:
+        schemaVersion: { const: "1.0.0" }
+        eventRef: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+        eventType: { type: string, enum: [media.upload.started, media.artifact.completed, media.job.accepted, media.job.cancelled, media.job.cancel_requested, media.stream.opened, media.stream.closed, media.job.completed, media.job.failed] }
+        tenantRef: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+        principalRef: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+        correlationRef: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+        causationRef: { type: string, pattern: '^(|r1_[0-9a-f]{64})$' }
+        aggregateType: { type: string, enum: [upload, artifact, job, stream] }
+        aggregateRef: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+        aggregateVersion: { type: integer, minimum: 1 }
+        classification: { type: string, enum: [PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED] }
+        occurredAt:
+          type: string
+          format: date-time
+          description: >-
+            P1 authoritative Media transition timestamp in RFC3339 UTC, committed atomically with the state transition
+            and event intent. It is not exact database COMMIT/WAL time and does not establish event ordering.
+        appendFinality: { const: NON_FINAL_APPEND }
+        terminalReadbackRequired: { type: boolean }
+    MediaNativeLifecycleFeedRecord:
+      type: object
+      additionalProperties: false
+      required: [recordVersion, event, data]
+      properties:
+        recordVersion: { const: 1 }
+        event: { $ref: "#/components/schemas/MediaPublicLifecycleEvent" }
+        data:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [uploadId, expectedByteLength]
+              properties:
+                uploadId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                expectedByteLength: { type: integer, format: int64, minimum: 0, maximum: 2147483648 }
+                declaredMediaType: { type: string, pattern: '^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$' }
+            - type: object
+              additionalProperties: false
+              required: [artifactId, artifactVersionId, byteLength]
+              properties:
+                artifactId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                artifactVersionId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                byteLength: { type: integer, format: int64, minimum: 0, maximum: 2147483648 }
+            - type: object
+              additionalProperties: false
+              required: [jobId, operationRef, admissionState]
+              properties:
+                jobId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                operationRef: { const: media.operation-slice.submit-job }
+                admissionState: { const: ACCEPTED }
+            - type: object
+              additionalProperties: false
+              required: [jobId, cancellationDisposition]
+              properties:
+                jobId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                attemptId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                cancellationDisposition: { const: CONFIRMED_CANCELLED }
+            - type: object
+              additionalProperties: false
+              required: [jobId, cancellationRequestId, cancellationDisposition]
+              properties:
+                jobId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                cancellationRequestId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                cancellationDisposition: { const: REQUESTED_NOT_FINAL }
+            - type: object
+              additionalProperties: false
+              required: [streamSessionId, streamKind, streamState]
+              properties:
+                streamSessionId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                streamKind: { type: string, enum: [AUDIO, VIDEO, MULTIMODAL] }
+                streamState: { const: OPEN }
+            - type: object
+              additionalProperties: false
+              required: [streamSessionId, lastAcceptedSequence, streamState]
+              properties:
+                streamSessionId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                lastAcceptedSequence: { type: integer, minimum: -1 }
+                streamState: { const: CLOSED }
+            - type: object
+              additionalProperties: false
+              required: [jobId, attemptId, jobState, outputVersionRefs]
+              properties:
+                jobId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                attemptId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                jobState: { const: COMPLETED }
+                outputVersionRefs: { type: array, maxItems: 64, items: { type: string, pattern: '^r1_[0-9a-f]{64}$' } }
+            - type: object
+              additionalProperties: false
+              required: [jobId, jobState, failureCode]
+              properties:
+                jobId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                attemptId: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+                jobState: { const: FAILED }
+                failureCode: { type: string, pattern: '^[A-Z][A-Z0-9_]{0,127}$' }
+    MediaLifecycleEventPage:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [authorityRef, records, checkpointVersion, deliveryReceipt]
+          properties:
+            authorityRef: { type: string, minLength: 1 }
+            records: { type: array, minItems: 1, maxItems: 100, items: { $ref: "#/components/schemas/MediaNativeLifecycleFeedRecord" } }
+            checkpointVersion: { type: integer, minimum: 0 }
+            nextCursor: { type: string, minLength: 1, format: opaque-signed-cursor }
+            deliveryReceipt: { type: string, minLength: 1, format: opaque-signed-receipt }
+        - type: object
+          additionalProperties: false
+          required: [authorityRef, records, checkpointVersion]
+          properties:
+            authorityRef: { type: string, minLength: 1 }
+            records: { type: array, maxItems: 0 }
+            checkpointVersion: { type: integer, minimum: 0 }
+    MediaLifecycleCheckpoint:
+      type: object
+      additionalProperties: false
+      required: [authorityRef, consumerGroup, version, nativePosition]
+      properties:
+        authorityRef: { type: string, minLength: 1 }
+        consumerGroup: { const: media.lifecycle.v1 }
+        version: { type: integer, minimum: 0 }
+        nativePosition: { type: integer, minimum: 0 }
+        cursor: { type: string, minLength: 1, format: opaque-signed-cursor }
+    LifecycleCheckpointAck:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, deliveryReceipt]
+      properties:
+        expectedVersion: { type: integer, minimum: 0 }
+        deliveryReceipt: { type: string, minLength: 1, format: opaque-signed-receipt }
+    MediaLifecycleJobReadback:
+      type: object
+      additionalProperties: false
+      required: [authorityRef, aggregateRef, jobState, aggregateVersion, terminal]
+      properties:
+        authorityRef: { type: string, minLength: 1 }
+        aggregateRef: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+        jobState: { type: string, enum: [COMPLETED, FAILED, CANCELLED] }
+        aggregateVersion: { type: integer, minimum: 1 }
+        terminal: { const: true }
+        transcodeResult: { $ref: "#/components/schemas/MediaTranscodeResult" }
+    MediaTranscodeResult:
+      type: object
+      additionalProperties: false
+      required: [operationRef, artifactType, result]
+      properties:
+        operationRef: { const: media.deliver.transcode }
+        artifactType: { type: string, enum: [DELIVERY_PACKAGE, EXPLICIT_DELIVERY_OUTCOME] }
+        result:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, artifactVersionRef]
+              properties:
+                kind: { const: DELIVERY_PACKAGE }
+                artifactVersionRef:
+                  type: string
+                  maxLength: 384
+                  pattern: '^media-artifact-version:v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$'
+            - type: object
+              additionalProperties: false
+              required: [kind, reference, disposition]
+              properties:
+                kind: { const: EXPLICIT_DELIVERY_OUTCOME }
+                reference:
+                  type: string
+                  maxLength: 384
+                  pattern: '^media-transcode-no-package:v1:media-attempt-v1:[0-9a-f]{64}$'
+                disposition: { const: NO_RECONSTRUCTION_OR_INFERENCE }
     CaptionRegistrationSegment:
       type: object
       additionalProperties: false
@@ -1482,8 +1769,8 @@ components:
           {
             type: integer,
             minimum: 1,
-            maximum: 1099511627776,
-            description: "Maximum service-level artifact size is 1 TiB. A deployment may configure a lower MEDIA_MAX_ARTIFACT_BYTES limit; requests above that limit are rejected."
+            maximum: 2147483648,
+            description: "Maximum service-level artifact size is 2 GiB, matching the Media upload operation contract. A deployment may configure a lower MEDIA_MAX_ARTIFACT_BYTES limit; requests above that limit are rejected."
           }
         expectedSha256: { type: string, pattern: "^[0-9a-fA-F]{64}$" }
         classification:
@@ -1524,7 +1811,7 @@ components:
         principalId: { type: string, minLength: 1 }
         fileName: { type: string, minLength: 1 }
         contentType: { type: string, minLength: 1 }
-        expectedSizeBytes: { type: integer, format: int64, minimum: 1, maximum: 1099511627776 }
+        expectedSizeBytes: { type: integer, format: int64, minimum: 1, maximum: 2147483648 }
         expectedSha256: { type: string, pattern: "^[0-9a-fA-F]{64}$" }
         classification: { type: string, enum: [PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED] }
         retention:
@@ -1535,7 +1822,7 @@ components:
           }
         createdAt: { type: string, format: date-time }
         expiresAt: { type: string, format: date-time }
-        bytesReceived: { type: integer, format: int64, minimum: 0, maximum: 1099511627776 }
+        bytesReceived: { type: integer, format: int64, minimum: 0, maximum: 2147483648 }
         nextChunkIndex: { type: integer, minimum: 0 }
         status: { type: string, enum: [OPEN, FINALIZING, COMPLETED, ABORTED, EXPIRED] }
         metadata: { type: object, additionalProperties: true, maxProperties: 64 }
@@ -1563,7 +1850,14 @@ components:
         artifactId: { type: string, minLength: 1 }
         fileName: { type: string, minLength: 1 }
         contentType: { type: string, minLength: 1 }
-        sizeBytes: { type: integer, format: int64, minimum: 1, maximum: 1099511627776 }
+        sizeBytes:
+          {
+            type: integer,
+            format: int64,
+            minimum: 1,
+            maximum: 1099511627776,
+            description: "Readback preserves artifact metadata admitted under the historical 1 TiB service contract. New uploads and completions are capped at 2 GiB."
+          }
         sha256:
           type: string
           pattern: "^[0-9a-fA-F]{64}$"

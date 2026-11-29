@@ -24,6 +24,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @doc.pattern Component
  */
 public final class MediaRuntimeContracts {
+    /** Product-defined maximum upload/artifact size; deployments may configure a lower limit. */
+    public static final long MAX_ARTIFACT_SIZE_BYTES = 2L * 1024 * 1024 * 1024;
+    /** Largest artifact metadata value accepted by the historical 1 TiB read contract. */
+    public static final long MAX_ARTIFACT_READBACK_SIZE_BYTES = 1L * 1024 * 1024 * 1024 * 1024;
+
     private MediaRuntimeContracts() { }
 
     /** A compare-and-set conflict caused by a newer concurrent job transition. */
@@ -320,7 +325,8 @@ public final class MediaRuntimeContracts {
             String expectedSha256,
             String classification,
             Duration retention,
-            Map<String, Object> metadata) {
+            Map<String, Object> metadata,
+            Instant absoluteExpiresAt) {
         public UploadRequest {
             tenantId = required(tenantId, "tenantId");
             principalId = required(principalId, "principalId");
@@ -343,7 +349,20 @@ public final class MediaRuntimeContracts {
             if (retention.getNano() % 1_000_000 != 0) {
                 throw new IllegalArgumentException("retention must use millisecond precision");
             }
+            if (absoluteExpiresAt != null
+                    && !absoluteExpiresAt.equals(Instant.ofEpochMilli(absoluteExpiresAt.toEpochMilli()))) {
+                throw new IllegalArgumentException("absoluteExpiresAt must use millisecond precision");
+            }
             metadata = immutableJsonObject(metadata == null ? Map.of() : metadata);
+        }
+
+        /** Compatibility constructor for upload requests without a fixed absolute expiry. */
+        public UploadRequest(
+                String tenantId, String principalId, String fileName, String contentType,
+                long expectedSizeBytes, String expectedSha256, String classification,
+                Duration retention, Map<String, Object> metadata) {
+            this(tenantId, principalId, fileName, contentType, expectedSizeBytes, expectedSha256,
+                    classification, retention, metadata, null);
         }
 
         @Override
@@ -520,8 +539,8 @@ public final class MediaRuntimeContracts {
     }
 
     /**
-     * Immutable content version for a Media artifact. The artifact id locates a tenant-scoped
-     * record; this value pins a caller to the bytes represented by that record.
+     * Legacy digest-derived compatibility token. Canonical Media artifact identity is
+     * {@link MediaArtifact#versionId()}, an opaque owner-issued value separate from this digest.
      */
     public record ArtifactVersion(String value) {
         public ArtifactVersion {
@@ -540,6 +559,7 @@ public final class MediaRuntimeContracts {
             String tenantId,
             String principalId,
             String artifactId,
+            String versionId,
             String fileName,
             String contentType,
             long sizeBytes,
@@ -553,6 +573,7 @@ public final class MediaRuntimeContracts {
             tenantId = required(tenantId, "tenantId");
             principalId = required(principalId, "principalId");
             artifactId = required(artifactId, "artifactId");
+            versionId = requireOpaqueArtifactVersionId(versionId);
             fileName = required(fileName, "fileName");
             contentType = required(contentType, "contentType");
             if (sizeBytes < 1) throw new IllegalArgumentException("sizeBytes must be positive");
@@ -564,10 +585,42 @@ public final class MediaRuntimeContracts {
             metadata = Map.copyOf(metadata == null ? Map.of() : metadata);
         }
 
+        /** Compatibility constructor for existing in-memory and legacy callers. Persisted stores must supply their row's ID. */
+        public MediaArtifact(
+                String tenantId, String principalId, String artifactId, String fileName, String contentType,
+                long sizeBytes, String sha256, String objectReference, String classification,
+                Instant createdAt, Instant expiresAt, Map<String, Object> metadata) {
+            this(tenantId, principalId, artifactId, issueVersionId(), fileName, contentType, sizeBytes, sha256,
+                    objectReference, classification, createdAt, expiresAt, metadata);
+        }
+
+        /** Issues an opaque owner version ID. It is independent from the content digest. */
+        public static String issueVersionId() {
+            return "av1_" + java.util.UUID.randomUUID().toString().replace("-", "");
+        }
+
         public String purpose() { return metadataPurpose(metadata); }
 
-        /** Version of the immutable content stored for this artifact locator. */
+        /** Legacy digest-derived compatibility view; never use as the canonical {@code versionId}. */
         public ArtifactVersion version() { return ArtifactVersion.fromSha256(sha256); }
+    }
+
+    static String requireOpaqueArtifactVersionId(String value) {
+        String versionId = required(value, "versionId");
+        int length;
+        try {
+            length = java.nio.charset.StandardCharsets.UTF_8.newEncoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .encode(java.nio.CharBuffer.wrap(versionId)).remaining();
+        } catch (java.nio.charset.CharacterCodingException invalid) {
+            throw new IllegalArgumentException("versionId must be valid UTF-8", invalid);
+        }
+        if (length > 128 || versionId.chars().anyMatch(Character::isISOControl)
+                || versionId.matches("sha256:[0-9a-f]{64}") || versionId.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("versionId must be a bounded opaque non-digest identifier");
+        }
+        return versionId;
     }
 
     /** Receipt returned only after the complete content stream matches the immutable artifact version. */
@@ -635,7 +688,9 @@ public final class MediaRuntimeContracts {
             JobType jobType,
             String providerHint,
             Map<String, Object> parameters,
-            MediaGovernanceContext governanceContext) {
+            MediaGovernanceContext governanceContext,
+            String canonicalTargetOperationRef,
+            Long canonicalTargetOperationVersion) {
         public ProcessingJobRequest {
             requestId = required(requestId, "requestId");
             tenantId = required(tenantId, "tenantId");
@@ -653,12 +708,23 @@ public final class MediaRuntimeContracts {
             parameters = immutableJsonObject(parameters == null ? Map.of() : parameters);
             governanceContext = governanceContext == null
                     ? MediaGovernanceContext.compatibilityDefault() : governanceContext;
+            validateCanonicalTargetOperation(
+                    jobType, canonicalTargetOperationRef, canonicalTargetOperationVersion);
         }
 
         /** Return a defensive snapshot; JSON arrays are copied because Java arrays remain mutable. */
         @Override
         public Map<String, Object> parameters() {
             return immutableJsonObject(parameters);
+        }
+
+        public ProcessingJobRequest(
+                String requestId, String tenantId, String principalId, String correlationId,
+                String artifactId, String expectedArtifactVersion, JobType jobType,
+                String providerHint, Map<String, Object> parameters,
+                MediaGovernanceContext governanceContext) {
+            this(requestId, tenantId, principalId, correlationId, artifactId, expectedArtifactVersion,
+                    jobType, providerHint, parameters, governanceContext, null, null);
         }
 
         public ProcessingJobRequest(
@@ -809,6 +875,16 @@ public final class MediaRuntimeContracts {
                 "media.multimodal.analyze.cross-modal";
         private static final String CROSS_MODAL_OPERATION_REF =
                 "media.operation.capability.media-multimodal-analyze-cross-modal";
+        private static final Map<String, String> CANONICAL_OPERATION_REFS_BY_CAPABILITY = Map.of(
+                "media.multimodal.analyze.cross-modal", CROSS_MODAL_OPERATION_REF,
+                "media.multimodal.describe", "media.operation.capability.media-multimodal-describe",
+                "media.multimodal.summarize", "media.operation.capability.media-multimodal-summarize",
+                "media.multimodal.extract.structured", "media.operation.capability.media-multimodal-extract-structured",
+                "media.multimodal.associate.speaker-face",
+                        "media.operation.capability.media-multimodal-associate-speaker-face",
+                "media.multimodal.relate.scene-audio", "media.operation.capability.media-multimodal-relate-scene-audio",
+                "media.multimodal.observe.source-grounded",
+                        "media.operation.capability.media-multimodal-observe-source-grounded");
         private static final java.util.Set<JobType> ADMITTED_CHILD_JOB_TYPES =
                 java.util.Set.of(JobType.SPEECH_TO_TEXT, JobType.VISION);
 
@@ -834,6 +910,11 @@ public final class MediaRuntimeContracts {
             operationRef = boundedToken(operationRef, "operationRef");
             if (operationVersion < 1) {
                 throw new IllegalArgumentException("operationVersion must be positive");
+            }
+            if (operationVersion != 1
+                    || !operationRef.equals(CANONICAL_OPERATION_REFS_BY_CAPABILITY.get(capabilityRef))) {
+                throw new IllegalArgumentException(
+                        "multimodal capabilityRef and operationRef must be a canonical version-1 pair");
             }
             sourceArtifactId = required(sourceArtifactId, "sourceArtifactId");
             if (sourceArtifactId.length() > 128) {
@@ -1665,6 +1746,11 @@ public final class MediaRuntimeContracts {
             return CancellationOutcome.UNSUPPORTED;
         }
 
+        /** Explicit parent-request cascade; cleanup stop signals must use {@link #cancelChild(String)}. */
+        default CancellationOutcome cancelChild(String jobId, ParentCancellationContext parentRequest) {
+            return cancelChild(jobId);
+        }
+
         /** Reconstructs the durable multimodal operation spec for the parent job. */
         default Optional<MultimodalOperationSnapshot> operationSnapshot(String jobId) {
             return Optional.empty();
@@ -1687,7 +1773,9 @@ public final class MediaRuntimeContracts {
             String failureCode,
             long version,
             String expectedArtifactVersion,
-            String requestFingerprint) {
+            String requestFingerprint,
+            String canonicalTargetOperationRef,
+            Long canonicalTargetOperationVersion) {
         public ProcessingJob {
             jobId = required(jobId, "jobId");
             requestId = required(requestId, "requestId");
@@ -1703,7 +1791,20 @@ public final class MediaRuntimeContracts {
             expectedArtifactVersion = optional(expectedArtifactVersion);
             if (!expectedArtifactVersion.isBlank()) new ArtifactVersion(expectedArtifactVersion);
             requestFingerprint = optional(requestFingerprint);
+            validateCanonicalTargetOperation(
+                    jobType, canonicalTargetOperationRef, canonicalTargetOperationVersion);
             if (version < 1) throw new IllegalArgumentException("version must be positive");
+        }
+
+        /** Compatibility constructor for jobs predating first-class target-operation binding. */
+        public ProcessingJob(
+                String jobId, String requestId, String tenantId, String principalId, String artifactId,
+                JobType jobType, String providerId, JobStatus status, Instant createdAt, Instant startedAt,
+                Instant completedAt, Map<String, Object> result, String failureCode, long version,
+                String expectedArtifactVersion, String requestFingerprint) {
+            this(jobId, requestId, tenantId, principalId, artifactId, jobType, providerId, status,
+                    createdAt, startedAt, completedAt, result, failureCode, version,
+                    expectedArtifactVersion, requestFingerprint, null, null);
         }
 
         /** Compatibility constructor for historical jobs without a pinned content version. */
@@ -1781,6 +1882,24 @@ public final class MediaRuntimeContracts {
             providerId = required(providerId, "providerId");
             providerOperationId = required(providerOperationId, "providerOperationId");
             providerReceiptId = required(providerReceiptId, "providerReceiptId");
+        }
+    }
+
+    /** Meaning of a provider-produced binary; callers must not infer this from result JSON or content type. */
+    public enum ProviderOutputKind { DELIVERY_PACKAGE }
+
+    /** Verified metadata for a committed provider output; the output bytes stay on a bounded stream. */
+    public record ProviderOutputDescriptor(
+            ProviderOutputKind kind, String contentType, long byteCount, String sha256, Instant expiresAt) {
+        public ProviderOutputDescriptor {
+            kind = java.util.Objects.requireNonNull(kind, "kind");
+            contentType = required(contentType, "contentType");
+            if (!contentType.matches("[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*")) {
+                throw new IllegalArgumentException("contentType must be a canonical media type");
+            }
+            if (byteCount < 1) throw new IllegalArgumentException("byteCount must be positive");
+            sha256 = requireSha256(sha256);
+            expiresAt = java.util.Objects.requireNonNull(expiresAt, "expiresAt");
         }
     }
 
@@ -2329,9 +2448,10 @@ public final class MediaRuntimeContracts {
         }
         /** Creates the upload and its native upload-started intent together; a replay emits no new intent. */
         default UploadBeginResult beginWithLifecycleIntent(
-                UploadRequest request, String idempotencyKey, String eventClassification) {
+                UploadRequest request, String idempotencyKey, String eventClassification,
+                String originCorrelationId) {
             throw new UnsupportedOperationException(
-                    "Atomic upload-started lifecycle intent persistence is not supported by this store");
+                    "Atomic upload-started lifecycle intent with trusted correlation is not supported by this store");
         }
         /** Whether the store commits media.upload.started with a newly inserted upload session. */
         default boolean supportsAtomicUploadStartedLifecycleEvent() { return false; }
@@ -2340,6 +2460,22 @@ public final class MediaRuntimeContracts {
             throw new IllegalArgumentException("Idempotency-Key is required to begin a Media upload");
         }
         UploadSession append(String tenantId, String principalId, String uploadId, int chunkIndex, byte[] bytes);
+        /**
+         * Appends under the active deployment's artifact-size limit. Stores should enforce this against the
+         * persisted session in the same mutation boundary as the chunk append.
+         */
+        default UploadSession append(
+                String tenantId, String principalId, String uploadId, int chunkIndex, byte[] bytes,
+                long maximumArtifactBytes) {
+            if (maximumArtifactBytes < 1) throw new IllegalArgumentException("maximumArtifactBytes must be positive");
+            UploadSession current = upload(tenantId, uploadId)
+                    .filter(session -> session.principalId().equals(principalId))
+                    .orElseThrow(() -> new IllegalArgumentException("Open upload session not found"));
+            if (current.expectedSizeBytes() > maximumArtifactBytes) {
+                throw new IllegalArgumentException("Media artifact exceeds MEDIA_MAX_ARTIFACT_BYTES");
+            }
+            return append(tenantId, principalId, uploadId, chunkIndex, bytes);
+        }
         MediaArtifact complete(String tenantId, String principalId, String uploadId);
         default UploadCompletionResult completeWithDisposition(String tenantId, String principalId, String uploadId) {
             throw new UnsupportedOperationException("Atomic upload completion disposition is not supported by this store");
@@ -2362,6 +2498,19 @@ public final class MediaRuntimeContracts {
         }
         Optional<UploadSession> upload(String tenantId, String uploadId);
         Optional<MediaArtifact> artifact(String tenantId, String artifactId);
+        /**
+         * Resolve the current artifact row for an exact opaque artifact version reference. This is identity/version
+         * resolution only: it does not authorize rights, consent, or disclosure, and it must not read artifact bytes.
+         */
+        default Optional<MediaArtifact> artifact(
+                String tenantId, MediaArtifactVersionReference reference) {
+            java.util.Objects.requireNonNull(reference, "reference");
+            java.time.Instant now = java.time.Instant.now();
+            return artifact(tenantId, reference.artifactId())
+                    .filter(value -> reference.artifactId().equals(value.artifactId())
+                            && reference.versionId().equals(value.versionId())
+                            && value.expiresAt().isAfter(now));
+        }
         /**
          * Read an artifact only when its current immutable content version matches the caller's
          * expected version. A missing artifact and a stale version both return empty.
@@ -2516,6 +2665,20 @@ public final class MediaRuntimeContracts {
             return Optional.empty();
         }
         ProcessingJob update(ProcessingJob expected, ProcessingJob updated);
+        /**
+         * Persists one canonical cancellation-request transition and its native lifecycle intent in the
+         * same durable transaction. Stores without this atomic binding fail closed when an event is supplied.
+         */
+        default ProcessingJob updateWithCancellationRequestIntent(
+                ProcessingJob expected, ProcessingJob updated, MediaLifecycleEventIntent event) {
+            if (event != null) {
+                throw new UnsupportedOperationException(
+                        "Atomic cancellation-request lifecycle intent persistence is not supported");
+            }
+            return update(expected, updated);
+        }
+        /** Whether this store atomically persists the cancellation-request intent with the job revision. */
+        default boolean supportsAtomicCancellationRequestLifecycleIntent() { return false; }
         /** Update a worker-owned job only while the supplied lease fence is current and unexpired. */
         ProcessingJob update(JobLease lease, ProcessingJob expected, ProcessingJob updated);
         Optional<ProcessingJob> find(String tenantId, String jobId);
@@ -2706,6 +2869,13 @@ public final class MediaRuntimeContracts {
         }
         /** Whether this store atomically persists the stream-open event with session creation. */
         default boolean supportsAtomicStreamOpenedLifecycleEvent() { return false; }
+        /** Whether this store atomically persists the stream-close intent with the CLOSED transition. */
+        default boolean supportsAtomicStreamClosedLifecycleEvent() { return false; }
+        /** Commits the CLOSED transition and its native intent together when supported. */
+        default StreamSession closeWithLifecycleIntent(StreamSession expected) {
+            throw new UnsupportedOperationException(
+                    "Atomic stream-close lifecycle event persistence is not supported");
+        }
         Optional<StreamSession> find(String tenantId, String sessionId);
         StreamSession connect(StreamSession expected, String connectionTokenHash, Instant leaseExpiresAt);
         /**
@@ -2889,6 +3059,19 @@ public final class MediaRuntimeContracts {
             java.util.Objects.requireNonNull(query, "query");
             return CompletableFuture.completedFuture(new ProviderAttemptObservation(
                     query, AttemptFinality.UNKNOWN, query.providerReceiptId(), Map.of(), "", Instant.now()));
+        }
+        /**
+         * Copies one committed output bound to the exact persisted attempt query. The implementation must verify
+         * receipt identity, output size and digest before writing to {@code target}; it must not close the caller's
+         * stream. Providers without a binary output return empty. The limit bounds both accepted output size and
+         * bytes written, and no spool path or output bytes belong in JSON job results.
+         */
+        default Optional<ProviderOutputDescriptor> copyCommittedOutput(
+                ProviderAttemptQuery query, java.io.OutputStream target, long maxBytes) throws java.io.IOException {
+            java.util.Objects.requireNonNull(query, "query");
+            java.util.Objects.requireNonNull(target, "target");
+            if (maxBytes < 1) throw new IllegalArgumentException("maxBytes must be positive");
+            return Optional.empty();
         }
         default CancellationOutcome cancel(
                 String tenantId, String principalId, String correlationId, String jobId) {
@@ -3151,13 +3334,30 @@ public final class MediaRuntimeContracts {
 
     public static final class Cancellation {
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
+        private final java.util.concurrent.atomic.AtomicReference<ParentCancellationContext> parentCancellationContext =
+                new java.util.concurrent.atomic.AtomicReference<>();
         private final java.util.concurrent.ConcurrentMap<Long, CancellationListener> listeners =
                 new java.util.concurrent.ConcurrentHashMap<>();
         private final java.util.concurrent.atomic.AtomicLong listenerIds =
                 new java.util.concurrent.atomic.AtomicLong();
         private final Object listenerLock = new Object();
         public boolean cancelled() { return cancelled.get(); }
+        public java.util.Optional<ParentCancellationContext> parentCancellationContext() {
+            return java.util.Optional.ofNullable(parentCancellationContext.get());
+        }
         public void cancel() {
+            cancel(null);
+        }
+        /** Carries a persisted parent request only across an explicit cancellation cascade. */
+        public void cancel(ParentCancellationContext parentRequest) {
+            if (parentRequest != null) {
+                ParentCancellationContext prior = parentCancellationContext.get();
+                if (prior == null) parentCancellationContext.compareAndSet(null, parentRequest);
+                prior = parentCancellationContext.get();
+                if (!parentRequest.equals(prior)) {
+                    throw new IllegalStateException("Media cancellation cause cannot be rebound");
+                }
+            }
             java.util.List<CancellationListener> notify;
             synchronized (listenerLock) {
                 if (!cancelled.compareAndSet(false, true)) return;
@@ -3206,6 +3406,31 @@ public final class MediaRuntimeContracts {
                     // Cancellation is best-effort and one listener cannot suppress the others.
                 }
             }
+        }
+    }
+
+    /** Immutable cause propagated only for an explicitly persisted parent job cancellation. */
+    public record ParentCancellationContext(
+            String tenantId,
+            String parentJobId,
+            String cancellationRequestId,
+            String originCorrelationId,
+            String cancellationEventId,
+            String reason) {
+        public ParentCancellationContext {
+            tenantId = requireNonBlank(tenantId, "tenantId");
+            parentJobId = requireNonBlank(parentJobId, "parentJobId");
+            cancellationRequestId = requireNonBlank(cancellationRequestId, "cancellationRequestId");
+            originCorrelationId = requireNonBlank(originCorrelationId, "originCorrelationId");
+            cancellationEventId = requireNonBlank(cancellationEventId, "cancellationEventId");
+            reason = requireNonBlank(reason, "reason");
+            if (!java.util.Set.of("USER_REQUEST", "POLICY_CHANGE", "ADMINISTRATIVE_STOP").contains(reason)) {
+                throw new IllegalArgumentException("reason is outside the cancellation request enum");
+            }
+        }
+        private static String requireNonBlank(String value, String name) {
+            if (value == null || value.isBlank()) throw new IllegalArgumentException(name + " must not be blank");
+            return value;
         }
     }
 
@@ -3276,6 +3501,26 @@ public final class MediaRuntimeContracts {
     private static String required(String value, String field) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " is required");
         return value.trim();
+    }
+
+    private static void validateCanonicalTargetOperation(
+            JobType jobType, String operationRef, Long operationVersion) {
+        if (operationRef == null && operationVersion == null) return;
+        if (operationRef == null || operationVersion == null) {
+            throw new IllegalArgumentException(
+                    "canonical target operation reference and version must be supplied together");
+        }
+        if (jobType != JobType.VISION && jobType != JobType.MULTIMODAL) {
+            throw new IllegalArgumentException(
+                    "canonical target operation binding is only valid for VISION or MULTIMODAL jobs");
+        }
+        if (operationRef.isBlank() || !operationRef.equals(operationRef.trim()) || operationRef.length() > 192) {
+            throw new IllegalArgumentException(
+                    "canonical target operation reference must be nonblank, unpadded, and at most 192 characters");
+        }
+        if (operationVersion < 1 || operationVersion > 9_007_199_254_740_991L) {
+            throw new IllegalArgumentException("canonical target operation version is outside the supported range");
+        }
     }
 
     private static boolean hasEdgeWhitespace(String value) {

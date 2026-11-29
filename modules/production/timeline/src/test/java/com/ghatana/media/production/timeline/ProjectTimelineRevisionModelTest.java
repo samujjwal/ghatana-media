@@ -132,6 +132,66 @@ class ProjectTimelineRevisionModelTest {
     }
 
     @Test
+    void projectCreationRejectsStoreReceiptOutsideRequestedProjectAndInitialRevisionScope() {
+        RevisionScopeOverrideStore store = new RevisionScopeOverrideStore(new InMemoryProjectTimelineStore());
+        String workspaceId = "workspace-revision-model";
+        String title = "Create scope";
+        String requestId = "create-scope-request";
+        Created persisted = store.delegate.create(OWNER, workspaceId, title, requestId,
+                "create-scope-project", "create-scope-revision");
+        ProjectTimelineEngine engine = new ProjectTimelineEngine(store);
+
+        Project project = persisted.project();
+        store.createdOverride = new Created(new Project("other-tenant", project.projectId(), workspaceId,
+                OWNER.principalId(), title, project.headRevisionId()), persisted.initialRevision(), true);
+        assertThatThrownBy(() -> engine.createProject(OWNER, workspaceId, title, requestId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("project outside the requested identity scope");
+
+        store.createdOverride = new Created(project,
+                new Revision("other-tenant", project.projectId(), persisted.initialRevision().revisionId(),
+                        null, List.of()), false);
+        assertThatThrownBy(() -> engine.createProject(OWNER, workspaceId, title, requestId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("revision outside the requested identity scope");
+    }
+
+    @Test
+    void projectCreationRejectsFreshStoreReceiptWithDifferentRequestedIds() {
+        RevisionScopeOverrideStore store = new RevisionScopeOverrideStore(new InMemoryProjectTimelineStore());
+        AtomicInteger ids = new AtomicInteger();
+        ProjectTimelineEngine engine = new ProjectTimelineEngine(store,
+                () -> "requested-create-id-" + ids.incrementAndGet());
+        String workspaceId = "workspace-requested-ids";
+        String title = "Requested IDs";
+        String projectId = "store-selected-project";
+        String revisionId = "store-selected-revision";
+        store.createdOverride = new Created(
+                new Project(OWNER.tenantId(), projectId, workspaceId, OWNER.principalId(), title, revisionId),
+                new Revision(OWNER.tenantId(), projectId, revisionId, null, List.of()), true);
+
+        assertThatThrownBy(() -> engine.createProject(OWNER, workspaceId, title, "requested-ids-create"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("project outside the requested identity scope");
+
+        RevisionScopeOverrideStore revisionStore = new RevisionScopeOverrideStore(new InMemoryProjectTimelineStore());
+        AtomicInteger revisionIds = new AtomicInteger();
+        ProjectTimelineEngine revisionEngine = new ProjectTimelineEngine(revisionStore,
+                () -> "requested-revision-id-" + revisionIds.incrementAndGet());
+        String requestedProjectId = "requested-revision-id-1";
+        String changedRevisionId = "store-selected-revision";
+        revisionStore.createdOverride = new Created(
+                new Project(OWNER.tenantId(), requestedProjectId, workspaceId, OWNER.principalId(), title,
+                        changedRevisionId),
+                new Revision(OWNER.tenantId(), requestedProjectId, changedRevisionId, null, List.of()), true);
+
+        assertThatThrownBy(() -> revisionEngine.createProject(OWNER, workspaceId, title,
+                "requested-revision-id-create"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("revision outside the requested identity scope");
+    }
+
+    @Test
     void restoreRejectsHeadAndTargetRevisionsOutsideTheRequestedIdentityBeforeCommit() {
         AtomicInteger ids = new AtomicInteger();
         RevisionScopeOverrideStore store = new RevisionScopeOverrideStore(new InMemoryProjectTimelineStore());
@@ -218,6 +278,7 @@ class ProjectTimelineRevisionModelTest {
     private static final class RevisionScopeOverrideStore implements ProjectTimelineStore {
         private final ProjectTimelineStore delegate;
         private final Map<String, Revision> revisionOverrides = new HashMap<>();
+        private Created createdOverride;
         private Project projectOverride;
         private int commits;
 
@@ -225,7 +286,8 @@ class ProjectTimelineRevisionModelTest {
 
         @Override public Created create(Actor actor, String workspaceId, String title, String requestId,
                                         String projectId, String initialRevisionId) {
-            return delegate.create(actor, workspaceId, title, requestId, projectId, initialRevisionId);
+            Created created = delegate.create(actor, workspaceId, title, requestId, projectId, initialRevisionId);
+            return createdOverride == null ? created : createdOverride;
         }
 
         @Override public Project project(Actor actor, String projectId) {

@@ -1,0 +1,102 @@
+{
+  "schemaVersion": "ghatana.media.verification.evidence.v1",
+  "evidenceId": "media-audio-pack-host-check-2026-11-29",
+  "scope": "LOCAL_TEST_DEV_ONLY_BLOCKER_REMOVAL_NOT_TASK_CLOSURE",
+  "taskRefs": [
+    "media.dev.audio-repair-and-comparison"
+  ],
+  "selector": "com.ghatana.media.integration.MediaDevAudioRestorationFaultIT.fixedRmsNoiseSuppressionUsesExactInputAndPersistsItsCandidateAcrossRestart",
+  "command": "env MEDIA_DEV_AUDIO_RMS_BLOCK_GATE_BIN=/home/samujjwal/Developments/ghatana-media/target/debug/examples/audio-repair-preview MEDIA_DEV_RENDER_FFMPEG=/usr/bin/ffmpeg MEDIA_DEV_RENDER_FFPROBE=/usr/bin/ffprobe GRADLE_USER_HOME=/tmp/media-gradle-home GRADLE_RO_DEP_CACHE=/home/samujjwal/.gradle/caches GRADLE_DAEMON_BIND_ADDRESS=127.0.0.1 JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:/usr/local/bin:/usr/bin:/bin /home/samujjwal/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle --offline --no-daemon --no-parallel --max-workers=2 --console=plain -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:integration-tests:test --tests 'com.ghatana.media.integration.MediaDevAudioRestorationFaultIT.fixedRmsNoiseSuppressionUsesExactInputAndPersistsItsCandidateAcrossRestart'",
+  "environment": {
+    "gradle": "9.8.2",
+    "jdk": "Temurin 27.0.1+35",
+    "profile": "DEV_SOURCE_COMPOSITE/FULL",
+    "database": "PostgreSQL 16 Testcontainers",
+    "artifactStore": "LocalStack S3 3.8 Testcontainers",
+    "mediaRuntime": "local launcher, signed DEV_ONLY fixture identity and TEST rights attestations",
+    "noiseGate": "repository-built speech-audio-rust audio-repair-preview",
+    "independentDecoder": "FFmpeg/FFprobe 8.0.1 on Linux x86_64"
+  },
+  "result": {
+    "tests": 1,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "junitSeconds": 27.718,
+    "gradleSummary": "BUILD SUCCESSFUL; 148 actionable tasks (3 executed, 145 up-to-date)",
+    "xmlSha256": "3614424aff997c34c9bbcdf19aeac6afc1dff70579834a8dbdfb85d008d8471f"
+  },
+  "inputContract": {
+    "profileRef": "RMS_BLOCK_GATE_V1",
+    "noiseOnlyFrameRange": {
+      "startFrame": 0,
+      "endFrame": 12000,
+      "endExclusive": true
+    },
+    "sourceAndCleanReference": "paired 48 kHz mono PCM16 assets, exact shape; manifest verifies designated noise-only prefix and aligned clean content",
+    "comparison": "independent FFmpeg-decoded source/output/reference SNR values are checked against the host comparison report within 0.01 dB",
+    "sourceAndOutputs": "source/reference bytes preserved; opaque artifact versions, exact source refs, persisted output, and same-request replay/readback after restart verified"
+  },
+  "claims": [
+    "The local RMS gate accepts the manifest-bound authored source and caller-designated noise-only span.",
+    "Comparison diagnostics match independently decoded PCM calculations for source and candidate.",
+    "Source and reference remain byte-identical after processing; the candidate and comparison are readable and replayable after launcher restart."
+  ],
+  "limitations": [
+    "Synthetic nonhuman inputs and TEST attestations only; no production or third-party rights are claimed.",
+    "Diagnostics do not establish perceptual quality, host/provider qualification, or independent review.",
+    "PDP-0 declipping semantics, the project-timeline prerequisite, and full media.dev.audio-repair-and-comparison acceptance remain open."
+  ],
+  "materials": [
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAudioRestorationFaultIT.java",
+      "sha256": "b2d5b4d062f16cbcd4b5e304a2eddc2916211e78b4098acf816e236dc5940366",
+      "role": "focused host test source"
+    },
+    {
+      "path": "integration-tests/build/test-results/test/TEST-com.ghatana.media.integration.MediaDevAudioRestorationFaultIT.xml",
+      "sha256": "3614424aff997c34c9bbcdf19aeac6afc1dff70579834a8dbdfb85d008d8471f",
+      "role": "JUnit result"
+    },
+    {
+      "path": "examples/media-reference-pack/audio-restoration-v1/manifest.json",
+      "sha256": "6bf79df429b447cb3e9293f0c8aad358afa8377408306370896a4821200593ed",
+      "role": "authored test-pack manifest"
+    },
+    {
+      "path": "examples/media-reference-pack/audio-restoration-v1/generate_pack.py",
+      "sha256": "86e85ab0c17bae0f7cb975579932df0d0db8cc09dc47ca7a595790106493cc6e",
+      "role": "deterministic pack generator"
+    },
+    {
+      "path": "examples/media-reference-pack/audio-restoration-v1/verify_pack.py",
+      "sha256": "0e4b9654e6febd46586a044420e416470e20496665888915bddbe7258a0eb82f",
+      "role": "independent pack verifier"
+    },
+    {
+      "path": "examples/media-reference-pack/audio-restoration-v1/rms-gate-source-noise-prefix.wav",
+      "sha256": "8a73c470d1af07b28de10a6a3cb59b23ffef56ffeda675a44d63056c21db4a0c",
+      "role": "PXD-250 exact source fixture"
+    },
+    {
+      "path": "examples/media-reference-pack/audio-restoration-v1/rms-gate-clean-reference.wav",
+      "sha256": "6292b6e89d1035da78eb1fc707e27699d1065afeba39210540f71ed54a9f846b",
+      "role": "shape-matched clean reference"
+    },
+    {
+      "path": "target/debug/examples/audio-repair-preview",
+      "sha256": "e710336c263789b3bfc498ea0be16d1971dc3b5545cacc906c817a8a2fc0c3ec",
+      "role": "local RMS_BLOCK_GATE_V1 executable"
+    },
+    {
+      "path": "/usr/bin/ffmpeg",
+      "sha256": "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6",
+      "role": "independent PCM decoder"
+    },
+    {
+      "path": "/usr/bin/ffprobe",
+      "sha256": "a6dac1e9e8631e04075d06854cc4069308aec279bb04683b4a0bca5e4f54b2fe",
+      "role": "pinned host probe binary"
+    }
+  ]
+}

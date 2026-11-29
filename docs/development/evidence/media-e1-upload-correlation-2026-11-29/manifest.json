@@ -1,0 +1,158 @@
+{
+  "schemaVersion": "ghatana.media.verification.evidence.v1",
+  "evidenceId": "media-e1-upload-correlation-2026-11-29",
+  "scope": "Local Media upload-start correlation propagation with a PostgreSQL 16 and LocalStack 3.8 provider fixture.",
+  "slice": "PXD-268 E1.2/E1.3: assign upload.started origin correlation at trusted ingress and persist it atomically with first upload creation.",
+  "taskRefs": [
+    "media.dev.transactional-event-outbox"
+  ],
+  "runtime": {
+    "gradle": "9.8.2",
+    "jdk": "Temurin 27.0.1+35",
+    "database": "PostgreSQL 16 Testcontainers",
+    "artifactStore": "LocalStack S3 3.8 Testcontainers"
+  },
+  "runs": [
+    {
+      "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+      "compositeScope": "FULL",
+      "selector": "MediaRuntimeUploadStartedIntentTest and MediaPostgresqlS3TenantIsolationTest",
+      "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/tmp/ghatana-media-gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH /home/samujjwal/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:launcher:test --tests com.ghatana.media.launcher.MediaRuntimeUploadStartedIntentTest :services:media:providers:aws-postgresql:test --tests com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest --no-build-cache --no-parallel --max-workers=2 --console=plain",
+      "result": {
+        "tests": 13,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "gradleSummary": "BUILD SUCCESSFUL in 1m 16s; 138 actionable tasks (17 executed, 121 up-to-date)"
+      }
+    },
+    {
+      "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+      "compositeScope": "FULL",
+      "selector": "authenticated HTTP upload journey exercises absent X-Correlation-Id fallback",
+      "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/tmp/ghatana-media-gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH /home/samujjwal/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:launcher:test --tests com.ghatana.media.launcher.MediaHttpUploadJourneyTest --no-build-cache --no-parallel --max-workers=2 --console=plain",
+      "result": {
+        "tests": 4,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "gradleSummary": "BUILD SUCCESSFUL in 26s; 135 actionable tasks (3 executed, 132 up-to-date)"
+      }
+    },
+    {
+      "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+      "compositeScope": "FULL",
+      "selector": "MediaHttpUploadJourneyTest rerun after consent-list strict query validation changed MediaHttpHandler",
+      "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/tmp/ghatana-media-gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH /home/samujjwal/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:launcher:test --tests com.ghatana.media.launcher.MediaHttpUploadJourneyTest --no-build-cache --no-parallel --max-workers=2 --console=plain",
+      "result": {
+        "tests": 4,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "gradleSummary": "BUILD SUCCESSFUL in 36s; 135 actionable tasks (3 executed, 132 up-to-date)"
+      }
+    }
+  ],
+  "result": {
+    "tests": 21,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "diffCheck": "PASS",
+    "uniqueTestCases": 17
+  },
+  "materials": [
+    {
+      "path": "docs/development/evidence/media-e1-upload-correlation-2026-11-29/70cae9936898042442355d7bf6c5ce6aafb9b7aa6dc1a980804778ddd28747b9.xml",
+      "sha256": "70cae9936898042442355d7bf6c5ce6aafb9b7aa6dc1a980804778ddd28747b9",
+      "role": "JUnit result copied outside volatile Gradle test-results"
+    },
+    {
+      "path": "docs/development/evidence/media-e1-upload-correlation-2026-11-29/ed28717db49bb2ec49584f9539c4230b7fb6ef4fde56ebe96c6670c1ff9aa5a1.xml",
+      "sha256": "ed28717db49bb2ec49584f9539c4230b7fb6ef4fde56ebe96c6670c1ff9aa5a1",
+      "role": "JUnit result copied outside volatile Gradle test-results"
+    },
+    {
+      "path": "docs/development/evidence/media-e1-upload-correlation-2026-11-29/e47e56f84106a3a05567e806110a927cb740f47b1ae3f30098c86491b0b68b0a.xml",
+      "sha256": "e47e56f84106a3a05567e806110a927cb740f47b1ae3f30098c86491b0b68b0a",
+      "role": "JUnit result copied outside volatile Gradle test-results; current-handler upload journey rerun"
+    },
+    {
+      "path": "runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaRuntimeContracts.java",
+      "sha256": "16a730385c69094c2a546b1111c04e1c5e363589f865f1c25d538a33754c411f",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java",
+      "sha256": "3720795a280386edad2fd7bbbd0189330255d24047726facdcbeed9de28adc3e",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java",
+      "sha256": "323ab0e567905953a75bc3c0f5697d81036c388f4df83d2367a534099cbd1568",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/S3PostgresqlMediaArtifactStore.java",
+      "sha256": "85ed7e50ecba48c1453f3fc96c033c10911d83467ec7ba7cbbff11379994cbab",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaRuntimeUploadStartedIntentTest.java",
+      "sha256": "7339af038e842356322d405d1165569a6eceacf093e27b1a6ce0e79a9c74fa3a",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "providers/aws-postgresql/src/test/java/com/ghatana/media/provider/aws/MediaPostgresqlS3TenantIsolationTest.java",
+      "sha256": "50f34d412fea98581097b768bbd0f2e97cc5381816e92cc3734934ee2096b995",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": ".product-experience/pdp-1-domain-data/events.yaml",
+      "sha256": "89d860a92553f8fe52e396ed75613ae7de6066cd500884da9dc0d04a6edf3a4e",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "docs/development/evidence/media-e1-upload-correlation-2026-11-29/90da188f53864cd66f5053d9a4054dcbb27a151e60729b1035358acfc248d22a.xml",
+      "sha256": "90da188f53864cd66f5053d9a4054dcbb27a151e60729b1035358acfc248d22a",
+      "role": "JUnit result copied outside volatile Gradle test-results"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpUploadJourneyTest.java",
+      "sha256": "f92da5068e7f1e254b7e0635b0f317346289b196640377ee7e9f7fc028257166",
+      "role": "source or focused regression selector"
+    }
+  ],
+  "claims": [
+    "The HTTP upload ingress accepts one bounded X-Correlation-Id or generates a UUID before calling MediaRuntime; direct trusted runtime calls also generate a UUID when no correlation is supplied.",
+    "Internal TTS and TRANSCODE package uploads carry the accepted parent job correlation; correlation is not part of UploadRequest or the idempotency fingerprint.",
+    "PostgreSQL persists the supplied correlation in the upload.started V016 intent in the same transaction as the first upload session.",
+    "An idempotent same-key replay carrying a different correlation emits no second intent and leaves the first committed correlation unchanged.",
+    "A launcher selector verifies ingress-to-store argument propagation and a PostgreSQL/LocalStack selector verifies durable event readback and replay behavior.",
+    "The authenticated HTTP upload journey passes without X-Correlation-Id, exercising UUID generation at the HTTP ingress boundary.",
+    "After the consent-list strict-query change updated MediaHttpHandler, the authenticated HTTP upload journey was rerun and passed all four cases, confirming upload behavior against the current shared handler source."
+  ],
+  "limitations": [
+    "Local DEV_SOURCE_COMPOSITE and synthetic Testcontainers evidence only; no production admission, external Event Plane projection, or release qualification is established.",
+    "The transactional-event-outbox task remains OPEN for other event-family gaps, deployed subscriber authorization/effects, source bindings and external bridge qualification; task state and campaign denominator are unchanged.",
+    "The 21 passing test executions include 4 rerun cases; 17 unique test cases are represented."
+  ],
+  "sourceReuseAssessments": [
+    {
+      "scope": "MediaHttpUploadJourneyTest upload ingress and beginUpload path",
+      "executedSha256": "323ab0e567905953a75bc3c0f5697d81036c388f4df83d2367a534099cbd1568",
+      "currentPath": "launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java",
+      "delta": "Later handler edits added strict query validation only to consent listing, caption-version listing, and job reads; upload ingress and X-Correlation-Id propagation remain unchanged. A later route-local artifact-read query guard changed only GET /api/v1/artifacts/{artifactId}; the previously verified route remains unchanged. upload ingress/correlation path is unchanged by later consent, caption, job, artifact and consent-detail route guards. Only GET /api/v1/streams/{sessionId} gained undeclared-query rejection, a 400 response declaration, and a matching contract assertion; the source behavior covered by this evidence is unchanged. Only GET /api/v1/artifacts/uploads/{uploadId} gained no-query validation before upload lookup; source behavior covered by this evidence is unchanged. Only GET /api/v1/providers gained no-query validation before health/catalog read; source behavior covered by this evidence is unchanged. Only DELETE /api/v1/consents/{consentId} gained undeclared-query rejection before consent readiness, correlation parsing, or admin effects; behavior covered by this evidence is unchanged. Only POST /api/v1/consents gained undeclared-query rejection before consent readiness/body parsing; route behavior covered by this evidence is unchanged. Only PUT /api/v1/artifacts/uploads/{uploadId}/chunks/{chunkIndex} gained query rejection before upload lookup/body read; other route behavior covered by this evidence is unchanged. Only POST /api/v1/artifacts/uploads gained undeclared-query rejection before body parsing/idempotency handling; route behavior covered by this evidence is unchanged. Only POST /api/v1/streams gained undeclared-query rejection before body parsing/session creation; behavior covered by this evidence is unchanged. Only POST /api/v1/artifacts/uploads/{uploadId}/complete gained undeclared-query rejection before lookup/finalization; behavior covered by this evidence is unchanged. Only POST /api/v1/jobs/{jobId}/cancel gained undeclared-query rejection before body parsing/job lookup; behavior covered by this evidence is unchanged.",
+      "decision": "REUSE the 4/4 upload journey result; source semantics consumed by the upload selector are unchanged and the exact executed hash stays pinned.",
+      "currentSha256": "9a69899a4d8780e5277dfd8e9142fc4b92afd09e50d585d82c8f1163e225b897"
+    },
+    {
+      "scope": "PXD-268 E1.2/E1.3: assign upload.started origin correlation at trusted ingress and persist it atomically with first upload creation.",
+      "executedSha256": "f92da5068e7f1e254b7e0635b0f317346289b196640377ee7e9f7fc028257166",
+      "currentPath": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpUploadJourneyTest.java",
+      "currentSha256": "5fc1ff192d0e91c645c7195f1310e2b6bc0dbff006216ce3cf47cb328a4b90b4",
+      "delta": "The journey test gained a separate undeclared-query assertion for upload detail; existing upload correlation, exact resume, and version assertions remain unchanged. The existing authenticated upload journey test gained a query-bearing chunk assertion; prior route-specific assertions remain unchanged. The upload journey test gained an upload-creation query negative assertion; prior resume, chunk, and correlation assertions remain unchanged. The authenticated journey test gained a rejected-completion/open-state assertion; existing upload creation, chunk, resume, and version assertions remain intact.",
+      "decision": "REUSE the prior route-specific result; this source change is limited to upload-detail query validation."
+    }
+  ]
+}

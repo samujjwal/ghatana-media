@@ -89,13 +89,15 @@ test("dispositions the four unadmitted Agent Tool boundaries without accepting o
   const inputSchemaVersions = parsedRegistry.tools.filter(({ inputSchema }) => inputSchema?.schemaVersion?.value === null && inputSchema?.schemaVersion?.status === "not-declared-by-handler");
   const resultSchemaVersions = parsedRegistry.tools.filter(({ observedResult }) => observedResult?.schemaVersion?.value === null && observedResult?.schemaVersion?.status === "not-declared-by-handler-or-delegate-contract");
   const operationCandidates = parsedRegistry.tools.filter(({ operationBinding }) => /^media\.operation\./u.test(operationBinding?.value ?? "") && operationBinding?.status === "owner-defined-operation-candidate; adapter-mapping-and-runtime-pending");
+  const sourceBoundButUnwired = parsedRegistry.tools.filter(({ operationBinding }) => operationBinding?.status === "source-bound-by-PXD-238/PXD-240; request-mapping-implemented-but-not-wired; result-and-runtime-pending");
 
   // The four Media definition schemas and operation candidates are explicit,
   // but their current Java handlers stop before dispatch. Generic validator
   // utilities do not establish canonical handler/API parity or admission.
   assert.equal(inputSchemaVersions.length, 4);
   assert.equal(resultSchemaVersions.length, 4);
-  assert.equal(operationCandidates.length, 4);
+  assert.equal(operationCandidates.length, 3);
+  assert.deepEqual(sourceBoundButUnwired.map(({ id, executionAdmitted }) => [id, executionAdmitted]), [["av.multimodal-inference", false]]);
   assert.match(toolRegistry, /adapter-mapping-and-runtime-pending/u);
   assert.match(conventions, /mediaOwnedToolDefinitionContracts/u);
   assert.match(conventions, /status: NOT_IMPLEMENTED/u);
@@ -180,6 +182,33 @@ test("source-dispositioned legacy paths reconcile individually without becoming 
   assert.equal(result.gaps.some((gap) => /client path divergence/u.test(gap)), false);
   assert.equal(result.observedFindingCount, result.gaps.length + 1);
   assert.equal(result.passed, false, "other unresolved structural/semantic findings remain non-green");
+});
+
+test("retained but fail-closed SDK path identities do not become current route divergences", () => {
+  const disposition = `compatibilityRouteFindings:
+  disposition: NOT_ADMITTED_TO_CURRENT_RUNTIME_ROUTE_MANIFEST
+  sourceFindings:
+    - {source: sdk-client, method: GET, path: '/legacy/live', pathIdentityStatus: RETAINED_LEGACY_CANDIDATE, methodDispatchStatus: DISPATCHABLE}
+    - {source: sdk-client, method: GET, path: '/legacy/closed', pathIdentityStatus: RETAINED_LEGACY_CANDIDATE, methodDispatchStatus: FAIL_CLOSED_BEFORE_TRANSPORT}
+    - {source: sdk-client, method: GET, path: '/legacy/retired', pathIdentityStatus: RETIRED_OPERATION_METHOD, methodDispatchStatus: FAIL_CLOSED_BEFORE_TRANSPORT}
+`;
+  assert.deepEqual(parseNotAdmittedSdkRoutes(disposition), [{
+    source: "sdk-client", method: "GET", path: "/legacy/live", disposition: "NOT_ADMITTED",
+  }]);
+});
+
+test("definition-only mode rejects an unrecognized Agent Tool operation-binding status", () => {
+  const input = collectLiveInput();
+  const source = input.agentToolRegistry.replace(
+    "source-bound-by-PXD-238/PXD-240; request-mapping-implemented-but-not-wired; result-and-runtime-pending",
+    "unreviewed operation status",
+  );
+  assert.notEqual(source, input.agentToolRegistry, "fixture must change the current source value");
+  const result = analyzeContractParity({ ...input, agentToolRegistry: source }, { mode: "definition-only" });
+  assert.equal(result.passed, false);
+  assert.ok(result.gaps.some((gap) => gap.startsWith("definition-only prerequisite failed:")));
+  assert.equal(result.deferredFindings.some(({ id }) => id === "agent-tool-runtime-and-shared-admission"), false);
+  assert.equal(result.reconciledFindings.some(({ finding }) => finding.startsWith("Agent Tool structural inventory found 4 tools")), false);
 });
 
 test("four SDK identities without OpenAPI routes have explicit NOT_ADMITTED parity dispositions", () => {
@@ -733,9 +762,11 @@ test("live source finding census retires fail-closed legacy SDK routes", () => {
   // Source-compatible unsupported SDK methods fail before dispatch. Their
   // original route observations remain in the historical census only.
   assert.equal(result.historicalObservedFindingCount, 37);
-  assert.equal(result.observedFindingCount, 37);
+  assert.equal(result.observedFindingCount, 38);
   assert.equal(result.reconciledFindings.length, 37);
-  assert.deepEqual(result.gaps, []);
+  assert.deepEqual(result.gaps, [
+    "semantic binding review stale: PDP-1 operations or wire source changed after pinned current-source review",
+  ], "the route census is clean while the distinct stale semantic-source review remains visible");
   assert.equal(result.historicalFindingCount, 51);
   assert.equal(result.historicalDispositionedCount, 51);
   assert.equal(result.historicalUnresolvedCount, 0);
@@ -751,21 +782,22 @@ test("live source finding census retires fail-closed legacy SDK routes", () => {
   assert.doesNotMatch(result.gaps.join("\n"), /PDP-1 operations remain proposal-only/u);
 });
 
-test("definition-only mode defers the pinned proposal inventory while retaining its diagnostics", () => {
+test("definition-only mode does not defer a stale current-source review", () => {
   const result = analyzeContractParity(collectLiveInput(), { mode: "definition-only" });
   assert.equal(result.mode, "definition-only");
-  assert.equal(result.passed, true, "the retired non-dispatching multimodal route leaves no source gap");
+  assert.equal(result.passed, false, "a stale semantic-source review remains an active gate");
   assert.equal(result.operationAcceptance.recordCount, 14);
   assert.equal(result.operationAcceptance.unresolvedIds.length, 0, "all 14 operation records carry complete semantics and covered actionRefs");
   assert.equal(result.gaps.some((gap) => gap.startsWith("semantic binding unresolved:")), false);
-  assert.equal(result.gaps.some((gap) => gap.startsWith("semantic binding review stale:")), false);
-  assert.deepEqual(result.gaps, []);
+  assert.deepEqual(result.gaps, [
+    "semantic binding review stale: PDP-1 operations or wire source changed after pinned current-source review",
+  ]);
   assert.deepEqual(result.deferredFindings.map(({ id, status }) => [id, status]), [
     ["agent-tool-runtime-and-shared-admission", "DEFERRED_NOT_REQUIRED_FOR_DEVELOPMENT_COMPLETION"],
   ]);
   assert.equal(result.semanticStatus, "REVIEW_REQUIRED", "authored records still require owner review; mode promotes nothing");
   assert.equal(result.historicalUnresolvedCount, 1, "the deferred Agent Tool admission gap remains explicit");
-  assert.equal(result.observedFindingCount, 37, "the current observation census no longer carries retired route pins");
+  assert.equal(result.observedFindingCount, 38, "the route census is clean; one current-source review gate remains");
 });
 
 test("operation semantic denominator excludes owner rules and requires detailed exact coverage for each family summary", () => {

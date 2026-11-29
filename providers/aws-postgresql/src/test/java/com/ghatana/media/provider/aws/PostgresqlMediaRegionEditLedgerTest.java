@@ -121,11 +121,47 @@ class PostgresqlMediaRegionEditLedgerTest {
 
             assertThat(ledger.versions(tenant, "p2", "line")).isEmpty();
             assertThat(ledger.versions("other-" + tenant, "p1", "line")).isEmpty();
-            assertThatThrownBy(() -> ledger.append(tenant, "p2", "line", 4, edit("req-x", 'x')))
+            assertThatThrownBy(() -> ledger.append(tenant, "p2", "line", 4, edit("req-x", 'e')))
                     .isInstanceOf(IllegalStateException.class);
-            assertThatThrownBy(() -> ledger.append("other-" + tenant, "p1", "line", 4, edit("req-y", 'y')))
+            assertThatThrownBy(() -> ledger.append("other-" + tenant, "p1", "line", 4, edit("req-y", 'f')))
                     .isInstanceOf(IllegalStateException.class);
         }
+    }
+
+    @Test
+    void opaqueArtifactVersionIdsPersistAndReadBackWhileLegacyDigestRowsRemainAccepted() throws Exception {
+        try (Fixture fixture = openFixture(); PostgresqlMediaRegionEditLedger ledger = new PostgresqlMediaRegionEditLedger()) {
+            String tenant = "tenant-" + UUID.randomUUID();
+            String baseVersion = "av1_baseOpaque123";
+            String outputVersion = "av1_outputOpaque456";
+            String manifestVersion = "av1_manifestOpaque789";
+            ledger.createLineage(tenant, "p1", "line", "base", "art-base", baseVersion, sha('0'), 10, "{}");
+            Version appended = ledger.append(tenant, "p1", "line", 1,
+                    new Proposal(Kind.EDIT, "opaque-edit", "art-output", outputVersion, sha('1'), 100,
+                            "art-manifest", manifestVersion, null, "{}")).version();
+
+            assertThat(appended.artifactVersionId()).isEqualTo(outputVersion);
+            assertThat(appended.manifestArtifactVersionId()).isEqualTo(manifestVersion);
+            assertThat(ledger.versions(tenant, "p1", "line").getFirst().artifactVersionId()).isEqualTo(baseVersion);
+            ledger.createLineage(tenant, "p1", "legacy-line", "legacy-base", "art-legacy", ver('9'), sha('9'), 10, "{}");
+            assertThat(ledger.versions(tenant, "p1", "legacy-line").getFirst().artifactVersionId()).isEqualTo(ver('9'));
+        }
+    }
+
+    @Test
+    void legacyArtifactVersionMustMatchItsRecordedContentDigest() {
+        assertThatThrownBy(() -> new Proposal(Kind.EDIT, "wrong-content", "art-a", ver('a'), sha('b'), 100,
+                "man-a", ver('a'), null, "{}"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("legacy artifactVersionId must match contentSha256");
+        assertThatThrownBy(() -> new Proposal(Kind.EDIT, "bad-manifest-version", "art-a", ver('a'), sha('a'), 100,
+                "man-a", "sha256:bad", null, "{}"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("legacy artifactVersionId is invalid");
+        assertThatThrownBy(() -> new Version("tenant", "principal", "line", 1, Kind.BASE, "base", "art-a",
+                ver('a'), sha('b'), 100, null, null, null, null, "{}", java.time.Instant.now()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("legacy artifactVersionId must match contentSha256");
     }
 
     @Test

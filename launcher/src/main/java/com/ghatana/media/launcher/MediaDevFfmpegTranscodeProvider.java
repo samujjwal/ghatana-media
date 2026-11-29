@@ -14,6 +14,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptIdentity;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptObservation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptQuery;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderOutputDescriptor;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderOutputKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderSubmission;
 import org.slf4j.Logger;
@@ -21,9 +23,12 @@ import org.slf4j.LoggerFactory;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -85,6 +90,11 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
     static final String PHASE_AFTER_COMMIT = "after-commit";
     private static final long MAX_SOURCE_BYTES = 256L * 1024 * 1024;
     private static final long MAX_OUTPUT_BYTES = 512L * 1024 * 1024;
+    private static final long MAX_RECEIPT_BYTES = 64L * 1024;
+    private static final int DIGEST_BUFFER_BYTES = 32 * 1024;
+    private static final Set<String> RESULT_METADATA_FIELDS = Set.of(
+            "operationId", "sourceSha256", "outputSha256", "outputBytes", "outputContentType",
+            "container", "sampleRateHz", "channels", "durationMillis", "codec");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Logger log = LoggerFactory.getLogger(MediaDevFfmpegTranscodeProvider.class);
     private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(8, task -> {
@@ -109,6 +119,11 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         volatile boolean committed;
     }
 
+    private record VerifiedOutput(FileChannel channel, ProviderOutputDescriptor descriptor,
+                                  Map<String, Object> result) implements AutoCloseable {
+        @Override public void close() throws IOException { channel.close(); }
+    }
+
     MediaDevFfmpegTranscodeProvider(Path ffmpeg, Path ffprobe, Path spool, Path gateDir) {
         this(ffmpeg, ffprobe, spool, gateDir, Duration.ofDays(DEFAULT_RETENTION_DAYS), Map.of());
     }
@@ -125,6 +140,9 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         }
         if (retention.isNegative() || retention.isZero()) {
             throw new IllegalArgumentException("spool retention must be positive");
+        }
+        if (retention.toMillis() < 1 || !retention.equals(Duration.ofMillis(retention.toMillis()))) {
+            throw new IllegalArgumentException("spool retention must use millisecond precision");
         }
         this.ffmpeg = ffmpeg;
         this.ffprobe = ffprobe;
@@ -303,8 +321,11 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
             }
             Map<String, Object> probed = probe(part);
             gate(PHASE_AFTER_FFMPEG, context, run);
-            String outputSha = sha256(Files.readAllBytes(part));
             long outputBytes = Files.size(part);
+            if (outputBytes < 1 || outputBytes > MAX_OUTPUT_BYTES) {
+                throw new IOException("transcode output exceeded its committed size bound");
+            }
+            String outputSha = digestFile(part, outputBytes, MAX_OUTPUT_BYTES);
             Map<String, Object> outputResult = new LinkedHashMap<>();
             outputResult.put("operationId", attempt.providerOperationId());
             outputResult.put("sourceSha256", sourceReceipt.sha256());
@@ -325,12 +346,17 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
                 Map<String, Object> receipt = new LinkedHashMap<>();
                 receipt.put("tenantId", attempt.tenantId());
                 receipt.put("jobId", attempt.jobId());
+                receipt.put("requestId", attempt.requestId());
                 receipt.put("attemptNumber", attempt.attemptNumber());
                 receipt.put("requestFingerprint", attempt.requestFingerprint());
                 receipt.put("operationId", attempt.providerOperationId());
                 receipt.put("receiptId", attempt.providerReceiptId());
                 receipt.put("result", outputResult);
-                receipt.put("committedAt", Instant.now().toString());
+                Instant committedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+                Instant expiresAt = Instant.ofEpochMilli(Math.addExact(committedAt.toEpochMilli(), retention.toMillis()));
+                receipt.put("committedAt", committedAt.toString());
+                receipt.put("retentionMillis", retention.toMillis());
+                receipt.put("expiresAt", expiresAt.toString());
                 writeAtomically(dir.resolve("receipt.json"), JSON.writeValueAsBytes(receipt));
                 run.committed = true;
             }
@@ -358,33 +384,21 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
                 Instant.now());
     }
 
-    @SuppressWarnings("unchecked")
     private ProviderAttemptObservation observe(ProviderAttemptQuery query) throws IOException {
-        if (!PROVIDER_ID.equals(query.providerId())
-                || !query.providerOperationId().equals(PROVIDER_ID + ":" + query.jobId() + ":" + query.attemptNumber())
-                || !query.providerReceiptId().equals(sha256(query.providerOperationId() + ":" + query.requestFingerprint()))) {
+        if (!exactProviderIdentity(query)) {
             return unknown(query);
         }
         if (active.containsKey(key(query.tenantId(), query.jobId()))) return unknown(query);
+        Optional<VerifiedOutput> verified = verifiedCommittedOutput(query, MAX_OUTPUT_BYTES);
+        if (verified.isPresent()) {
+            try (VerifiedOutput output = verified.get()) {
+                return new ProviderAttemptObservation(query, AttemptFinality.SUCCEEDED, query.providerReceiptId(),
+                        output.result(), provenance(query.providerOperationId(), output.descriptor().sha256()), Instant.now());
+            }
+        }
         Path dir = operationDir(query.providerOperationId());
         Path receiptFile = dir.resolve("receipt.json");
-        if (Files.isRegularFile(receiptFile)) {
-            Map<String, Object> receipt = JSON.readValue(Files.readAllBytes(receiptFile), new TypeReference<>() { });
-            Path out = dir.resolve("out.bin");
-            if (!query.tenantId().equals(receipt.get("tenantId")) || !query.jobId().equals(receipt.get("jobId"))
-                    || !query.requestFingerprint().equals(receipt.get("requestFingerprint"))
-                    || !query.providerOperationId().equals(receipt.get("operationId"))
-                    || !query.providerReceiptId().equals(receipt.get("receiptId"))
-                    || !(receipt.get("result") instanceof Map<?, ?> committed)
-                    || !Files.isRegularFile(out)) {
-                return unknown(query);
-            }
-            Map<String, Object> result = new LinkedHashMap<>((Map<String, Object>) committed);
-            String outputSha = sha256(Files.readAllBytes(out));
-            if (!outputSha.equals(result.get("outputSha256"))) return unknown(query);
-            return new ProviderAttemptObservation(query, AttemptFinality.SUCCEEDED, query.providerReceiptId(), result,
-                    provenance(query.providerOperationId(), outputSha), Instant.now());
-        }
+        if (Files.isRegularFile(receiptFile, LinkOption.NOFOLLOW_LINKS)) return unknown(query);
         Path begin = dir.resolve("begin.json");
         String reason;
         if (!Files.isRegularFile(begin)) {
@@ -401,6 +415,187 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         if (Files.isDirectory(dir)) discard(dir);
         return new ProviderAttemptObservation(query, AttemptFinality.NO_EFFECT_PROVEN, query.providerReceiptId(),
                 Map.of(), sha256("no-effect:" + query.providerOperationId() + ":" + reason), Instant.now());
+    }
+
+    @Override
+    public Optional<ProviderOutputDescriptor> copyCommittedOutput(
+            ProviderAttemptQuery query, OutputStream target, long maxBytes) throws IOException {
+        java.util.Objects.requireNonNull(query, "query");
+        java.util.Objects.requireNonNull(target, "target");
+        if (maxBytes < 1) throw new IllegalArgumentException("maxBytes must be positive");
+        Optional<VerifiedOutput> candidate;
+        try {
+            candidate = verifiedCommittedOutput(query, Math.min(maxBytes, MAX_OUTPUT_BYTES));
+        } catch (IOException | RuntimeException invalidReceiptOrOutput) {
+            return Optional.empty();
+        }
+        if (candidate.isEmpty()) return Optional.empty();
+        try (VerifiedOutput output = candidate.get()) {
+            copyVerified(output, target, maxBytes);
+            return Optional.of(output.descriptor());
+        }
+    }
+
+    private boolean exactProviderIdentity(ProviderAttemptQuery query) {
+        return PROVIDER_ID.equals(query.providerId())
+                && query.providerOperationId().equals(PROVIDER_ID + ":" + query.jobId() + ":" + query.attemptNumber())
+                && query.providerReceiptId().equals(sha256(query.providerOperationId() + ":" + query.requestFingerprint()));
+    }
+
+    /** Opens and verifies one committed output without writing any byte to the caller's stream. */
+    private Optional<VerifiedOutput> verifiedCommittedOutput(ProviderAttemptQuery query, long maxBytes) throws IOException {
+        if (!exactProviderIdentity(query)) return Optional.empty();
+        Active running = active.get(key(query.tenantId(), query.jobId()));
+        if (running != null && !running.committed) return Optional.empty();
+        Path dir = operationDir(query.providerOperationId());
+        if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return Optional.empty();
+        Path receiptFile = dir.resolve("receipt.json");
+        if (!Files.isRegularFile(receiptFile, LinkOption.NOFOLLOW_LINKS)) return Optional.empty();
+        byte[] receiptBytes = readBounded(receiptFile, MAX_RECEIPT_BYTES);
+        if (receiptBytes.length < 1) return Optional.empty();
+        Map<String, Object> receipt = JSON.readValue(receiptBytes, new TypeReference<>() { });
+        if (!query.tenantId().equals(receipt.get("tenantId")) || !query.jobId().equals(receipt.get("jobId"))
+                || !query.requestId().equals(receipt.get("requestId"))
+                || !numberEquals(receipt.get("attemptNumber"), query.attemptNumber())
+                || !query.requestFingerprint().equals(receipt.get("requestFingerprint"))
+                || !query.providerOperationId().equals(receipt.get("operationId"))
+                || !query.providerReceiptId().equals(receipt.get("receiptId"))
+                || !(receipt.get("result") instanceof Map<?, ?> committed)) {
+            return Optional.empty();
+        }
+        Instant committedAt;
+        Instant expiresAt;
+        long receiptRetentionMillis;
+        try {
+            committedAt = Instant.parse((String) receipt.get("committedAt"));
+            expiresAt = Instant.parse((String) receipt.get("expiresAt"));
+            receiptRetentionMillis = exactLong(receipt.get("retentionMillis"));
+        } catch (RuntimeException malformedExpiry) {
+            return Optional.empty();
+        }
+        if (committedAt.isAfter(Instant.now().plusSeconds(1))
+                || !committedAt.equals(Instant.ofEpochMilli(committedAt.toEpochMilli()))
+                || receiptRetentionMillis < 1
+                || receiptRetentionMillis > Duration.ofDays(MAXIMUM_RETENTION_DAYS).toMillis()
+                || !expiresAt.equals(Instant.ofEpochMilli(
+                        Math.addExact(committedAt.toEpochMilli(), receiptRetentionMillis)))
+                || !expiresAt.isAfter(Instant.now())) {
+            return Optional.empty();
+        }
+        Object sizeValue = committed.get("outputBytes");
+        Object digestValue = committed.get("outputSha256");
+        Object contentTypeValue = committed.get("outputContentType");
+        if (!(digestValue instanceof String outputSha) || !outputSha.matches("[0-9a-f]{64}")
+                || !(contentTypeValue instanceof String contentType)
+                || !(contentType.equals("audio/flac") || contentType.equals("audio/wav"))) {
+            return Optional.empty();
+        }
+        long expectedBytes = exactLong(sizeValue);
+        if (expectedBytes < 1 || expectedBytes > maxBytes || expectedBytes > MAX_OUTPUT_BYTES) return Optional.empty();
+        Path out = dir.resolve("out.bin");
+        if (!Files.isRegularFile(out, LinkOption.NOFOLLOW_LINKS)) return Optional.empty();
+        FileChannel channel = FileChannel.open(out, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+        boolean success = false;
+        try {
+            if (channel.size() != expectedBytes
+                    || !outputSha.equals(digestChannel(channel, expectedBytes, maxBytes))) return Optional.empty();
+            Map<String, Object> result = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : committed.entrySet()) {
+                if (entry.getKey() instanceof String key && RESULT_METADATA_FIELDS.contains(key)) {
+                    result.put(key, entry.getValue());
+                }
+            }
+            ProviderOutputDescriptor descriptor = new ProviderOutputDescriptor(
+                    ProviderOutputKind.DELIVERY_PACKAGE, contentType, expectedBytes, outputSha, expiresAt);
+            success = true;
+            return Optional.of(new VerifiedOutput(channel, descriptor, Map.copyOf(result)));
+        } finally {
+            if (!success) channel.close();
+        }
+    }
+
+    private static boolean numberEquals(Object value, long expected) {
+        try { return exactLong(value) == expected; }
+        catch (IllegalArgumentException invalid) { return false; }
+    }
+
+    private static long exactLong(Object value) {
+        if (!(value instanceof Number number)) throw new IllegalArgumentException("receipt number is missing");
+        long integral = number.longValue();
+        if (number.doubleValue() != (double) integral) throw new IllegalArgumentException("receipt number is not integral");
+        return integral;
+    }
+
+    private static String digestFile(Path path, long expectedBytes, long maxBytes) throws IOException {
+        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            if (channel.size() != expectedBytes) throw new IOException("output size changed while hashing");
+            return digestChannel(channel, expectedBytes, maxBytes);
+        }
+    }
+
+    private static byte[] readBounded(Path path, long maximumBytes) throws IOException {
+        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            long size = channel.size();
+            if (size < 1 || size > maximumBytes) throw new IOException("provider receipt exceeded its size bound");
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream((int) size);
+            ByteBuffer buffer = ByteBuffer.allocate(DIGEST_BUFFER_BYTES);
+            long count = 0;
+            for (int read; (read = channel.read(buffer)) >= 0; ) {
+                if (read == 0) continue;
+                count += read;
+                if (count > maximumBytes) throw new IOException("provider receipt exceeded its size bound");
+                bytes.write(buffer.array(), 0, read);
+                buffer.clear();
+            }
+            if (count != size || channel.size() != size) throw new IOException("provider receipt changed while reading");
+            return bytes.toByteArray();
+        }
+    }
+
+    private static String digestChannel(FileChannel channel, long expectedBytes, long maxBytes) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            channel.position(0);
+            ByteBuffer buffer = ByteBuffer.allocate(DIGEST_BUFFER_BYTES);
+            long count = 0;
+            for (int read; (read = channel.read(buffer)) >= 0; ) {
+                if (read == 0) continue;
+                count += read;
+                if (count > expectedBytes || count > maxBytes) throw new IOException("output exceeded its verified byte bound");
+                digest.update(buffer.array(), 0, read);
+                buffer.clear();
+            }
+            if (count != expectedBytes || channel.size() != expectedBytes) throw new IOException("output size does not match receipt");
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
+    }
+
+    private static void copyVerified(VerifiedOutput output, OutputStream target, long maxBytes) throws IOException {
+        FileChannel channel = output.channel();
+        channel.position(0);
+        MessageDigest digest;
+        try { digest = MessageDigest.getInstance("SHA-256"); }
+        catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
+        ByteBuffer buffer = ByteBuffer.allocate(DIGEST_BUFFER_BYTES);
+        long count = 0;
+        for (int read; (read = channel.read(buffer)) >= 0; ) {
+            if (read == 0) continue;
+            count += read;
+            if (count > output.descriptor().byteCount() || count > maxBytes) {
+                throw new IOException("committed output exceeded the verified byte bound during transfer");
+            }
+            digest.update(buffer.array(), 0, read);
+            target.write(buffer.array(), 0, read);
+            buffer.clear();
+        }
+        String copiedSha = HexFormat.of().formatHex(digest.digest());
+        if (count != output.descriptor().byteCount() || !copiedSha.equals(output.descriptor().sha256())) {
+            throw new IOException("committed output changed during verified transfer");
+        }
     }
 
     @Override

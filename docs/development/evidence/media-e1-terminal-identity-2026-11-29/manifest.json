@@ -1,0 +1,49 @@
+{
+  "taskId": "media.dev.transactional-event-outbox",
+  "slice": "PXD-268 E1.3 terminal attempt identity and output binding",
+  "scope": "Local runtime contract and PostgreSQL finalization only; no native feed authorization, external Event Plane receipt, or production admission claim.",
+  "runtime": {
+    "gradle": "9.8.2",
+    "jdk": "27",
+    "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+    "compositeScope": "FULL"
+  },
+  "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/home/samujjwal/.gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH ./gradlew --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:runtime-contracts:test --tests com.ghatana.media.runtime.MediaAttemptIdTest :services:media:providers:aws-postgresql:test --tests com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest.persistsExactAttemptOutputRefsAndRejectsUnmappedEmptyTranscodeManifest --tests com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest.persistsAndReadsBackAttemptBoundExplicitNoPackageWithRecordedEmptyManifest --tests com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest.persistsExactTypedInlineDetectV1EmptyManifestAndAttemptIdAtomically --tests com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest.omitsAttemptIdForFailedJobOnlyAfterPersistedNoAttemptQuery --tests com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest.refusesNoAttemptIdentityWhenLegacyV011AttemptHistoryExists --tests com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest.reconcilesConfirmedNoDispatchCancellationFromPersistedIntentWithoutAttempt --tests com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest.commitsConfirmedCancellationWithPersistedAttemptAndOriginIdentity --no-parallel --max-workers=2 --console=plain",
+  "selectors": [
+    "MediaAttemptIdTest (4 tests)",
+    "PostgresqlMediaTerminalOutputManifestTest.persistsExactAttemptOutputRefsAndRejectsUnmappedEmptyTranscodeManifest",
+    "PostgresqlMediaTerminalOutputManifestTest.persistsAndReadsBackAttemptBoundExplicitNoPackageWithRecordedEmptyManifest",
+    "PostgresqlMediaTerminalOutputManifestTest.persistsExactTypedInlineDetectV1EmptyManifestAndAttemptIdAtomically",
+    "PostgresqlMediaTerminalOutputManifestTest.omitsAttemptIdForFailedJobOnlyAfterPersistedNoAttemptQuery",
+    "PostgresqlMediaTerminalOutputManifestTest.refusesNoAttemptIdentityWhenLegacyV011AttemptHistoryExists",
+    "PostgresqlMediaTerminalOutputManifestTest.reconcilesConfirmedNoDispatchCancellationFromPersistedIntentWithoutAttempt",
+    "PostgresqlMediaTerminalOutputManifestTest.commitsConfirmedCancellationWithPersistedAttemptAndOriginIdentity"
+  ],
+  "result": {
+    "passed": 11,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "gradleTasks": "55 actionable: 3 executed, 52 up-to-date"
+  },
+  "reports": [
+    {
+      "path": "b6d0ebbb9cb5fbff6568a6e90b678b9f081b11782d9bf106c3c5a32e3151a712.xml",
+      "sha256": "b6d0ebbb9cb5fbff6568a6e90b678b9f081b11782d9bf106c3c5a32e3151a712"
+    },
+    {
+      "path": "3c020fdbda09cf264478ca6f4925c2d07d7f843daddf36b73308a56a584ef4c3.xml",
+      "sha256": "3c020fdbda09cf264478ca6f4925c2d07d7f843daddf36b73308a56a584ef4c3"
+    }
+  ],
+  "materialInputSha256": {
+    "runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaAttemptId.java": "40c60083d6f83b65f298b4307f5865d2e12caf90b8987918d7b02851e5ddfecd",
+    "runtime-contracts/src/test/java/com/ghatana/media/runtime/MediaAttemptIdTest.java": "0d55c1e83549a1de9abb283dad779ccfbe9589316bd2ff783cae449ff26f5d70",
+    "providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaLifecycleOutboxWriter.java": "cd3aaf337788eb559da879440bebfe2a34dfdb12d9f9ec32cd193b3b6ceb9a72",
+    "providers/aws-postgresql/src/test/java/com/ghatana/media/provider/aws/PostgresqlMediaTerminalOutputManifestTest.java": "5f080f99d3f914193309b5ec2a39f5239b0087a654a020f139adc3458b8da192",
+    ".product-experience/decision-log.md": "43bd8181095f5703d5fad18709690e2bd45f8c6b246c5b9107959dda555e7670",
+    ".product-experience/pdp-1-domain-data/domain-objects.yaml": "b576a0abfc18322ab146fce48bcaee04ca99bfc097e20624712f40d2c3e86eeb",
+    ".product-experience/pdp-1-domain-data/events.yaml": "89d860a92553f8fe52e396ed75613ae7de6066cd500884da9dc0d04a6edf3a4e"
+  },
+  "diffCheck": "PASS"
+}

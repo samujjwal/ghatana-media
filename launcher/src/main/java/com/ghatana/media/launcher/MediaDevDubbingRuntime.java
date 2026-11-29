@@ -284,11 +284,11 @@ final class MediaDevDubbingRuntime {
                 outputs -> replay(tenantId, principalId, outputs),
                 () -> produce(tenantId, principalId, request, base, translation, voice, rights, gate.evidenceRef()),
                 dub -> List.of(
-                        new OutputRef("audio", dub.audio().artifact().artifactId(), dub.audio().artifact().version().value()),
+                        new OutputRef("audio", dub.audio().artifact().artifactId(), dub.audio().artifact().versionId()),
                         new OutputRef("captions", dub.captions().artifact().artifactId(),
-                                dub.captions().artifact().version().value()),
+                                dub.captions().artifact().versionId()),
                         new OutputRef("timing", dub.timing().artifact().artifactId(),
-                                dub.timing().artifact().version().value())),
+                                dub.timing().artifact().versionId())),
                 () -> new MediaDevSpeechRuntime.SpeechRequestReusedException(
                         new IllegalArgumentException("requestId used with a different request")));
     }
@@ -423,7 +423,7 @@ final class MediaDevDubbingRuntime {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("timing")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_DUB));
         return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.timing().artifact().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.timing().artifact(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_DUB));
     }
 

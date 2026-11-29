@@ -3,8 +3,8 @@
   "authority": "Generated Track A roster reconciliation; not PDP status, Lifecycle admission, or closure authority.",
   "claimsBoundary": "All current topology identities are represented by the four phase matrices. Matrix rows project their source-owned applicability, status and currentness; this roster does not infer owner approval, phase acceptance, closure, or receipt.",
   "sourcePins": {
-    ".product-experience/surfaces/media-physical-topology.v1.json": "4d3af5ddec05b80de8187a1551c5f92862455842b3a44f0e84ecb64f582f5892",
-    "docs/implementation/verification/pdp-38/pdp0-surface-phase-status-matrix.json": "d773670938cc46f00fe889c0c0e35929b92e236512500a51d19ce835e0705b90",
+    ".product-experience/surfaces/media-physical-topology.v1.json": "a1f524c498fcdbde61f48cc3b8bb589e8803a0007d7b82908d7da81ea9065c9d",
+    "docs/implementation/verification/pdp-38/pdp0-surface-phase-status-matrix.json": "99f9e74020fb59ff5f0ff84d33dba291fe205cc943166932c04d5343f32df8d6",
     "docs/implementation/verification/pdp-38/pdp1-surface-phase-status-matrix.json": "6c63681cc97b07a4cbcc2e4a2c2908ee474fe25908469e81593f522d5b9d87c2",
     "docs/implementation/verification/pdp-38/pdp2-surface-phase-status-matrix.json": "3bd698f822d0d070d731f59e07865bf03c2ac59c5a351406e035d147cbed0d25",
     "docs/implementation/verification/pdp-38/pdp3-surface-phase-status-matrix.json": "e7c360e30427b52fb0f5a7e0bcdaf2b47cb23afed488d9983b47db3571b92eab"

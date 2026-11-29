@@ -300,13 +300,13 @@ public final class MediaDevVisionRuntime {
                 outputs -> {
                     var ref = outputs.getFirst();
                     return reopen(tenantId, principalId, ref.artifactId())
-                            .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                            .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                             .map(found -> new VisionResult(found.artifact(), found.lineage(), true, admitted))
                             .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
                 },
                 () -> produce(tenantId, principalId, requestId, source, admitted, frameTimeMs, kind, tasks, question),
                 result -> List.of(new com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef("result",
-                        result.artifact().artifactId(), result.artifact().version().value())),
+                        result.artifact().artifactId(), result.artifact().versionId())),
                 () -> new VisionRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
     }
 

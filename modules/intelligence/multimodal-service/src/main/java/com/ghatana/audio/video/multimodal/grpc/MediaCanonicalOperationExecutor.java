@@ -142,6 +142,11 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
         Objects.requireNonNull(binding, "binding");
         Objects.requireNonNull(operation, "operation");
         Objects.requireNonNull(authenticated, "authenticated");
+        if (binding.getOperationVersion() != 1
+                || !Objects.equals(operationRef, binding.getOperationRef())) {
+            throw new IllegalArgumentException(
+                    "canonical target operation reference and version must match the validated binding");
+        }
         OperationBudget budget = new OperationBudget(Context.current(), operationDeadline);
         CanonicalOperationPlan plan = Objects.requireNonNull(operation.plan(), "operation plan");
         if (plan.children().isEmpty()) {
@@ -185,9 +190,9 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
                     MultimodalOperationSpec.SPEC_VERSION,
                     plan.capabilityRef(),
                     operationRef,
-                    Math.max(1, binding.getOperationVersion()),
+                    binding.getOperationVersion(),
                     binding.getSourceArtifactId(),
-                    binding.getSourceVersionId(),
+                    source.version().value(),
                     source.sha256(),
                     children,
                     sourceClock,
@@ -204,7 +209,9 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
                     JobType.MULTIMODAL,
                     "",
                     parameters,
-                    governance);
+                    governance,
+                    operationRef,
+                    (long) binding.getOperationVersion());
         } catch (RuntimeException failureAfterUploadAttempt) {
             if (uploadAttempt.started.get()) {
                 throw new CanonicalOperationUnknownException(null, failureAfterUploadAttempt);
@@ -518,7 +525,7 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
                 .orElseThrow(() -> new IllegalArgumentException(
                         "multimodal source artifact is unavailable: " + binding.getSourceArtifactId()));
         verifyArtifactOwner(source, authenticated, binding.getSourceArtifactId(), "source");
-        if (!source.version().value().equals(binding.getSourceVersionId())) {
+        if (!source.versionId().equals(binding.getSourceVersionId())) {
             throw new IllegalArgumentException(
                     "multimodal source artifact version does not match the operation binding");
         }

@@ -3,8 +3,12 @@ package com.ghatana.media.provider.aws;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import org.junit.jupiter.api.Test;
@@ -71,6 +75,8 @@ class MediaPostgresqlS3TenantIsolationTest {
                         assertThat(afterRestart.expiresAt()).isEqualTo(firstUpload.expiresAt());
                         assertThat(restarted.complete("tenant-a", "principal-a", afterRestart.uploadId()))
                                 .isEqualTo(firstArtifact);
+                        assertThat(restarted.artifact("tenant-a", firstArtifact.artifactId()).orElseThrow().versionId())
+                                .isEqualTo(firstArtifact.versionId());
                         assertThatThrownBy(() -> restarted.begin(
                                 upload("tenant-a", "principal-a", "different.wav", bytes, Duration.ofDays(30)),
                                 "restart-key"))
@@ -91,21 +97,25 @@ class MediaPostgresqlS3TenantIsolationTest {
                 bytes, Duration.ofDays(30));
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
              S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
-            var first = store.beginWithLifecycleIntent(request, "native-start-key", "RESTRICTED");
+            var first = store.beginWithLifecycleIntent(
+                    request, "native-start-key", "RESTRICTED", "native-upload-origin-correlation-a");
             String eventId = "media:media.upload.started:" + first.session().uploadId() + ":1";
 
             assertThat(first.created()).isTrue();
             Map<String, Object> event = readLifecyclePayload(eventId);
             assertThat(event.keySet()).containsExactlyInAnyOrder(
-                    "eventId", "eventType", "eventVersion", "tenantId", "aggregateType", "aggregateId",
-                    "aggregateVersion", "occurredAt", "dataClassification", "payload");
+                    "eventId", "eventType", "eventVersion", "tenantId", "principalRef", "correlationId",
+                    "aggregateType", "aggregateId", "aggregateVersion", "occurredAt", "dataClassification", "payload");
             assertThat(event).containsEntry("eventId", eventId)
                     .containsEntry("eventType", "media.upload.started")
                     .containsEntry("eventVersion", MediaLifecycleEventIntent.EVENT_VERSION)
                     .containsEntry("tenantId", request.tenantId())
+                    .containsEntry("principalRef", request.principalId())
                     .containsEntry("aggregateType", "upload")
                     .containsEntry("aggregateId", first.session().uploadId())
                     .containsEntry("dataClassification", "RESTRICTED");
+            assertThat(event.get("correlationId")).isEqualTo("native-upload-origin-correlation-a")
+                    .isNotEqualTo("native-start-key");
             assertThat(((Number) event.get("aggregateVersion")).longValue()).isEqualTo(1L);
             assertThat(Instant.parse((String) event.get("occurredAt"))).isEqualTo(first.session().createdAt());
             Map<?, ?> payload = (Map<?, ?>) event.get("payload");
@@ -116,10 +126,46 @@ class MediaPostgresqlS3TenantIsolationTest {
                     .isEqualTo(request.expectedSizeBytes());
             assertThat(readLifecycleCreatedAt(eventId)).isEqualTo(first.session().createdAt().toEpochMilli());
 
-            var replay = store.beginWithLifecycleIntent(request, "native-start-key", "RESTRICTED");
+            var replay = store.beginWithLifecycleIntent(
+                    request, "native-start-key", "RESTRICTED", "native-upload-origin-correlation-b");
             assertThat(replay.created()).isFalse();
             assertThat(replay.session()).isEqualTo(first.session());
             assertThat(countLifecycleEvents(request.tenantId(), "media.upload.started")).isEqualTo(1);
+            assertThat(readLifecyclePayload(eventId).get("correlationId"))
+                    .isEqualTo("native-upload-origin-correlation-a");
+        }
+    }
+
+    @Test
+    void uploadStartedIntentAcceptsServiceMaximumAndRejectsAboveItBeforeInsert() throws Exception {
+        String bucket = createBucketAndStoreName();
+        Map<String, String> environment = integrationEnvironment(bucket);
+        long maximumBytes = com.ghatana.media.runtime.MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES;
+        UploadRequest atLimit = new UploadRequest(
+                "tenant-native-size", "principal-native-size", "large.wav", "audio/wav", maximumBytes,
+                "0".repeat(64), "RESTRICTED", Duration.ofDays(30), Map.of());
+        UploadRequest aboveLimit = new UploadRequest(
+                "tenant-native-size", "principal-native-size", "too-large.wav", "audio/wav", maximumBytes + 1,
+                "1".repeat(64), "RESTRICTED", Duration.ofDays(30), Map.of());
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
+            var result = store.beginWithLifecycleIntent(
+                    atLimit, "native-size-limit-key", "RESTRICTED", "native-size-limit-origin");
+            Map<?, ?> payload = (Map<?, ?>) readLifecyclePayload(
+                    "media:media.upload.started:" + result.session().uploadId() + ":1").get("payload");
+            assertThat(((Number) payload.get("expectedByteLength")).longValue()).isEqualTo(maximumBytes);
+
+            assertThatThrownBy(() -> store.beginWithLifecycleIntent(
+                    aboveLimit, "native-size-over-limit-key", "RESTRICTED", "native-size-over-limit-origin"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("Media artifact size limit");
+            assertThat(countUploadSessions("tenant-native-size", "native-size-over-limit-key")).isZero();
+
+            assertThatThrownBy(() -> store.begin(aboveLimit, "direct-size-over-limit-key"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("Media artifact size limit");
+            assertThat(countUploadSessions("tenant-native-size", "direct-size-over-limit-key")).isZero();
+            assertThat(countLifecycleEvents("tenant-native-size", "media.upload.started")).isEqualTo(1);
         }
     }
 
@@ -135,7 +181,8 @@ class MediaPostgresqlS3TenantIsolationTest {
             installUploadEventIdentityConflictTrigger();
             try {
                 assertThatThrownBy(() -> store.beginWithLifecycleIntent(
-                        request, "force-upload-event-conflict", "RESTRICTED"))
+                        request, "force-upload-event-conflict", "RESTRICTED",
+                        "native-upload-conflict-correlation"))
                         .isInstanceOf(IllegalStateException.class);
                 assertThat(countUploadSessions(request.tenantId(), "force-upload-event-conflict")).isZero();
                 assertThat(countLifecycleEvents(request.tenantId(), "media.upload.started")).isZero();
@@ -154,7 +201,8 @@ class MediaPostgresqlS3TenantIsolationTest {
                 bytes, Duration.ofDays(30));
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
              S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
-            UploadSession firstUpload = store.begin(request, "artifact-first-key");
+            UploadSession firstUpload = store.beginWithLifecycleIntent(
+                    request, "artifact-first-key", "RESTRICTED", "artifact-first-upload-correlation").session();
             store.append(request.tenantId(), request.principalId(), firstUpload.uploadId(), 0, bytes);
             var first = store.completeWithLifecycleIntent(
                     request.tenantId(), request.principalId(), firstUpload.uploadId(), "RESTRICTED");
@@ -164,22 +212,30 @@ class MediaPostgresqlS3TenantIsolationTest {
             assertThat(first.artifactCreatedNow()).isTrue();
             Map<String, Object> event = readLifecyclePayload(eventId);
             assertThat(event.keySet()).containsExactlyInAnyOrder(
-                    "eventId", "eventType", "eventVersion", "tenantId", "aggregateType", "aggregateId",
-                    "aggregateVersion", "occurredAt", "dataClassification", "payload");
+                    "eventId", "eventType", "eventVersion", "tenantId", "principalRef", "correlationId",
+                    "causationId", "aggregateType", "aggregateId", "aggregateVersion", "occurredAt",
+                    "dataClassification", "payload");
             assertThat(event).containsEntry("eventId", eventId)
                     .containsEntry("eventType", "media.artifact.completed")
                     .containsEntry("eventVersion", MediaLifecycleEventIntent.EVENT_VERSION)
                     .containsEntry("tenantId", request.tenantId())
+                    .containsEntry("principalRef", request.principalId())
                     .containsEntry("aggregateType", "artifact")
                     .containsEntry("aggregateId", first.artifact().artifactId())
                     .containsEntry("dataClassification", "RESTRICTED");
+            Map<String, Object> originEvent = readLifecyclePayload(
+                    "media:media.upload.started:" + firstUpload.uploadId() + ":1");
+            assertThat(event.get("correlationId")).isEqualTo(originEvent.get("correlationId"));
+            assertThat(event.get("causationId")).isEqualTo(originEvent.get("eventId"));
             assertThat(((Number) event.get("aggregateVersion")).longValue()).isEqualTo(1L);
             assertThat(Instant.parse((String) event.get("occurredAt"))).isEqualTo(first.artifact().createdAt());
             Map<?, ?> payload = (Map<?, ?>) event.get("payload");
             assertThat(payload.keySet().stream().map(String::valueOf).toList())
                     .containsExactlyInAnyOrder("artifactId", "artifactVersionId", "byteLength");
             assertThat(payload.get("artifactId")).isEqualTo(first.artifact().artifactId());
-            assertThat(payload.get("artifactVersionId")).isEqualTo(first.artifact().version().value());
+            assertThat(first.artifact().versionId()).startsWith("av1_")
+                    .isNotEqualTo("sha256:" + first.artifact().sha256());
+            assertThat(payload.get("artifactVersionId")).isEqualTo(first.artifact().versionId());
             assertThat(((Number) payload.get("byteLength")).longValue()).isEqualTo(first.artifact().sizeBytes());
             assertThat(readLifecycleCreatedAt(eventId)).isEqualTo(first.artifact().createdAt().toEpochMilli());
             assertThat(store.upload(request.tenantId(), firstUpload.uploadId()).orElseThrow().status().name())
@@ -187,7 +243,8 @@ class MediaPostgresqlS3TenantIsolationTest {
             assertThat(countArtifacts(request.tenantId())).isEqualTo(1);
             assertThat(countLifecycleEvents(request.tenantId(), "media.artifact.completed")).isEqualTo(1);
 
-            UploadSession secondUpload = store.begin(request, "artifact-second-key");
+            UploadSession secondUpload = store.beginWithLifecycleIntent(
+                    request, "artifact-second-key", "RESTRICTED", "artifact-second-upload-correlation").session();
             store.append(request.tenantId(), request.principalId(), secondUpload.uploadId(), 0, bytes);
             var reused = store.completeWithLifecycleIntent(
                     request.tenantId(), request.principalId(), secondUpload.uploadId(), "RESTRICTED");
@@ -195,6 +252,7 @@ class MediaPostgresqlS3TenantIsolationTest {
             assertThat(reused.completedNow()).isTrue();
             assertThat(reused.artifactCreatedNow()).isFalse();
             assertThat(reused.artifact()).isEqualTo(first.artifact());
+            assertThat(reused.artifact().versionId()).isEqualTo(first.artifact().versionId());
             assertThat(store.upload(request.tenantId(), secondUpload.uploadId()).orElseThrow().status().name())
                     .isEqualTo("COMPLETED");
             assertThat(countArtifacts(request.tenantId())).isEqualTo(1);
@@ -232,31 +290,152 @@ class MediaPostgresqlS3TenantIsolationTest {
     void artifactCompletedIntentRejectsLegacyOversizedSessionBeforeFinalization() throws Exception {
         String bucket = createBucketAndStoreName();
         Map<String, String> environment = integrationEnvironment(bucket);
-        long oversizedLength = 2_147_483_649L;
+        long oversizedLength = com.ghatana.media.runtime.MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES + 1;
         UploadRequest request = new UploadRequest(
                 "tenant-native-artifact-oversize", "principal-native-artifact-oversize", "oversized.wav",
-                "audio/wav", oversizedLength, "0".repeat(64), "RESTRICTED", Duration.ofDays(30), Map.of());
+                "audio/wav", 1, "0".repeat(64), "RESTRICTED", Duration.ofDays(30), Map.of());
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
              S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
             UploadSession upload = store.begin(request, "legacy-oversized-event-key");
             try (var connection = DriverManager.getConnection(
                          POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
                  var update = connection.prepareStatement(
-                         "UPDATE media_upload_sessions SET bytes_received=expected_size_bytes,next_chunk_index=1 "
+                         "UPDATE media_upload_sessions SET expected_size_bytes=?,bytes_received=?,next_chunk_index=1 "
                                  + "WHERE tenant_id=? AND upload_id=?")) {
-                update.setString(1, request.tenantId());
-                update.setString(2, upload.uploadId());
+                update.setLong(1, oversizedLength);
+                update.setLong(2, oversizedLength);
+                update.setString(3, request.tenantId());
+                update.setString(4, upload.uploadId());
                 assertThat(update.executeUpdate()).isEqualTo(1);
             }
 
             assertThatThrownBy(() -> store.completeWithLifecycleIntent(
                     request.tenantId(), request.principalId(), upload.uploadId(), "RESTRICTED"))
                     .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("media.artifact.completed byteLength contract limit");
+                    .hasMessageContaining("Media artifact size limit");
             assertThat(store.upload(request.tenantId(), upload.uploadId()).orElseThrow().status().name())
                     .isEqualTo("OPEN");
             assertThat(countArtifacts(request.tenantId())).isZero();
             assertThat(countLifecycleEvents(request.tenantId(), "media.artifact.completed")).isZero();
+        }
+    }
+
+    @Test
+    void completedLegacyArtifactAboveNewWriteLimitRemainsReadableAndReplayable() throws Exception {
+        String bucket = createBucketAndStoreName();
+        Map<String, String> environment = integrationEnvironment(bucket);
+        byte[] bytes = wav("legacy-artifact-readback".getBytes(StandardCharsets.UTF_8));
+        UploadRequest request = upload("tenant-legacy-artifact-readback", "principal-legacy-artifact-readback",
+                "legacy.wav", bytes, Duration.ofDays(30));
+        long legacySize = com.ghatana.media.runtime.MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES + 1;
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
+            UploadSession upload = store.begin(request, "legacy-artifact-readback-key");
+            store.append(request.tenantId(), request.principalId(), upload.uploadId(), 0, bytes);
+            MediaArtifact completed = store.complete(request.tenantId(), request.principalId(), upload.uploadId());
+            try (var connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var update = connection.prepareStatement(
+                         "UPDATE media_artifacts SET size_bytes=? WHERE tenant_id=? AND artifact_id=?")) {
+                update.setLong(1, legacySize);
+                update.setString(2, request.tenantId());
+                update.setString(3, completed.artifactId());
+                assertThat(update.executeUpdate()).isEqualTo(1);
+            }
+
+            assertThat(store.artifact(request.tenantId(), completed.artifactId()).orElseThrow().sizeBytes())
+                    .isEqualTo(legacySize);
+            assertThat(store.complete(request.tenantId(), request.principalId(), upload.uploadId()).sizeBytes())
+                    .isEqualTo(legacySize);
+            try (var connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var update = connection.prepareStatement(
+                         "UPDATE media_artifacts SET size_bytes=? WHERE tenant_id=? AND artifact_id=?")) {
+                update.setLong(1, com.ghatana.media.runtime.MediaRuntimeContracts.MAX_ARTIFACT_READBACK_SIZE_BYTES + 1);
+                update.setString(2, request.tenantId());
+                update.setString(3, completed.artifactId());
+                assertThat(update.executeUpdate()).isEqualTo(1);
+            }
+            assertThatThrownBy(() -> store.artifact(request.tenantId(), completed.artifactId()))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("readback contract");
+        }
+    }
+
+    @Test
+    void cancellationRequestedIntentCommitsWithJobAndReadsBackExactP1Payload() throws Exception {
+        String bucket = createBucketAndStoreName();
+        Map<String, String> environment = integrationEnvironment(bucket);
+        String tenantId = "tenant-native-cancel";
+        String cancellationRequestId = "cancel-native-1";
+        String eventId = "media:media.job.cancel_requested:native-cancel-event";
+        ProcessingJob accepted = acceptedJob(tenantId, "principal-native-cancel", "job-native-cancel");
+        ProcessingJob reserved = cancellationReservation(accepted, cancellationRequestId);
+        MediaLifecycleEventIntent intent = cancellationIntent(reserved, cancellationRequestId, eventId);
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            assertThat(store.supportsAtomicCancellationRequestLifecycleIntent()).isTrue();
+            store.create(accepted);
+            ProcessingJob committed = store.updateWithCancellationRequestIntent(accepted, reserved, intent);
+
+            assertThat(committed.version()).isEqualTo(2L);
+            assertThat(committed.result().get("cancellationRequest")).isEqualTo(
+                    reserved.result().get("cancellationRequest"));
+            Map<String, Object> event = readLifecyclePayload(eventId);
+            assertThat(event).containsEntry("eventId", eventId)
+                    .containsEntry("eventType", "media.job.cancel_requested")
+                    .containsEntry("eventVersion", MediaLifecycleEventIntent.EVENT_VERSION)
+                    .containsEntry("tenantId", tenantId)
+                    .containsEntry("principalRef", accepted.principalId())
+                    .containsEntry("correlationId", "origin-correlation-" + cancellationRequestId)
+                    .containsEntry("aggregateType", "processing-job")
+                    .containsEntry("aggregateId", accepted.jobId())
+                    .containsEntry("dataClassification", "RESTRICTED");
+            assertThat(((Number) event.get("aggregateVersion")).longValue()).isEqualTo(2L);
+            assertThat(event.keySet()).containsExactlyInAnyOrder(
+                    "eventId", "eventType", "eventVersion", "tenantId", "principalRef", "correlationId",
+                    "aggregateType", "aggregateId", "aggregateVersion", "occurredAt", "dataClassification", "payload");
+            Map<?, ?> payload = (Map<?, ?>) event.get("payload");
+            assertThat(payload.keySet().stream().map(String::valueOf).toList()).containsExactlyInAnyOrder(
+                    "jobId", "cancellationRequestId", "cancellationDisposition");
+            assertThat(payload.get("jobId")).isEqualTo(accepted.jobId());
+            assertThat(payload.get("cancellationRequestId")).isEqualTo(cancellationRequestId);
+            assertThat(payload.get("cancellationDisposition")).isEqualTo("REQUESTED_NOT_FINAL");
+            assertThat(Instant.parse((String) event.get("occurredAt")).toEpochMilli())
+                    .isEqualTo(readLifecycleCreatedAt(eventId));
+            assertThat(countLifecycleEvents(tenantId, "media.job.cancel_requested")).isEqualTo(1);
+            assertThat(store.find(tenantId, accepted.jobId())).hasValueSatisfying(readback -> {
+                assertThat(readback.version()).isEqualTo(committed.version());
+                Map<?, ?> storedCancellation = (Map<?, ?>) readback.result().get("cancellationRequest");
+                assertThat(storedCancellation.get("requestId")).isEqualTo(cancellationRequestId);
+            });
+        }
+    }
+
+    @Test
+    void cancellationRequestedEventIdentityConflictRollsBackJobReservation() throws Exception {
+        String bucket = createBucketAndStoreName();
+        Map<String, String> environment = integrationEnvironment(bucket);
+        String tenantId = "tenant-native-cancel-conflict";
+        String eventId = "media:media.job.cancel_requested:cancel-conflict-event";
+        ProcessingJob accepted = acceptedJob(tenantId, "principal-native-cancel-conflict", "job-native-cancel-conflict");
+        ProcessingJob reserved = cancellationReservation(accepted, "cancel-conflict-1");
+        MediaLifecycleEventIntent intent = cancellationIntent(reserved, "cancel-conflict-1", eventId);
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            store.create(accepted);
+            insertConflictingLifecycleEvent(eventId, tenantId, accepted.jobId(), 2L);
+
+            assertThatThrownBy(() -> store.updateWithCancellationRequestIntent(accepted, reserved, intent))
+                    .isInstanceOf(IllegalStateException.class);
+
+            ProcessingJob afterRollback = store.find(tenantId, accepted.jobId()).orElseThrow();
+            assertThat(afterRollback.version()).isEqualTo(accepted.version());
+            assertThat(afterRollback.result()).doesNotContainKey("cancellationRequest");
+            assertThat(countLifecycleEvents(tenantId, "media.job.cancel_requested")).isEqualTo(1);
+            assertThat(readLifecyclePayload(eventId).get("payload")).isEqualTo(Map.of("conflicting", true));
         }
     }
 
@@ -292,6 +471,26 @@ class MediaPostgresqlS3TenantIsolationTest {
             assertThat(store.artifact("tenant-a", artifact.artifactId())).contains(artifact);
             assertThat(store.artifact("tenant-b", artifact.artifactId())).isEmpty();
             assertObjectExists(admin, bucket, objectKey);
+        }
+    }
+
+    @Test
+    void exactCurrentOpaqueArtifactVersionLookupIsTenantScopedAndRejectsStaleReferences() throws Exception {
+        String bucket = createBucketAndStoreName();
+        Map<String, String> environment = integrationEnvironment(bucket);
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
+            MediaArtifact artifact = complete(store, "tenant-a", "principal-a", "version-lookup.wav",
+                    wav("exact-version-lookup".getBytes(StandardCharsets.UTF_8)));
+            MediaArtifactVersionReference current = MediaArtifactVersionReference.from(artifact);
+            MediaArtifactVersionReference stale = new MediaArtifactVersionReference(
+                    artifact.artifactId(), artifact.versionId() + "-stale");
+
+            assertThat(store.artifact("tenant-a", current)).contains(artifact);
+            assertThat(store.artifact("tenant-b", current)).isEmpty();
+            assertThat(store.artifact("tenant-a", new MediaArtifactVersionReference(
+                    artifact.artifactId() + "-wrong", current.versionId()))).isEmpty();
+            assertThat(store.artifact("tenant-a", stale)).isEmpty();
         }
     }
 
@@ -446,6 +645,67 @@ class MediaPostgresqlS3TenantIsolationTest {
             String tenantId, String principalId, String fileName, byte[] bytes, Duration retention) throws Exception {
         return new UploadRequest(tenantId, principalId, fileName, "audio/wav", bytes.length,
                 sha256(bytes), "RESTRICTED", retention, Map.of());
+    }
+
+    private static ProcessingJob acceptedJob(String tenantId, String principalId, String jobId) {
+        return new ProcessingJob(jobId, "submit-" + jobId, tenantId, principalId, "artifact-" + jobId,
+                JobType.VISION, "native-cancel-test-provider", JobStatus.ACCEPTED,
+                Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS), null, null, Map.of(), "",
+                1L, "", "a".repeat(64));
+    }
+
+    private static ProcessingJob cancellationReservation(ProcessingJob current, String cancellationRequestId) {
+        Map<String, Object> cancellation = Map.of(
+                "operationRef", "media.operation-slice.cancel-job",
+                "requestId", cancellationRequestId,
+                "originCorrelationId", "origin-correlation-" + cancellationRequestId,
+                "requestFingerprint", "b".repeat(64),
+                "expectedJobVersion", current.version(),
+                "reason", "USER_REQUEST",
+                "state", "CANCEL_REQUESTED",
+                "providerOutcome", "NO_DISPATCH",
+                "requestedAt", Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString());
+        Map<String, Object> result = new HashMap<>(current.result());
+        result.put("cancellationRequest", cancellation);
+        return new ProcessingJob(current.jobId(), current.requestId(), current.tenantId(), current.principalId(),
+                current.artifactId(), current.jobType(), current.providerId(), current.status(), current.createdAt(),
+                current.startedAt(), current.completedAt(), result, current.failureCode(), current.version() + 1,
+                current.expectedArtifactVersion(), current.requestFingerprint());
+    }
+
+    private static MediaLifecycleEventIntent cancellationIntent(
+            ProcessingJob job, String cancellationRequestId, String eventId) {
+        Map<?, ?> cancellation = (Map<?, ?>) job.result().get("cancellationRequest");
+        return new MediaLifecycleEventIntent(eventId, "media.job.cancel_requested",
+                MediaLifecycleEventIntent.EVENT_VERSION, job.tenantId(), job.principalId(),
+                (String) cancellation.get("originCorrelationId"), "", "processing-job",
+                job.jobId(), job.version(), Instant.parse((String) cancellation.get("requestedAt")),
+                "RESTRICTED", Map.of(
+                        "jobId", job.jobId(),
+                        "cancellationRequestId", cancellationRequestId,
+                        "cancellationDisposition", "REQUESTED_NOT_FINAL"));
+    }
+
+    private static void insertConflictingLifecycleEvent(
+            String eventId, String tenantId, String jobId, long aggregateVersion) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var insert = connection.prepareStatement(
+                     "INSERT INTO media_processing_lifecycle_outbox "
+                             + "(event_id,tenant_id,aggregate_type,aggregate_id,aggregate_version,event_type,"
+                             + "payload_json,classification,created_at,published_at,attempts,last_error) "
+                             + "VALUES (?,?,?,?,?,?,?,?,?,NULL,0,NULL)")) {
+            insert.setString(1, eventId);
+            insert.setString(2, tenantId);
+            insert.setString(3, "processing-job");
+            insert.setString(4, jobId);
+            insert.setLong(5, aggregateVersion);
+            insert.setString(6, "media.job.cancel_requested");
+            insert.setString(7, "{\"payload\":{\"conflicting\":true}}");
+            insert.setString(8, "RESTRICTED");
+            insert.setLong(9, System.currentTimeMillis());
+            insert.executeUpdate();
+        }
     }
 
     private static Map<String, Object> readLifecyclePayload(String eventId) throws Exception {

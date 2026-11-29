@@ -137,6 +137,27 @@ class MediaJobRequestFingerprintTest {
                 .isNotEqualTo(fingerprint(request(Map.of("bad", "\uD801"), Set.of())));
     }
 
+    @Test
+    void digestBindsFirstClassCanonicalTargetOperationIdentity() {
+        var base = request(Map.of("quality", "high"), Set.of("west"));
+        var detect = new ProcessingJobRequest(
+                base.requestId(), base.tenantId(), base.principalId(), base.correlationId(), base.artifactId(),
+                null, JobType.VISION, base.providerHint(), base.parameters(),
+                base.governanceContext(), "media.operation.capability.media-vision-detect", 1L);
+        var classify = new ProcessingJobRequest(
+                base.requestId(), base.tenantId(), base.principalId(), base.correlationId(), base.artifactId(),
+                null, JobType.VISION, base.providerHint(), base.parameters(),
+                base.governanceContext(), "media.operation.capability.media-vision-classify", 1L);
+        var nextVersion = new ProcessingJobRequest(
+                base.requestId(), base.tenantId(), base.principalId(), base.correlationId(), base.artifactId(),
+                null, JobType.VISION, base.providerHint(), base.parameters(),
+                base.governanceContext(), "media.operation.capability.media-vision-detect", 2L);
+
+        assertThat(fingerprint(detect)).isNotEqualTo(fingerprint(base));
+        assertThat(fingerprint(detect)).isNotEqualTo(fingerprint(classify));
+        assertThat(fingerprint(detect)).isNotEqualTo(fingerprint(nextVersion));
+    }
+
     private static String fingerprint(ProcessingJobRequest request) {
         return MediaJobRequestFingerprint.compute(request, List.of(provider("provider-a", "1", "model-1")));
     }

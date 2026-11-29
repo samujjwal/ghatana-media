@@ -24,9 +24,9 @@ canonicalIdentityAdjudication:
     - .product-experience/pdp-1-domain-data/canonical-reconciliation.yaml
     - .product-experience/pdp-1-domain-data/domain-objects.yaml
   reviewState: Media-owner-definition-recorded; independent-PDP1-domain-review-open; runtime-and-provider-admission-not-claimed
-  populationRule: The 38 current registry identities comprise 37 Media owner-defined logical identities and one retained legacy audio persistence observation. Runtime persistence and wire equivalence remain separately unverified. Source observations never become domain authority solely from this index; the legacy Transcription record is excluded from both populations.
-  registeredObjectIdentityCount: 38
-  canonicalProductObjectCount: 37
+  populationRule: The 40 domain-object records include the retained noncanonical Transcription source observation. The 39 registered identity refs comprise 38 Media owner-defined logical identities and one retained legacy audio persistence observation; the Transcription record is excluded from both identity populations. Runtime persistence and wire equivalence remain separately unverified. Source observations never become domain authority solely from this index.
+  registeredObjectIdentityCount: 39
+  canonicalProductObjectCount: 38
   noncanonicalSourceObservationCount: 1
   registeredObjectIdentityRefs:
     - objectId: media.domain.project
@@ -137,6 +137,10 @@ canonicalIdentityAdjudication:
       disposition: MEDIA_PRODUCT_IDENTITY_DEFINED
       ownerSelectedIdentity: tenantId + deliveryRequestId + outcomeId + destinationRef; receipt identity is distinct from output version.
       identitySource: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.delivery-outcome
+    - objectId: media.domain.transcode-no-package-result
+      disposition: MEDIA_PRODUCT_IDENTITY_DEFINED
+      ownerSelectedIdentity: tenantId + jobId + attemptId; attemptId is the deterministic projection of the exact persisted attempt key, not a result or package identity.
+      identitySource: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.transcode-no-package-result
     - objectId: media.domain.consent-reference
       disposition: MEDIA_PRODUCT_IDENTITY_DEFINED
       ownerSelectedIdentity: tenantId + authority-issued consentId + authority-issued revision/version; only the consent authority defines currentness.
@@ -241,7 +245,7 @@ objects:
     kind: immutable-versioned-entity
     identity: bounded-owner-key-(tenantId,artifactId,versionId); versionId-is-a-stable-opaque-immutable-version-identity-separate-from-content-digest; same-bytes-or-digest-do-not-alias-a-version-identity
     lifecycle: immutable
-    scopeStatus: bounded-version-identity-semantics-defined-under-PXD-049; separate-runtime-record-and-wire-versionId-not-observed; runtime-NOT_ADMITTED; independent-PDP1-review-open
+    scopeStatus: bounded-version-identity-semantics-defined-under-PXD-049; internal-runtime-record-and-persisted-store-versionId-observed; artifact-wire-versionId-remains-outside-PXD-051; runtime-NOT_ADMITTED; independent-PDP1-review-open
     sourceRefs:
       - .product-experience/pdp-0-product-truth/domain-model.yaml#MediaArtifact-and-ArtifactVersion
   - id: media.domain.media-asset
@@ -288,6 +292,19 @@ objects:
       - SQL primary key `(tenant_id, job_id)`
       - OpenAPI job identifier fields require an explicit adapter to canonical `jobId`
     scopeStatus: OWNER_DEFINED_LOGICAL_IDENTITY; observed projections do not establish wire or persistence equivalence; adapters and runtime enforcement NOT_ADMITTED
+    terminalOperationBinding:
+      fields: [canonicalTargetOperationRef, canonicalTargetOperationVersion]
+      requiredWhen: the-job-is-finalized-under-the-VISION-or-MULTIMODAL-per-capability-mappings-in-.product-experience/pdp-1-domain-data/events.yaml#standaloneDeliverySuccessor.terminalOutputVersions.operationVariantMappings
+      sources:
+        canonicalTargetOperationRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/requestSchema/properties/targetOperationRef
+        canonicalTargetOperationVersion: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/requestSchema/properties/targetOperationVersion
+      validation: validate-against-capabilityRef/typed-inputs/profile-before-acceptance; the-request-operationRef-identifies-the-submit-command-not-the-target
+      persistence: immutable-with-the-accepted-job-and-accepted-intent; available-to-restart/reconciliation-finalization
+      multimodalConsistency: when-a-persisted-MultimodalOperationSpec-exists-its-operationRef-and-operationVersion-must-equal-the-job-binding
+      legacy: for-VISION-or-MULTIMODAL-per-capability-mappings-absent-or-unknown-targetOperationRef/targetOperationVersion-remains-unmapped; do-not-infer-from-JobType/request-fingerprint/parameters/provider-result/child-operations
+      versioning: only-the-exact-ref/version-pair-with-a-declared-output-mapping-is-mapped; new-versions-require-an-explicit-success-schema-and-output-cardinality-mapping
+      eventProjection: internal-finalization-input; does-not-add-operationRef-to-the-media.job.completed-payload
+      decisionRef: .product-experience/decision-log.md#PXD-268
     sourceRefs:
       - .product-experience/pdp-0-product-truth/state-models.yaml#media-job
       - runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaRuntimeContracts.java
@@ -314,6 +331,18 @@ objects:
     name: JobAttempt
     kind: mutable-fenced-execution
     identity: canonical-owner-tuple-(tenantId,jobId,attemptId); fencingToken-is-a-monotonic-authority-epoch-not-part-of-attempt-identity
+    attemptIdProjection:
+      canonicalPersistedKey: V016-media_processing_attempts-(tenant_id,job_id,attempt_number); attempt_number-is-positive-and-never-reused-within-a-job
+      format: "media-attempt-v1:<lowercase-hex-SHA256(four-byte-big-endian-length-prefixed-UTF8(tenantId),four-byte-big-endian-length-prefixed-UTF8(jobId),positive-four-byte-big-endian-attemptNumber)>"
+      stability: stable-across-lease-fencing-recovery-and-provider-receipt-changes; preserve-v1-projection-for-existing-durable-references-if-storage-keys-evolve
+      noAttempt: JobAttempt-does-not-exist-before-persisted-attempt-allocation; pre-attempt-cancellation-omits-attemptId-only-when-the-authoritative-terminal-transaction-proves-no-V016-attempt-and-no-legacy-V011-attempt-history; no-sentinel
+      decisionRef: .product-experience/decision-log.md#PXD-268
+    outputManifest:
+      relation: attempt-scoped-complete-set-of-exact-same-tenant-owner-issued-media.domain.artifact-version-references
+      observedPersistenceProjection: media_processing_attempt_outputs-keyed-by-(tenant_id,job_id,attempt_number,artifact_id,artifact_sha256)-with-exact-artifact_version_id-and-parent-attempt-outputs_recorded-completeness-bit
+      completeness: missing-or-unknown-manifest-is-not-empty; finalization-persists-the-complete-manifest-with-attempt-and-job-finality
+      cardinality: defined-by-the-owning-operation; empty-is-valid-only-when-that-operation-allows-zero-artifact-outputs-and-finalization-explicitly-records-the-complete-empty-set; unresolved-cardinality-remains-unmapped
+      sourceRef: .product-experience/pdp-1-domain-data/events.yaml#standaloneDeliverySuccessor.terminalOutputVersions
     lifecycle: PDP-0-media-attempt-state-model
     scopeStatus: OWNER_DEFINED_LOGICAL_IDENTITY; runtime/persistence projection NOT_ADMITTED
     sourceRefs:
@@ -486,6 +515,19 @@ objects:
     scopeStatus: proposed; pending-owner-review
     sourceRefs:
       - .product-experience/pdp-0-product-truth/domain-model.yaml#RenderOutcome-and-DeliveryOutcome
+  - id: media.domain.transcode-no-package-result
+    name: TranscodeNoPackageResult
+    kind: immutable-operation-result
+    identity: canonical-owner-tuple-(tenantId,jobId,attemptId); attemptId-is-the-stable-P1-projection-of-the-V016-attempt-primary-key
+    lifecycle: immutable-success-result-for-one-TRANSCODE-v1-attempt; does-not-establish-delivery-recipient-acknowledgement-or-remote-finality
+    resultMeaning: EXPLICIT_DELIVERY_OUTCOME-means-no-package-was-produced-and-no-reconstruction-or-inference-was-made
+    reference: media-transcode-no-package:v1:<exact-P1-attemptId>
+    referenceAuthority: Media-finalizer-derives-and-persists-reference-from-the-canonical-V016-attempt-key; provider-supplied-reference-or-generic-provider-result-JSON-is-not-authoritative
+    durableSource: Media-owned-typed-attempt-result-record-committed-with-the-successful-attempt-terminal-job-complete-empty-artifact-manifest-and-V016-intent
+    scopeStatus: owner-defined-for-media.deliver.transcode-current-single-target-v1; persistence-writer-readback-and-runtime-qualification-remain-BUILD
+    sourceRefs:
+      - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.deliver.transcode/ownerDefinition/successOutputs
+      - .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/terminalOutputVersions
   - id: media.domain.consent-reference
     name: ConsentReference
     kind: policy-evidence-reference
@@ -1649,10 +1691,13 @@ ownerOutputArtifactTypeCrosswalk:
       qualificationState: NOT_EVALUATED
       id: media.output-type-definition.minimized-provenance-record-or-disclosure
     - artifactType: timestamped-scene-text-observation-with-source-reference
-      disposition: EXPLICIT_NO_CANONICAL_DOMAIN_OBJECT_FOR_TRANSIENT_VALUE
-      domainObjectRefs: []
-      reason: This output is an observation, draft, limit list, compatibility disposition, or transient value without a canonical persisted object in the current PDP-1 object registry.
+      disposition: EXACT_OUTPUT_TYPE_TO_DOMAIN_OBJECT_OWNER_MAPPING
+      domainObjectRefs:
+        - media.domain.artifact
+        - media.domain.artifact-version
+      reason: This shared output identity resolves to the existing Media artifact and artifact-version objects; it adds no table or domain identity. The reference-only content contract is bound only to media.vision.scene-text.observation.create v1; media.vision.scene-text.region.track retains distinct unresolved content semantics.
       sourceRef: .product-experience/pdp-0-product-truth/capabilities.yaml#artifactType:timestamped-scene-text-observation-with-source-reference
+      sourceDecisionRef: .product-experience/decision-log.md#PXD-270
       ownerDefinitionState: OWNER_DEFINED_DEFINITION_ONLY
       implementationState: UNKNOWN
       qualificationState: NOT_EVALUATED
@@ -2038,11 +2083,26 @@ ownerOutputArtifactTypeCrosswalk:
       qualificationState: NOT_EVALUATED
       id: media.output-type-definition.audio-quality-observations-by-applicable-dimension
     - artifactType: delivery-package-or-explicit-delivery-outcome
-      disposition: EXACT_OUTPUT_TYPE_TO_DOMAIN_OBJECT_OWNER_MAPPING
+      disposition: OPERATION_SCOPED_OUTPUT_TYPE_TO_DOMAIN_OBJECT_OWNER_MAPPING
       domainObjectRefs:
-        - media.domain.delivery-outcome
         - media.domain.artifact-version
-      reason: This exact output type resolves to media.domain.delivery-outcome, media.domain.artifact-version as its canonical owner domain object(s); it does not assert persistence, registration or runtime materialization.
+        - media.domain.transcode-no-package-result
+      variantMappings:
+        DELIVERY_PACKAGE:
+          domainObjectRef: media.domain.artifact-version
+          result: exactly-one-committed-same-tenant-same-owner-attempt-scoped-MediaArtifact-versionId; outputVersionRefs-contains-that-exact-versionId
+          sourceIdentity: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.artifact-version
+        EXPLICIT_DELIVERY_OUTCOME:
+          operationScopedMappings:
+            media.deliver.transcode:
+              scope: current-single-target-TRANSCODE-v1
+              domainObjectRef: media.domain.transcode-no-package-result
+              result: exactly-one-immutable-result-for-the-persisted-successful-V016-attempt; reference-is-media-transcode-no-package:v1:<attemptId>; disposition=NO_RECONSTRUCTION_OR_INFERENCE
+              outputVersionRefs: explicitly-recorded-empty-set-only-after-this-result-and-the-complete-attempt-result-are-persisted
+              sourceIdentity: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.transcode-no-package-result
+              referenceBoundary: does-not-reuse-media.domain.delivery-outcome-and-does-not-establish-an-external-delivery-effect
+          otherP0Consumers: remain-unmapped-until-their-operation-specific-result-meaning-and-canonical-domain-identity-are-defined
+      reason: DELIVERY_PACKAGE maps to media.domain.artifact-version using its PXD-049 opaque versionId. Only the current TRANSCODE-v1 EXPLICIT_DELIVERY_OUTCOME branch maps to media.domain.transcode-no-package-result; other consumers of the shared output type remain operation-specific and unmapped. outputVersionRefs remains MediaArtifact-versionId-only.
       sourceRef: .product-experience/pdp-0-product-truth/capabilities.yaml#artifactType:delivery-package-or-explicit-delivery-outcome
       ownerDefinitionState: OWNER_DEFINED_DEFINITION_ONLY
       implementationState: UNKNOWN
@@ -2937,6 +2997,35 @@ ownerTypedIdentityContracts:
     projectionDisposition: NO_CROSS_INTERFACE_IDENTITY_PROJECTION_ESTABLISHED
     status: OWNER_DEFINED_IDENTITY; projection parity/runtime enforcement separately
       unresolved
+  - id: media.identity-contract.transcode-no-package-result
+    objectRef: media.domain.transcode-no-package-result
+    canonicalDisposition: CANONICAL_MEDIA_IDENTITY
+    ownerIdentitySourceRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.transcode-no-package-result
+    canonicalIdentityNamespaceRef: media.domain.job-attempt
+    canonicalIdentityNamespaceSourceRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.job-attempt
+    identityComponents:
+    - field: tenantId
+      scalarTypeRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/scalarTypes/opaque-id
+      origin: TRUSTED_HOST_CONTEXT
+    - field: jobId
+      scalarTypeRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/scalarTypes/opaque-id
+      origin: OWNER_ISSUED_OR_CANONICALLY_REFERENCED
+    - field: attemptId
+      scalarTypeRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/scalarTypes/opaque-id
+      origin: DETERMINISTIC_PROJECTION_OF_CANONICAL_V016_ATTEMPT_KEY
+    canonicalIdentityTuple:
+    - tenantId
+    - jobId
+    - attemptId
+    stableReference: media-transcode-no-package:v1:<exact-P1-attemptId>
+    tenantIsolationRuleRef: media.identity-rule.trusted-tenant-scope
+    collisionRuleRef: media.identity-rule.same-tenant-duplicate-conflict
+    sourceObservationFields: []
+    sourceProjectionRefs:
+    - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.deliver.transcode/ownerDefinition/successOutputs
+    - .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/terminalOutputVersions
+    projectionDisposition: P1-native-completed-event-and-current-authorized-terminal-readback; public-feed-reference-is-purpose-redacted
+    status: OWNER_DEFINED_IDENTITY; persistence-and-projection-implementation-separately-open
   - id: media.identity-contract.consent-reference
     objectRef: media.domain.consent-reference
     canonicalDisposition: CANONICAL_MEDIA_IDENTITY

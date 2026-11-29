@@ -19,9 +19,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.sql.DriverManager;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -40,6 +42,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 final class MediaDevLiveFixtures {
     static final ObjectMapper JSON = new ObjectMapper();
     static final String DEV_SECRET = "media-dev-production-journey-secret";
+    private static final SecureRandom FIXTURE_SECRET_RANDOM = new SecureRandom();
 
     private MediaDevLiveFixtures() { }
 
@@ -49,6 +52,7 @@ final class MediaDevLiveFixtures {
         env.put("MEDIA_RUNTIME_ENABLED", "true");
         env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
         env.put("MEDIA_PROFILE", "dev");
+        env.put("MEDIA_EVENT_PLANE_ENABLED", "false");
         env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
         env.put("MEDIA_HTTP_PORT", Integer.toString(port));
@@ -68,6 +72,10 @@ final class MediaDevLiveFixtures {
         env.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_SECRET");
         env.put("MEDIA_LAUNCHER_ACCESS", localstack.getAccessKey());
         env.put("MEDIA_LAUNCHER_SECRET", localstack.getSecretKey());
+        env.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_DEV_LIVE_FEED_TOKEN_KEY");
+        env.put("MEDIA_DEV_LIVE_FEED_TOKEN_KEY", fixtureSecret());
+        env.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_DEV_LIVE_REDACTION_KEY");
+        env.put("MEDIA_DEV_LIVE_REDACTION_KEY", fixtureSecret());
         env.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
         env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", postgres.getJdbcUrl());
         env.put("MEDIA_PROJECT_TIMELINE_SCHEMA", schema);
@@ -76,6 +84,12 @@ final class MediaDevLiveFixtures {
                 "secret:env:MEDIA_PROJECT_TIMELINE_DB_PASSWORD");
         env.put("MEDIA_PROJECT_TIMELINE_DB_PASSWORD", postgres.getPassword());
         return env;
+    }
+
+    private static String fixtureSecret() {
+        byte[] secret = new byte[32];
+        FIXTURE_SECRET_RANDOM.nextBytes(secret);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
     }
 
     static String issueDevToken(String tenant, String principal, String... extraPermissions) throws Exception {
@@ -211,23 +225,23 @@ final class MediaDevLiveFixtures {
         return JSON.readTree(completed.body()).path("artifactId").asString();
     }
 
-    /** Durable media_artifacts row (content type, sha, S3 key) for an artifact the principal owns. */
-    record StoredArtifact(String contentType, String sha256, String objectReference) { }
+    /** Durable media_artifacts row (owner version, content type, sha, S3 key) for an artifact the principal owns. */
+    record StoredArtifact(String versionId, String contentType, String sha256, String objectReference) { }
 
     static StoredArtifact storedArtifact(PostgreSQLContainer<?> postgres, String tenant, String principal,
             String artifactId) throws Exception {
         try (var connection = DriverManager.getConnection(
                      postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
                 var statement = connection.prepareStatement(
-                        "SELECT object_reference, content_type, sha256 FROM media_artifacts "
+                        "SELECT version_id, object_reference, content_type, sha256 FROM media_artifacts "
                                 + "WHERE tenant_id=? AND artifact_id=? AND principal_id=?")) {
             statement.setString(1, tenant);
             statement.setString(2, artifactId);
             statement.setString(3, principal);
             try (var row = statement.executeQuery()) {
                 assertThat(row.next()).as("media_artifacts row for " + artifactId).isTrue();
-                StoredArtifact stored = new StoredArtifact(row.getString("content_type"), row.getString("sha256"),
-                        row.getString("object_reference"));
+                StoredArtifact stored = new StoredArtifact(row.getString("version_id"), row.getString("content_type"),
+                        row.getString("sha256"), row.getString("object_reference"));
                 assertThat(row.next()).as("exactly one durable row for " + artifactId).isFalse();
                 return stored;
             }

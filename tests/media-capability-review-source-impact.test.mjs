@@ -420,7 +420,7 @@ test("domain catalog identity changes reconcile to zero capability leaf referenc
   assert.match(captionVersion.kind, /immutable-derived-content-version/u);
   assert.match(captionVersion.scopeStatus, /canonical-owner-semantics-bounded-under-PXD-058.*runtime-NOT_ADMITTED/u);
   assert.match(captionVersion.lifecycle, /append-only-immutable-after-registration/u);
-  assert.equal(catalog.objects.length, 39);
+  assert.equal(catalog.objects.length, 40);
   const transcriptVersion = catalog.objects.find(({ id }) => id === 'media.domain.transcript-version');
   assert.ok(transcriptVersion, 'the new canonical transcript version is a separate identity from legacy transcription rows');
   assert.match(transcriptVersion.kind, /immutable-recognition-content-version/u);
@@ -478,20 +478,28 @@ test('selected action definition source change retains historical pins without p
   assert.equal(priorOverlayDelta.previousSha256, "598537254f897778b9a9fad54b6a700853c3218809b44360ef6751aa73196ffc",
     "the prior overlay digest remains the start of its historical source delta");
   assert.match(priorOverlayDelta.semanticImpact, /29 existing action classifications/u);
+  const actionClassificationDelta = laterDeltas.find(({ currentSha256 }) =>
+    currentSha256 === "53633fcf162cc0cd3abc98c6f2f17e26465081154dbb1d5298ebda2957952426");
+  assert.ok(actionClassificationDelta, "the PXD-052 action source delta remains in history");
+  assert.equal(actionClassificationDelta.previousSha256, priorOverlayDelta.currentSha256,
+    "the PXD-052 source delta extends the preserved prior overlay");
+  assert.ok(actionClassificationDelta.sourceRefs.includes(`${delta.path}#actions/actionDefinitionSemantics`));
+  assert.ok(actionClassificationDelta.sourceRefs.includes(`${delta.path}#actions/@id=media.action.inspect-source/preconditions`));
+  assert.ok(actionClassificationDelta.sourceRefs.includes(`${delta.path}#actions/@id=media.action.inspect-provenance/capabilityRefs`));
+  assert.ok(actionClassificationDelta.sourceRefs.includes(`${delta.path}#actions/@id=media.action.search-product-guidance/journeyRefs`));
+  assert.ok(actionClassificationDelta.sourceRefs.includes(`${delta.path}#actions/@id=media.action.submit-simulation/journeyRefs`));
+  assert.match(actionClassificationDelta.semanticImpact, /29 existing action classifications/u);
+  assert.match(actionClassificationDelta.semanticImpact, /immutable version/u);
+  assert.match(actionClassificationDelta.capabilityImpact, /462-leaf denominator.*383 coverage dispositions.*zero/u);
+  assert.match(actionClassificationDelta.acceptanceEffect, /runtime admission/u);
   const currentDelta = laterDeltas.at(-1);
-  assert.ok(currentDelta, "the current action registry has a separately reviewed source delta");
-  assert.equal(currentDelta.previousSha256, priorOverlayDelta.currentSha256,
-    "the current-source delta extends the preserved prior overlay");
+  assert.equal(currentDelta.ownerDecisionRef, ".product-experience/decision-log.md#PXD-236");
+  assert.equal(currentDelta.previousSha256, actionClassificationDelta.currentSha256);
   assert.equal(currentDelta.currentSha256, currentOwnerSource.currentSha256);
-  assert.ok(currentDelta.sourceRefs.includes(`${delta.path}#actions/actionDefinitionSemantics`));
-  assert.ok(currentDelta.sourceRefs.includes(`${delta.path}#actions/@id=media.action.inspect-source/preconditions`));
-  assert.ok(currentDelta.sourceRefs.includes(`${delta.path}#actions/@id=media.action.inspect-provenance/capabilityRefs`));
-  assert.ok(currentDelta.sourceRefs.includes(`${delta.path}#actions/@id=media.action.search-product-guidance/journeyRefs`));
-  assert.ok(currentDelta.sourceRefs.includes(`${delta.path}#actions/@id=media.action.submit-simulation/journeyRefs`));
-  assert.match(currentDelta.semanticImpact, /29 existing action classifications/u);
-  assert.match(currentDelta.semanticImpact, /immutable version/u);
-  assert.match(currentDelta.capabilityImpact, /462-leaf denominator.*383 coverage dispositions.*zero/u);
-  assert.match(currentDelta.acceptanceEffect, /runtime admission/u);
+  assert.ok(currentDelta.sourceRefs.includes(`${delta.path}#actions/@id=media.action.save-storyboard-revision/transportBinding`));
+  assert.match(currentDelta.semanticImpact, /DEV_ONLY POST \/dev\/v1\/projects\/\{projectId\}\/storyboard-plans/u);
+  assert.match(currentDelta.capabilityImpact, /462-leaf denominator.*383 unresolved coverage.*zero/u);
+  assert.match(currentDelta.acceptanceEffect, /no capability coverage.*runtime admission/u);
   assert.equal(sourcePin.sha256, submissionDelta.currentSha256);
   assert.equal(delta.ownerDecisionRef, '.product-experience/decision-log.md#PXD-052');
   assert.equal(delta.coverageEffect, 'no-full-leaf-admission-or-denominator-reduction');

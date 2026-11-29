@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-11-28T07:38:26.036Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="36.81">
+  <properties/>
+  <testcase name="h2VendorLineageCreatesTheSameOutputManifestSchema()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="11.942"/>
+  <testcase name="rejectsWrongTenantPrincipalVersionDuplicateInvalidAndMissingManifestsAtomically()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="13.23"/>
+  <testcase name="reconcilesConfirmedNoDispatchCancellationFromPersistedIntentWithoutAttempt()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.942"/>
+  <testcase name="omitsAttemptIdForFailedJobOnlyAfterPersistedNoAttemptQuery()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.678"/>
+  <testcase name="persistsExactAttemptOutputRefsAndDistinguishesExplicitEmptySet()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="1.206"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

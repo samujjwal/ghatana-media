@@ -28,6 +28,8 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
             "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
     private static final String SOURCE_SHA = "a".repeat(64);
     private static final String CHILD_SHA = "b".repeat(64);
+    private static final String TARGET_OPERATION_REF =
+            "media.operation.capability.media-multimodal-observe-source-grounded";
 
     private MediaRuntimePostgresqlMultimodalRestartWorker() { }
 
@@ -63,7 +65,7 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
         ProcessingJob acceptedParent = new ProcessingJob(parentJobId, parentRequestId, tenantId,
                 "principal-mm-runtime", "artifact-mm-source", JobType.MULTIMODAL,
                 "provider-mm-fixture", JobStatus.ACCEPTED, createdAt, null, null, Map.of(), "", 1,
-                "sha256:" + SOURCE_SHA, JOB_FINGERPRINT);
+                "sha256:" + SOURCE_SHA, JOB_FINGERPRINT, TARGET_OPERATION_REF, 1L);
         MultimodalOperationSnapshot snapshot = new MultimodalOperationSnapshot(
                 MultimodalOperationSnapshot.AUTHORIZED_VERSION, spec().toParametersValue(),
                 "fixture-rights", "fixture-policy", "fixture-policy-v1", "fixture-consent",
@@ -76,7 +78,8 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
                     staleParent.artifactId(), staleParent.jobType(), staleParent.providerId(), staleParent.status(),
                     staleParent.createdAt(), staleParent.startedAt(), staleParent.completedAt(),
                     Map.of("checkpoint", "first-acknowledgement"), staleParent.failureCode(),
-                    staleParent.version() + 1, staleParent.expectedArtifactVersion(), staleParent.requestFingerprint());
+                    staleParent.version() + 1, staleParent.expectedArtifactVersion(), staleParent.requestFingerprint(),
+                    staleParent.canonicalTargetOperationRef(), staleParent.canonicalTargetOperationVersion());
             store.update(staleParent, persistedAcknowledgement);
 
             ProcessingJob competingAcknowledgement = new ProcessingJob(
@@ -84,7 +87,8 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
                     staleParent.artifactId(), staleParent.jobType(), staleParent.providerId(), staleParent.status(),
                     staleParent.createdAt(), staleParent.startedAt(), staleParent.completedAt(),
                     Map.of("checkpoint", "stale-competing-acknowledgement"), staleParent.failureCode(),
-                    staleParent.version() + 1, staleParent.expectedArtifactVersion(), staleParent.requestFingerprint());
+                    staleParent.version() + 1, staleParent.expectedArtifactVersion(), staleParent.requestFingerprint(),
+                    staleParent.canonicalTargetOperationRef(), staleParent.canonicalTargetOperationVersion());
             try {
                 store.update(staleParent, competingAcknowledgement);
                 throw new AssertionError("stale parent acknowledgement unexpectedly replaced persisted state");
@@ -107,7 +111,7 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
         ProcessingJob parent = new ProcessingJob(parentJobId, parentRequestId, tenantId,
                 "principal-mm-runtime", "artifact-mm-source", JobType.MULTIMODAL,
                 "provider-mm-fixture", JobStatus.ACCEPTED, createdAt, null, null, Map.of(), "", 1,
-                "sha256:" + SOURCE_SHA, JOB_FINGERPRINT);
+                "sha256:" + SOURCE_SHA, JOB_FINGERPRINT, TARGET_OPERATION_REF, 1L);
         ProcessingJob child = new ProcessingJob(childJobId, childRequestId, tenantId,
                 parent.principalId(), "artifact-mm-vision", JobType.VISION,
                 "provider-mm-child-fixture", JobStatus.ACCEPTED, createdAt, null, null, Map.of(), "", 1,
@@ -158,7 +162,7 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
         ProcessingJob parent = new ProcessingJob(parentJobId, parentRequestId, tenantId,
                 "principal-mm-runtime", "artifact-mm-source", JobType.MULTIMODAL,
                 "provider-mm-fixture", JobStatus.ACCEPTED, createdAt, null, null, Map.of(), "", 1,
-                "sha256:" + SOURCE_SHA, JOB_FINGERPRINT);
+                "sha256:" + SOURCE_SHA, JOB_FINGERPRINT, TARGET_OPERATION_REF, 1L);
         String childRequestId = MultimodalOperationSpec.childRequestId(parentRequestId, "vision");
         ProcessingJob child = new ProcessingJob(childJobId, childRequestId, tenantId,
                 parent.principalId(), "artifact-mm-vision", JobType.VISION,
@@ -219,7 +223,9 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
             ProcessingJob child = store.find(tenantId, childJobId).orElseThrow();
             ProcessingAttempt attempt = store.findProcessingAttempt(tenantId, childJobId, 1).orElseThrow();
             if (parent.status() != JobStatus.OUTCOME_UNKNOWN
-                    || !"UNKNOWN".equals(parent.result().get("providerOutcome"))) {
+                    || !"UNKNOWN".equals(parent.result().get("providerOutcome"))
+                    || !TARGET_OPERATION_REF.equals(parent.canonicalTargetOperationRef())
+                    || !Long.valueOf(1L).equals(parent.canonicalTargetOperationVersion())) {
                 throw new AssertionError("pre-finality child cut must recover parent as honest UNKNOWN");
             }
             if (child.status() != JobStatus.RUNNING
@@ -278,7 +284,9 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
             if (!parent.requestId().equals(parentRequestId)
                     || !parent.artifactId().equals("artifact-mm-source")
                     || !parent.expectedArtifactVersion().equals("sha256:" + SOURCE_SHA)
-                    || !parent.requestFingerprint().equals(JOB_FINGERPRINT)) {
+                    || !parent.requestFingerprint().equals(JOB_FINGERPRINT)
+                    || !TARGET_OPERATION_REF.equals(parent.canonicalTargetOperationRef())
+                    || !Long.valueOf(1L).equals(parent.canonicalTargetOperationVersion())) {
                 throw new AssertionError("recovered parent source/request binding changed across runtime restart");
             }
             if (!child.requestId().equals(MultimodalOperationSpec.childRequestId(parentRequestId, "vision"))
@@ -316,7 +324,7 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
         return new MultimodalOperationSpec(
                 MultimodalOperationSpec.SPEC_VERSION,
                 "media.multimodal.observe.source-grounded",
-                "media.operation.capability.media-multimodal-observe-source-grounded",
+                TARGET_OPERATION_REF,
                 1, "artifact-mm-source", "sha256:" + SOURCE_SHA, SOURCE_SHA,
                 List.of(new MultimodalOperationSpec.ChildOperationSpec(
                         "vision", JobType.VISION, "artifact-mm-vision", "sha256:" + CHILD_SHA,
@@ -330,7 +338,8 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
         return new ProcessingJob(accepted.jobId(), accepted.requestId(), accepted.tenantId(),
                 accepted.principalId(), accepted.artifactId(), accepted.jobType(), accepted.providerId(),
                 JobStatus.RUNNING, accepted.createdAt(), Instant.now(), null, Map.of(), "",
-                accepted.version() + 1, accepted.expectedArtifactVersion(), accepted.requestFingerprint());
+                accepted.version() + 1, accepted.expectedArtifactVersion(), accepted.requestFingerprint(),
+                accepted.canonicalTargetOperationRef(), accepted.canonicalTargetOperationVersion());
     }
 
     private static void write(Path marker, String value) throws Exception {

@@ -61,7 +61,7 @@
       "boundary": "Validates all ten repaired fields against the exact format, pattern, and length bounds, including accepted/rejected boundary examples; no runtime or phase acceptance claim."
     }
   },
-  "currentSourceSha256": "3e11254e703f6a827891f3523007144d93979ef009e41dec1ca2c1077e90516b",
+  "currentSourceSha256": "ea7a10eb8927b7dae86c7adffa34ab4f793dab6817504ecaed73211ce3761b31",
   "historicalCuts": [
     {
       "decisionRef": ".product-experience/decision-log.md#PXD-094",
@@ -202,11 +202,35 @@
       },
       {
         "path": ".product-experience/pdp-3-product-experience/sdk/operation-registry.yaml",
-        "sha256": "25ec48a642e012265f7b77dec4ae68c94025335caa4ccb6aaa01acfecb3973c4"
+        "sha256": "295159f0317a0bbd9afa9f39946b3878bccad40e17b4ec74482525b2d6111513"
       },
       {
         "path": ".product-experience/interface-parity/operation-parity.yaml",
-        "sha256": "bcc2f132b39dfe09085eef07436fdceed5561b0f06abc9ae4ca22d1a5c4e615a"
+        "sha256": "92451f1c9a3ba2c0a88df0775b754b1ce4da690653ce671cfdaa9eeafb95f356"
+      },
+      {
+        "path": ".product-experience/pdp-3-product-experience/action-registry.yaml",
+        "sha256": "8cbe06b7f9bf0cc87383201601c2a9e9307f8dde4e61a3856bade3ad8f6c0649"
+      },
+      {
+        "path": ".product-experience/pdp-1-domain-data/events.yaml",
+        "sha256": "89d860a92553f8fe52e396ed75613ae7de6066cd500884da9dc0d04a6edf3a4e"
+      },
+      {
+        "path": ".product-experience/pdp-3-product-experience/api/api-registry.yaml",
+        "sha256": "cec0bbd9bf1517160df4012dbca1029b2fdc5ce3ea91ccb64c3d5cecc34b912f"
+      },
+      {
+        "path": ".product-experience/pdp-3-product-experience/events/event-registry.yaml",
+        "sha256": "2862f1f4141ef65f9f19f7fadbda21afa3308dfdba7a81d576e021dc04bf5ce2"
+      },
+      {
+        "path": "contracts/openapi/media.yaml",
+        "sha256": "c760f144d8e45a9427f5aadb6d0f0d6eedbb3c2002745d41408729b650ace71d"
+      },
+      {
+        "path": "config/route-manifest.json",
+        "sha256": "abe138c8b69020b7ae8192113ef86373df7b581406805bbaf6c97dd004f914cd"
       }
     ],
     "fixtureCli": {
@@ -288,7 +312,130 @@
       },
       "equivalenceUnknownIds": [],
       "equivalenceUnknownMeaning": "There are no remaining SDK exact-operation equivalence unknowns in this bounded census. The two former unknowns have explicit source-backed request/result mismatches, no accepted operation mapping, and NOT_ADMITTED status.",
-      "runtimeAdmission": "NOT_ADMITTED"
+      "runtimeAdmission": "NOT_ADMITTED",
+      "developmentOnlyCandidates": {
+        "authorityDecisionRef": ".product-experience/decision-log.md#PXD-232",
+        "count": 7,
+        "identities": [
+          "media.sdk.dev.renderProject",
+          "media.sdk.dev.getRender",
+          "media.sdk.dev.createExport",
+          "media.sdk.dev.getExport",
+          "media.sdk.dev.cancelJob",
+          "media.sdk.dev.getSimulation",
+          "media.sdk.dev.getCreativeOutput"
+        ],
+        "includedInRawRegistryRecords": false,
+        "includedInPublicMethodIdentities": false,
+        "productionRouteManifest": "excluded",
+        "productionOpenApi": "excluded",
+        "runtimeAdmission": "NOT_ADMITTED"
+      }
+    },
+    "httpLifecycleRouteSourceReconciliation": {
+      "source": "contracts/openapi/media.yaml",
+      "p3ApiRegistryRef": ".product-experience/pdp-3-product-experience/api/api-registry.yaml#operations",
+      "p1EventContractRef": ".product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk",
+      "decisionRef": ".product-experience/decision-log.md#PXD-268",
+      "openApiOperationCount": 34,
+      "operationParityDenominator": 34,
+      "sourceBoundNotAdmittedCount": 4,
+      "acceptedDomainOperationBindingCount": 0,
+      "routes": [
+        {
+          "operationId": "listMediaLifecycleEvents",
+          "method": "GET",
+          "path": "/api/v1/lifecycle-events",
+          "p3OperationId": "media.http.listMediaLifecycleEvents",
+          "p1ResponseSchema": "MediaLifecycleEventPage.v1"
+        },
+        {
+          "operationId": "getMediaLifecycleCheckpoint",
+          "method": "GET",
+          "path": "/api/v1/lifecycle-events/checkpoint",
+          "p3OperationId": "media.http.getMediaLifecycleCheckpoint",
+          "p1ResponseSchema": "MediaLifecycleCheckpoint.v1"
+        },
+        {
+          "operationId": "acknowledgeMediaLifecycleEvents",
+          "method": "PUT",
+          "path": "/api/v1/lifecycle-events/checkpoint",
+          "p3OperationId": "media.http.acknowledgeMediaLifecycleEvents",
+          "p1RequestSchema": "LifecycleCheckpointAck.v1",
+          "p1ResponseSchema": "MediaLifecycleCheckpoint.v1"
+        },
+        {
+          "operationId": "getMediaJobByLifecycleRef",
+          "method": "GET",
+          "path": "/api/v1/jobs/by-lifecycle-ref/{aggregateRef}",
+          "p3OperationId": "media.http.getMediaJobByLifecycleRef",
+          "p1ResponseSchema": "MediaLifecycleJobReadback.v1"
+        }
+      ],
+      "runtimeAdmission": "NOT_ADMITTED",
+      "boundary": "Exact PXD-268 route, P1 event-schema, P3 registry, and public-source reconciliation only; no route readiness, accepted domain-operation equivalence, external event delivery, or production admission.",
+      "focusedVerification": {
+        "status": "PASS",
+        "tests": [
+          {
+            "command": "pnpm exec node --test --test-isolation=none --test-reporter=spec tests/media-operation-parity-source-denominators.test.mjs tests/pdp3-api-experience-source-bindings.test.mjs",
+            "status": "PASS",
+            "passed": 6,
+            "total": 6
+          },
+          {
+            "command": "pnpm exec node --test --test-isolation=none --test-reporter=spec --test-name-pattern='HTTP health and diagnostic identities|HTTP identities carry exact route' tests/pdp-design-interface-parity.test.mjs",
+            "status": "PASS",
+            "passed": 2,
+            "total": 2
+          },
+          {
+            "command": "pnpm exec node --test --test-isolation=none --test-reporter=spec tests/pdp1-operation-current-source-review.test.mjs",
+            "status": "PASS",
+            "passed": 11,
+            "total": 11
+          },
+          {
+            "command": "pnpm run check:contract-parity",
+            "status": "PASS",
+            "sourceFindings": 37,
+            "dispositioned": 37,
+            "unresolved": 0
+          }
+        ],
+        "ownerAcceptance": "NOT_CLAIMED",
+        "independentAcceptance": "NOT_CLAIMED",
+        "phaseAcceptanceClaim": "NONE",
+        "runtimeAdmission": "NOT_ADMITTED",
+        "testSourcePins": [
+          {
+            "path": "tests/media-operation-parity-source-denominators.test.mjs",
+            "sha256": "dff813e97c2a22a8ae1d3ebb0ee35551bce27acc3de173edfadd98b92dd598f8"
+          },
+          {
+            "path": "tests/pdp3-api-experience-source-bindings.test.mjs",
+            "sha256": "0563bd78349537a575338563b9133e311c6d9f6891bce83b8bda14eb42a63185"
+          },
+          {
+            "path": "tests/pdp-design-interface-parity.test.mjs",
+            "sha256": "05ac7a9d4e1ccadd903d5ebc43ef8eeed11913e9e25296c4dd182437191d34f6"
+          }
+        ]
+      }
+    },
+    "actionTransportReconciliation": {
+      "decisionRef": ".product-experience/decision-log.md#PXD-236",
+      "actionId": "media.action.save-storyboard-revision",
+      "operationRef": "media.operation.action.save-storyboard-revision",
+      "method": "POST",
+      "path": "/dev/v1/projects/{projectId}/storyboard-plans",
+      "visibility": "DEV_ONLY",
+      "productionOpenApi": "excluded",
+      "productionRouteManifest": "excluded",
+      "implementationStatus": "NOT_ASSERTED",
+      "runtimeAdmission": "NOT_ADMITTED",
+      "denominatorEffect": "existing-action-identity-only; action-denominator-remains-148",
+      "boundary": "Source-bound development-only transport intent; no runtime, production route, or admission claim."
     }
   },
   "currentSemanticReconciliation": {
@@ -462,7 +609,7 @@
       "operationBindingId": "media.capability-binding.media-provenance-source-lineage-inspect",
       "operationKind": "QUERY",
       "decisionRef": ".product-experience/decision-log.md#PXD-152",
-      "actionRegistrySha256": "53633fcf162cc0cd3abc98c6f2f17e26465081154dbb1d5298ebda2957952426",
+      "actionRegistrySha256": "8cbe06b7f9bf0cc87383201601c2a9e9307f8dde4e61a3856bade3ad8f6c0649",
       "actionSelector": ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.inspect-provenance",
       "bindingSelector": ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.capability-binding.media-provenance-source-lineage-inspect",
       "meaning": "The action capability reference resolves to the matching source-lineage capability and its one exact read-only QUERY. PXD-152 constrains the execution-reference branch to tenant-and-caller-scoped ProcessingJob or JobAttempt resolution; MediaRun remains excluded, unresolved outcomes remain non-disclosing UNKNOWN, and runtime admission remains NOT_ADMITTED.",
@@ -471,11 +618,11 @@
   },
   "currentSourceCutDeltaReview": {
     "status": "RECONCILED_CURRENT_SOURCE_CUT_WITH_MULTIMODAL_OUTPUT_DISPOSITIONS",
-    "reviewedOn": "2026-10-20",
+    "reviewedOn": "2026-11-29",
     "priorSourceSha256": "c3acdd3c3b360abe3287e9449b299f663c868a1fca65951a1ae2459b5e603137",
-    "currentSourceSha256": "3e11254e703f6a827891f3523007144d93979ef009e41dec1ca2c1077e90516b",
+    "currentSourceSha256": "b29d0ca5db68a59d9121c3154781ce313da4bbb5593e763b87e9cd4a0f905f6d",
     "authority": "Internal PDP-1 semantic development review under the user-delegated Media source-definition authority; not external acceptance, independent certification, runtime admission, or release approval.",
-    "method": "Re-reviewed the complete current owner-definition tree against exact source identities, the full-denominator review, current semantic selectors, current schema and interface populations, and focused negative/source-mapping tests. The preceding reviewed bytes at the prior pin are not present in Git, so this is a full current-source re-review and does not claim a reconstructed byte-exact incremental diff. No identity denominator was reduced to obtain green results. A later owning-phase review corrected the transcription-submission fingerprint field list and resolved optional-value presence semantics; the exact affected operation and regression are recorded in supplementalPdp1DefinitionDelta.latestPdp1DefinitionFollowUp. The shot-condition extension repair is separately source-bound to P0 AC-06 and remains definition-only. The current-source follow-up also corrected stale SUCCEEDED output discriminators for two composition operations and three edit operations, and reconciled the multitrack composition result to its local composition-candidate artifact.",
+    "method": "Re-reviewed the complete current owner-definition tree against exact source identities, the full-denominator review, current semantic selectors, current schema and interface populations, and focused negative/source-mapping tests. The preceding reviewed bytes at the prior pin are not present in Git, so this is a full current-source re-review and does not claim a reconstructed byte-exact incremental diff. No identity denominator was reduced to obtain green results. A later owning-phase review corrected the transcription-submission fingerprint field list and resolved optional-value presence semantics; the exact affected operation and regression are recorded in supplementalPdp1DefinitionDelta.latestPdp1DefinitionFollowUp. The shot-condition extension repair is separately source-bound to P0 AC-06 and remains definition-only. The current-source follow-up also corrected stale SUCCEEDED output discriminators for two composition operations and three edit operations, and reconciled the multitrack composition result to its local composition-candidate artifact. The exact post-baseline operation changes were reviewed as a bounded current-source delta; no owner-action wire source changed. Existing operation/source reviews are reused only where their exact selectors are unchanged.",
     "sourceChangeGroups": [
       {
         "population": "sourceDenominators.cliSimulationCommands and sdkMethods",
@@ -1115,7 +1262,7 @@
       "operationId": "media.operation.job.submit.v1",
       "selector": ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/identityAuthorityRuleRef",
       "authorityRef": ".product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/identityScope/callerIdentityHintPolicy",
-      "currentSourceSha256": "77cb12c8cc73ee1e4193eeaa05690f0aadd7169c5251ead523db848d3954006d",
+      "currentSourceSha256": "b29d0ca5db68a59d9121c3154781ce313da4bbb5593e763b87e9cd4a0f905f6d",
       "change": "The operation now points to the exact source-defined caller identity hint policy. Identity hints and nested body identity remain compare-only against verified host-attested tenant, principal, and current delegation; absence uses host context; mismatch is denied before lookup, fingerprinting, acceptance, or dispatch; hints cannot widen or replace verified scope.",
       "boundary": "Internal PDP-1 source-definition review only. Owner acceptance is NOT_CLAIMED; runtime and transport admission are NOT_ADMITTED.",
       "reviewStatus": "INTERNAL_SOURCE_DEFINITION_REVIEW; PHASE_ACCEPTANCE_NOT_CLAIMED",
@@ -1232,7 +1379,8 @@
       "ownerAcceptance": "NOT_CLAIMED",
       "independentAcceptance": "NOT_CLAIMED",
       "runtimeAdmission": "NOT_ADMITTED"
-    }
+    },
+    "latestDeltaReviewRef": "currentSourceDeltaReview"
   },
   "previousCurrentSourceReview": {
     "status": "RECONCILED_CURRENT_SOURCE_CUT",
@@ -1243,17 +1391,17 @@
   },
   "currentSourceReinspection": {
     "status": "REINSPECTED_CURRENT_SOURCE_CUT",
-    "reviewedOn": "2026-10-20",
-    "currentSourceSha256": "77cb12c8cc73ee1e4193eeaa05690f0aadd7169c5251ead523db848d3954006d",
+    "reviewedOn": "2026-11-29",
+    "currentSourceSha256": "ea7a10eb8927b7dae86c7adffa34ab4f793dab6817504ecaed73211ce3761b31",
     "previousReviewedSourceSha256": "f2d32a678d1cbe197d92ac74c4a6ec2efbda7dedd506e38a07462bd739ba5087",
     "previousSourceBytesAvailableInGit": false,
-    "method": "Re-reviewed the complete final operations source tree against exact action identities and dispositions, canonical-operation and capability-mapping denominators, schema populations, typed-observation identities and validation-rule joins, semantic selectors, and bounded decision/admission claims. The immediately preceding reviewed cut is retained above but its bytes are unavailable in Git, so this record does not claim a byte-exact incremental diff from that cut. A subsequent narrow PDP-1 correction review re-read the exact transcription-submission operation and P0 predecessor, added its operation selector to the current source-cut delta review, and verified the new optional fingerprint tuple assertions; no runtime or transport admission was established. The 2026-10-20 PDP-1 delta review compared the shot-condition extension to exact P0 AC-06 and verified its per-shot dispositions, authored/observed fact boundary, invalid-range handling, current mask rights, overlap precedence, and no-generation/no-animation limits. The current reinspection also reconciles the catalog counts to the exact source arrays (131 inputs and 102 outputs), checks every canonical successful result against its referenced output type, and records the video artifact/version join review and source-scoped visual selector schema. The latest PDP-1 reinspection also accounted for every output field in all five legacy multimodal product RPCs, preserving intent-only candidate mappings, no-single-target composites, and the no-admission boundary. The latest PDP-1 reinspection also accounted for all top-level and nested response fields in the five legacy multimodal product RPCs, preserving intent-only candidates, no-single-target composites, and the no-admission boundary.",
+    "method": "Re-reviewed the complete final operations source tree against exact action identities and dispositions, canonical-operation and capability-mapping denominators, schema populations, typed-observation identities and validation-rule joins, semantic selectors, and bounded decision/admission claims. The immediately preceding reviewed cut is retained above but its bytes are unavailable in Git, so this record does not claim a byte-exact incremental diff from that cut. A subsequent narrow PDP-1 correction review re-read the exact transcription-submission operation and P0 predecessor, added its operation selector to the current source-cut delta review, and verified the new optional fingerprint tuple assertions; no runtime or transport admission was established. The 2026-10-20 PDP-1 delta review compared the shot-condition extension to exact P0 AC-06 and verified its per-shot dispositions, authored/observed fact boundary, invalid-range handling, current mask rights, overlap precedence, and no-generation/no-animation limits. The current reinspection reconciles the catalog counts to the exact source arrays (131 inputs and 103 outputs), checks every canonical successful result against its referenced output type, and records the video artifact/version join review and source-scoped visual selector schema. The latest PDP-1 reinspection also accounted for every output field in all five legacy multimodal product RPCs, preserving intent-only candidate mappings, no-single-target composites, and the no-admission boundary. The latest PDP-1 reinspection also accounted for all top-level and nested response fields in the five legacy multimodal product RPCs, preserving intent-only candidates, no-single-target composites, and the no-admission boundary. The 2026-11-29 current-source successor reconciles the PXD-268 terminal output mapping source, the PXD-270 create-only scene-text reference artifact contract, and the changed P3 API binding test; the exact selectors and focused verification are recorded in currentSourceSuccessorDeltaReview.",
     "currentPopulations": {
       "canonicalOperations": 448,
       "capabilityBindingRecords": 14,
       "capabilityOperationRecords": 462,
       "inputPayloadSchemas": 131,
-      "outputPayloadSchemas": 102,
+      "outputPayloadSchemas": 103,
       "ownerActionWireRecords": 79,
       "ownerLeafWireSchemas": 11,
       "fixtureCliCommands": 11,
@@ -1266,7 +1414,7 @@
       "individualOperationRecords": 13,
       "ownerDefinedOperationRecords": 107,
       "declaredInputPayloadSchemaCount": 131,
-      "declaredOutputPayloadSchemaCount": 102,
+      "declaredOutputPayloadSchemaCount": 103,
       "legacyMultimodalRpcMethods": 5,
       "legacyMultimodalOutputFieldDispositions": 43
     },
@@ -1330,7 +1478,7 @@
       },
       {
         "population": "Capability operation schemas and mappings",
-        "meaning": "The 462 records reconcile to 448 canonical operation schema records and 14 capability bindings; the current reusable payload catalogs contain exactly 131 input and 102 output schemas, including source-bound PXD-207 inputs and PXD-207/PXD-212 result types, with no one-sided request/result schemas.",
+        "meaning": "The 462 records reconcile to 448 canonical operation schema records and 14 capability bindings; the current reusable payload catalogs contain exactly 131 input and 103 output schemas, including source-bound PXD-207 inputs, PXD-207/PXD-212 result types, and the create-only PXD-270 scene-text output, with no one-sided request/result schemas.",
         "evidence": [
           "tests/pdp1-capability-intent-operation-mapping.test.mjs",
           "tests/pdp1-requiredness-regression.test.mjs",
@@ -1400,7 +1548,7 @@
       "actionOperationDispositionInventory": {
         "sourcePath": ".product-experience/pdp-1-domain-data/operations.yaml",
         "actionRegistryPath": ".product-experience/pdp-3-product-experience/action-registry.yaml",
-        "actionRegistrySha256": "53633fcf162cc0cd3abc98c6f2f17e26465081154dbb1d5298ebda2957952426",
+        "actionRegistrySha256": "8cbe06b7f9bf0cc87383201601c2a9e9307f8dde4e61a3856bade3ad8f6c0649",
         "declaredActionCount": 147,
         "dispositionRecordCount": 147,
         "registryRecordCount": 147,
@@ -1425,8 +1573,8 @@
         "capabilityBindingRecords": 14,
         "inputPayloadSchemas": 131,
         "declaredInputPayloadSchemas": 131,
-        "outputPayloadSchemas": 102,
-        "declaredOutputPayloadSchemas": 102,
+        "outputPayloadSchemas": 103,
+        "declaredOutputPayloadSchemas": 103,
         "reviewedOperationBindingIdCounts": {
           "C16": 13,
           "C27_bindingRules": 35,
@@ -1920,7 +2068,7 @@
       "findingId": "PDP1-J05-VISUAL-OBSERVATION-SOURCE-REINSPECTION-2026-10-19",
       "reviewedOn": "2026-10-19",
       "sourcePath": ".product-experience/pdp-1-domain-data/operations.yaml",
-      "currentSourceSha256": "77cb12c8cc73ee1e4193eeaa05690f0aadd7169c5251ead523db848d3954006d",
+      "currentSourceSha256": "b29d0ca5db68a59d9121c3154781ce313da4bbb5593e763b87e9cd4a0f905f6d",
       "operationId": "media.operation.vision-analysis",
       "sourceSelectors": [
         ".product-experience/pdp-1-domain-data/operations.yaml#operations/@id=media.operation.vision-analysis/context",
@@ -2058,7 +2206,8 @@
       "transportAdmission": "NOT_ADMITTED",
       "runtimeAdmission": "NOT_ADMITTED",
       "phaseAcceptanceClaim": "NONE"
-    }
+    },
+    "latestDeltaReviewRef": "currentSourceSuccessorDeltaReview"
   },
   "uiActionDenominatorReconciliation": {
     "reviewId": "PDP1-UI-ACTION-DENOMINATOR-CURRENT-CUT-2026-10-18",
@@ -2115,7 +2264,7 @@
     "authority": "Internal PDP-1 definition review of the exact current Media operation and owner-action wire contracts; not a human owner signature, external acceptance, independent certification, phase closure, runtime admission, or release approval.",
     "materiality": "BREAKING_PDP1_QUERY_CONTRACT_VERSION_2_AND_NEW_TYPED_PAIRED_OBSERVATION",
     "sourcePins": {
-      "operations.yaml": "77cb12c8cc73ee1e4193eeaa05690f0aadd7169c5251ead523db848d3954006d",
+      "operations.yaml": "b29d0ca5db68a59d9121c3154781ce313da4bbb5593e763b87e9cd4a0f905f6d",
       "owner-action-wire-contracts.yaml": "9048eec38d9b82d5a951d52559f993e8b08b1cba889b7cdfa2eb8112e40dfd4f"
     },
     "operation": {
@@ -2149,7 +2298,7 @@
     "phaseAcceptance": "NOT_CLAIMED",
     "runtimeAdmission": "NOT_ADMITTED",
     "transportAdmission": "NOT_ADMITTED",
-    "sourcePinRefreshNote": "The operations.yaml source pin is refreshed to the current cut after an unrelated multimodal RPC output disposition definition; the candidate-metric-pair definition and meaning are unchanged."
+    "sourcePinRefreshNote": "The operations.yaml source pin is refreshed to the current cut after an unrelated multimodal RPC output disposition definition; the candidate-metric-pair definition and meaning are unchanged. The 2026-11-29 cut also includes PXD-238/239/242/250/258/260 and a child-cancellation implementation-status update; the exact candidate-metric operation selector was re-read and is unchanged."
   },
   "pdp207ShotConditionAc06RepairReview": {
     "findingId": "P1-DX-01:shot-condition-extension-does-not-preserve-full-p0-meaning",
@@ -2199,5 +2348,259 @@
     "independentAcceptance": "NOT_CLAIMED",
     "runtimeAdmission": "NOT_ADMITTED",
     "transportAdmission": "NOT_ADMITTED"
+  },
+  "currentSourceDeltaReview": {
+    "reviewId": "PDP1-OPERATIONS-CURRENT-SOURCE-DELTA-2026-11-29",
+    "reviewKind": "BOUNDED_CURRENT_SOURCE_DELTA_RECONCILIATION",
+    "reviewedOn": "2026-11-29",
+    "status": "INTERNAL_SOURCE_REVIEW_COMPLETE; PHASE_ACCEPTANCE_NOT_CLAIMED",
+    "authority": "Internal PDP-1 source reconciliation of the delegated Media decisions cited by each delta, including PXD-270, and current implementation-status evidence. This review creates no owner signature, independent acceptance, phase acceptance, runtime admission, or release authorization.",
+    "sourcePath": ".product-experience/pdp-1-domain-data/operations.yaml",
+    "baseline": {
+      "commit": "ebcbdfca77aecfd8a1d1b3b252259fe914fd0208",
+      "sourceSha256": "3e11254e703f6a827891f3523007144d93979ef009e41dec1ca2c1077e90516b"
+    },
+    "currentSourceSha256": "b29d0ca5db68a59d9121c3154781ce313da4bbb5593e763b87e9cd4a0f905f6d",
+    "currentHeadSourceSha256": "8b49ce3b26f484fc6362a44b63900f1620210cb3f977267b12ea23484a749ce9",
+    "relatedOwnerSource": {
+      "path": ".product-experience/pdp-1-domain-data/owner-action-wire-contracts.yaml",
+      "recordCount": 79,
+      "currentSourceSha256": "9048eec38d9b82d5a951d52559f993e8b08b1cba889b7cdfa2eb8112e40dfd4f",
+      "disposition": "UNCHANGED_FROM_THE_PRIOR_REVIEWED_PIN; no wire record or operation-wire join changed in this delta."
+    },
+    "sourceChangeGroups": [
+      {
+        "decisionRef": ".product-experience/decision-log.md#PXD-238",
+        "selectors": [
+          ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-multimodal-analyze-cross-modal/requestSchema",
+          ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/inputPayloadSchemas/@id=media.typed-input.analysis-request"
+        ],
+        "reconciledMeaning": "Cross-modal input requires exact dimensions and criteria with subject, method, profile, configuration-digest and purpose references; the bound handler remains NOT_ADMITTED and no profile/provider/default is inferred.",
+        "focusedTests": [
+          "tests/media-agent-tool-definition-contracts.test.mjs"
+        ]
+      },
+      {
+        "decisionRef": ".product-experience/decision-log.md#PXD-239",
+        "selectors": [
+          ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/outputPayloadSchemas/@id=media.typed-output.source-grounded-cross-modal-result-with-provenance-and-uncertainty/contentSchema",
+          ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-multimodal-analyze-cross-modal/resultSchema"
+        ],
+        "reconciledMeaning": "The exact typed result content binds source-grounded claims, dimension evidence and scoped uncertainty; empty claims are explicit UNKNOWN/ABSTAINED only. Runtime producer validation and readback remain unimplemented.",
+        "focusedTests": [
+          "tests/media-agent-tool-definition-contracts.test.mjs"
+        ]
+      },
+      {
+        "decisionRef": ".product-experience/decision-log.md#PXD-242",
+        "selectors": [
+          ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job-list.v1"
+        ],
+        "reconciledMeaning": "The exact bounded tenant/principal query returns jobs with observedAt and opaque readVersion from one coherent store snapshot; missing snapshot evidence yields no partial rows. Production admission remains NOT_ADMITTED.",
+        "focusedTests": [
+          "tests/pdp1-requiredness-regression.test.mjs"
+        ]
+      },
+      {
+        "decisionRef": ".product-experience/decision-log.md#PXD-250",
+        "selectors": [
+          ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-enhance-audio-noise-suppression/parameterSchema"
+        ],
+        "reconciledMeaning": "Only the caller-designated nonempty, source-bounded noise-only frame span and fixed RMS_BLOCK_GATE_V1 profile are accepted; profile overrides and inferred/classified spans are excluded. CLI/runtime remain NOT_ADMITTED.",
+        "focusedTests": [
+          "tests/pdp1-pxd250-noise-suppression-source-binding.test.mjs"
+        ]
+      },
+      {
+        "decisionRef": ".product-experience/decision-log.md#PXD-258",
+        "selectors": [
+          ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/inputPayloadSchemas/@id=media.typed-input.stream-session-request/properties/payload/properties/clockDomainRef",
+          ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/inputPayloadSchemas/@id=media.typed-input.stream-session-reconnect-request/properties/payload/properties/clockDomainRef"
+        ],
+        "reconciledMeaning": "Session clockDomainRef is the bounded immutable clock identity matched to the declared KNOWN source VIDEO PTS clock; it is a consistency binding, not clock qualification. The shared reconnect type retains the same exact identity constraint.",
+        "focusedTests": [
+          "tests/pdp1-requiredness-regression.test.mjs"
+        ]
+      },
+      {
+        "decisionRef": ".product-experience/decision-log.md#PXD-260",
+        "selectors": [
+          ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-stream-session-open",
+          ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/inputPayloadSchemas/@id=media.typed-input.stream-session-request"
+        ],
+        "reconciledMeaning": "Canonical CREATE_NEW binds opaque sourceRef, independent initial Media sequenceStart and explicit disposition; lastSequence starts at sequenceStart-1. RESUME_EXISTING requires exact session ID but remains NOT_ADMITTED; the legacy public stream route is unchanged.",
+        "focusedTests": [
+          "tests/pdp1-stream-source-binding-delta.test.mjs"
+        ]
+      }
+    ],
+    "implementationStatusOnlyDelta": {
+      "selector": ".product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.cancel-job/ownerDefinition/childCancellationRule/scopeStatus",
+      "priorValue": "DEFINITION_ONLY; graph persistence, fan-out execution, provider stop, and runtime qualification are NOT_EVALUATED",
+      "currentValue": "DEFINITION_ONLY; a single active-child request identity/cause and PostgreSQL request intent are locally verified across restart; complete fan-out, current attempt/fence and current-authority revalidation before provider stop, child-specific terminal proof, and production/runtime qualification remain NOT_EVALUATED",
+      "disposition": "IMPLEMENTATION_STATUS_ONLY; P1 child ordering, request identity, cause, terminality, and no-inference semantics are unchanged.",
+      "evidenceRef": "docs/development/evidence/media-e1-native-event-writers-2026-11-27/manifest.json#parentChildCancellationCausalRestartRun"
+    },
+    "unchangedSelectorRechecks": [
+      {
+        "selector": ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.compare-candidate-on-metric",
+        "disposition": "EXACT_RECORD_UNCHANGED_FROM_BASELINE; its PXD-169 meaning remains source-current."
+      },
+      {
+        "selector": ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1",
+        "disposition": "EXACT_RECORD_UNCHANGED_FROM_BASELINE; its identityAuthorityRuleRef remains the authority.yaml callerIdentityHintPolicy selector."
+      }
+    ],
+    "focusedVerification": {
+      "aggregate": {
+        "tests": 14,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "status": "PASS"
+      },
+      "commands": [
+        {
+          "argv": [
+            "node",
+            "--test",
+            "--test-isolation=none",
+            "--test-reporter=spec",
+            "tests/media-agent-tool-definition-contracts.test.mjs"
+          ],
+          "tests": 9,
+          "status": "PASS"
+        },
+        {
+          "argv": [
+            "node",
+            "--test",
+            "--test-isolation=none",
+            "--test-reporter=spec",
+            "tests/pdp1-requiredness-regression.test.mjs"
+          ],
+          "tests": 3,
+          "status": "PASS"
+        },
+        {
+          "argv": [
+            "node",
+            "--test",
+            "--test-isolation=none",
+            "--test-reporter=spec",
+            "tests/pdp1-pxd250-noise-suppression-source-binding.test.mjs"
+          ],
+          "tests": 1,
+          "status": "PASS"
+        },
+        {
+          "argv": [
+            "node",
+            "--test",
+            "--test-isolation=none",
+            "--test-reporter=spec",
+            "tests/pdp1-stream-source-binding-delta.test.mjs"
+          ],
+          "tests": 1,
+          "status": "PASS"
+        }
+      ],
+      "testSourcePins": [
+        {
+          "path": "tests/media-agent-tool-definition-contracts.test.mjs",
+          "sha256": "9929d25cb4c82272e7cb402fe40ab7b632802de8a5e41ab4c1d2656ed0250ad2"
+        },
+        {
+          "path": "tests/pdp1-requiredness-regression.test.mjs",
+          "sha256": "b0a15fd93f69bc7e5e2d5725258cd4ab0a4be2d75115b5c27ccc6c4d64c6fa77"
+        },
+        {
+          "path": "tests/pdp1-pxd250-noise-suppression-source-binding.test.mjs",
+          "sha256": "fddc9962c7ebabe6831aa0a631371449552b3e8d8bdc7ee4ad37f2503105c61f"
+        },
+        {
+          "path": "tests/pdp1-stream-source-binding-delta.test.mjs",
+          "sha256": "35e22257fbfca7aa73118e3f8f6ab40472e96d81f31b00b2eeb8344a3042babf"
+        }
+      ]
+    },
+    "boundaries": {
+      "definitionStatus": "SOURCE_RECONCILED_FOR_DEVELOPMENT",
+      "ownerAcceptance": "NOT_CLAIMED",
+      "independentReview": "OPEN",
+      "runtimeAdmission": "NOT_ADMITTED",
+      "transportAdmission": "NOT_ADMITTED",
+      "phaseAcceptanceClaim": "NONE",
+      "denominatorChanged": false
+    }
+  },
+  "currentSourceSuccessorDeltaReview": {
+    "reviewId": "PDP1-OPERATIONS-CURRENT-SOURCE-SUCCESSOR-2026-11-29",
+    "reviewKind": "BOUNDED_P1_SOURCE_CURRENTNESS_SUCCESSOR",
+    "reviewedOn": "2026-11-29",
+    "status": "INTERNAL_SOURCE_REVIEW_COMPLETE; PHASE_ACCEPTANCE_NOT_CLAIMED",
+    "previousReviewRef": "currentSourceDeltaReview",
+    "predecessorSourceSha256": "b29d0ca5db68a59d9121c3154781ce313da4bbb5593e763b87e9cd4a0f905f6d",
+    "currentSourceSha256": "ea7a10eb8927b7dae86c7adffa34ab4f793dab6817504ecaed73211ce3761b31",
+    "sourcePath": ".product-experience/pdp-1-domain-data/operations.yaml",
+    "sourceChangeGroups": [
+      {
+        "decisionRef": ".product-experience/decision-log.md#PXD-268",
+        "sourcePath": ".product-experience/pdp-1-domain-data/events.yaml",
+        "sourceSelector": ".product-experience/pdp-1-domain-data/events.yaml#standaloneDeliverySuccessor.terminalOutputVersions.operationVariantMappings",
+        "predecessorSourceSha256": "46fb429790f7cd32542d184b967dcc96c63ae17c5cb02e0c61af2119c5c337e8",
+        "currentSourceSha256": "89d860a92553f8fe52e396ed75613ae7de6066cd500884da9dc0d04a6edf3a4e",
+        "meaning": "Per-capability terminal output cardinality is exact-operation/version bound; missing or unknown mappings suppress completion, and the current VISION typed-inline operations use an explicit complete-empty artifact manifest.",
+        "focusedVerification": {
+          "command": "node tests/pdp1-output-producer-contract-mappings.test.mjs",
+          "status": "PASS",
+          "passed": 3,
+          "total": 3
+        }
+      },
+      {
+        "decisionRef": ".product-experience/decision-log.md#PXD-270",
+        "sourcePath": ".product-experience/pdp-1-domain-data/operations.yaml",
+        "sourceSelector": ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-vision-scene-text-observation-create",
+        "meaning": "Create v1 binds one owner-issued artifact to a bounded reference-only content schema, acceptance-time observedAt, exact authorized current input1/input3 versions, conservative classification/expiry metadata, and no source-derived lineage edge. This adds one output payload schema (102 to 103); region.track remains unresolved.",
+        "focusedVerification": {
+          "command": "node tests/pdp1-scene-text-observation-content-contract.test.mjs",
+          "status": "PASS",
+          "passed": 4,
+          "total": 4
+        },
+        "sourceChecker": {
+          "command": "node scripts/check-product-experience-local.mjs",
+          "status": "PASS"
+        }
+      },
+      {
+        "decisionRef": ".product-experience/decision-log.md#PXD-252",
+        "sourcePath": "tests/pdp3-api-experience-source-bindings.test.mjs",
+        "sourceSha256": "0563bd78349537a575338563b9133e311c6d9f6891bce83b8bda14eb42a63185",
+        "meaning": "The changed P3 source-binding suite includes the J-14 DEV_ONLY Newton supporting-route binding while preserving PXD-232 and production/runtime NOT_ADMITTED boundaries.",
+        "focusedVerification": {
+          "command": "node tests/pdp3-api-experience-source-bindings.test.mjs",
+          "status": "PASS",
+          "passed": 5,
+          "total": 5
+        }
+      }
+    ],
+    "boundaries": {
+      "definitionStatus": "SOURCE_RECONCILED_FOR_DEVELOPMENT",
+      "ownerAcceptance": "NOT_CLAIMED",
+      "independentReview": "OPEN",
+      "phaseAcceptance": "NOT_CLAIMED",
+      "runtimeAdmission": "NOT_ADMITTED",
+      "transportAdmission": "NOT_ADMITTED",
+      "denominatorChanged": false
+    },
+    "ownerAcceptance": "NOT_CLAIMED",
+    "independentAcceptance": "NOT_CLAIMED",
+    "phaseAcceptance": "NOT_CLAIMED",
+    "runtimeAdmission": "NOT_ADMITTED",
+    "transportAdmission": "NOT_ADMITTED",
+    "denominatorChanged": false
   }
 }

@@ -126,7 +126,7 @@ final class MediaDevSpatialRuntime {
                 outputs -> replay(tenantId, principalId, outputs, resolution),
                 () -> produce(tenantId, principalId, request, source, resolution),
                 result -> List.of(new OutputRef("export", result.artifact().artifactId(),
-                        result.artifact().version().value())),
+                        result.artifact().versionId())),
                 MediaDevVideoRuntime.VideoRequestReusedException::new);
     }
 
@@ -134,7 +134,7 @@ final class MediaDevSpatialRuntime {
                                                     Resolution resolution) {
         OutputRef ref = outputs.getFirst();
         return find(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .map(found -> new MediaDevVideoRuntime.VideoResult(found.artifact(), found.lineage(), true, resolution))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }

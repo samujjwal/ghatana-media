@@ -1,0 +1,1360 @@
+package com.ghatana.media.provider.aws;
+
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaAttemptId;
+import com.ghatana.media.runtime.MediaLifecycleEvent;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptObservation;
+import com.ghatana.media.runtime.MediaRuntimeContracts.SttSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
+import org.junit.jupiter.api.Test;
+import org.flywaydb.core.Flyway;
+import org.h2.jdbcx.JdbcDataSource;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.localstack.LocalStackContainer;
+import org.testcontainers.utility.DockerImageName;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** Durable source binding for attempt-scoped terminal output manifests. */
+@Testcontainers(disabledWithoutDocker = true)
+class PostgresqlMediaTerminalOutputManifestTest {
+    private static final String FINGERPRINT = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    private static final String PROVENANCE = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    private static final String VISION_DETECT_V1 = "media.operation.capability.media-vision-detect";
+    private static final String VISION_CLASSIFY_V1 = "media.operation.capability.media-vision-classify";
+    private static final String VISION_ARTIFACT_BACKED_V1 =
+            "media.operation.capability.media-vision-scene-text-region-track";
+    private static final String MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1 =
+            "media.operation.capability.media-multimodal-observe-source-grounded";
+
+    @Container
+    private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
+            DockerImageName.parse("postgres:16-alpine"));
+    @Container
+    private static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
+            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
+
+    @Test
+    void h2VendorLineageCreatesTheSameOutputManifestSchema() throws Exception {
+        JdbcDataSource dataSource = new JdbcDataSource();
+        dataSource.setURL("jdbc:h2:mem:terminal_manifest_" + UUID.randomUUID().toString().replace("-", "")
+                + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        var migrated = Flyway.configure().dataSource(dataSource)
+                .locations(MediaRuntimeMigrations.locations(MediaRuntimeMigrations.H2))
+                .validateMigrationNaming(true).load().migrate();
+        assertThat(migrated.migrationsExecuted).isEqualTo(52);
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement attemptColumn = connection.prepareStatement(
+                     "SELECT outputs_recorded FROM media_processing_attempts WHERE 1=0");
+             PreparedStatement outputVersionColumn = connection.prepareStatement(
+                     "SELECT artifact_version_id FROM media_processing_attempt_outputs WHERE 1=0");
+             PreparedStatement artifactVersionColumn = connection.prepareStatement(
+                     "SELECT version_id FROM media_artifacts WHERE 1=0");
+             PreparedStatement outputTable = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_processing_attempt_outputs")) {
+            try (ResultSet columns = attemptColumn.executeQuery()) {
+                assertThat(columns.next()).isFalse();
+            }
+            try (ResultSet rows = outputTable.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getLong(1)).isZero();
+            }
+        }
+    }
+
+    @Test
+    void persistsExactAttemptOutputRefsAndRejectsUnmappedEmptyTranscodeManifest() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest", suffix);
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture withOutput = started(store, suffix + "-with-output", true);
+            String outputSha = sha256("output:" + suffix);
+            String outputId = "output-" + suffix;
+            String outputVersionId = insertArtifact(withOutput.tenantId(), withOutput.principalId(), outputId, outputSha, bucket);
+            String reference = new MediaArtifactVersionReference(outputId, outputVersionId).canonicalRef();
+            ProcessingJob completed = terminal(withOutput.running(), JobStatus.COMPLETED,
+                    Map.of("providerResult", "opaque", "outputVersionRefs", List.of(reference),
+                            "transcodeResult", transcodePackageResult(reference)), "");
+            store.commitFinalOutcome(withOutput.running(), withOutput.attempt(), completed,
+                    observation(withOutput), terminalEvent(completed, "media.job.completed"));
+
+            assertThat(readEvent(withOutput.tenantId(), completed.jobId()).get("attributes")).isEqualTo(Map.of(
+                    "jobId", completed.jobId(),
+                    "attemptId", MediaAttemptId.fromPersistedKey(
+                            withOutput.tenantId(), completed.jobId(), withOutput.attempt().attemptNumber()),
+                    "jobState", "COMPLETED",
+                    "outputVersionRefs", List.of(reference),
+                    "transcodeResult", transcodePackageResult(reference)));
+            assertThat(readOutputRows(withOutput.tenantId(), completed.jobId())).containsExactly(
+                    outputId + ":" + outputVersionId);
+            assertThat(readOutputsRecorded(withOutput.tenantId(), completed.jobId())).isTrue();
+
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try {
+                String aggregateRef = state.lifecycleIdentifierRedactor().redact("aggregate", completed.jobId());
+                var scope = new MediaNativeLifecycleFeedContracts.Scope(new AuthenticatedPrincipal(
+                        withOutput.tenantId(), withOutput.principalId(), Instant.now()));
+                try (MediaNativeLifecycleFeedContracts.Store feed =
+                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                    assertThat(feed.readTerminalJob(scope, aggregateRef, completed.jobId()).transcodeResult())
+                            .isEqualTo(transcodePackageResult(reference));
+                }
+                try (Connection connection = DriverManager.getConnection(
+                             POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                     PreparedStatement corrupt = connection.prepareStatement(
+                             "UPDATE media_processing_jobs SET result_json=REPLACE(result_json,?,?) "
+                                     + "WHERE tenant_id=? AND job_id=?")) {
+                    corrupt.setString(1, reference);
+                    corrupt.setString(2, reference("tampered", "av1_" + UUID.randomUUID().toString().replace("-", "")));
+                    corrupt.setString(3, withOutput.tenantId());
+                    corrupt.setString(4, completed.jobId());
+                    assertThat(corrupt.executeUpdate()).isEqualTo(1);
+                }
+                try (MediaNativeLifecycleFeedContracts.Store feed =
+                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                    assertThatThrownBy(() -> feed.readTerminalJob(scope, aggregateRef, completed.jobId()))
+                            .isInstanceOf(MediaNativeLifecycleFeedContracts.FeedException.class)
+                            .hasMessageContaining("canonical job readback unavailable");
+                }
+            } finally {
+                state.release();
+            }
+
+            Fixture emptyTranscode = started(store, suffix + "-empty-transcode", true);
+            assertRejected(store, emptyTranscode, List.of());
+        }
+    }
+
+    @Test
+    void persistsAndReadsBackAttemptBoundExplicitNoPackageWithRecordedEmptyManifest() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-no-package", suffix);
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture fixture = started(store, suffix + "-no-package", true);
+            String attemptId = MediaAttemptId.fromPersistedKey(
+                    fixture.tenantId(), fixture.jobId(), fixture.attempt().attemptNumber());
+            Map<String, Object> result = Map.of(
+                    "operationRef", "media.deliver.transcode",
+                    "artifactType", "EXPLICIT_DELIVERY_OUTCOME",
+                    "result", Map.of(
+                            "kind", "EXPLICIT_DELIVERY_OUTCOME",
+                            "reference", "media-transcode-no-package:v1:" + attemptId,
+                            "disposition", "NO_RECONSTRUCTION_OR_INFERENCE"));
+            ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                    Map.of("providerResult", "verified-success", "outputVersionRefs", List.of(),
+                            "transcodeResult", result), "");
+
+            store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                    observation(fixture), terminalEvent(completed, "media.job.completed"));
+
+            assertThat(readOutputsRecorded(fixture.tenantId(), fixture.jobId())).isTrue();
+            assertThat(readOutputRows(fixture.tenantId(), fixture.jobId())).isEmpty();
+            assertThat(readEvent(fixture.tenantId(), fixture.jobId()).get("attributes")).isEqualTo(Map.of(
+                    "jobId", fixture.jobId(), "attemptId", attemptId, "jobState", "COMPLETED",
+                    "outputVersionRefs", List.of(), "transcodeResult", result));
+
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try {
+                String aggregateRef = state.lifecycleIdentifierRedactor().redact("aggregate", fixture.jobId());
+                var scope = new MediaNativeLifecycleFeedContracts.Scope(new AuthenticatedPrincipal(
+                        fixture.tenantId(), fixture.principalId(), Instant.now()));
+                try (MediaNativeLifecycleFeedContracts.Store feed =
+                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                    assertThat(feed.readTerminalJob(scope, aggregateRef, fixture.jobId()).transcodeResult())
+                            .isEqualTo(result);
+                }
+            } finally {
+                state.release();
+            }
+        }
+    }
+
+    @Test
+    void successfulUnmappedVisionCompletionCommitsCoreStateWithoutInventingAnEmptyManifestOrNativeEvent() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-unmapped", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            for (JobType jobType : List.of(JobType.VISION, JobType.MULTIMODAL)) {
+                Fixture fixture = started(store, suffix + "-unmapped-" + jobType, true, jobType);
+                ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                        Map.of("providerResult", "source-succeeded-but-output-binding-unresolved"), "");
+
+                ProcessingJob persisted = store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                        observation(fixture), terminalEvent(completed, "media.job.completed"));
+
+                assertThat(persisted.status()).isEqualTo(JobStatus.COMPLETED);
+                assertThat(store.find(fixture.tenantId(), fixture.jobId()).orElseThrow().status())
+                        .isEqualTo(JobStatus.COMPLETED);
+                assertThat(store.findProcessingAttempt(fixture.tenantId(), fixture.jobId(), 1).orElseThrow().finality())
+                        .isEqualTo(AttemptFinality.SUCCEEDED);
+                assertThat(readOutputsRecorded(fixture.tenantId(), fixture.jobId())).isFalse();
+                assertThat(readOutputRows(fixture.tenantId(), fixture.jobId())).isEmpty();
+                assertThat(countNativeTerminalEvents(fixture.tenantId(), fixture.jobId())).isZero();
+            }
+        }
+    }
+
+    @Test
+    void persistsExactTypedInlineDetectV1EmptyManifestAndAttemptIdAtomically() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-vision-detect-inline", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture fixture = started(store, suffix + "-detect-v1", true,
+                    JobType.VISION, VISION_DETECT_V1, 1L);
+            ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of()), "");
+
+            ProcessingJob persisted = store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                    emptyResultObservation(fixture), terminalEvent(completed, "media.job.completed"));
+
+            String attemptId = MediaAttemptId.fromPersistedKey(
+                    fixture.tenantId(), fixture.jobId(), fixture.attempt().attemptNumber());
+            assertThat(persisted.canonicalTargetOperationRef()).isEqualTo(VISION_DETECT_V1);
+            assertThat(persisted.canonicalTargetOperationVersion()).isEqualTo(1L);
+            assertThat(persisted.result()).isEqualTo(Map.of("outputVersionRefs", List.of()));
+            assertThat(readOutputsRecorded(fixture.tenantId(), fixture.jobId())).isTrue();
+            assertThat(readOutputRows(fixture.tenantId(), fixture.jobId())).isEmpty();
+            assertThat(readAttemptResult(fixture.tenantId(), fixture.jobId())).isEmpty();
+            assertThat(store.findProcessingAttempt(fixture.tenantId(), fixture.jobId(), 1).orElseThrow().finality())
+                    .isEqualTo(AttemptFinality.SUCCEEDED);
+            assertThat(countNativeTerminalEvents(fixture.tenantId(), fixture.jobId())).isEqualTo(1);
+            assertThat(readEvent(fixture.tenantId(), fixture.jobId()).get("attributes")).isEqualTo(Map.of(
+                    "jobId", fixture.jobId(), "attemptId", attemptId, "jobState", "COMPLETED",
+                    "outputVersionRefs", List.of()));
+        }
+    }
+
+    @Test
+    void persistsExactTypedInlineClassifyV1EmptyManifestAndAttemptIdAtomically() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-vision-classify-inline", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture fixture = started(store, suffix + "-classify-v1", true,
+                    JobType.VISION, VISION_CLASSIFY_V1, 1L);
+            ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of()), "");
+
+            ProcessingJob persisted = store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                    emptyResultObservation(fixture), terminalEvent(completed, "media.job.completed"));
+
+            String attemptId = MediaAttemptId.fromPersistedKey(
+                    fixture.tenantId(), fixture.jobId(), fixture.attempt().attemptNumber());
+            assertThat(persisted.canonicalTargetOperationRef()).isEqualTo(VISION_CLASSIFY_V1);
+            assertThat(persisted.canonicalTargetOperationVersion()).isEqualTo(1L);
+            assertThat(persisted.result()).isEqualTo(Map.of("outputVersionRefs", List.of()));
+            assertThat(readOutputsRecorded(fixture.tenantId(), fixture.jobId())).isTrue();
+            assertThat(readOutputRows(fixture.tenantId(), fixture.jobId())).isEmpty();
+            assertThat(readAttemptResult(fixture.tenantId(), fixture.jobId())).isEmpty();
+            assertThat(store.findProcessingAttempt(fixture.tenantId(), fixture.jobId(), 1).orElseThrow().finality())
+                    .isEqualTo(AttemptFinality.SUCCEEDED);
+            assertThat(countNativeTerminalEvents(fixture.tenantId(), fixture.jobId())).isEqualTo(1);
+            assertThat(readEvent(fixture.tenantId(), fixture.jobId()).get("attributes")).isEqualTo(Map.of(
+                    "jobId", fixture.jobId(), "attemptId", attemptId, "jobState", "COMPLETED",
+                    "outputVersionRefs", List.of()));
+        }
+    }
+
+    @Test
+    void mappedOperationRegistryMatchesP1TerminalOutputMappings() throws Exception {
+        Path repositoryRoot = mediaRepositoryRoot();
+        String source = Files.readString(repositoryRoot.resolve(".product-experience/pdp-1-domain-data/events.yaml"));
+        int mappingStart = source.indexOf("        operationVariantMappings:");
+        int visionStart = source.indexOf("\n          VISION:", mappingStart);
+        int multimodalStart = source.indexOf("\n          MULTIMODAL:", visionStart);
+        int mappingEnd = source.indexOf("\n      parentRequestedChildCancellation:", multimodalStart);
+        assertThat(mappingStart).isGreaterThanOrEqualTo(0);
+        assertThat(visionStart).isGreaterThan(mappingStart);
+        assertThat(multimodalStart).isGreaterThan(visionStart);
+        assertThat(mappingEnd).isGreaterThan(multimodalStart);
+
+        Set<String> sourceVisionRefs = operationRefs(source.substring(visionStart, multimodalStart));
+        Set<String> sourceMultimodalRefs = operationRefs(source.substring(multimodalStart, mappingEnd));
+        int typedInlineStart = source.indexOf("\n            typedInline:", visionStart);
+        int artifactBackedStart = source.indexOf("\n            artifactBacked:", typedInlineStart);
+        assertThat(typedInlineStart).isGreaterThan(visionStart);
+        assertThat(artifactBackedStart).isGreaterThan(typedInlineStart);
+        Set<String> sourceTypedInlineVisionRefs = operationRefs(source.substring(typedInlineStart, artifactBackedStart));
+        Set<String> sourceArtifactBackedVisionRefs = operationRefs(source.substring(artifactBackedStart, multimodalStart));
+
+        assertThat(sourceVisionRefs).hasSize(22);
+        assertThat(sourceMultimodalRefs).hasSize(7);
+        assertThat(sourceTypedInlineVisionRefs).hasSize(20).contains(VISION_DETECT_V1, VISION_CLASSIFY_V1)
+                .doesNotContain(VISION_ARTIFACT_BACKED_V1);
+        assertThat(sourceArtifactBackedVisionRefs)
+                .containsExactlyInAnyOrder(
+                        VISION_ARTIFACT_BACKED_V1,
+                        "media.operation.capability.media-vision-scene-text-observation-create");
+        assertThat(PostgresqlMediaJobStore.locallyImplementedTypedInlineVisionOutputOperationRefs())
+                .containsExactlyInAnyOrderElementsOf(sourceTypedInlineVisionRefs)
+                .doesNotContain(
+                        VISION_ARTIFACT_BACKED_V1,
+                        "media.operation.capability.media-vision-scene-text-observation-create",
+                        "media.operation.vision-analysis");
+        assertThat(PostgresqlMediaJobStore.mappedTerminalOutputOperationRefs(JobType.VISION))
+                .containsExactlyInAnyOrderElementsOf(sourceVisionRefs);
+        assertThat(PostgresqlMediaJobStore.mappedTerminalOutputOperationRefs(JobType.MULTIMODAL))
+                .containsExactlyInAnyOrderElementsOf(sourceMultimodalRefs);
+    }
+
+    @Test
+    void missingManifestForExactMappedVisionOrMultimodalBindingRejectsBeforePersistingFinality() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-mapped-operation", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            List<OperationBinding> mappedOperations = List.of(
+                    new OperationBinding(JobType.MULTIMODAL,
+                            "media.operation.capability.media-multimodal-observe-source-grounded", 1L),
+                    new OperationBinding(JobType.VISION, VISION_DETECT_V1, 1L));
+            for (OperationBinding binding : mappedOperations) {
+                Fixture fixture = started(store, suffix + "-mapped-" + binding.jobType(), true,
+                        binding.jobType(), binding.operationRef(), binding.operationVersion());
+                ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                        Map.of("providerResult", "source-succeeded-without-output-manifest"), "");
+
+                assertThatThrownBy(() -> store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                        observation(fixture), terminalEvent(completed, "media.job.completed")))
+                        .as("missing manifest for mapped %s operation %s",
+                                binding.jobType(), binding.operationRef())
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("explicit outputVersionRefs manifest");
+
+                assertThat(store.find(fixture.tenantId(), fixture.jobId()).orElseThrow().status())
+                        .isEqualTo(JobStatus.RUNNING);
+                assertThat(store.findProcessingAttempt(fixture.tenantId(), fixture.jobId(), 1).orElseThrow().finality())
+                        .isEqualTo(AttemptFinality.UNKNOWN);
+                assertThat(readOutputsRecorded(fixture.tenantId(), fixture.jobId())).isFalse();
+                assertThat(readOutputRows(fixture.tenantId(), fixture.jobId())).isEmpty();
+                assertThat(countNativeTerminalEvents(fixture.tenantId(), fixture.jobId())).isZero();
+            }
+        }
+    }
+
+    @Test
+    void multimodalCompletionRequiresMappedV1BindingAndOneCurrentOwnedOutput() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-multimodal-mapped", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture valid = started(store, suffix + "-valid", true, JobType.MULTIMODAL,
+                    MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String validOutputId = "multimodal-valid-output-" + suffix;
+            String validOutputVersion = insertArtifact(valid.tenantId(), valid.principalId(), validOutputId,
+                    sha256("multimodal-valid:" + suffix), bucket);
+            String validReference = reference(validOutputId, validOutputVersion);
+            ProcessingJob completed = terminal(valid.running(), JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of(validReference)), "");
+
+            ProcessingJob persisted = store.commitFinalOutcome(valid.running(), valid.attempt(), completed,
+                    observation(valid), terminalEvent(completed, "media.job.completed"));
+
+            assertThat(persisted.status()).isEqualTo(JobStatus.COMPLETED);
+            assertThat(persisted.canonicalTargetOperationRef())
+                    .isEqualTo(MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1);
+            assertThat(persisted.canonicalTargetOperationVersion()).isEqualTo(1L);
+            assertThat(readOutputsRecorded(valid.tenantId(), valid.jobId())).isTrue();
+            assertThat(readOutputRows(valid.tenantId(), valid.jobId()))
+                    .containsExactly(validOutputId + ":" + validOutputVersion);
+            assertThat(countNativeTerminalEvents(valid.tenantId(), valid.jobId())).isEqualTo(1);
+            @SuppressWarnings("unchecked") Map<String, Object> eventAttributes =
+                    (Map<String, Object>) readEvent(valid.tenantId(), valid.jobId()).get("attributes");
+            assertThat(eventAttributes).containsEntry("outputVersionRefs", List.of(validReference));
+
+            Fixture forgedBinding = started(store, suffix + "-forged-binding", true, JobType.MULTIMODAL,
+                    MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String forgedOutputId = "multimodal-forged-output-" + suffix;
+            String forgedOutputVersion = insertArtifact(forgedBinding.tenantId(), forgedBinding.principalId(),
+                    forgedOutputId, sha256("multimodal-forged:" + suffix), bucket);
+            ProcessingJob callerClaimedUnmapped = new ProcessingJob(
+                    forgedBinding.running().jobId(), forgedBinding.running().requestId(),
+                    forgedBinding.running().tenantId(), forgedBinding.running().principalId(),
+                    forgedBinding.running().artifactId(), forgedBinding.running().jobType(),
+                    forgedBinding.running().providerId(), forgedBinding.running().status(),
+                    forgedBinding.running().createdAt(), forgedBinding.running().startedAt(),
+                    forgedBinding.running().completedAt(), forgedBinding.running().result(),
+                    forgedBinding.running().failureCode(), forgedBinding.running().version(),
+                    forgedBinding.running().expectedArtifactVersion(), forgedBinding.running().requestFingerprint(),
+                    "media.operation.capability.media-multimodal-unmapped", 1L);
+            String forgedOutputRef = reference(forgedOutputId, forgedOutputVersion);
+            ProcessingJob forgedTerminal = terminal(callerClaimedUnmapped, JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of(forgedOutputRef)), "");
+            assertThatThrownBy(() -> store.commitFinalOutcome(
+                    callerClaimedUnmapped, forgedBinding.attempt(), forgedTerminal,
+                    observation(forgedBinding), terminalEvent(forgedTerminal, "media.job.completed")))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("persisted operation binding changed");
+            assertFinalizationWasRejectedWithoutWrites(store, forgedBinding);
+
+            Fixture empty = started(store, suffix + "-empty", true, JobType.MULTIMODAL,
+                    MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            assertMultimodalRejected(store, empty, List.of());
+
+            Fixture multiple = started(store, suffix + "-multiple", true, JobType.MULTIMODAL,
+                    MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String multipleAId = "multimodal-multiple-a-" + suffix;
+            String multipleBId = "multimodal-multiple-b-" + suffix;
+            String multipleA = reference(multipleAId, insertArtifact(multiple.tenantId(), multiple.principalId(),
+                    multipleAId, sha256("multimodal-multiple-a:" + suffix), bucket));
+            String multipleB = reference(multipleBId, insertArtifact(multiple.tenantId(), multiple.principalId(),
+                    multipleBId, sha256("multimodal-multiple-b:" + suffix), bucket));
+            assertMultimodalRejected(store, multiple, List.of(multipleA, multipleB).stream().sorted().toList());
+
+            Fixture unsupported = started(store, suffix + "-unsupported", true, JobType.MULTIMODAL,
+                    "media.operation.capability.media-multimodal-unmapped", 1L);
+            String unsupportedId = "multimodal-unsupported-" + suffix;
+            assertMultimodalRejected(store, unsupported, List.of(reference(unsupportedId,
+                    insertArtifact(unsupported.tenantId(), unsupported.principalId(), unsupportedId,
+                            sha256("multimodal-unsupported:" + suffix), bucket))));
+
+            Fixture wrongOperationVersion = started(store, suffix + "-wrong-operation-version", true,
+                    JobType.MULTIMODAL, MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 2L);
+            String wrongOperationVersionId = "multimodal-wrong-operation-version-" + suffix;
+            assertMultimodalRejected(store, wrongOperationVersion, List.of(reference(wrongOperationVersionId,
+                    insertArtifact(wrongOperationVersion.tenantId(), wrongOperationVersion.principalId(),
+                            wrongOperationVersionId, sha256("multimodal-wrong-operation-version:" + suffix), bucket))));
+
+            Fixture wrongTenant = started(store, suffix + "-wrong-tenant", true, JobType.MULTIMODAL,
+                    MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String wrongTenantId = "multimodal-wrong-tenant-" + suffix;
+            assertMultimodalRejected(store, wrongTenant, List.of(reference(wrongTenantId,
+                    insertArtifact("foreign-tenant-" + suffix, wrongTenant.principalId(), wrongTenantId,
+                            sha256("multimodal-wrong-tenant:" + suffix), bucket))));
+
+            Fixture wrongOwner = started(store, suffix + "-wrong-owner", true, JobType.MULTIMODAL,
+                    MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String wrongOwnerId = "multimodal-wrong-owner-" + suffix;
+            assertMultimodalRejected(store, wrongOwner, List.of(reference(wrongOwnerId,
+                    insertArtifact(wrongOwner.tenantId(), "foreign-principal-" + suffix, wrongOwnerId,
+                            sha256("multimodal-wrong-owner:" + suffix), bucket))));
+
+            Fixture staleVersion = started(store, suffix + "-stale-version", true, JobType.MULTIMODAL,
+                    MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String staleVersionId = "multimodal-stale-version-" + suffix;
+            insertArtifact(staleVersion.tenantId(), staleVersion.principalId(), staleVersionId,
+                    sha256("multimodal-stale-version:" + suffix), bucket);
+            assertMultimodalRejected(store, staleVersion, List.of(reference(staleVersionId,
+                    "av1_" + UUID.randomUUID().toString().replace("-", ""))));
+
+            Fixture expiredOutput = started(store, suffix + "-expired-output", true, JobType.MULTIMODAL,
+                    MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String expiredOutputId = "multimodal-expired-output-" + suffix;
+            String expiredOutputVersion = insertArtifact(expiredOutput.tenantId(), expiredOutput.principalId(),
+                    expiredOutputId, sha256("multimodal-expired-output:" + suffix), bucket);
+            expireArtifact(expiredOutput.tenantId(), expiredOutputId);
+            assertMultimodalRejected(store, expiredOutput, List.of(reference(expiredOutputId, expiredOutputVersion)));
+
+            Fixture quarantinedOutput = started(store, suffix + "-quarantined-output", true, JobType.MULTIMODAL,
+                    MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1, 1L);
+            String quarantinedOutputId = "multimodal-quarantined-output-" + suffix;
+            String quarantinedOutputVersion = insertArtifact(quarantinedOutput.tenantId(),
+                    quarantinedOutput.principalId(), quarantinedOutputId,
+                    sha256("multimodal-quarantined-output:" + suffix), bucket, "REJECTED");
+            assertMultimodalRejected(store, quarantinedOutput,
+                    List.of(reference(quarantinedOutputId, quarantinedOutputVersion)));
+        }
+    }
+
+    @Test
+    void rejectsEmptyManifestForWrongVisionRefOrVersionBeforePersistingFinality() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-vision-wrong-binding", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            List<OperationBinding> wrongBindings = List.of(
+                    new OperationBinding(JobType.VISION, VISION_CLASSIFY_V1, 2L),
+                    new OperationBinding(JobType.VISION, VISION_ARTIFACT_BACKED_V1, 1L),
+                    new OperationBinding(JobType.VISION, VISION_DETECT_V1, 2L),
+                    new OperationBinding(JobType.VISION, "media.operation.capability.media-vision-unknown", 1L));
+            for (int index = 0; index < wrongBindings.size(); index++) {
+                OperationBinding binding = wrongBindings.get(index);
+                Fixture fixture = started(store, suffix + "-wrong-" + index, true,
+                        binding.jobType(), binding.operationRef(), binding.operationVersion());
+                ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                        Map.of("outputVersionRefs", List.of()), "");
+
+                assertThatThrownBy(() -> store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                        observation(fixture), terminalEvent(completed, "media.job.completed")))
+                        .as("empty manifest for wrong Vision binding %s v%s",
+                                binding.operationRef(), binding.operationVersion())
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("source-defined operation output mapping");
+
+                assertFinalizationWasRejectedWithoutWrites(store, fixture);
+            }
+        }
+    }
+
+    @Test
+    void rejectsTypedInlineVisionV1CompletionThatWouldPersistTypedInlineResultValues() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-vision-inline-not-persisted", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            List<String> operations = List.of(VISION_DETECT_V1, VISION_CLASSIFY_V1);
+            for (int index = 0; index < operations.size(); index++) {
+                String operationRef = operations.get(index);
+                Fixture jobResultFixture = started(store, suffix + "-job-result-" + index, true,
+                        JobType.VISION, operationRef, 1L);
+                ProcessingJob jobResultWithTypedValue = terminal(jobResultFixture.running(), JobStatus.COMPLETED,
+                        Map.of("outputVersionRefs", List.of(),
+                                "typedInlineResult", Map.of("analysisRef", "inline:analysis:v1")), "");
+                assertThatThrownBy(() -> store.commitFinalOutcome(
+                        jobResultFixture.running(), jobResultFixture.attempt(), jobResultWithTypedValue,
+                        emptyResultObservation(jobResultFixture),
+                        terminalEvent(jobResultWithTypedValue, "media.job.completed")))
+                        .as("inline job result for %s", operationRef)
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("typed-inline Vision result values are nonpersistent");
+                assertFinalizationWasRejectedWithoutWrites(store, jobResultFixture);
+
+                Fixture attemptResultFixture = started(store, suffix + "-attempt-result-" + index, true,
+                        JobType.VISION, operationRef, 1L);
+                ProcessingJob completed = terminal(attemptResultFixture.running(), JobStatus.COMPLETED,
+                        Map.of("outputVersionRefs", List.of()), "");
+                ProviderAttemptObservation attemptResultWithTypedValue = new ProviderAttemptObservation(
+                        attemptResultFixture.attempt().query(), AttemptFinality.SUCCEEDED,
+                        attemptResultFixture.attempt().providerReceiptId(),
+                        Map.of("typedInlineResult", Map.of("analysisRef", "inline:analysis:v1")),
+                        PROVENANCE, Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
+                assertThatThrownBy(() -> store.commitFinalOutcome(
+                        attemptResultFixture.running(), attemptResultFixture.attempt(), completed,
+                        attemptResultWithTypedValue, terminalEvent(completed, "media.job.completed")))
+                        .as("inline attempt result for %s", operationRef)
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("typed-inline Vision result values are nonpersistent");
+                assertFinalizationWasRejectedWithoutWrites(store, attemptResultFixture);
+            }
+        }
+    }
+
+    @Test
+    void emptyTypedInlineVisionManifestRequiresTheOperationBindingPersistedOnTheJobRow() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-vision-persisted-binding", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture fixture = started(store, suffix + "-persisted-classify", true,
+                    JobType.VISION, VISION_CLASSIFY_V1, 1L);
+            ProcessingJob callerClaimedDetect = new ProcessingJob(
+                    fixture.running().jobId(), fixture.running().requestId(), fixture.running().tenantId(),
+                    fixture.running().principalId(), fixture.running().artifactId(), fixture.running().jobType(),
+                    fixture.running().providerId(), fixture.running().status(), fixture.running().createdAt(),
+                    fixture.running().startedAt(), fixture.running().completedAt(), fixture.running().result(),
+                    fixture.running().failureCode(), fixture.running().version(),
+                    fixture.running().expectedArtifactVersion(), fixture.running().requestFingerprint(),
+                    VISION_DETECT_V1, 1L);
+            ProcessingJob completed = terminal(callerClaimedDetect, JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of()), "");
+
+            assertThatThrownBy(() -> store.commitFinalOutcome(callerClaimedDetect, fixture.attempt(), completed,
+                    emptyResultObservation(fixture), terminalEvent(completed, "media.job.completed")))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("finality fence changed");
+
+            assertFinalizationWasRejectedWithoutWrites(store, fixture);
+        }
+    }
+
+    @Test
+    void missingManifestForMappedTranscodeFailsBeforePersistingTerminalFinality() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-missing-transcode", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            for (JobType jobType : List.of(JobType.TRANSCODE, JobType.TEXT_TO_SPEECH, JobType.SPEECH_TO_TEXT)) {
+                Fixture fixture = started(store, suffix + "-missing-" + jobType, true, jobType);
+                ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                        Map.of("providerResult", "provider-succeeded-without-output-manifest"), "");
+
+                assertThatThrownBy(() -> store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                        observation(fixture), terminalEvent(completed, "media.job.completed")))
+                        .as("missing output manifest for %s", jobType)
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("explicit outputVersionRefs manifest");
+
+                assertThat(store.find(fixture.tenantId(), fixture.jobId()).orElseThrow().status())
+                        .isEqualTo(JobStatus.RUNNING);
+                assertThat(readOutputsRecorded(fixture.tenantId(), fixture.jobId())).isFalse();
+                assertThat(readOutputRows(fixture.tenantId(), fixture.jobId())).isEmpty();
+                assertThat(countNativeTerminalEvents(fixture.tenantId(), fixture.jobId())).isZero();
+            }
+        }
+    }
+
+    @Test
+    void providerSuccessWithDeliveryRegistrationFailureCommitsTruthfulFailedJobAndNativeFailure() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-registration-failed", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture fixture = started(store, suffix + "-registration-failed", true);
+            ProcessingJob failed = terminal(fixture.running(), JobStatus.FAILED,
+                    Map.of("providerOutcome", "SUCCEEDED"), "DELIVERY_PACKAGE_REGISTRATION_FAILED");
+
+            ProcessingJob persisted = store.commitFinalOutcome(fixture.running(), fixture.attempt(), failed,
+                    observation(fixture), terminalEvent(failed, "media.job.failed"));
+
+            assertThat(persisted.status()).isEqualTo(JobStatus.FAILED);
+            assertThat(store.findProcessingAttempt(fixture.tenantId(), fixture.jobId(), 1).orElseThrow().finality())
+                    .isEqualTo(AttemptFinality.SUCCEEDED);
+            assertThat(readOutputsRecorded(fixture.tenantId(), fixture.jobId())).isFalse();
+            @SuppressWarnings("unchecked") Map<String, Object> attributes =
+                    (Map<String, Object>) readEvent(fixture.tenantId(), fixture.jobId(), "media.job.failed")
+                            .get("attributes");
+            assertThat(attributes).containsEntry("failureCode", "DELIVERY_PACKAGE_REGISTRATION_FAILED")
+                    .containsEntry("attemptId", MediaAttemptId.fromPersistedKey(
+                            fixture.tenantId(), fixture.jobId(), fixture.attempt().attemptNumber()));
+        }
+    }
+
+    @Test
+    void rejectsWrongTenantPrincipalVersionDuplicateAndInvalidManifestsAtomically() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-reject", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            String sha = sha256("committed-output:" + suffix);
+
+            Fixture wrongTenant = started(store, suffix + "-wrong-tenant", true);
+            String wrongTenantId = "foreign-output-" + suffix;
+            String foreignTenantVersion = insertArtifact(
+                    "foreign-tenant-" + suffix, wrongTenant.principalId(), wrongTenantId, sha, bucket);
+            assertRejected(store, wrongTenant, List.of(reference(wrongTenantId, foreignTenantVersion)));
+
+            Fixture wrongPrincipal = started(store, suffix + "-wrong-principal", true);
+            String wrongPrincipalId = "wrong-principal-output-" + suffix;
+            String foreignPrincipalVersion = insertArtifact(wrongPrincipal.tenantId(), "foreign-principal-" + suffix,
+                    wrongPrincipalId, sha, bucket);
+            assertRejected(store, wrongPrincipal, List.of(reference(wrongPrincipalId, foreignPrincipalVersion)));
+
+            Fixture wrongVersion = started(store, suffix + "-wrong-version", true);
+            String wrongVersionId = "wrong-version-output-" + suffix;
+            insertArtifact(wrongVersion.tenantId(), wrongVersion.principalId(), wrongVersionId, sha, bucket);
+            assertRejected(store, wrongVersion,
+                    List.of(reference(wrongVersionId, "av1_" + UUID.randomUUID().toString().replace("-", ""))));
+
+            Fixture digestOnly = started(store, suffix + "-digest-only", true);
+            String digestOnlyId = "digest-only-output-" + suffix;
+            insertArtifact(digestOnly.tenantId(), digestOnly.principalId(), digestOnlyId, sha, bucket);
+            assertRejected(store, digestOnly, List.of(rawReference(digestOnlyId, "sha256:" + sha)));
+
+            Fixture duplicate = started(store, suffix + "-duplicate", true);
+            String duplicateId = "duplicate-output-" + suffix;
+            String duplicateVersionId = insertArtifact(duplicate.tenantId(), duplicate.principalId(), duplicateId, sha, bucket);
+            String duplicateRef = reference(duplicateId, duplicateVersionId);
+            assertRejected(store, duplicate, List.of(duplicateRef, duplicateRef));
+
+            Fixture malformed = started(store, suffix + "-malformed", true);
+            assertRejected(store, malformed, List.of("media-artifact-version:v2:bad"));
+
+            Fixture missingOrigin = started(store, suffix + "-missing-origin", false);
+            assertRejected(store, missingOrigin, List.of());
+        }
+    }
+
+    @Test
+    void omitsAttemptIdForFailedJobOnlyAfterPersistedNoAttemptQuery() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-no-attempt", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture accepted = accepted(store, suffix + "-failed-no-attempt", true);
+            ProcessingJob failed = terminal(accepted.accepted(), JobStatus.FAILED, Map.of(), "EXPIRED_BEFORE_DISPATCH");
+            store.reconcileExpired(accepted.accepted(), failed, terminalEvent(failed, "media.job.failed"));
+            @SuppressWarnings("unchecked") Map<String, Object> attributes =
+                    (Map<String, Object>) readEvent(accepted.tenantId(), failed.jobId(), "media.job.failed")
+                            .get("attributes");
+            assertThat(attributes).isEqualTo(Map.of(
+                    "jobId", failed.jobId(), "jobState", "FAILED", "failureCode", "EXPIRED_BEFORE_DISPATCH"));
+        }
+    }
+
+    @Test
+    void persistsNativeFailureForPreDispatchUpdateOnlyWhenAcceptedOriginExists() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-pre-dispatch-failure", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture nativeAccepted = accepted(store, suffix + "-native", true);
+            ProcessingJob nativeFailure = terminal(
+                    nativeAccepted.accepted(), JobStatus.FAILED, Map.of(), "ATTEMPT_NOT_ADMITTED");
+
+            ProcessingJob persistedNativeFailure = store.update(nativeAccepted.accepted(), nativeFailure);
+
+            assertThat(persistedNativeFailure.status()).isEqualTo(JobStatus.FAILED);
+            assertThat(store.find(nativeAccepted.tenantId(), nativeFailure.jobId()).orElseThrow().status())
+                    .isEqualTo(JobStatus.FAILED);
+            assertThat(countNativeTerminalEvents(nativeAccepted.tenantId(), nativeFailure.jobId())).isEqualTo(1);
+            Map<String, Object> nativeEvent = readEvent(
+                    nativeAccepted.tenantId(), nativeFailure.jobId(), "media.job.failed");
+            assertThat(nativeEvent).containsEntry("eventId",
+                    "media:media.job.failed:" + nativeFailure.jobId() + ":" + nativeFailure.version());
+            assertThat(nativeEvent.get("attributes")).isEqualTo(Map.of(
+                    "jobId", nativeFailure.jobId(), "jobState", "FAILED", "failureCode", "ATTEMPT_NOT_ADMITTED"));
+
+            Fixture legacyAccepted = accepted(store, suffix + "-legacy", false);
+            ProcessingJob legacyFailure = terminal(
+                    legacyAccepted.accepted(), JobStatus.FAILED, Map.of(), "ATTEMPT_NOT_ADMITTED");
+            store.update(legacyAccepted.accepted(), legacyFailure);
+
+            assertThat(store.find(legacyAccepted.tenantId(), legacyFailure.jobId()).orElseThrow().status())
+                    .isEqualTo(JobStatus.FAILED);
+            assertThat(countNativeTerminalEvents(legacyAccepted.tenantId(), legacyFailure.jobId())).isZero();
+        }
+    }
+
+    @Test
+    void refusesNoAttemptIdentityWhenLegacyV011AttemptHistoryExists() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-legacy-attempt", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture accepted = accepted(store, suffix + "-legacy-attempt", true);
+            try (Connection connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 PreparedStatement insert = connection.prepareStatement(
+                         "INSERT INTO media_processing_job_attempts "
+                                 + "(tenant_id,job_id,attempt_number,provider_id,request_id,fencing_token,status,"
+                                 + "created_at,outcome_code) VALUES (?,?,1,'provider-legacy',?,1,'DISPATCH_INTENT',?,"
+                                 + "'LEGACY_UNMAPPED')")) {
+                insert.setString(1, accepted.tenantId());
+                insert.setString(2, accepted.jobId());
+                insert.setString(3, accepted.requestId());
+                insert.setLong(4, System.currentTimeMillis());
+                insert.executeUpdate();
+            }
+
+            ProcessingJob failed = terminal(
+                    accepted.accepted(), JobStatus.FAILED, Map.of(), "EXPIRED_BEFORE_DISPATCH");
+            assertThatThrownBy(() -> store.reconcileExpired(
+                    accepted.accepted(), failed, terminalEvent(failed, "media.job.failed")))
+                    .isInstanceOf(RuntimeException.class);
+
+            assertThat(store.find(accepted.tenantId(), accepted.jobId()).orElseThrow().status())
+                    .isEqualTo(JobStatus.ACCEPTED);
+            assertThat(countAttempts(accepted.tenantId(), accepted.jobId())).isZero();
+            assertThat(countNativeTerminalEvents(accepted.tenantId(), accepted.jobId())).isZero();
+        }
+    }
+
+    @Test
+    void reconcilesConfirmedNoDispatchCancellationFromPersistedIntentWithoutAttempt() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-cancel-no-attempt", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture accepted = accepted(store, suffix + "-cancel-no-attempt", true);
+            String cancellationRequestId = "cancel-request-" + suffix;
+            String cancellationEventId = "media:media.job.cancel_requested:" + accepted.jobId() + ":2";
+            ProcessingJob requested = cancellationReservation(accepted.accepted(), cancellationRequestId);
+            assertThat(((Map<?, ?>) requested.result().get("cancellationRequest")).get("providerOutcome"))
+                    .isEqualTo("NO_DISPATCH");
+            MediaLifecycleEventIntent cancellationIntent = cancellationIntent(
+                    requested, cancellationRequestId, cancellationEventId);
+
+            ProcessingJob persistedRequest = store.updateWithCancellationRequestIntent(
+                    accepted.accepted(), requested, cancellationIntent);
+            assertThat(countAttempts(accepted.tenantId(), accepted.jobId())).isZero();
+            Map<String, Object> persistedOrigin = readEvent(
+                    accepted.tenantId(), accepted.jobId(), "media.job.cancel_requested");
+            assertThat(persistedOrigin).containsEntry("eventId", cancellationEventId)
+                    .containsEntry("correlationId", "origin-correlation-" + cancellationRequestId);
+            assertThat(persistedOrigin).doesNotContainKey("causationId");
+
+            ProcessingJob cancelled = terminal(persistedRequest, JobStatus.CANCELLED,
+                    Map.of("cancellationRequest", confirmedCancellation(persistedRequest, null)), "CANCELLED");
+            store.reconcileExpired(persistedRequest, cancelled, terminalEvent(cancelled, "media.job.cancelled"));
+
+            assertThat(store.find(accepted.tenantId(), accepted.jobId())).hasValueSatisfying(readback -> {
+                assertThat(readback.status()).isEqualTo(JobStatus.CANCELLED);
+                assertThat(readback.version()).isEqualTo(cancelled.version());
+                assertThat(readback.failureCode()).isEqualTo("CANCELLED");
+                Map<?, ?> cancellation = (Map<?, ?>) readback.result().get("cancellationRequest");
+                assertThat(cancellation.get("state")).isEqualTo("CANCELLED");
+                assertThat(cancellation.get("providerOutcome")).isEqualTo("NO_DISPATCH");
+            });
+            assertThat(countAttempts(accepted.tenantId(), accepted.jobId())).isZero();
+            assertThat(countNativeTerminalEvents(accepted.tenantId(), accepted.jobId())).isEqualTo(1);
+
+            Map<String, Object> event = readEvent(accepted.tenantId(), accepted.jobId(), "media.job.cancelled");
+            assertThat(event).containsEntry("eventType", "media.job.cancelled")
+                    .containsEntry("correlationId", "origin-correlation-" + cancellationRequestId)
+                    .containsEntry("causationId", cancellationEventId)
+                    .containsEntry("aggregateType", "processing-job")
+                    .doesNotContainEntry("correlationId", accepted.requestId());
+            assertThat(((Number) event.get("aggregateVersion")).longValue()).isEqualTo(cancelled.version());
+            @SuppressWarnings("unchecked") Map<String, Object> attributes =
+                    (Map<String, Object>) event.get("attributes");
+            assertThat(attributes).isEqualTo(Map.of(
+                    "jobId", accepted.jobId(), "cancellationDisposition", "CONFIRMED_CANCELLED"));
+            assertThat(attributes).doesNotContainKey("attemptId");
+        }
+    }
+
+    @Test
+    void commitsConfirmedCancellationWithPersistedAttemptAndOriginIdentity() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-cancel-attempt", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture running = started(store, suffix + "-cancel-attempt", true);
+            String cancellationRequestId = "cancel-request-" + suffix;
+            ProcessingJob requested = cancellationReservation(running.running(), cancellationRequestId);
+            assertThat(((Map<?, ?>) requested.result().get("cancellationRequest")).get("providerOutcome"))
+                    .isEqualTo("DISPATCH_STARTED");
+            String cancellationEventId = "media:media.job.cancel_requested:" + running.jobId() + ":"
+                    + requested.version();
+            MediaLifecycleEventIntent cancellationIntent = cancellationIntent(
+                    requested, cancellationRequestId, cancellationEventId);
+
+            ProcessingJob persistedRequest = store.updateWithCancellationRequestIntent(
+                    running.running(), requested, cancellationIntent);
+            Map<String, Object> persistedOrigin = readEvent(
+                    running.tenantId(), running.jobId(), "media.job.cancel_requested");
+            assertThat(persistedOrigin).containsEntry("eventId", cancellationEventId)
+                    .containsEntry("correlationId", "origin-correlation-" + cancellationRequestId);
+            ProcessingJob cancelled = terminal(persistedRequest, JobStatus.CANCELLED,
+                    Map.of("cancellationRequest", confirmedCancellation(persistedRequest, "NO_EFFECT_PROVEN")),
+                    "CANCELLED");
+            Instant observedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            ProviderAttemptObservation noEffect = new ProviderAttemptObservation(
+                    running.attempt().query(), AttemptFinality.NO_EFFECT_PROVEN,
+                    running.attempt().providerReceiptId(), Map.of(), PROVENANCE, observedAt);
+
+            store.commitFinalOutcome(persistedRequest, running.attempt(), cancelled,
+                    noEffect, terminalEvent(cancelled, "media.job.cancelled"));
+
+            assertThat(store.find(running.tenantId(), running.jobId())).hasValueSatisfying(readback -> {
+                assertThat(readback.status()).isEqualTo(JobStatus.CANCELLED);
+                assertThat(readback.version()).isEqualTo(cancelled.version());
+                assertThat(readback.failureCode()).isEqualTo("CANCELLED");
+                Map<?, ?> cancellation = (Map<?, ?>) readback.result().get("cancellationRequest");
+                assertThat(cancellation.get("state")).isEqualTo("CANCELLED");
+                assertThat(cancellation.get("providerOutcome")).isEqualTo("NO_EFFECT_PROVEN");
+            });
+            assertThat(store.findProcessingAttempt(
+                    running.tenantId(), running.jobId(), running.attempt().attemptNumber()))
+                    .hasValueSatisfying(readback -> assertThat(readback.finality())
+                            .isEqualTo(AttemptFinality.NO_EFFECT_PROVEN));
+            assertThat(countNativeTerminalEvents(running.tenantId(), running.jobId())).isEqualTo(1);
+
+            Map<String, Object> event = readEvent(running.tenantId(), running.jobId(), "media.job.cancelled");
+            assertThat(event).containsEntry("eventType", "media.job.cancelled")
+                    .containsEntry("correlationId", persistedOrigin.get("correlationId"))
+                    .containsEntry("causationId", persistedOrigin.get("eventId"))
+                    .containsEntry("aggregateType", "processing-job")
+                    .doesNotContainEntry("correlationId", running.requestId());
+            assertThat(((Number) event.get("aggregateVersion")).longValue()).isEqualTo(cancelled.version());
+            @SuppressWarnings("unchecked") Map<String, Object> attributes =
+                    (Map<String, Object>) event.get("attributes");
+            assertThat(attributes).isEqualTo(Map.of(
+                    "jobId", running.jobId(),
+                    "attemptId", MediaAttemptId.fromPersistedKey(
+                            running.tenantId(), running.jobId(), running.attempt().attemptNumber()),
+                    "cancellationDisposition", "CONFIRMED_CANCELLED"));
+        }
+    }
+
+    private static void assertRejected(
+            PostgresqlMediaJobStore store, Fixture fixture, List<String> outputs) throws Exception {
+        Map<String, Object> result = new HashMap<>();
+        result.put("providerResult", "opaque");
+        if (outputs != null) {
+            result.put("outputVersionRefs", outputs);
+            if (outputs.size() == 1) result.put("transcodeResult", transcodePackageResult(outputs.getFirst()));
+            else if (outputs.isEmpty()) {
+                result.put("transcodeResult", transcodePackageResult(
+                        new MediaArtifactVersionReference("not-output", "opaque-not-output").canonicalRef()));
+            }
+        }
+        ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED, result, "");
+        MediaLifecycleEvent event = terminalEvent(completed, "media.job.completed");
+        assertThatThrownBy(() -> store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                observation(fixture), event))
+                .isInstanceOf(RuntimeException.class);
+
+        assertThat(store.find(fixture.tenantId(), fixture.jobId()).orElseThrow().status()).isEqualTo(JobStatus.RUNNING);
+        assertThat(store.findProcessingAttempt(fixture.tenantId(), fixture.jobId(), 1).orElseThrow().finality())
+                .isEqualTo(AttemptFinality.UNKNOWN);
+        assertThat(readOutputsRecorded(fixture.tenantId(), fixture.jobId())).isFalse();
+        assertThat(readOutputRows(fixture.tenantId(), fixture.jobId())).isEmpty();
+        assertThat(countNativeTerminalEvents(fixture.tenantId(), fixture.jobId())).isZero();
+    }
+
+    private static void assertFinalizationWasRejectedWithoutWrites(
+            PostgresqlMediaJobStore store, Fixture fixture) throws Exception {
+        assertThat(store.find(fixture.tenantId(), fixture.jobId()).orElseThrow().status())
+                .isEqualTo(JobStatus.RUNNING);
+        assertThat(store.findProcessingAttempt(fixture.tenantId(), fixture.jobId(), 1).orElseThrow().finality())
+                .isEqualTo(AttemptFinality.UNKNOWN);
+        assertThat(readOutputsRecorded(fixture.tenantId(), fixture.jobId())).isFalse();
+        assertThat(readOutputRows(fixture.tenantId(), fixture.jobId())).isEmpty();
+        assertThat(countNativeTerminalEvents(fixture.tenantId(), fixture.jobId())).isZero();
+    }
+
+    private static void assertMultimodalRejected(
+            PostgresqlMediaJobStore store, Fixture fixture, List<String> outputRefs) throws Exception {
+        ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                Map.of("outputVersionRefs", outputRefs), "");
+        assertThatThrownBy(() -> store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                observation(fixture), terminalEvent(completed, "media.job.completed")))
+                .as("reject invalid multimodal manifest for %s v%s",
+                        fixture.running().canonicalTargetOperationRef(),
+                        fixture.running().canonicalTargetOperationVersion())
+                .isInstanceOf(RuntimeException.class);
+        assertFinalizationWasRejectedWithoutWrites(store, fixture);
+    }
+
+    private static Map<String, Object> transcodePackageResult(String artifactVersionRef) {
+        return Map.of("operationRef", "media.deliver.transcode", "artifactType", "DELIVERY_PACKAGE",
+                "result", Map.of("kind", "DELIVERY_PACKAGE", "artifactVersionRef", artifactVersionRef));
+    }
+
+    private static Set<String> operationRefs(String yamlSection) {
+        Matcher matcher = Pattern.compile(
+                "media\\.operation\\.capability\\.media-(?:vision|multimodal)-[a-z0-9-]+")
+                .matcher(yamlSection);
+        Set<String> references = new HashSet<>();
+        while (matcher.find()) references.add(matcher.group());
+        return Set.copyOf(references);
+    }
+
+    private static Path mediaRepositoryRoot() throws Exception {
+        Path candidate = Path.of("").toAbsolutePath();
+        while (candidate != null) {
+            if (Files.isRegularFile(candidate.resolve(".product-experience/pdp-1-domain-data/events.yaml"))) {
+                return candidate;
+            }
+            candidate = candidate.getParent();
+        }
+        throw new IllegalStateException("Could not locate Media P1 events.yaml from the test working directory");
+    }
+
+    private static Fixture started(PostgresqlMediaJobStore store, String suffix, boolean includeAcceptedOrigin)
+            throws Exception {
+        return started(store, suffix, includeAcceptedOrigin, JobType.TRANSCODE);
+    }
+
+    private static Fixture started(
+            PostgresqlMediaJobStore store, String suffix, boolean includeAcceptedOrigin, JobType jobType)
+            throws Exception {
+        return started(store, suffix, includeAcceptedOrigin, jobType, null, null);
+    }
+
+    private static Fixture started(
+            PostgresqlMediaJobStore store, String suffix, boolean includeAcceptedOrigin,
+            JobType jobType, String operationRef, Long operationVersion) throws Exception {
+        Fixture accepted = accepted(store, suffix, includeAcceptedOrigin, jobType, operationRef, operationVersion);
+        var lease = store.claim(accepted.accepted(), "worker-" + suffix, Instant.now().plusSeconds(60));
+        ProcessingJob running = new ProcessingJob(accepted.jobId(), accepted.requestId(), accepted.tenantId(),
+                accepted.principalId(), accepted.sourceArtifactId(), jobType, "provider-local",
+                JobStatus.RUNNING, accepted.accepted().createdAt(), Instant.now(), null, Map.of(), "",
+                accepted.accepted().version() + 1, accepted.accepted().expectedArtifactVersion(), FINGERPRINT,
+                accepted.accepted().canonicalTargetOperationRef(),
+                accepted.accepted().canonicalTargetOperationVersion());
+        var start = store.startAttempt(accepted.accepted(), running, lease, 1, FINGERPRINT);
+        var withReceipt = store.recordProviderReceipt(start.attempt(), lease,
+                "operation-" + suffix, "receipt-" + suffix);
+        return new Fixture(accepted.tenantId(), accepted.principalId(), accepted.jobId(), accepted.requestId(),
+                accepted.sourceArtifactId(), accepted.accepted(), start.running(), withReceipt, lease,
+                accepted.sourceSha256());
+    }
+
+    private static Fixture accepted(PostgresqlMediaJobStore store, String suffix, boolean includeAcceptedOrigin)
+            throws Exception {
+        return accepted(store, suffix, includeAcceptedOrigin, JobType.TRANSCODE);
+    }
+
+    private static Fixture accepted(
+            PostgresqlMediaJobStore store, String suffix, boolean includeAcceptedOrigin, JobType jobType)
+            throws Exception {
+        return accepted(store, suffix, includeAcceptedOrigin, jobType, null, null);
+    }
+
+    private static Fixture accepted(
+            PostgresqlMediaJobStore store, String suffix, boolean includeAcceptedOrigin,
+            JobType jobType, String operationRef, Long operationVersion) throws Exception {
+        String tenant = "tenant-" + suffix;
+        String principal = "principal-" + suffix;
+        String jobId = "job-" + suffix;
+        String requestId = "request-" + suffix;
+        String sourceArtifactId = "source-" + suffix;
+        String sourceSha = sha256("source:" + suffix);
+        insertArtifact(tenant, principal, sourceArtifactId, sourceSha, "media-output-bucket");
+        Instant createdAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        ProcessingJob job = new ProcessingJob(jobId, requestId, tenant, principal, sourceArtifactId,
+                jobType, "provider-local", JobStatus.ACCEPTED, createdAt, null, null,
+                Map.of(), "", 1, "sha256:" + sourceSha, FINGERPRINT, operationRef, operationVersion);
+        MediaLifecycleEvent acceptedEvent = new MediaLifecycleEvent(
+                "media:media.job.accepted:" + jobId + ":1", "media.job.accepted", tenant, principal,
+                "correlation-" + suffix, requestId, "processing-job", jobId, 1, "INTERNAL", createdAt,
+                Map.of("jobId", jobId, "operationRef", "media.operation-slice.submit-job", "admissionState", "ACCEPTED"));
+        SttSubmissionSnapshot sttSnapshot = jobType == JobType.SPEECH_TO_TEXT
+                ? new SttSubmissionSnapshot(SttSubmissionSnapshot.VERSION, "glossary:en:v3", false) : null;
+        MultimodalOperationSnapshot multimodalSnapshot = jobType == JobType.MULTIMODAL
+                ? multimodalSnapshot(suffix, sourceArtifactId, sourceSha) : null;
+        if (includeAcceptedOrigin) store.create(job, "", sttSnapshot, multimodalSnapshot, acceptedEvent);
+        else store.create(job, "", sttSnapshot, multimodalSnapshot);
+        return new Fixture(tenant, principal, jobId, requestId, sourceArtifactId, job, null, null, null, sourceSha);
+    }
+
+    private static MultimodalOperationSnapshot multimodalSnapshot(
+            String suffix, String sourceArtifactId, String sourceSha) {
+        MultimodalOperationSpec spec = new MultimodalOperationSpec(
+                MultimodalOperationSpec.SPEC_VERSION,
+                "media.multimodal.observe.source-grounded",
+                "media.operation.capability.media-multimodal-observe-source-grounded",
+                1, sourceArtifactId, "sha256:" + sourceSha, sourceSha,
+                List.of(
+                        new MultimodalOperationSpec.ChildOperationSpec("stt", JobType.SPEECH_TO_TEXT,
+                                "artifact-stt-" + suffix, "sha256:" + "a".repeat(64), "a".repeat(64), "", Map.of()),
+                        new MultimodalOperationSpec.ChildOperationSpec("vision", JobType.VISION,
+                                "artifact-vision-" + suffix, "sha256:" + "b".repeat(64), "b".repeat(64), "", Map.of())),
+                new MultimodalOperationSpec.SourceClockBinding("clock-evidence-" + suffix,
+                        48_000, 0, "source-clock-" + suffix, 96_000),
+                Map.of("purpose", "terminal-output-manifest-test"));
+        return new MultimodalOperationSnapshot(MultimodalOperationSnapshot.AUTHORIZED_VERSION,
+                spec.toParametersValue(), "rights-" + suffix, "policy-" + suffix, "policy-v1",
+                "consent-" + suffix, "clock-evidence-" + suffix, 0L);
+    }
+
+    private static ProcessingJob terminal(ProcessingJob running, JobStatus status,
+            Map<String, Object> result, String failureCode) {
+        return new ProcessingJob(running.jobId(), running.requestId(), running.tenantId(), running.principalId(),
+                running.artifactId(), running.jobType(), running.providerId(), status, running.createdAt(),
+                running.startedAt(), Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS),
+                result, failureCode, running.version() + 1, running.expectedArtifactVersion(), FINGERPRINT,
+                running.canonicalTargetOperationRef(), running.canonicalTargetOperationVersion());
+    }
+
+    private static ProcessingJob cancellationReservation(ProcessingJob current, String cancellationRequestId) {
+        Map<String, Object> cancellation = Map.of(
+                "operationRef", "media.operation-slice.cancel-job",
+                "requestId", cancellationRequestId,
+                "originCorrelationId", "origin-correlation-" + cancellationRequestId,
+                "requestFingerprint", "b".repeat(64),
+                "expectedJobVersion", current.version(),
+                "reason", "USER_REQUEST",
+                "state", "CANCEL_REQUESTED",
+                "providerOutcome", current.status() == JobStatus.ACCEPTED ? "NO_DISPATCH" : "DISPATCH_STARTED",
+                "requestedAt", Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString());
+        Map<String, Object> result = new HashMap<>(current.result());
+        result.put("cancellationRequest", cancellation);
+        return new ProcessingJob(current.jobId(), current.requestId(), current.tenantId(), current.principalId(),
+                current.artifactId(), current.jobType(), current.providerId(), current.status(), current.createdAt(),
+                current.startedAt(), current.completedAt(), result, current.failureCode(), current.version() + 1,
+                current.expectedArtifactVersion(), current.requestFingerprint());
+    }
+
+    private static MediaLifecycleEventIntent cancellationIntent(
+            ProcessingJob job, String cancellationRequestId, String eventId) {
+        Map<?, ?> cancellation = (Map<?, ?>) job.result().get("cancellationRequest");
+        return new MediaLifecycleEventIntent(eventId, "media.job.cancel_requested",
+                MediaLifecycleEventIntent.EVENT_VERSION, job.tenantId(), job.principalId(),
+                (String) cancellation.get("originCorrelationId"), "", "processing-job",
+                job.jobId(), job.version(), Instant.parse((String) cancellation.get("requestedAt")),
+                "RESTRICTED", Map.of(
+                        "jobId", job.jobId(),
+                        "cancellationRequestId", cancellationRequestId,
+                        "cancellationDisposition", "REQUESTED_NOT_FINAL"));
+    }
+
+    private static Map<String, Object> confirmedCancellation(ProcessingJob requested, String providerOutcome) {
+        @SuppressWarnings("unchecked") Map<String, Object> request = new HashMap<>(
+                (Map<String, Object>) requested.result().get("cancellationRequest"));
+        request.put("state", "CANCELLED");
+        if (providerOutcome != null) request.put("providerOutcome", providerOutcome);
+        return Map.copyOf(request);
+    }
+
+    private static ProviderAttemptObservation observation(Fixture fixture) {
+        Instant observedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        return new ProviderAttemptObservation(fixture.attempt().query(), AttemptFinality.SUCCEEDED,
+                fixture.attempt().providerReceiptId(),
+                Map.of("providerResult", "opaque"), PROVENANCE, observedAt);
+    }
+
+    private static ProviderAttemptObservation emptyResultObservation(Fixture fixture) {
+        Instant observedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        return new ProviderAttemptObservation(fixture.attempt().query(), AttemptFinality.SUCCEEDED,
+                fixture.attempt().providerReceiptId(), Map.of(), PROVENANCE, observedAt);
+    }
+
+    private static MediaLifecycleEvent terminalEvent(ProcessingJob terminal, String eventType) {
+        return new MediaLifecycleEvent("media:" + eventType + ":" + terminal.jobId() + ":" + terminal.version(),
+                eventType, terminal.tenantId(), terminal.principalId(), "untrusted-caller-correlation",
+                terminal.requestId(), "job", terminal.jobId(), terminal.version(), "INTERNAL",
+                terminal.completedAt(), Map.of("untrusted", true));
+    }
+
+    private static String insertArtifact(String tenant, String principal, String artifactId, String sha, String bucket)
+            throws SQLException {
+        return insertArtifact(tenant, principal, artifactId, sha, bucket, "CLEAN");
+    }
+
+    private static String insertArtifact(
+            String tenant, String principal, String artifactId, String sha, String bucket, String scanStatus)
+            throws SQLException {
+        String versionId = "av1_" + UUID.randomUUID().toString().replace("-", "");
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement insert = connection.prepareStatement(
+                     "INSERT INTO media_artifacts (tenant_id,artifact_id,principal_id,file_name,content_type,size_bytes,"
+                             + "version_id,sha256,object_reference,classification,created_at,expires_at,metadata_json,scan_status) "
+                             + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+            long now = System.currentTimeMillis();
+            insert.setString(1, tenant);
+            insert.setString(2, artifactId);
+            insert.setString(3, principal);
+            insert.setString(4, artifactId + ".bin");
+            insert.setString(5, "application/octet-stream");
+            insert.setLong(6, 1);
+            insert.setString(7, versionId);
+            insert.setString(8, sha);
+            insert.setString(9, "s3://" + bucket + "/" + artifactId);
+            insert.setString(10, "INTERNAL");
+            insert.setLong(11, now);
+            insert.setLong(12, now + 86_400_000L);
+            insert.setString(13, "{}");
+            insert.setString(14, scanStatus);
+            insert.executeUpdate();
+        }
+        return versionId;
+    }
+
+    private static void expireArtifact(String tenantId, String artifactId) throws SQLException {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement update = connection.prepareStatement(
+                     "UPDATE media_artifacts SET expires_at=? WHERE tenant_id=? AND artifact_id=?")) {
+            update.setLong(1, Instant.now().minusSeconds(1).toEpochMilli());
+            update.setString(2, tenantId);
+            update.setString(3, artifactId);
+            assertThat(update.executeUpdate()).isEqualTo(1);
+        }
+    }
+
+    private static Map<String, Object> readEvent(String tenantId, String jobId) throws Exception {
+        return readEvent(tenantId, jobId, "media.job.completed");
+    }
+
+    private static Map<String, Object> readEvent(String tenantId, String jobId, String eventType) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT payload_json FROM media_processing_lifecycle_outbox WHERE tenant_id=? "
+                             + "AND aggregate_id=? AND event_type=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, jobId);
+            query.setString(3, eventType);
+            try (ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                @SuppressWarnings("unchecked") Map<String, Object> event =
+                        tools.jackson.databind.json.JsonMapper.builder().build().readValue(row.getString(1), Map.class);
+                assertThat(row.next()).isFalse();
+                return event;
+            }
+        }
+    }
+
+    private static List<String> readOutputRows(String tenantId, String jobId) throws SQLException {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT artifact_id,artifact_version_id FROM media_processing_attempt_outputs "
+                             + "WHERE tenant_id=? AND job_id=? ORDER BY artifact_id,artifact_version_id")) {
+            query.setString(1, tenantId);
+            query.setString(2, jobId);
+            try (ResultSet rows = query.executeQuery()) {
+                java.util.ArrayList<String> result = new java.util.ArrayList<>();
+                while (rows.next()) result.add(rows.getString(1) + ":" + rows.getString(2));
+                return List.copyOf(result);
+            }
+        }
+    }
+
+    private static Map<String, Object> readAttemptResult(String tenantId, String jobId) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT result_json FROM media_processing_attempts WHERE tenant_id=? AND job_id=? AND attempt_number=1")) {
+            query.setString(1, tenantId);
+            query.setString(2, jobId);
+            try (ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                @SuppressWarnings("unchecked") Map<String, Object> result =
+                        tools.jackson.databind.json.JsonMapper.builder().build().readValue(row.getString(1), Map.class);
+                assertThat(row.next()).isFalse();
+                return result;
+            }
+        }
+    }
+
+    private static boolean readOutputsRecorded(String tenantId, String jobId) throws SQLException {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT outputs_recorded FROM media_processing_attempts WHERE tenant_id=? AND job_id=? AND attempt_number=1")) {
+            query.setString(1, tenantId);
+            query.setString(2, jobId);
+            try (ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getBoolean(1);
+            }
+        }
+    }
+
+    private static long countNativeTerminalEvents(String tenantId, String jobId) throws SQLException {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_processing_lifecycle_outbox WHERE tenant_id=? AND aggregate_id=? "
+                             + "AND event_type IN ('media.job.completed','media.job.failed','media.job.cancelled')")) {
+            query.setString(1, tenantId);
+            query.setString(2, jobId);
+            try (ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getLong(1);
+            }
+        }
+    }
+
+    private static long countAttempts(String tenantId, String jobId) throws SQLException {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, jobId);
+            try (ResultSet row = query.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getLong(1);
+            }
+        }
+    }
+
+    private static String reference(String artifactId, String versionId) {
+        return new MediaArtifactVersionReference(artifactId, versionId).canonicalRef();
+    }
+
+    private static String rawReference(String artifactId, String versionId) {
+        java.util.Base64.Encoder encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+        return "media-artifact-version:v1:"
+                + encoder.encodeToString(artifactId.getBytes(StandardCharsets.UTF_8)) + ":"
+                + encoder.encodeToString(versionId.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String sha256(String value) throws Exception {
+        return java.util.HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static String bucket(String prefix, String suffix) {
+        return "media-" + prefix + "-" + suffix.substring(0, 18);
+    }
+
+    private static void createBucket(String bucket) {
+        try (S3Client client = S3Client.builder()
+                .endpointOverride(LOCALSTACK.getEndpoint())
+                .region(Region.of(LOCALSTACK.getRegion()))
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(
+                        LOCALSTACK.getAccessKey(), LOCALSTACK.getSecretKey())))
+                .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build()).build()) {
+            client.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+        }
+    }
+
+    private static Map<String, String> environment(String bucket) {
+        Map<String, String> environment = new HashMap<>();
+        environment.put("MEDIA_RUNTIME_ENVIRONMENT", "test");
+        environment.put("MEDIA_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
+        environment.put("MEDIA_POSTGRES_USER", POSTGRES.getUsername());
+        environment.put("MEDIA_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_TERMINAL_MANIFEST_PASSWORD");
+        environment.put("MEDIA_TERMINAL_MANIFEST_PASSWORD", POSTGRES.getPassword());
+        environment.put("MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver");
+        environment.put("MEDIA_POSTGRES_POOL_SIZE", "4");
+        environment.put("MEDIA_S3_BUCKET", bucket);
+        environment.put("MEDIA_S3_ENDPOINT", LOCALSTACK.getEndpoint().toString());
+        environment.put("MEDIA_S3_REGION", LOCALSTACK.getRegion());
+        environment.put("MEDIA_S3_PATH_STYLE", "true");
+        environment.put("MEDIA_S3_REQUEST_CHECKSUM_CALCULATION", "WHEN_REQUIRED");
+        environment.put("MEDIA_S3_ACCESS_KEY_REFERENCE", "secret:env:MEDIA_TERMINAL_MANIFEST_ACCESS");
+        environment.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_TERMINAL_MANIFEST_SECRET");
+        environment.put("MEDIA_TERMINAL_MANIFEST_ACCESS", LOCALSTACK.getAccessKey());
+        environment.put("MEDIA_TERMINAL_MANIFEST_SECRET", LOCALSTACK.getSecretKey());
+        environment.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_TERMINAL_FEED_KEY");
+        environment.put("MEDIA_TERMINAL_FEED_KEY", "terminal-manifest-feed-key-0123456789");
+        environment.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_TERMINAL_REDACTION_KEY");
+        environment.put("MEDIA_TERMINAL_REDACTION_KEY", "terminal-manifest-redaction-key-0123456789");
+        return environment;
+    }
+
+    private record Fixture(
+            String tenantId, String principalId, String jobId, String requestId, String sourceArtifactId,
+            ProcessingJob accepted, ProcessingJob running,
+            com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingAttempt attempt,
+            com.ghatana.media.runtime.MediaRuntimeContracts.JobLease lease, String sourceSha256) { }
+
+    private record OperationBinding(JobType jobType, String operationRef, Long operationVersion) { }
+}

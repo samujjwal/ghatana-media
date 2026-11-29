@@ -205,7 +205,7 @@ public final class MediaDevVisionTrackingRuntime {
                 outputs -> replay(tenantId, principalId, outputs, resolution, LANE_TRACK),
                 () -> produceTrack(tenantId, principalId, request, source, resolution),
                 result -> List.of(new OutputRef("result", result.artifact().artifactId(),
-                        result.artifact().version().value())),
+                        result.artifact().versionId())),
                 () -> new MediaDevVisionRuntime.VisionRequestReusedException(
                         new IllegalArgumentException("requestId used with a different request")));
     }
@@ -214,7 +214,7 @@ public final class MediaDevVisionTrackingRuntime {
                                                       Resolution resolution, String lane) {
         OutputRef ref = outputs.getFirst();
         return vision.reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .map(found -> new MediaDevVisionRuntime.VisionResult(found.artifact(), found.lineage(), true, resolution))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
     }
@@ -413,7 +413,7 @@ public final class MediaDevVisionTrackingRuntime {
                 outputs -> replay(tenantId, principalId, outputs, resolution, LANE_ROI),
                 () -> produceRoi(tenantId, principalId, request, source, resolution, isVideo),
                 result -> List.of(new OutputRef("result", result.artifact().artifactId(),
-                        result.artifact().version().value())),
+                        result.artifact().versionId())),
                 () -> new MediaDevVisionRuntime.VisionRequestReusedException(
                         new IllegalArgumentException("requestId used with a different request")));
     }
@@ -553,7 +553,7 @@ public final class MediaDevVisionTrackingRuntime {
 
     private MediaArtifact source(String tenantId, String principalId, String artifactId, String versionId) {
         return runtime.artifact(tenantId, principalId, artifactId)
-                .filter(found -> found.version().value().equals(versionId))
+                .filter(found -> MediaDevRequestLedger.matchesArtifactVersion(found, versionId))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
     }
 
@@ -732,7 +732,7 @@ public final class MediaDevVisionTrackingRuntime {
     private static Map<String, Object> sourceRef(MediaArtifact source) {
         Map<String, Object> ref = new LinkedHashMap<>();
         ref.put("artifactId", source.artifactId());
-        ref.put("artifactVersionId", source.version().value());
+        ref.put("artifactVersionId", source.versionId());
         ref.put("sha256", source.sha256());
         ref.put("contentType", source.contentType());
         return ref;

@@ -7,7 +7,10 @@ import test from "node:test";
 const root = resolve(new URL("..", import.meta.url).pathname);
 const parse = createRequire(resolve(root, "../ghatana-tools/package.json"))("yaml").parse;
 const p1 = parse(readFileSync(resolve(root, ".product-experience/pdp-1-domain-data/operations.yaml"), "utf8"));
+const p1Events = parse(readFileSync(resolve(root, ".product-experience/pdp-1-domain-data/events.yaml"), "utf8"));
+const mediaOpenApi = parse(readFileSync(resolve(root, "contracts/openapi/media.yaml"), "utf8"));
 const byteLimit = 2_147_483_648;
+const serviceArtifactLimit = 2_147_483_648;
 
 function findById(value, id, seen = new Set()) {
   if (!value || typeof value !== "object" || seen.has(value)) return undefined;
@@ -86,4 +89,31 @@ test("artifact byte fields use the selected 2 GiB PDP-1 limit while request bodi
   const resourceBudget = genericJobSubmit.requestSchema.properties.resourceBudget.properties;
   assert.equal(resourceBudget.maximumInputBytes.maximum, 1_073_741_824);
   assert.equal(resourceBudget.maximumOutputBytes.maximum, 1_073_741_824);
+});
+
+test("native lifecycle metadata matches the PDP upload operation ceiling", () => {
+  const eventContracts = p1Events.ownerEventContracts.records;
+  const uploadEvent = eventContracts.find(({ eventType }) => eventType === "media.upload.started");
+  const artifactEvent = eventContracts.find(({ eventType }) => eventType === "media.artifact.completed");
+  assert.equal(
+    uploadEvent?.schema?.properties?.payload?.properties?.expectedByteLength?.maximum,
+    serviceArtifactLimit,
+  );
+  assert.equal(
+    artifactEvent?.schema?.properties?.payload?.properties?.byteLength?.maximum,
+    serviceArtifactLimit,
+  );
+
+  const nativeDataVariants = p1Events.ownerEventContracts.standaloneDeliverySuccessor.publicV1Crosswalk
+    .schemas["MediaNativeLifecycleFeedRecord.v1"].properties.data.variants;
+  assert.equal(nativeDataVariants["media.upload.started"].properties.expectedByteLength.maximum, serviceArtifactLimit);
+  assert.equal(nativeDataVariants["media.artifact.completed"].properties.byteLength.maximum, serviceArtifactLimit);
+
+  const openApiVariants = mediaOpenApi.components.schemas.MediaNativeLifecycleFeedRecord.properties.data.oneOf;
+  const uploadSchema = openApiVariants.find(({ properties }) => properties?.expectedByteLength);
+  const artifactSchema = openApiVariants.find(({ properties }) => properties?.byteLength);
+  assert.equal(uploadSchema?.properties.expectedByteLength.maximum, serviceArtifactLimit);
+  assert.equal(uploadSchema?.properties.expectedByteLength.format, "int64");
+  assert.equal(artifactSchema?.properties.byteLength.maximum, serviceArtifactLimit);
+  assert.equal(artifactSchema?.properties.byteLength.format, "int64");
 });

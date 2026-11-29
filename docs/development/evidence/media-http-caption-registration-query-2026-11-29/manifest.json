@@ -1,0 +1,113 @@
+{
+  "schemaVersion": "ghatana.media.verification.evidence.v1",
+  "evidenceId": "media-http-caption-registration-query-2026-11-29",
+  "scope": "Local DEV_SOURCE_COMPOSITE POST /api/v1/caption-versions behavior with synthetic authenticated request and local caption runtime.",
+  "slice": "Reject undeclared caption-registration query parameters before runtime readiness checks, body parsing, or registration.",
+  "taskRefs": [
+    "media.dev.http-operation-parity"
+  ],
+  "runtime": {
+    "gradle": "9.8.2",
+    "jdk": "Temurin 27.0.1+35",
+    "database": "not used",
+    "artifactStore": "not used"
+  },
+  "runs": [
+    {
+      "workingDirectory": "/home/samujjwal/Developments/ghatana-media",
+      "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+      "compositeScope": "FULL",
+      "selector": "MediaHttpDeclaredRouteParityTest.captionVersionRegistrationRejectsUndeclaredQueryBeforeRuntimeReadiness and MediaHttpContractParityTest",
+      "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/tmp/ghatana-media-gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH ./gradlew --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:launcher:test --tests 'com.ghatana.media.launcher.MediaHttpDeclaredRouteParityTest.captionVersionRegistrationRejectsUndeclaredQueryBeforeRuntimeReadiness' --tests com.ghatana.media.launcher.MediaHttpContractParityTest --no-build-cache --no-parallel --max-workers=2 --console=plain",
+      "result": {
+        "tests": 6,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "gradleSummary": "BUILD SUCCESSFUL; 135 actionable tasks (5 executed, 130 up-to-date)"
+      }
+    }
+  ],
+  "result": {
+    "tests": 6,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "diffCheck": "PASS"
+  },
+  "materials": [
+    {
+      "path": "docs/development/evidence/media-http-caption-registration-query-2026-11-29/402369127a55cd1f39fd3b3033be7a43a463b14df7bda371a0ccc71963782b42.xml",
+      "sha256": "402369127a55cd1f39fd3b3033be7a43a463b14df7bda371a0ccc71963782b42",
+      "role": "content-addressed JUnit report"
+    },
+    {
+      "path": "docs/development/evidence/media-http-caption-registration-query-2026-11-29/625c5e445baa4afd140b84961644a60b49b1ab540e821134d6f87634c9d14f51.xml",
+      "sha256": "625c5e445baa4afd140b84961644a60b49b1ab540e821134d6f87634c9d14f51",
+      "role": "content-addressed JUnit report"
+    },
+    {
+      "path": "launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java",
+      "sha256": "d68f8d3cf07abaebe465c89f565f95a7216839ff1c2f925fe7fd90d0ea9f64a4",
+      "role": "source under test"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpDeclaredRouteParityTest.java",
+      "sha256": "d1386741ac7db750bc66028ac7f4f764d69f1af0e9f3108331ffe02a87f7b716",
+      "role": "authenticated caption-registration regression"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpContractParityTest.java",
+      "sha256": "02dc183edc0c6fd4810f6e346e7a856946b507d178b5c3b5c6d1a53682dc4474",
+      "role": "OpenAPI no-query/400 assertion and route inventory parity"
+    },
+    {
+      "path": "contracts/openapi/media.yaml",
+      "sha256": "79a478f2f673690353a84cd8f83cf1d384cb4ccdd35aedec8aac6c5db752aed6",
+      "role": "declared caption-registration route contract"
+    }
+  ],
+  "claims": [
+    "OpenAPI declares no query parameters and already documents HTTP 400 for POST /api/v1/caption-versions; contract parity asserts the no-query shape.",
+    "An authenticated ?cursor=x request returns HTTP 400/INVALID_REQUEST before caption-store or rights readiness checks, request-body parsing, or caption registration.",
+    "The regression confirms both readiness adapters are untouched; query-free registration behavior remains covered by the existing contract suite."
+  ],
+  "limitations": [
+    "Synthetic authenticated exchange and local caption runtime only; no deployed identity, policy-engine admission, or production HTTP qualification is established.",
+    "HTTP-operation-parity remains OPEN for other route adapters, owner acceptance, and V1 canonical adapter admission."
+  ],
+  "sourceReuseAssessments": [
+    {
+      "scope": "Reject undeclared caption-registration query parameters before runtime readiness checks, body parsing, or registration.",
+      "executedSha256": "d68f8d3cf07abaebe465c89f565f95a7216839ff1c2f925fe7fd90d0ea9f64a4",
+      "currentPath": "launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java",
+      "currentSha256": "4d8ed65538c7bda9c4e75866b02b93ad383c1fffb83155e358755c1dee3e2be4",
+      "delta": "Caption registration and stream frame/connect now reject undeclared query parameters before readiness/body/registration or session lookup/mutation; the prior route behavior covered by this evidence is unchanged. POST /api/v1/jobs now rejects undeclared queries before body parsing or runtime.submit; the route-specific behavior covered by this earlier evidence is unchanged. POST /api/v1/streams/{sessionId}/close now rejects undeclared queries before lookup/close; prior route-specific behavior in this evidence is unchanged. Independent route-local query guards were added for caption registration, stream frame/connect/close, and job submission; the earlier route behavior covered by this evidence remains unchanged.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    },
+    {
+      "scope": "Reject undeclared caption-registration query parameters before runtime readiness checks, body parsing, or registration.",
+      "executedSha256": "02dc183edc0c6fd4810f6e346e7a856946b507d178b5c3b5c6d1a53682dc4474",
+      "currentPath": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpContractParityTest.java",
+      "currentSha256": "4de48763df53bf48fc59537df475fd61698c858d96c4e7a60fe4f0c113223ad0",
+      "delta": "No-query contract assertions were added for caption registration and stream frame/connect; prior route contract assertions remain unchanged and the contract selector was rerun. The job-submission contract now asserts no query parameters and the existing 400 response; unrelated route contract assertions remain unchanged. Contract parity now asserts close no-query/400/404 and the existing 404 responses for connect/frame; prior route assertions remain unchanged and the suite was rerun. Contract parity now asserts 404 responses for upload chunk and completion; the full contract selector was rerun and prior route assertions remain passing. Contract parity now asserts the job-read 400 response; its route inventory and existing requestId contract assertion remain passing. Independent OpenAPI contract assertions were added for route query and 400/404/422 response parity; this earlier route-specific contract remains valid and full parity selectors passed in later slices.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    },
+    {
+      "scope": "Reject undeclared caption-registration query parameters before runtime readiness checks, body parsing, or registration.",
+      "executedSha256": "79a478f2f673690353a84cd8f83cf1d384cb4ccdd35aedec8aac6c5db752aed6",
+      "currentPath": "contracts/openapi/media.yaml",
+      "currentSha256": "0cf33fb3c9e03a12f3b8aa7359ac2c386dff192e48fc06ca5f6d20cc5d9e2b74",
+      "delta": "HTTP 400 invalid-request responses were added for stream frame and stream connect; other route contracts covered by this evidence are unchanged. OpenAPI now documents 400/404 for stream close and the existing 404 responses for connect/frame; other route contracts covered by this evidence are unchanged. OpenAPI now documents existing 404/UPLOAD_NOT_FOUND responses for PUT upload chunk and POST upload completion; other route contracts covered by this evidence are unchanged. OpenAPI now documents HTTP 400 for GET /api/v1/jobs/{jobId} invalid/malformed queries while preserving its declared requestId parameter; other route contracts covered by this evidence are unchanged. OpenAPI gained route-local 400/404/422 responses for independent HTTP operations; contract fields consumed by this earlier route evidence remain unchanged.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    },
+    {
+      "scope": "Reject undeclared caption-registration query parameters before runtime readiness checks, body parsing, or registration.",
+      "executedSha256": "d1386741ac7db750bc66028ac7f4f764d69f1af0e9f3108331ffe02a87f7b716",
+      "currentPath": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpDeclaredRouteParityTest.java",
+      "currentSha256": "28e7c5bf4027aa8cda08d14e204e11fa62372daef602ab59b23896f8fc5edc3a",
+      "delta": "Independent route regressions were added for caption registration and invalid consent-list limits; earlier route-specific assertions covered by this evidence remain unchanged.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    }
+  ]
+}

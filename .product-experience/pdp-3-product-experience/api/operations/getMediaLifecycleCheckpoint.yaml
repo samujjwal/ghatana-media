@@ -1,0 +1,24 @@
+schemaVersion: media.api-operation.v1
+operationId: getMediaLifecycleCheckpoint
+route: { method: GET, path: /api/v1/lifecycle-events/checkpoint }
+decisionRef: .product-experience/decision-log.md#PXD-268
+authorityRefs:
+  - .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor
+  - .product-experience/pdp-2-design-interface-system/api/auth.yaml#nativeLifecycleEventOperations
+authentication: verified-host-identity
+permission: media:event:read
+consumerKey: [trustedTenant, verifiedPrincipal]
+consumerGroup: { const: media.lifecycle.v1, callerSelectable: false }
+response:
+  status: 200
+  schema: MediaLifecycleCheckpoint.v1
+  schemaRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/MediaLifecycleCheckpoint.v1
+  fields: [authorityRef, consumerGroup, version, nativePosition, "cursor?"]
+  meaning: local-delivery-checkpoint-only; no-consumer-effect-or-job-finality-claim
+errors:
+  401: missing-or-invalid-verified-identity
+  403: missing-current-exact-PolicyEngine-ALLOW
+  410: RESET_REQUIRED-for-checkpoint-below-retained-feed-floor
+  503: authoritative-PolicyEngine-or-checkpoint-store-unavailable
+negativeCases: [caller-selected-consumer-or-tenant,checkpoint-read-authorizes-event-feed,checkpoint-inferred-from-V043-or-published_at,effect-or-finality-inferred]
+status: owner-defined-contract; implementation-and-runtime-admission-open

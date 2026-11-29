@@ -244,7 +244,7 @@ final class MediaDevTranslationRuntime {
                 outputs -> replay(tenantId, principalId, outputs, LANE_TRANSLATE),
                 () -> produceTranslation(tenantId, principalId, request, source, segments, rights),
                 translation -> List.of(new OutputRef("translation", translation.output().artifact().artifactId(),
-                        translation.output().artifact().version().value())),
+                        translation.output().artifact().versionId())),
                 () -> new MediaDevSpeechRuntime.SpeechRequestReusedException(
                         new IllegalArgumentException("requestId used with a different request")));
     }
@@ -365,7 +365,7 @@ final class MediaDevTranslationRuntime {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("translation")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
         return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.output().artifact().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.output().artifact(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
     }
 
@@ -437,7 +437,7 @@ final class MediaDevTranslationRuntime {
                     return new Translation(output, current.sourceLanguage(), current.targetLanguage(), revised);
                 },
                 translation -> List.of(new OutputRef("translation", translation.output().artifact().artifactId(),
-                        translation.output().artifact().version().value())),
+                        translation.output().artifact().versionId())),
                 () -> new MediaDevSpeechRuntime.SpeechRequestReusedException(
                         new IllegalArgumentException("requestId used with a different request")));
     }

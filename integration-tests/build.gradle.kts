@@ -15,6 +15,10 @@ version = rootProject.version
 
 description = "Audio-Video end-to-end integration tests (STT, TTS, multi-service workflows)"
 
+val focusedRuntimeIntegration = providers.gradleProperty("ghatana.media.compositeScope").orNull == "FOCUSED"
+        && providers.gradleProperty("ghatana.media.focusedModules").orNull.orEmpty()
+            .split(',').any { it.trim().equals("runtime-integration", ignoreCase = true) }
+
 dependencies {
     // Runtime helpers shared across audio-video Java modules
     testImplementation(project(":services:media:libs:java:common"))
@@ -32,18 +36,23 @@ dependencies {
     // Real launcher + durable-provider wiring for launcher-level end-to-end tests
     testImplementation(project(":services:media:launcher"))
     testImplementation(project(":services:media:modules:intelligence:multimodal-service"))
+    testImplementation(project(":services:media:modules:infrastructure:messaging"))
     testImplementation(project(":services:media:runtime-contracts"))
     testImplementation(project(":services:media:providers:aws-postgresql"))
-    // IT-04 source-free fail-closed checks for optional platform adapters.
-    testImplementation(project(":services:media:adapters:data-cloud-media"))
+    // Data Cloud remains an optional FULL-profile adapter; runtime-integration FOCUSED
+    // deliberately compiles without the Data Cloud project or its owning Ghatana service.
+    if (!focusedRuntimeIntegration) {
+        testImplementation(project(":services:media:adapters:data-cloud-media"))
+        testImplementation(project(":services:data-cloud:planes:shared-spi"))
+    }
     testImplementation(project(":services:media:adapters:agent-tools-media"))
     testImplementation(project(":ghatana-tools:runtime:java:tool-contracts"))
     testImplementation(project(":ghatana-tools:runtime:java:tool-runtime"))
     testImplementation(project(":ghatana-tools:runtime:java:tool-test-support"))
-    testImplementation(project(":services:data-cloud:planes:shared-spi"))
 
     // Platform testing utilities (EventloopTestBase, etc.)
     testImplementation("com.ghatana.platform:governance:${providers.gradleProperty("ghatana.shared.version").get()}")
+    testImplementation("com.ghatana.platform:messaging:${providers.gradleProperty("ghatana.shared.version").get()}")
     testImplementation("com.ghatana.platform:testing:${providers.gradleProperty("ghatana.shared.version").get()}")
     testImplementation("com.ghatana.platform:testing-activej:${providers.gradleProperty("ghatana.shared.version").get()}")
 
@@ -65,6 +74,16 @@ dependencies {
     testImplementation(libs.mockito.junit.jupiter)
 
     testRuntimeOnly(libs.junit.platform.launcher)
+}
+
+if (focusedRuntimeIntegration) {
+    sourceSets.test {
+        java.exclude(
+            "com/ghatana/media/launcher/MediaDataCloudBoundaryIT.java",
+            "com/ghatana/audio/video/integration/AudioVideoDataCloudAepAgentE2ETest.java",
+            "com/ghatana/audio/video/integration/AudioVideoDataCloudAepIntegrationJourneyTest.java"
+        )
+    }
 }
 
 tasks.test {

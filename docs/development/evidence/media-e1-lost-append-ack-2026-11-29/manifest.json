@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "ghatana.media.verification.evidence.v1",
+  "evidenceId": "media-e1-lost-append-ack-2026-11-29",
+  "taskRefs": [
+    "media.dev.transactional-event-outbox"
+  ],
+  "slice": "PXD-268 E1.4 joined native feed availability and optional Event Plane lost-ACK reconciliation",
+  "scope": "Local DEV_ONLY launcher integration using PostgreSQL and LocalStack. This proves the same in-flight V043 append can be reconciled by exact readback after a dropped acknowledgement; it does not claim live Event Plane qualification or persistent OUTCOME_UNKNOWN recovery.",
+  "runtime": {
+    "gradle": "9.8.2",
+    "jdk": "Temurin 27.0.1+35",
+    "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+    "compositeScope": "FOCUSED",
+    "focusedModules": "runtime-integration",
+    "database": "PostgreSQL 16 Testcontainers",
+    "artifactStore": "LocalStack S3 3.8 Testcontainers",
+    "launcher": "separate local MediaLauncher process with synthetic DEV_ONLY identity and local Event Plane fixture"
+  },
+  "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/home/samujjwal/.gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH ./gradlew --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FOCUSED -Pghatana.media.focusedModules=runtime-integration :services:media:integration-tests:test --tests 'com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.eventPlaneLostAppendAckLeavesNativeFeedAvailableAndReconcilesWithoutDuplicate' --no-parallel --max-workers=2 --console=plain",
+  "selector": "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.eventPlaneLostAppendAckLeavesNativeFeedAvailableAndReconcilesWithoutDuplicate",
+  "result": {
+    "tests": 1,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "junitSeconds": 39.775,
+    "gradleSummary": "BUILD SUCCESSFUL; 136 actionable tasks (3 executed, 133 up-to-date)"
+  },
+  "claims": [
+    "The PostgreSQL-backed accepted-job event is committed before its optional Event Plane append is attempted.",
+    "While the Event Plane fixture holds and then drops the append acknowledgement, canonical job readback and the Media-native lifecycle feed remain available; the feed consumer applies the event and commits its checkpoint acknowledgement.",
+    "Exact readback identifies the already committed external event, V043 stores its receipt and offset, and the accepted event is POSTed exactly once.",
+    "The focused runtime-integration profile compiles without Data Cloud project dependencies while retaining Data Cloud cases in the full profile and keeping the independent Action Plane case in the focused source set."
+  ],
+  "limitations": [
+    "This uses a synthetic loopback Event Plane fixture and local development stores; it is not a live broker receipt, deployed subscriber effect, production admission, or release qualification.",
+    "The test covers exact reconciliation within the same in-flight publisher invocation. If append and exact lookup are both unavailable, current source marks the row OUTCOME_UNKNOWN and the ordinary drain excludes dead-lettered rows; a separate source-authorized exact-reconciliation path remains unresolved.",
+    "Nine-family durable writer parity, deployed subscriber authorization/effects, terminal readback, V011/V016 ownership, optional bridge production receipts, and the source-blocked stream.opened operation binding remain open. The task state and denominator are unchanged."
+  ],
+  "materials": [
+    {
+      "path": "integration-tests/build.gradle.kts",
+      "sha256": "8f52d6bafa676304152d0cada4ad8c6ea48a8565680a065973a537f6178a3b5a",
+      "role": "focused dependency/profile boundary"
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevJobRestartRecoveryIT.java",
+      "sha256": "36ecc32c228e89f41c350ff9d5e70f6f0f5671cf7d6f3e71a27f8c7f182751e0",
+      "role": "process-level joined integration selector"
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/launcher/MediaOptionalPlatformBoundaryIT.java",
+      "sha256": "1b01e3859df0c52efcff15758db95438a3b6676fc1486c9f6dc9eafc6bbd8813",
+      "role": "focused Action Plane and Event Plane boundary source"
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDataCloudBoundaryIT.java",
+      "sha256": "f2352ed850648fc5946cb43aac2a61d146e6fc9ce58d21a88d2238fa8cf9fbf7",
+      "role": "Data Cloud cases retained for full profile"
+    },
+    {
+      "path": "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java",
+      "sha256": "732128503e8deba930cd527a6c20515e376b3174cabddff6a6e947db09539769",
+      "role": "optional bridge worker and runtime composition"
+    },
+    {
+      "path": "launcher/src/main/java/com/ghatana/media/launcher/MediaLifecyclePublisher.java",
+      "sha256": "b73aa76c4c5336f51f6c440c85976f46525e81247d7fcf6f278721beae6e68c5",
+      "role": "append, idempotency, and exact-readback contract"
+    },
+    {
+      "path": "providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaLifecycleOutboxSource.java",
+      "sha256": "3d3ce2119e52fee8f992871a8459e7703f8e0a24f5d48c5323da2fa7fb4e9504",
+      "role": "V043 durable claim and receipt acknowledgement"
+    },
+    {
+      "path": "providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaLifecycleProjectionStore.java",
+      "sha256": "576c86cb5e64d0d4bd16f4290f98e8f3539c3f4a4236da1c84b9de53e8ca2d99",
+      "role": "local consumer projection receipt"
+    },
+    {
+      "path": "integration-tests/build/test-results/test/TEST-com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.xml",
+      "sha256": "ffe331547692d3cd2516aaf44c568323791ed03774978fecf22fa21ee299ad0f",
+      "role": "JUnit result; copied into this evidence directory"
+    }
+  ],
+  "diffCheck": "PASS"
+}

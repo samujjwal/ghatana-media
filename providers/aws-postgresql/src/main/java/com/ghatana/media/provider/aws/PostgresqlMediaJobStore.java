@@ -23,6 +23,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptObservatio
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RecoveryCursor;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -34,6 +36,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -45,6 +48,61 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @doc.pattern Repository
  */
 public final class PostgresqlMediaJobStore implements MediaJobStore {
+    private static final Set<String> VISION_V1_TYPED_INLINE_EMPTY_OUTPUT_OPERATION_REFS = Set.of(
+            "media.operation.capability.media-vision-detect",
+            "media.operation.capability.media-vision-classify",
+            "media.operation.capability.media-vision-segment-image",
+            "media.operation.capability.media-vision-segment-video",
+            "media.operation.capability.media-vision-track-object",
+            "media.operation.capability.media-vision-track-point",
+            "media.operation.capability.media-vision-estimate-optical-flow",
+            "media.operation.capability.media-vision-estimate-depth",
+            "media.operation.capability.media-vision-estimate-surface-normals",
+            "media.operation.capability.media-vision-estimate-human-pose",
+            "media.operation.capability.media-vision-estimate-hand-pose",
+            "media.operation.capability.media-vision-estimate-face-landmarks",
+            "media.operation.capability.media-vision-analyze-expression",
+            "media.operation.capability.media-vision-analyze-gaze",
+            "media.operation.capability.media-vision-matte-foreground-background",
+            "media.operation.capability.media-vision-segment-motion",
+            "media.operation.capability.media-vision-estimate-saliency",
+            "media.operation.capability.media-vision-classify-scene",
+            "media.operation.capability.media-vision-detect-shot-boundary",
+            "media.operation.capability.media-vision-estimate-camera-motion");
+    private static final Set<String> VISION_V1_MAPPED_OUTPUT_OPERATION_REFS = Set.of(
+            "media.operation.capability.media-vision-detect",
+            "media.operation.capability.media-vision-classify",
+            "media.operation.capability.media-vision-segment-image",
+            "media.operation.capability.media-vision-segment-video",
+            "media.operation.capability.media-vision-track-object",
+            "media.operation.capability.media-vision-track-point",
+            "media.operation.capability.media-vision-estimate-optical-flow",
+            "media.operation.capability.media-vision-estimate-depth",
+            "media.operation.capability.media-vision-estimate-surface-normals",
+            "media.operation.capability.media-vision-estimate-human-pose",
+            "media.operation.capability.media-vision-estimate-hand-pose",
+            "media.operation.capability.media-vision-estimate-face-landmarks",
+            "media.operation.capability.media-vision-analyze-expression",
+            "media.operation.capability.media-vision-analyze-gaze",
+            "media.operation.capability.media-vision-matte-foreground-background",
+            "media.operation.capability.media-vision-segment-motion",
+            "media.operation.capability.media-vision-estimate-saliency",
+            "media.operation.capability.media-vision-classify-scene",
+            "media.operation.capability.media-vision-detect-shot-boundary",
+            "media.operation.capability.media-vision-estimate-camera-motion",
+            "media.operation.capability.media-vision-scene-text-region-track",
+            "media.operation.capability.media-vision-scene-text-observation-create");
+    private static final Set<String> MULTIMODAL_V1_MAPPED_OUTPUT_OPERATION_REFS = Set.of(
+            "media.operation.capability.media-multimodal-analyze-cross-modal",
+            "media.operation.capability.media-multimodal-describe",
+            "media.operation.capability.media-multimodal-summarize",
+            "media.operation.capability.media-multimodal-extract-structured",
+            "media.operation.capability.media-multimodal-associate-speaker-face",
+            "media.operation.capability.media-multimodal-relate-scene-audio",
+            "media.operation.capability.media-multimodal-observe-source-grounded");
+
+    private record PersistedJobOperationBinding(JobType jobType, String operationRef, Long operationVersion) { }
+
     private final MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
@@ -111,14 +169,21 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         "INSERT INTO media_processing_jobs "
                                 + "(tenant_id,job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,"
                                 + "started_at,completed_at,result_json,failure_code,version,expected_artifact_version,"
-                                + "submission_digest,request_fingerprint,stt_request_snapshot,mm_operation_snapshot) "
-                                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                                + "submission_digest,request_fingerprint,stt_request_snapshot,mm_operation_snapshot,"
+                                + "canonical_target_operation_ref,canonical_target_operation_version) "
+                                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
                     bind(statement, persistable);
                     statement.setString(16, submissionDigest.isBlank()
                             ? persistable.requestFingerprint() : submissionDigest);
                     statement.setString(17, persistable.requestFingerprint());
                     statement.setString(18, encodeSttSnapshot(sttSnapshot));
                     statement.setString(19, encodeMmSnapshot(mmSnapshot));
+                    statement.setString(20, persistable.canonicalTargetOperationRef());
+                    if (persistable.canonicalTargetOperationVersion() == null) {
+                        statement.setNull(21, java.sql.Types.BIGINT);
+                    } else {
+                        statement.setLong(21, persistable.canonicalTargetOperationVersion());
+                    }
                     statement.executeUpdate();
                 }
                 PostgresqlMediaOutboxPublicationSource.append(connection,
@@ -130,7 +195,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                                         "providerId", persistable.providerId(), "status", persistable.status().name()),
                                 persistable.createdAt(), persistable.requestId()), state);
                 if (acceptedEvent != null) {
-                    PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), acceptedEvent);
+                    PostgresqlMediaLifecycleOutboxWriter.insert(
+                            connection, state.mapper(), acceptedEvent, state.lifecycleIdentifierRedactor());
                 }
                 connection.commit();
                 return persistable;
@@ -156,10 +222,28 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
 
     @Override
     public ProcessingJob update(ProcessingJob expected, ProcessingJob updated) {
+        return updateInternal(expected, updated, null);
+    }
+
+    @Override
+    public boolean supportsAtomicCancellationRequestLifecycleIntent() {
+        return true;
+    }
+
+    @Override
+    public ProcessingJob updateWithCancellationRequestIntent(
+            ProcessingJob expected, ProcessingJob updated, MediaLifecycleEventIntent event) {
+        java.util.Objects.requireNonNull(event, "event");
+        return updateInternal(expected, updated, event);
+    }
+
+    private ProcessingJob updateInternal(
+            ProcessingJob expected, ProcessingJob updated, MediaLifecycleEventIntent event) {
         ensureOpen();
         validateUpdate(expected, updated);
         requireMutableTransition(expected, updated);
         ProcessingJob persistable = sanitizeForPersistence(updated);
+        if (event != null) validateCancellationRequestIntent(persistable, event);
         String sql = "UPDATE media_processing_jobs SET provider_id=?,status=?,started_at=?,completed_at=?,"
                 + "result_json=?,failure_code=?,version=? WHERE tenant_id=? AND job_id=? AND version=? "
                 + "AND COALESCE(expected_artifact_version,'')=?";
@@ -194,6 +278,23 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                                             "artifactId", persistable.artifactId(), "jobType", persistable.jobType().name(),
                                             "providerId", persistable.providerId(), "status", persistable.status().name(),
                                             "failureCode", persistable.failureCode()), occurredAt, persistable.requestId()), state);
+                    if (expected.status() == JobStatus.ACCEPTED && persistable.status() == JobStatus.FAILED
+                            && PostgresqlMediaLifecycleOutboxWriter.findOrigin(connection, state.mapper(),
+                                    persistable.tenantId(), "media.job.accepted", "processing-job",
+                                    persistable.jobId()) != null) {
+                        MediaLifecycleEvent failedEvent = new MediaLifecycleEvent(
+                                "media:media.job.failed:" + persistable.jobId() + ":" + persistable.version(),
+                                "media.job.failed", persistable.tenantId(), persistable.principalId(),
+                                persistable.requestId(), persistable.requestId(), "processing-job",
+                                persistable.jobId(), persistable.version(), "INTERNAL", occurredAt, Map.of());
+                        PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), failedEvent,
+                                state.lifecycleIdentifierRedactor(), 0);
+                    }
+                }
+                if (event != null) {
+                    PostgresqlMediaLifecycleOutboxWriter.insertIntent(
+                            connection, state.mapper(), event.withOccurredAt(currentDatabaseTime(connection)),
+                            state.lifecycleIdentifierRedactor());
                 }
                 connection.commit();
                 return persistable;
@@ -204,6 +305,48 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             }
         } catch (SQLException failure) {
             throw databaseFailure("open Media job update transaction", failure);
+        }
+    }
+
+    private static void validateCancellationRequestIntent(
+            ProcessingJob job, MediaLifecycleEventIntent event) {
+        Map<?, ?> cancellation = cancellationRequest(job);
+        Object requestId = cancellation == null ? null : cancellation.get("requestId");
+        Object originCorrelationId = cancellation == null ? null : cancellation.get("originCorrelationId");
+        Object causeValue = cancellation == null ? null : cancellation.get("parentCancellationCause");
+        String expectedCausationId = "";
+        if (causeValue instanceof Map<?, ?> cause) {
+            Object parentEventId = cause.get("parentCancellationEventId");
+            if (parentEventId instanceof String text) expectedCausationId = text;
+        }
+        Map<String, Object> payload = event.payload();
+        if (terminal(job.status())
+                || !"media.job.cancel_requested".equals(event.eventType())
+                || !job.tenantId().equals(event.tenantId())
+                || !job.principalId().equals(event.principalRef())
+                || !(originCorrelationId instanceof String canonicalCorrelationId)
+                || !canonicalCorrelationId.equals(event.correlationId())
+                || !expectedCausationId.equals(event.causationId())
+                || !"processing-job".equals(event.aggregateType())
+                || !job.jobId().equals(event.aggregateId())
+                || job.version() != event.aggregateVersion()
+                || !(requestId instanceof String canonicalRequestId)
+                || !payload.keySet().equals(java.util.Set.of(
+                        "jobId", "cancellationRequestId", "cancellationDisposition"))
+                || !job.jobId().equals(payload.get("jobId"))
+                || !canonicalRequestId.equals(payload.get("cancellationRequestId"))
+                || !"REQUESTED_NOT_FINAL".equals(payload.get("cancellationDisposition"))) {
+            throw new IllegalArgumentException(
+                    "Media cancellation-request intent must exactly match the persisted P1 request transition");
+        }
+    }
+
+    private static Instant currentDatabaseTime(Connection connection) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT clock_timestamp()")) {
+            try (ResultSet row = statement.executeQuery()) {
+                if (!row.next()) throw new SQLException("database did not return cancellation-request clock");
+                return row.getTimestamp(1).toInstant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            }
         }
     }
 
@@ -274,7 +417,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         try (Connection connection = state.connection();
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,started_at,completed_at,"
-                             + "result_json,failure_code,version,expected_artifact_version,COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint "
+                             + "result_json,failure_code,version,expected_artifact_version,COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
+                             + "canonical_target_operation_ref,canonical_target_operation_version "
                              + "FROM media_processing_jobs "
                              + "WHERE tenant_id=? AND job_id=?")) {
             statement.setString(1, tenantId);
@@ -335,7 +479,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         try (Connection connection = state.connection();
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,started_at,"
-                             + "completed_at,result_json,failure_code,version,expected_artifact_version,COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint "
+                             + "completed_at,result_json,failure_code,version,expected_artifact_version,"
+                             + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
+                             + "canonical_target_operation_ref,canonical_target_operation_version "
                 + "FROM media_processing_jobs "
                              + "WHERE tenant_id=? ORDER BY created_at DESC,job_id LIMIT ?")) {
             statement.setString(1, tenantId);
@@ -399,7 +545,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 try (PreparedStatement statement = connection.prepareStatement(
                         "SELECT job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,started_at,"
                                 + "completed_at,result_json,failure_code,version,expected_artifact_version,"
-                                + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint "
+                                + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
+                                + "canonical_target_operation_ref,canonical_target_operation_version "
                                 + "FROM media_processing_jobs WHERE tenant_id=? AND principal_id=? "
                                 + "ORDER BY created_at DESC,job_id LIMIT ?")) {
                     statement.setString(1, tenantId);
@@ -540,7 +687,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT tenant_id,job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,"
                              + "created_at,started_at,completed_at,result_json,failure_code,version,expected_artifact_version,"
-                             + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint "
+                             + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
+                             + "canonical_target_operation_ref,canonical_target_operation_version "
                              + "FROM media_processing_jobs WHERE status IN ('ACCEPTED','RUNNING') "
                              + "AND (lease_expires_at IS NULL OR lease_expires_at<=?) "
                              + after + "ORDER BY created_at,tenant_id,job_id LIMIT ?")) {
@@ -650,7 +798,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         "media:attempt-dispatch:" + attempt.jobId() + ":" + attempt.attemptNumber(),
                         "media.job.attempt.dispatch_intended", attempt.tenantId(), accepted.principalId(),
                         attempt.requestId(), attempt.requestId(), "job", attempt.jobId(), running.version(),
-                        "INTERNAL", Instant.now(), payload));
+                        "INTERNAL", Instant.now(), payload), state.lifecycleIdentifierRedactor());
                 connection.commit();
                 return new AttemptStart(running, attempt);
             } catch (RuntimeException | SQLException failure) {
@@ -842,7 +990,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         boolean compatible = switch (observation.finality()) {
             case SUCCEEDED -> terminal.status() == JobStatus.COMPLETED
                     || (terminal.status() == JobStatus.FAILED
-                    && "RESULT_GOVERNANCE_FAILED".equals(terminal.failureCode()));
+                    && providerSuccessFinalizationFailure(terminal.failureCode()));
             case FAILED -> terminal.status() == JobStatus.FAILED;
             case NO_EFFECT_PROVEN -> terminal.status() == JobStatus.FAILED
                     || terminal.status() == JobStatus.CANCELLED
@@ -851,6 +999,22 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         };
         if (!compatible) throw new IllegalArgumentException("provider finality is incompatible with terminal job status");
         ProcessingJob persistable = sanitizeForPersistence(terminal);
+        boolean exactTypedInlineVisionBinding = isTypedInlineVisionV1(persistable);
+        boolean completedEvent = "media.job.completed".equals(lifecycleEvent.eventType());
+        boolean deferMultimodalOutputValidation = completedEvent && persistable.jobType() == JobType.MULTIMODAL;
+        boolean suppressUnmappedCompletionEvent = !deferMultimodalOutputValidation
+                && suppressUnmappedCompletionEvent(persistable, observation, lifecycleEvent, null);
+        List<MediaArtifactVersionReference> completedOutputs = completedEvent && !deferMultimodalOutputValidation
+                && !suppressUnmappedCompletionEvent
+                ? parseCompletedOutputManifest(persistable) : List.of();
+        if (completedEvent && !deferMultimodalOutputValidation && !suppressUnmappedCompletionEvent) {
+            validateCompletedOutputMapping(persistable, completedOutputs,
+                    transcriptStore != null && transcriptDraft != null && transcriptVersionRef != null
+                            && !transcriptVersionRef.isBlank(), attempt, null);
+            if (exactTypedInlineVisionBinding) {
+                validateTypedInlineVisionValueIsNotPersisted(persistable, observation);
+            }
+        }
         String resultJson = json(persistable.result());
         String resultJsonFromObservation = json(observation.result());
         String resultDigest = sha256(resultJsonFromObservation);
@@ -859,6 +1023,20 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             connection.setAutoCommit(false);
             Timestamp databaseDeadline = null;
             try {
+                boolean exactMappedMultimodalOutputBinding = false;
+                if (deferMultimodalOutputValidation) {
+                    PersistedJobOperationBinding persistedBinding = lockPersistedJobOperationBinding(
+                            connection, expected);
+                    requirePersistedOperationBinding(expected, persistedBinding);
+                    suppressUnmappedCompletionEvent = suppressUnmappedCompletionEvent(
+                            persistable, observation, lifecycleEvent, persistedBinding);
+                    if (!suppressUnmappedCompletionEvent) {
+                        completedOutputs = parseCompletedOutputManifest(persistable);
+                        validateCompletedOutputMapping(
+                                persistable, completedOutputs, false, attempt, persistedBinding);
+                        exactMappedMultimodalOutputBinding = isMappedMultimodalArtifactOutputBinding(persistedBinding);
+                    }
+                }
                 databaseDeadline = jobDeadline == null
                         ? null : databaseDeadline(connection, jobDeadline);
                 String stateName = switch (observation.finality()) {
@@ -889,10 +1067,16 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateAttempt.setString(13, observation.query().providerReceiptId());
                     if (updateAttempt.executeUpdate() != 1) throw new IllegalStateException("Media attempt finality fence changed");
                 }
+                if (completedEvent && !suppressUnmappedCompletionEvent) {
+                    recordCompletedAttemptOutputs(connection, attempt, expected.principalId(), completedOutputs, now);
+                }
                 String jobSql = "UPDATE media_processing_jobs SET provider_id=?,status=?,started_at=?,completed_at=?,"
                         + "result_json=?,failure_code=?,version=? WHERE tenant_id=? AND job_id=? AND version=? "
                         + "AND COALESCE(expected_artifact_version,'')=? AND lease_owner=? AND lease_token=? AND lease_expires_at>?"
-                        + (databaseDeadline == null ? "" : " AND ? > clock_timestamp()");
+                        + (databaseDeadline == null ? "" : " AND ? > clock_timestamp()")
+                        + (exactTypedInlineVisionBinding || exactMappedMultimodalOutputBinding
+                                ? " AND canonical_target_operation_ref=? AND canonical_target_operation_version=?"
+                                : "");
                 try (PreparedStatement updateJob = connection.prepareStatement(jobSql)) {
                     updateJob.setString(1, persistable.providerId());
                     updateJob.setString(2, persistable.status().name());
@@ -908,7 +1092,12 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setString(12, attemptLeaseOwner(connection, attempt));
                     updateJob.setLong(13, attempt.fencingToken());
                     updateJob.setLong(14, System.currentTimeMillis());
-                    if (databaseDeadline != null) updateJob.setTimestamp(15, databaseDeadline);
+                    int nextParameter = 15;
+                    if (databaseDeadline != null) updateJob.setTimestamp(nextParameter++, databaseDeadline);
+                    if (exactTypedInlineVisionBinding || exactMappedMultimodalOutputBinding) {
+                        updateJob.setString(nextParameter++, persistable.canonicalTargetOperationRef());
+                        updateJob.setLong(nextParameter, persistable.canonicalTargetOperationVersion());
+                    }
                     if (updateJob.executeUpdate() != 1) {
                         if (databaseDeadline != null && deadlineElapsed(connection, databaseDeadline)) {
                             throw new MediaJobFinalizationDeadlineExceededException(
@@ -929,7 +1118,11 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                             attempt.attemptNumber(), attempt.fencingToken(), attempt.requestFingerprint(),
                             transcriptVersionRef);
                 }
-                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
+                if (!suppressUnmappedCompletionEvent) {
+                    PostgresqlMediaLifecycleOutboxWriter.insert(
+                            connection, state.mapper(), lifecycleEvent, state.lifecycleIdentifierRedactor(),
+                            attempt.attemptNumber());
+                }
                 if (databaseDeadline != null && deadlineElapsed(connection, databaseDeadline)) {
                     throw new MediaJobFinalizationDeadlineExceededException(
                             "Media job processing deadline elapsed before durable commit");
@@ -1163,7 +1356,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setLong(14, now);
                     if (updateJob.executeUpdate() != 1) throw new IllegalStateException("Media job fence changed");
                 }
-                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
+                PostgresqlMediaLifecycleOutboxWriter.insert(
+                        connection, state.mapper(), lifecycleEvent, state.lifecycleIdentifierRedactor());
                 connection.commit();
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
@@ -1250,7 +1444,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         throw new IllegalStateException("Media unknown-job finality fence changed");
                     }
                 }
-                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
+                PostgresqlMediaLifecycleOutboxWriter.insert(
+                        connection, state.mapper(), lifecycleEvent, state.lifecycleIdentifierRedactor());
                 connection.commit();
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
@@ -1316,7 +1511,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setLong(12, now);
                     if (updateJob.executeUpdate() != 1) throw new IllegalStateException("Media pre-dispatch job fence changed");
                 }
-                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
+                PostgresqlMediaLifecycleOutboxWriter.insert(
+                        connection, state.mapper(), lifecycleEvent, state.lifecycleIdentifierRedactor(),
+                        attempt.attemptNumber());
                 connection.commit();
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
@@ -1408,7 +1605,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setLong(12, now);
                     if (updateJob.executeUpdate() != 1) throw new IllegalStateException("Media recovery job fence changed");
                 }
-                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
+                PostgresqlMediaLifecycleOutboxWriter.insert(
+                        connection, state.mapper(), lifecycleEvent, state.lifecycleIdentifierRedactor());
                 connection.commit();
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
@@ -1446,6 +1644,16 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         };
         if (!compatible) throw new IllegalArgumentException("provider finality is incompatible with terminal job status");
         ProcessingJob persistable = sanitizeForPersistence(terminal);
+        boolean completedEvent = "media.job.completed".equals(lifecycleEvent.eventType());
+        boolean deferMultimodalOutputValidation = completedEvent && persistable.jobType() == JobType.MULTIMODAL;
+        boolean suppressUnmappedCompletionEvent = !deferMultimodalOutputValidation
+                && suppressUnmappedCompletionEvent(persistable, observation, lifecycleEvent, null);
+        List<MediaArtifactVersionReference> completedOutputs = completedEvent && !deferMultimodalOutputValidation
+                && !suppressUnmappedCompletionEvent
+                ? parseCompletedOutputManifest(persistable) : List.of();
+        if (completedEvent && !deferMultimodalOutputValidation && !suppressUnmappedCompletionEvent) {
+            validateCompletedOutputMapping(persistable, completedOutputs, false, attempt, null);
+        }
         String resultJsonFromObservation = json(observation.result());
         String resultDigest = sha256(resultJsonFromObservation);
         String stateName = switch (observation.finality()) {
@@ -1457,6 +1665,20 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
             try {
+                boolean exactMappedMultimodalOutputBinding = false;
+                if (deferMultimodalOutputValidation) {
+                    PersistedJobOperationBinding persistedBinding = lockPersistedJobOperationBinding(
+                            connection, expected);
+                    requirePersistedOperationBinding(expected, persistedBinding);
+                    suppressUnmappedCompletionEvent = suppressUnmappedCompletionEvent(
+                            persistable, observation, lifecycleEvent, persistedBinding);
+                    if (!suppressUnmappedCompletionEvent) {
+                        completedOutputs = parseCompletedOutputManifest(persistable);
+                        validateCompletedOutputMapping(
+                                persistable, completedOutputs, false, attempt, persistedBinding);
+                        exactMappedMultimodalOutputBinding = isMappedMultimodalArtifactOutputBinding(persistedBinding);
+                    }
+                }
                 try (PreparedStatement updateAttempt = connection.prepareStatement(
                         "UPDATE media_processing_attempts SET state=?,result_json=?,result_digest=?,provenance_json=?,"
                                 + "observation_json=?,observed_at=?,updated_at=? WHERE tenant_id=? AND job_id=? "
@@ -1479,11 +1701,17 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateAttempt.setString(13, observation.query().providerReceiptId());
                     if (updateAttempt.executeUpdate() != 1) throw new IllegalStateException("Media attempt finality fence changed");
                 }
+                if (completedEvent && !suppressUnmappedCompletionEvent) {
+                    recordCompletedAttemptOutputs(connection, attempt, expected.principalId(), completedOutputs, now);
+                }
                 try (PreparedStatement updateJob = connection.prepareStatement(
                         "UPDATE media_processing_jobs SET provider_id=?,status=?,started_at=?,completed_at=?,result_json=?,"
                                 + "failure_code=?,version=? WHERE tenant_id=? AND job_id=? AND version=? AND status='RUNNING' "
                                 + "AND COALESCE(expected_artifact_version,'')=? "
-                                + "AND (lease_expires_at IS NULL OR lease_expires_at<=?)")) {
+                                + "AND (lease_expires_at IS NULL OR lease_expires_at<=?)"
+                                + (exactMappedMultimodalOutputBinding
+                                        ? " AND canonical_target_operation_ref=? AND canonical_target_operation_version=?"
+                                        : ""))) {
                     updateJob.setString(1, persistable.providerId());
                     updateJob.setString(2, persistable.status().name());
                     nullableLong(updateJob, 3, persistable.startedAt());
@@ -1496,9 +1724,17 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setLong(10, expected.version());
                     updateJob.setString(11, expected.expectedArtifactVersion());
                     updateJob.setLong(12, now);
+                    if (exactMappedMultimodalOutputBinding) {
+                        updateJob.setString(13, persistable.canonicalTargetOperationRef());
+                        updateJob.setLong(14, persistable.canonicalTargetOperationVersion());
+                    }
                     if (updateJob.executeUpdate() != 1) throw new IllegalStateException("Media recovery job fence changed");
                 }
-                PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(), lifecycleEvent);
+                if (!suppressUnmappedCompletionEvent) {
+                    PostgresqlMediaLifecycleOutboxWriter.insert(
+                            connection, state.mapper(), lifecycleEvent, state.lifecycleIdentifierRedactor(),
+                            attempt.attemptNumber());
+                }
                 connection.commit();
                 return persistable;
             } catch (RuntimeException | SQLException failure) {
@@ -1583,6 +1819,269 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         }
     }
 
+    private static List<MediaArtifactVersionReference> parseCompletedOutputManifest(ProcessingJob terminal) {
+        if (!terminal.result().containsKey("outputVersionRefs")) {
+            throw new IllegalArgumentException(
+                    "completed Media finality requires an explicit outputVersionRefs manifest");
+        }
+        Object raw = terminal.result().get("outputVersionRefs");
+        if (!(raw instanceof List<?> values) || values.size() > 64) {
+            throw new IllegalArgumentException("completed Media outputVersionRefs must be a bounded list");
+        }
+        List<MediaArtifactVersionReference> references = new ArrayList<>(values.size());
+        String previous = null;
+        for (Object value : values) {
+            if (!(value instanceof String canonical)) {
+                throw new IllegalArgumentException("completed Media outputVersionRefs must contain canonical strings");
+            }
+            MediaArtifactVersionReference reference;
+            try {
+                reference = MediaArtifactVersionReference.parse(canonical);
+            } catch (IllegalArgumentException invalid) {
+                throw new IllegalArgumentException("completed Media outputVersionRefs contains an invalid reference", invalid);
+            }
+            if (previous != null && previous.compareTo(canonical) >= 0) {
+                throw new IllegalArgumentException(
+                        "completed Media outputVersionRefs must be unique and lexically ordered");
+            }
+            references.add(reference);
+            previous = canonical;
+        }
+        return List.copyOf(references);
+    }
+
+    private static void validateCompletedOutputMapping(
+            ProcessingJob terminal,
+            List<MediaArtifactVersionReference> outputs,
+            boolean transcriptCommitReady,
+            ProcessingAttempt attempt,
+            PersistedJobOperationBinding persistedBinding) {
+        boolean valid = switch (terminal.jobType()) {
+            case TRANSCODE -> validTranscodeResult(terminal, outputs, attempt);
+            case TEXT_TO_SPEECH -> outputs.size() == 1;
+            case SPEECH_TO_TEXT -> outputs.isEmpty() && transcriptCommitReady;
+            case VISION -> validTypedInlineVisionManifest(terminal, outputs);
+            case MULTIMODAL -> validMultimodalArtifactManifest(outputs, persistedBinding);
+        };
+        if (!valid) {
+            throw new IllegalArgumentException(
+                    "completed Media artifact manifest does not match the source-defined operation output mapping");
+        }
+    }
+
+    private static boolean validMultimodalArtifactManifest(
+            List<MediaArtifactVersionReference> outputs, PersistedJobOperationBinding persistedBinding) {
+        return isMappedMultimodalArtifactOutputBinding(persistedBinding) && outputs.size() == 1;
+    }
+
+    private static boolean isMappedMultimodalArtifactOutputBinding(PersistedJobOperationBinding binding) {
+        return binding != null && binding.jobType() == JobType.MULTIMODAL
+                && Long.valueOf(1L).equals(binding.operationVersion())
+                && MULTIMODAL_V1_MAPPED_OUTPUT_OPERATION_REFS.contains(binding.operationRef());
+    }
+
+    private static PersistedJobOperationBinding lockPersistedJobOperationBinding(
+            Connection connection, ProcessingJob expected) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT job_type,canonical_target_operation_ref,canonical_target_operation_version "
+                        + "FROM media_processing_jobs WHERE tenant_id=? AND job_id=? FOR UPDATE")) {
+            statement.setString(1, expected.tenantId());
+            statement.setString(2, expected.jobId());
+            try (ResultSet row = statement.executeQuery()) {
+                if (!row.next()) {
+                    throw new IllegalStateException("Media job disappeared while resolving its persisted operation binding");
+                }
+                long version = row.getLong("canonical_target_operation_version");
+                Long operationVersion = row.wasNull() ? null : version;
+                return new PersistedJobOperationBinding(
+                        JobType.valueOf(row.getString("job_type")),
+                        row.getString("canonical_target_operation_ref"), operationVersion);
+            }
+        }
+    }
+
+    private static void requirePersistedOperationBinding(
+            ProcessingJob expected, PersistedJobOperationBinding persistedBinding) {
+        if (persistedBinding.jobType() != expected.jobType()
+                || !java.util.Objects.equals(
+                        persistedBinding.operationRef(), expected.canonicalTargetOperationRef())
+                || !java.util.Objects.equals(
+                        persistedBinding.operationVersion(), expected.canonicalTargetOperationVersion())) {
+            throw new IllegalStateException("Media job persisted operation binding changed before finalization");
+        }
+    }
+
+    /**
+     * The current local VISION output-manifest mappings cover all 20 PDP-1 v1 typed-inline operations: their
+     * typed results are inline, nonpersistent, and create no MediaArtifact output. Keep this keyed to the exact
+     * persisted job binding; artifact-backed VISION mappings remain unsupported here.
+     */
+    private static boolean validTypedInlineVisionManifest(
+            ProcessingJob terminal, List<MediaArtifactVersionReference> outputs) {
+        return isTypedInlineVisionV1(terminal) && outputs.isEmpty();
+    }
+
+    private static boolean isTypedInlineVisionV1(ProcessingJob job) {
+        return job.jobType() == JobType.VISION
+                && Long.valueOf(1L).equals(job.canonicalTargetOperationVersion())
+                && VISION_V1_TYPED_INLINE_EMPTY_OUTPUT_OPERATION_REFS.contains(
+                        job.canonicalTargetOperationRef());
+    }
+
+    private static void validateTypedInlineVisionValueIsNotPersisted(
+            ProcessingJob terminal, ProviderAttemptObservation observation) {
+        if (!terminal.result().keySet().equals(Set.of("outputVersionRefs"))
+                || !observation.result().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "typed-inline Vision result values are nonpersistent; only the empty output manifest may be stored");
+        }
+    }
+
+    private static boolean validTranscodeResult(
+            ProcessingJob terminal, List<MediaArtifactVersionReference> outputs, ProcessingAttempt attempt) {
+        if (attempt == null) return false;
+        Map<String, Object> terminalResult = terminal.result();
+        Object raw = terminalResult.get("transcodeResult");
+        if (!(raw instanceof Map<?, ?> transcode)
+                || !transcode.keySet().equals(java.util.Set.of("operationRef", "artifactType", "result"))
+                || !"media.deliver.transcode".equals(transcode.get("operationRef"))) {
+            return false;
+        }
+        Object rawResult = transcode.get("result");
+        if (!(rawResult instanceof Map<?, ?> result)) {
+            return false;
+        }
+        if ("DELIVERY_PACKAGE".equals(transcode.get("artifactType"))) {
+            return outputs.size() == 1
+                    && result.keySet().equals(java.util.Set.of("kind", "artifactVersionRef"))
+                    && "DELIVERY_PACKAGE".equals(result.get("kind"))
+                    && outputs.getFirst().canonicalRef().equals(result.get("artifactVersionRef"));
+        }
+        if ("EXPLICIT_DELIVERY_OUTCOME".equals(transcode.get("artifactType"))) {
+            String attemptId = com.ghatana.media.runtime.MediaAttemptId.fromPersistedKey(
+                    attempt.tenantId(), attempt.jobId(), attempt.attemptNumber());
+            return outputs.isEmpty()
+                    && result.keySet().equals(java.util.Set.of("kind", "reference", "disposition"))
+                    && "EXPLICIT_DELIVERY_OUTCOME".equals(result.get("kind"))
+                    && ("media-transcode-no-package:v1:" + attemptId).equals(result.get("reference"))
+                    && "NO_RECONSTRUCTION_OR_INFERENCE".equals(result.get("disposition"));
+        }
+        return false;
+    }
+
+    private static boolean providerSuccessFinalizationFailure(String failureCode) {
+        return java.util.Set.of("RESULT_GOVERNANCE_FAILED", "TTS_OUTPUT_REGISTRATION_FAILED",
+                "DELIVERY_PACKAGE_REGISTRATION_FAILED").contains(failureCode);
+    }
+
+    /**
+     * A successful provider outcome remains core job truth when its operation has no source-bound artifact output
+     * mapping. In that case persist the attempt/job finality but suppress the completed native event. Operations with
+     * a defined mapping must supply a complete manifest; their missing manifest is rejected by the required parser.
+     * Never turn an absent manifest into an explicit empty output set.
+     */
+    private static boolean suppressUnmappedCompletionEvent(
+            ProcessingJob terminal, ProviderAttemptObservation observation, MediaLifecycleEvent lifecycleEvent,
+            PersistedJobOperationBinding persistedBinding) {
+        boolean hasMappedOutput = persistedBinding == null
+                ? hasMappedTerminalOutputOperation(terminal)
+                : isMappedMultimodalArtifactOutputBinding(persistedBinding)
+                        || terminal.jobType() == JobType.VISION && hasMappedTerminalOutputOperation(terminal);
+        return "media.job.completed".equals(lifecycleEvent.eventType())
+                && terminal.status() == JobStatus.COMPLETED
+                && observation.finality() == AttemptFinality.SUCCEEDED
+                && (terminal.jobType() == JobType.VISION || terminal.jobType() == JobType.MULTIMODAL)
+                && !hasMappedOutput
+                && !terminal.result().containsKey("outputVersionRefs");
+    }
+
+    private static boolean hasMappedTerminalOutputOperation(ProcessingJob terminal) {
+        Long operationVersion = terminal.canonicalTargetOperationVersion();
+        if (operationVersion == null || operationVersion != 1L) return false;
+        return mappedTerminalOutputOperationRefs(terminal.jobType())
+                .contains(terminal.canonicalTargetOperationRef());
+    }
+
+    /** Exact v1 operation refs currently bound to terminal-output mappings in PDP-1. */
+    static Set<String> mappedTerminalOutputOperationRefs(JobType jobType) {
+        return switch (jobType) {
+            case VISION -> VISION_V1_MAPPED_OUTPUT_OPERATION_REFS;
+            case MULTIMODAL -> MULTIMODAL_V1_MAPPED_OUTPUT_OPERATION_REFS;
+            default -> Set.of();
+        };
+    }
+
+    /** Exact PDP-1 typed-inline VISION refs implemented by the local empty-manifest persistence boundary. */
+    static Set<String> locallyImplementedTypedInlineVisionOutputOperationRefs() {
+        return VISION_V1_TYPED_INLINE_EMPTY_OUTPUT_OPERATION_REFS;
+    }
+
+    private static void recordCompletedAttemptOutputs(
+            Connection connection, ProcessingAttempt attempt, String expectedPrincipalId,
+            List<MediaArtifactVersionReference> outputs, long createdAt) throws SQLException {
+        String principalId;
+        try (PreparedStatement job = connection.prepareStatement(
+                "SELECT principal_id FROM media_processing_jobs WHERE tenant_id=? AND job_id=?")) {
+            job.setString(1, attempt.tenantId());
+            job.setString(2, attempt.jobId());
+            try (ResultSet row = job.executeQuery()) {
+                if (!row.next()) throw new SQLException("completed Media output manifest has no persisted job");
+                principalId = row.getString("principal_id");
+            }
+        }
+        if (!expectedPrincipalId.equals(principalId)) {
+            throw new SQLException("completed Media output manifest principal does not match the persisted job");
+        }
+
+        for (MediaArtifactVersionReference output : outputs) {
+            String persistedVersionId;
+            String persistedSha256;
+            try (PreparedStatement artifact = connection.prepareStatement(
+                    "SELECT version_id,sha256 FROM media_artifacts WHERE tenant_id=? AND artifact_id=? "
+                            + "AND principal_id=? AND expires_at>? AND scan_status='CLEAN' FOR UPDATE")) {
+                artifact.setString(1, attempt.tenantId());
+                artifact.setString(2, output.artifactId());
+                artifact.setString(3, principalId);
+                artifact.setLong(4, createdAt);
+                try (ResultSet row = artifact.executeQuery()) {
+                    if (!row.next()) {
+                        throw new SQLException(
+                                "completed Media output artifact is absent, expired, unclean, or has a different tenant/principal");
+                    }
+                    persistedVersionId = row.getString("version_id");
+                    persistedSha256 = row.getString("sha256");
+                }
+            }
+            if (persistedVersionId == null || !persistedVersionId.equals(output.versionId())
+                    || persistedSha256 == null || !persistedSha256.matches("[0-9a-f]{64}")) {
+                throw new SQLException("completed Media output artifact version does not match committed artifact state");
+            }
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO media_processing_attempt_outputs "
+                            + "(tenant_id,job_id,attempt_number,artifact_id,artifact_sha256,artifact_version_id,created_at) "
+                            + "VALUES (?,?,?,?,?,?,?)")) {
+                insert.setString(1, attempt.tenantId());
+                insert.setString(2, attempt.jobId());
+                insert.setInt(3, attempt.attemptNumber());
+                insert.setString(4, output.artifactId());
+                insert.setString(5, persistedSha256);
+                insert.setString(6, persistedVersionId);
+                insert.setLong(7, createdAt);
+                insert.executeUpdate();
+            }
+        }
+        try (PreparedStatement marker = connection.prepareStatement(
+                "UPDATE media_processing_attempts SET outputs_recorded=TRUE WHERE tenant_id=? AND job_id=? "
+                        + "AND attempt_number=? AND state='SUCCEEDED' AND outputs_recorded=FALSE")) {
+            marker.setString(1, attempt.tenantId());
+            marker.setString(2, attempt.jobId());
+            marker.setInt(3, attempt.attemptNumber());
+            if (marker.executeUpdate() != 1) {
+                throw new SQLException("completed Media attempt output manifest could not be marked authoritative");
+            }
+        }
+    }
+
     private static String sha256(String value) {
         try {
             byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
@@ -1637,7 +2136,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     private ProcessingJob byRequest(Connection connection, String tenantId, String requestId, boolean lock)
             throws SQLException {
         String sql = "SELECT job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,started_at,"
-                + "completed_at,result_json,failure_code,version,expected_artifact_version,COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint "
+                + "completed_at,result_json,failure_code,version,expected_artifact_version,"
+                + "COALESCE(NULLIF(request_fingerprint,''),submission_digest) AS job_fingerprint,"
+                + "canonical_target_operation_ref,canonical_target_operation_version "
                 + "FROM media_processing_jobs "
                 + "WHERE tenant_id=? AND request_id=?" + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -1786,7 +2287,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 result.getString("failure_code"),
                 result.getLong("version"),
                 result.getString("expected_artifact_version"),
-                result.getString("job_fingerprint"));
+                result.getString("job_fingerprint"),
+                result.getString("canonical_target_operation_ref"),
+                nullableLongValue(result, "canonical_target_operation_version"));
     }
 
     private void bind(PreparedStatement statement, ProcessingJob job) throws SQLException {
@@ -1839,7 +2342,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 job.failureCode(),
                 job.version(),
                 job.expectedArtifactVersion(),
-                job.requestFingerprint());
+                job.requestFingerprint(),
+                job.canonicalTargetOperationRef(),
+                job.canonicalTargetOperationVersion());
     }
 
     private static Instant millisecondPrecision(Instant value) {
@@ -1856,6 +2361,10 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 || !expected.artifactId().equals(updated.artifactId())
                 || !expected.expectedArtifactVersion().equals(updated.expectedArtifactVersion())
                 || expected.jobType() != updated.jobType()
+                || !java.util.Objects.equals(
+                        expected.canonicalTargetOperationRef(), updated.canonicalTargetOperationRef())
+                || !java.util.Objects.equals(
+                        expected.canonicalTargetOperationVersion(), updated.canonicalTargetOperationVersion())
                 || updated.version() != expected.version() + 1) {
             throw new IllegalArgumentException("Media job identity/version is invalid");
         }
@@ -1916,6 +2425,10 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 || !existing.artifactId().equals(requested.artifactId())
                 || !existing.expectedArtifactVersion().equals(requested.expectedArtifactVersion())
                 || existing.jobType() != requested.jobType()
+                || !java.util.Objects.equals(
+                        existing.canonicalTargetOperationRef(), requested.canonicalTargetOperationRef())
+                || !java.util.Objects.equals(
+                        existing.canonicalTargetOperationVersion(), requested.canonicalTargetOperationVersion())
                 || !java.util.Objects.equals(existingDigest, requestedDigest)) {
             throw new IllegalStateException("Media request ID was reused for a different submission");
         }
@@ -2069,6 +2582,11 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     private static void nullableLong(PreparedStatement statement, int index, Instant value) throws SQLException {
         if (value == null) statement.setNull(index, java.sql.Types.BIGINT);
         else statement.setLong(index, value.toEpochMilli());
+    }
+
+    private static Long nullableLongValue(ResultSet result, String column) throws SQLException {
+        long value = result.getLong(column);
+        return result.wasNull() ? null : value;
     }
 
     private void ensureOpen() {

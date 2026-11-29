@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.PostgresqlMediaRegionEditLedgerTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-11-28T12:54:38.600Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="11.409">
+  <properties/>
+  <testcase name="legacyArtifactVersionMustMatchItsRecordedContentDigest()" classname="com.ghatana.media.provider.aws.PostgresqlMediaRegionEditLedgerTest" time="0.161"/>
+  <testcase name="aRequestIdIsIdempotentAndOwnershipAndTenantAreConcealed()" classname="com.ghatana.media.provider.aws.PostgresqlMediaRegionEditLedgerTest" time="6.452"/>
+  <testcase name="opaqueArtifactVersionIdsPersistAndReadBackWhileLegacyDigestRowsRemainAccepted()" classname="com.ghatana.media.provider.aws.PostgresqlMediaRegionEditLedgerTest" time="0.144"/>
+  <testcase name="theHistorySurvivesAFullRestartOfTheSharedRuntimeState()" classname="com.ghatana.media.provider.aws.PostgresqlMediaRegionEditLedgerTest" time="0.303"/>
+  <testcase name="theSchemaItselfRefusesMalformedRows()" classname="com.ghatana.media.provider.aws.PostgresqlMediaRegionEditLedgerTest" time="0.182"/>
+  <testcase name="concurrentAppendersOfOneHeadHaveExactlyOneWinnerAcrossStores()" classname="com.ghatana.media.provider.aws.PostgresqlMediaRegionEditLedgerTest" time="0.197"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

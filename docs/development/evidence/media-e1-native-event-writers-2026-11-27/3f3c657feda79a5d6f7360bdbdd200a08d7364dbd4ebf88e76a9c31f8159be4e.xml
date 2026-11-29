@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.Ip06LegacyMigrationCompatibilityTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-11-28T12:54:50.762Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="6.346">
+  <properties/>
+  <testcase name="currentV001ToV009BaselineUpgradesThroughV029WithoutLosingRows()" classname="com.ghatana.media.provider.aws.Ip06LegacyMigrationCompatibilityTest" time="0.699"/>
+  <testcase name="checkedInSnapshotRestoresLegacyProjectionAndMigratesForward()" classname="com.ghatana.media.provider.aws.Ip06LegacyMigrationCompatibilityTest" time="0.977"/>
+  <testcase name="syntheticLegacyWriterRoleIsDeniedAfterTestOnlyPrivilegeRevocation(Path)" classname="com.ghatana.media.provider.aws.Ip06LegacyMigrationCompatibilityTest" time="0.561"/>
+  <testcase name="currentV029FailureRollsBackAndResumesFromV028(Path)" classname="com.ghatana.media.provider.aws.Ip06LegacyMigrationCompatibilityTest" time="0.719"/>
+  <testcase name="sourceLineageIsRecordedCurrentChainFailsClosedAndForwardSqlIsProbed(Path)" classname="com.ghatana.media.provider.aws.Ip06LegacyMigrationCompatibilityTest" time="0.842"/>
+  <testcase name="forwardMigrationRollsBackFailedVersionAndResumesWithPinnedBytes(Path)" classname="com.ghatana.media.provider.aws.Ip06LegacyMigrationCompatibilityTest" time="0.658"/>
+  <system-out><![CDATA[2026-11-28T12:54:55.418636190Z Test worker ERROR Migration of schema "current_lineage_interrupted_f92677bc1bdc40d5872c1f5f7bc7e249" to version "029 - media transcript version ref readback" failed! Changes successfully rolled back.
+IP06_LEGACY_HISTORY,001,media runtime state,2011091060
+IP06_LEGACY_HISTORY,002,media upload finalization claim,-1739934140
+IP06_LEGACY_HISTORY,003,media consent authority,-1700736947
+IP06_LEGACY_HISTORY,004,media principal ownership,-106672087
+IP06_LEGACY_HISTORY,005,media job worker lease,-1755849979
+IP06_LEGACY_HISTORY,006,media job cancellation truth,1500389172
+IP06_LEGACY_HISTORY,007,media job unknown provider outcome,-2036800623
+IP06_LEGACY_HISTORY,008,media job artifact content version,-863726996
+IP06_LEGACY_HISTORY,009,media job attempts and outbox,-392192638
+IP06_LEGACY_HISTORY,010,media artifact format verification,-2015988551
+IP06_LEGACY_HISTORY,011,media job submission digest,-1104155036
+IP06_LEGACY_HISTORY,012,media outbox delivery attempts,1299987228
+IP06_LEGACY_HISTORY,013,media artifact quarantine and lineage,-1451326476
+IP06_LEGACY_HISTORY,014,media attempt finality and lifecycle outbox,548832866
+IP06_LEGACY_HISTORY,015,media transcript revisions,659110515
+IP06_LEGACY_HISTORY,016,media lifecycle outbox leases,-1645731082
+2026-11-28T12:54:56.802491129Z Test worker ERROR Migration of schema "ip06_interrupted_forward" to version "021 - media transcript processing purpose" failed! Changes successfully rolled back.
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -17,9 +17,9 @@
     "otherImplementationUnits": 11,
     "pdp0CapabilityLeaves": 469,
     "productJourneys": 30,
-    "actualHttpRoutes": 30,
+    "actualHttpRoutes": 34,
     "actualGrpcRpcs": 45,
-    "namedPdp1Http": 27,
+    "namedPdp1Http": 31,
     "namedPdp1Grpc": 43
   },
   "surfaces": [

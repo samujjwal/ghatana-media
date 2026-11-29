@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.ghatana.media.runtime.InMemoryMediaRequestLedger;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Key;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -53,6 +54,28 @@ class MediaDevRequestLedgerTest {
         // The nondeterministic model would now answer differently; the ledger never asks it.
         assertThat(run(ledger, fp, runs, "different-output")).isEqualTo("replayed:first-output");
         assertThat(runs.get()).isEqualTo(1);
+    }
+
+    @Test
+    void outputReplayMatchesOpaqueIdsAndOnlyTheSameArtifactsLegacyDigest() {
+        String digest = "a".repeat(64);
+        MediaArtifact artifact = new MediaArtifact("t", "p", "artifact-1", "av1_current",
+                "output.bin", "application/octet-stream", 1, digest, "object-1", "INTERNAL",
+                Instant.parse("2026-11-14T00:00:00Z"), Instant.parse("2026-12-14T00:00:00Z"), Map.of());
+        MediaArtifact otherVersion = new MediaArtifact("t", "p", "artifact-1", "av1_other",
+                "output.bin", "application/octet-stream", 1, "b".repeat(64), "object-2", "INTERNAL",
+                Instant.parse("2026-11-14T00:00:00Z"), Instant.parse("2026-12-14T00:00:00Z"), Map.of());
+
+        assertThat(MediaDevRequestLedger.matchesOutput(artifact,
+                new OutputRef("result", artifact.artifactId(), artifact.versionId()))).isTrue();
+        assertThat(MediaDevRequestLedger.matchesOutput(artifact,
+                new OutputRef("result", artifact.artifactId(), artifact.version().value()))).isTrue();
+        assertThat(MediaDevRequestLedger.matchesOutput(artifact,
+                new OutputRef("result", "artifact-2", artifact.version().value()))).isFalse();
+        assertThat(MediaDevRequestLedger.matchesOutput(artifact,
+                new OutputRef("result", artifact.artifactId(), otherVersion.version().value()))).isFalse();
+        assertThat(MediaDevRequestLedger.matchesOutput(artifact,
+                new OutputRef("result", artifact.artifactId(), "av1_stale"))).isFalse();
     }
 
     @Test

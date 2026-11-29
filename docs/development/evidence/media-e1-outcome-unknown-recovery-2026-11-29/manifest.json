@@ -1,0 +1,179 @@
+{
+  "schemaVersion": "ghatana.media.verification.evidence.v1",
+  "evidenceId": "media-e1-outcome-unknown-recovery-2026-11-29",
+  "taskRefs": [
+    "media.dev.transactional-event-outbox"
+  ],
+  "slice": "PXD-268 E1.4 bounded exact-readback recovery for durable OUTCOME_UNKNOWN Event Plane append receipts, isolated from the normal bridge drain",
+  "scope": "Local DEV_ONLY optional Event Plane bridge; PostgreSQL 16 and LocalStack 3.8 integration fixture. Recovery uses the separate bridge worker and GET-only receipt lookup; only an exact matching receipt is acknowledged. No row is rearmed or POSTed by reconciliation.",
+  "runtime": {
+    "gradle": "9.8.2",
+    "jdk": "Temurin 27.0.1+35",
+    "database": "PostgreSQL 16 Testcontainers",
+    "artifactStore": "LocalStack S3 3.8 Testcontainers"
+  },
+  "runs": [
+    {
+      "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+      "compositeScope": "FULL",
+      "selector": "provider lifecycle outbox, Event Plane publisher, runtime outbox metrics, MediaWorkflowMetrics and alert-rule tests",
+      "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/tmp/ghatana-media-gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH /home/samujjwal/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:providers:aws-postgresql:test --tests com.ghatana.media.provider.aws.PostgresqlMediaLifecycleOutboxSourceTest :services:media:launcher:test --tests com.ghatana.media.launcher.MediaLifecyclePublisherTest --tests com.ghatana.media.launcher.MediaRuntimeOutboxMetricsTest :services:media:audio-video-observability:test --tests com.ghatana.audiovideo.observability.MediaWorkflowMetricsTest --tests com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest --no-build-cache --no-parallel --max-workers=2 --console=plain",
+      "result": {
+        "tests": 75,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "gradleSummary": "BUILD SUCCESSFUL in 1m 15s; 140 actionable tasks (15 executed, 125 up-to-date)"
+      }
+    },
+    {
+      "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+      "compositeScope": "FOCUSED",
+      "focusedModules": "runtime-integration",
+      "selector": "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.eventPlaneLostAppendAckLeavesNativeFeedAvailableAndReconcilesWithoutDuplicate",
+      "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/tmp/ghatana-media-gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH /home/samujjwal/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FOCUSED -Pghatana.media.focusedModules=runtime-integration :services:media:integration-tests:test --tests 'com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.eventPlaneLostAppendAckLeavesNativeFeedAvailableAndReconcilesWithoutDuplicate' --no-build-cache --no-parallel --max-workers=2 --console=plain",
+      "result": {
+        "tests": 1,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "gradleSummary": "BUILD SUCCESSFUL in 2m 29s; 136 actionable tasks (5 executed, 131 up-to-date)"
+      }
+    },
+    {
+      "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+      "compositeScope": "FULL",
+      "selector": "com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest (re-run after alert wording update)",
+      "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/tmp/ghatana-media-gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH /home/samujjwal/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:audio-video-observability:test --tests com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest --no-build-cache --no-parallel --max-workers=2 --console=plain",
+      "result": {
+        "tests": 11,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "gradleSummary": "BUILD SUCCESSFUL in 29s; 38 actionable tasks (2 executed, 36 up-to-date)"
+      }
+    }
+  ],
+  "result": {
+    "tests": 76,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "diffCheck": "PASS"
+  },
+  "claims": [
+    "The ordinary publisher never retries a quarantined OUTCOME_UNKNOWN row.",
+    "A distinct worker claims due unknown rows with existing owner/token/lease fencing and performs exact GET-only receipt lookup; exact absence and indeterminate responses retain the quarantine with capped backoff.",
+    "Only a matching event ID and stable stored ID can be acknowledged; the V043 receipt and tenant cursor commit together and dead-letter fields clear only on successful ACK.",
+    "The PostgreSQL/LocalStack lost-ACK integration test observes an initial exact lookup 503, a durable OUTCOME_UNKNOWN row, later exact GET reconciliation, cleared dead-letter fields, one POST total, and continued native-feed delivery and job readback.",
+    "The new bounded backlog gauge has a separate support signal and alert; lease metrics remain independent.",
+    "A dedicated two-worker scheduled bridge pool isolates exact-readback reconciliation from a slow or backlogged normal publish drain; provider claims remain fenced and disjoint."
+  ],
+  "limitations": [
+    "Local synthetic Event Plane fixture and DEV_ONLY stores only; no live broker qualification, external owner acceptance, production admission, or release qualification.",
+    "404, unavailable, malformed, and mismatched readbacks never rearm or POST from the reconciler; they remain unresolved for later exact-readback probes.",
+    "The overall transactional-event-outbox task remains OPEN for nine-family durable writer parity, deployed subscriber authorization/effects, terminal readback, V011/V016 ownership, optional bridge receipts/admission, and the source-blocked stream.opened operationRef binding. Campaign denominator is unchanged."
+  ],
+  "materials": [
+    {
+      "path": "runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaLifecycleEventPublisher.java",
+      "sha256": "1de5a497c85c0689f24d5bc1eeea5799f750be85bedfefa170e2ce156f699ec4",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaLifecycleOutboxSource.java",
+      "sha256": "82197b8226e28582cc100ac43847a75587b9eeb563fa5db294e4823bf514d424",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaLifecycleOutboxSource.java",
+      "sha256": "5730efb3e5fffd9d1609adfe6792f3caf996569ff76926d204950a8f7453e202",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "providers/aws-postgresql/src/test/java/com/ghatana/media/provider/aws/PostgresqlMediaLifecycleOutboxSourceTest.java",
+      "sha256": "7b70b64e4c13d228df683e90919278836fe65a3cbc9beb2caadcc0e91855f6b7",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "launcher/src/main/java/com/ghatana/media/launcher/MediaLifecyclePublisher.java",
+      "sha256": "d051b3412358ce27d301cf9eda36508efca6c52f1b2ffbfbd9b6edd05e34ab89",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java",
+      "sha256": "f98ae956e8c5503968b4c0d956addf2c96b79c9ffeafb76b40f9055b4f216afd",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaLifecyclePublisherTest.java",
+      "sha256": "64bef40b63778df4e8689be316f9b3bad94ff908a389fa89b504ea68a1cee9ad",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaRuntimeOutboxMetricsTest.java",
+      "sha256": "6efba32857fd9007de1d88ceb692be691dd2f0ed057f7a2125d9b958680dfca1",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "audio-video-observability/src/main/java/com/ghatana/audiovideo/observability/MediaWorkflowMetrics.java",
+      "sha256": "822ac33fe2997d1a57be17432cf4674c555306155ea9d5e14c7b98376eda9695",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "audio-video-observability/src/test/java/com/ghatana/audiovideo/observability/MediaWorkflowMetricsTest.java",
+      "sha256": "f2fb9710dd04952fae66dd363510597674eafba496b5625c5f8a907a627f8129",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "audio-video-observability/src/test/java/com/ghatana/audiovideo/observability/MediaWorkflowAlertRulesTest.java",
+      "sha256": "a440c0a81b11ec7a28001e729eadbd3ad478b51b888024bb36caf83c8a2e3692",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "infra/monitoring/alerts/audio-video.yml",
+      "sha256": "bc12e90cb11241ef630969b23ad12a7ccb800cf31e67381d30fffce2b883b144",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "docs/OPERATIONS.md",
+      "sha256": "41b4be4e2d7649ee8df5ae9fe6b2a64cc3343492a9aa754aad66784a5770aa3c",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevJobRestartRecoveryIT.java",
+      "sha256": "133fd6adc04b0a3e8b4f2bbc378911fdfc57509e20219957806d116441aeeb24",
+      "role": "source or focused regression selector"
+    },
+    {
+      "path": "docs/development/evidence/media-e1-outcome-unknown-recovery-2026-11-29/54f5ee7aa3f41e049951a69778d79548e34a75d82a75c86eff9448178f67a89d.xml",
+      "sha256": "54f5ee7aa3f41e049951a69778d79548e34a75d82a75c86eff9448178f67a89d",
+      "role": "JUnit result copied outside volatile Gradle test-results"
+    },
+    {
+      "path": "docs/development/evidence/media-e1-outcome-unknown-recovery-2026-11-29/ce36a740979453e669d636b965cd47e5e26378dd711fa4fab31f211c3d6d22c7.xml",
+      "sha256": "ce36a740979453e669d636b965cd47e5e26378dd711fa4fab31f211c3d6d22c7",
+      "role": "JUnit result copied outside volatile Gradle test-results"
+    },
+    {
+      "path": "docs/development/evidence/media-e1-outcome-unknown-recovery-2026-11-29/7bce1dc7d386691a23fe8c94c1adb285125775af5517ac40a3d7f81500f2d3e6.xml",
+      "sha256": "7bce1dc7d386691a23fe8c94c1adb285125775af5517ac40a3d7f81500f2d3e6",
+      "role": "JUnit result copied outside volatile Gradle test-results"
+    },
+    {
+      "path": "docs/development/evidence/media-e1-outcome-unknown-recovery-2026-11-29/7e1220b00ded746cedbb5921e13e09dc8b1e60603eaf08e8a65dcaaf40c53ea8.xml",
+      "sha256": "7e1220b00ded746cedbb5921e13e09dc8b1e60603eaf08e8a65dcaaf40c53ea8",
+      "role": "JUnit result copied outside volatile Gradle test-results"
+    },
+    {
+      "path": "docs/development/evidence/media-e1-outcome-unknown-recovery-2026-11-29/bc812ee69829ccfd262ad2100da2aa5e953ace4e7e68fea70aaa11de21d7d1bd.xml",
+      "sha256": "bc812ee69829ccfd262ad2100da2aa5e953ace4e7e68fea70aaa11de21d7d1bd",
+      "role": "JUnit result copied outside volatile Gradle test-results"
+    },
+    {
+      "path": "docs/development/evidence/media-e1-outcome-unknown-recovery-2026-11-29/026f1e3bd4b989e2484a8043876a183abafed57bab4798fe4ce7466b0851a79f.xml",
+      "sha256": "026f1e3bd4b989e2484a8043876a183abafed57bab4798fe4ce7466b0851a79f",
+      "role": "JUnit result copied outside volatile Gradle test-results"
+    }
+  ]
+}

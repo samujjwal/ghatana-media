@@ -1,6 +1,8 @@
 /** Public loopback-only client for deterministic DEV_ONLY simulation results and PNG plots. */
 import {
+  MediaClientError,
   MediaHttpTransport,
+  MediaOperationAmbiguousError,
   safeIdentityHeader,
   type MediaTransportConfig,
 } from "./http-core.js";
@@ -46,11 +48,47 @@ export interface DevSimulation extends Readonly<Record<string, unknown>> {
   readonly note: string;
 }
 
+/** JSON value accepted by the DEV_ONLY simulation scenario endpoint. */
+export type DevSimulationJsonValue = null | boolean | number | string
+  | readonly DevSimulationJsonValue[]
+  | { readonly [key: string]: DevSimulationJsonValue };
+
+/**
+ * Scenario payload for the loopback DEV_ONLY simulation route. Only its
+ * server-owned top-level shape is typed here; nested fields stay server-owned.
+ * This route's payload is not a declaration of equivalence with canonical P1 operations.
+ */
+export interface DevSimulationScenario {
+  readonly model: Readonly<Record<string, DevSimulationJsonValue>>;
+  readonly initial: Readonly<Record<string, DevSimulationJsonValue>>;
+  readonly solver: Readonly<Record<string, DevSimulationJsonValue>>;
+  readonly constraints?: DevSimulationJsonValue;
+  readonly validation?: DevSimulationJsonValue;
+  readonly render?: DevSimulationJsonValue;
+}
+
+export interface DevSimulationRequest {
+  readonly requestId: string;
+  readonly scenario: DevSimulationScenario;
+}
+
 function record(value: unknown, field: string): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError(`Canonical Media DEV_ONLY simulation ${field} must be an object.`);
   }
   return value as Record<string, unknown>;
+}
+
+function parseScenario(input: unknown): DevSimulationScenario {
+  const scenario = record(input, "scenario");
+  const required = ["model", "initial", "solver"] as const;
+  const allowed: ReadonlySet<string> = new Set([...required, "constraints", "validation", "render"]);
+  if (required.some((field) => !Object.hasOwn(scenario, field))
+    || Object.keys(scenario).some((field) => !allowed.has(field))) {
+    throw new TypeError("DEV_ONLY simulation scenario requires model, initial, and solver, with only constraints, validation, and render optional.");
+  }
+  for (const field of required) record(scenario[field], `scenario.${field}`);
+  return scenario as unknown as DevSimulationScenario;
 }
 
 function text(value: unknown, field: string, max = 512): string {
@@ -76,7 +114,10 @@ function parseArtifact(input: unknown, field: string, contentType: string): DevS
   return { artifactId, artifactVersionId, contentType: actualType, sizeBytes: sizeBytes as number, sha256, artifactPath };
 }
 
-function parseSimulation(input: unknown, expectedId?: string): DevSimulation {
+function parseSimulation(
+  input: unknown,
+  expected?: { readonly simulationId?: string; readonly requestId?: string },
+): DevSimulation {
   const value = record(input, "response");
   const simulationId = text(value.simulationId, "simulationId", 128);
   const outcome = value.outcome;
@@ -89,13 +130,16 @@ function parseSimulation(input: unknown, expectedId?: string): DevSimulation {
   const lineage = lineageValue as DevSimulationLineage;
 
   if (value.schema !== "media.dev.simulation.v1" || value.scope !== "DEV_ONLY"
-    || !OPAQUE_ID.test(simulationId) || (expectedId !== undefined && simulationId !== expectedId)
+    || !OPAQUE_ID.test(simulationId)
+    || (expected?.simulationId !== undefined && simulationId !== expected.simulationId)
     || (outcome !== "COMPLETED" && outcome !== "ABSTAINED")
     || result.schema !== "media.dev.simulation-result.v1" || result.scope !== "DEV_ONLY"
     || result.outcome !== outcome || !OPAQUE_ID.test(requestId) || !SHA256.test(scenarioSha256)
+    || (expected?.requestId !== undefined && requestId !== expected.requestId)
     || result.productionEligible !== false || resultArtifact.artifactId !== simulationId
     || lineageValue.simulationSchema !== "media.dev.simulation.v1" || lineageValue.scope !== "DEV_ONLY"
     || lineageValue.kind !== "SIMULATION_RESULT" || lineageValue.requestId !== requestId
+    || (expected?.requestId !== undefined && lineageValue.requestId !== expected.requestId)
     || lineageValue.scenarioSha256 !== scenarioSha256 || lineageValue.outcome !== outcome
     || lineageValue.evidenceClass !== EVIDENCE_CLASS || lineageValue.productionEligible !== false
     || !Array.isArray(inputs) || inputs.length < 1 || inputs.length > 128
@@ -163,9 +207,38 @@ export class MediaDevOnlySimulationClient {
       "GET",
       `/dev/v1/simulations/${encodeURIComponent(simulationId)}`,
       undefined,
-      { parse: (input) => parseSimulation(input, simulationId) },
+      { parse: (input) => parseSimulation(input, { simulationId }) },
       signal,
     );
+  }
+
+  /** Dispatches once to the loopback DEV_ONLY simulation route; callers reconcile any ambiguous outcome. */
+  public async runSimulation(request: DevSimulationRequest, signal?: AbortSignal): Promise<DevSimulation> {
+    if (!request || !OPAQUE_ID.test(request.requestId)) {
+      throw new Error("requestId must be a bounded opaque identity.");
+    }
+    const requestId = request.requestId;
+    const scenario = parseScenario(request.scenario);
+    const path = "/dev/v1/simulations";
+    let dispatched = false;
+    try {
+      return await this.transport.request(
+        "POST",
+        path,
+        { requestId, scenario },
+        { parse: (input) => parseSimulation(input, { requestId }) },
+        signal,
+        {},
+        () => { dispatched = true; },
+      );
+    } catch (failure) {
+      const definitive = failure instanceof MediaClientError
+        && [400, 401, 403, 404, 409, 422, 429].includes(failure.statusCode ?? 0);
+      if (dispatched && !definitive) {
+        throw new MediaOperationAmbiguousError(path, failure, { requestId });
+      }
+      throw failure;
+    }
   }
 
   /** Reads and verifies the exact registered PNG plot version. */
@@ -177,7 +250,7 @@ export class MediaDevOnlySimulationClient {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > ABSOLUTE_MAX_CONTENT_BYTES) {
       throw new TypeError(`simulation plot maxBytes must be within [1, ${ABSOLUTE_MAX_CONTENT_BYTES}].`);
     }
-    const checked = parseSimulation(simulation, simulation?.simulationId);
+    const checked = parseSimulation(simulation, { simulationId: simulation?.simulationId });
     const artifact = checked.plotArtifact;
     if (!artifact) throw new TypeError("Canonical Media DEV_ONLY simulation has no registered PNG plot.");
     if (artifact.sizeBytes > maxBytes) {

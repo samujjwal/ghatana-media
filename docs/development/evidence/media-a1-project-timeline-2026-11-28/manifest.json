@@ -1,0 +1,100 @@
+{
+  "schema": "media.dev.focused-selector-evidence.v1",
+  "generatedAtUtc": "2026-11-29T02:03:45.544Z",
+  "taskId": "media.dev.project-timeline-engine",
+  "scope": "A1 local project creation receipt-scope validation; no PostgreSQL integration, membership/rights authorization, or production admission",
+  "repository": "/home/samujjwal/Developments/ghatana-media",
+  "sourceCut": {
+    "base": "57e21bf5c6aeaf08c0c8253dafc345f9107052a9",
+    "currentHead": "18e9988b822b379c70704905846dacc653c9f209",
+    "worktree": "dirty; material inputs fingerprinted below"
+  },
+  "profile": {
+    "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+    "compositeScope": "FULL"
+  },
+  "runtime": {
+    "gradle": "9.8.2",
+    "java": "27",
+    "os": "Linux 7.0.0-44-generic",
+    "architecture": "x86_64",
+    "database": "none; local unit selector"
+  },
+  "environment": {
+    "JAVA_HOME": "/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2",
+    "PATHPrefix": "/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin",
+    "GRADLE_USER_HOME": "/home/samujjwal/.gradle",
+    "network": "offline"
+  },
+  "command": {
+    "argv": [
+      "./gradlew",
+      "--offline",
+      "-Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE",
+      "-Pghatana.media.compositeScope=FULL",
+      ":services:media:modules:production:timeline:test",
+      "--tests",
+      "com.ghatana.media.production.timeline.ProjectTimelineRevisionModelTest.projectCreationRejectsStoreReceiptOutsideRequestedProjectAndInitialRevisionScope"
+    ]
+  },
+  "result": {
+    "aggregateTests": 1,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "status": "PASS",
+    "diffCheck": "PASS"
+  },
+  "reports": [
+    {
+      "sourceReport": "modules/production/timeline/build/test-results/test/TEST-com.ghatana.media.production.timeline.ProjectTimelineRevisionModelTest.xml",
+      "artifact": "docs/development/evidence/media-a1-project-timeline-2026-11-28/6931cef77a0f3d6ca4c95cd672f4d1baa24d07fe2e505b99a57dfe9c80d2c4e9.xml",
+      "sha256": "6931cef77a0f3d6ca4c95cd672f4d1baa24d07fe2e505b99a57dfe9c80d2c4e9",
+      "tests": 1,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "cases": [
+        {
+          "class": "com.ghatana.media.production.timeline.ProjectTimelineRevisionModelTest",
+          "name": "projectCreationRejectsStoreReceiptOutsideRequestedProjectAndInitialRevisionScope()"
+        }
+      ]
+    }
+  ],
+  "materialInputs": [
+    {
+      "file": "modules/production/timeline/src/main/java/com/ghatana/media/production/timeline/ProjectTimelineEngine.java",
+      "sha256": "a4bd2469a47cc3c01265cbb8e84264ea74f111081ac988ca49e4ec2b37222688"
+    },
+    {
+      "file": "modules/production/timeline/src/test/java/com/ghatana/media/production/timeline/ProjectTimelineRevisionModelTest.java",
+      "sha256": "ecce9c345873ea6812348b9e005b8a993a8e30e949aaa7417b88497a3320581e"
+    },
+    {
+      "file": "modules/production/timeline/src/main/java/com/ghatana/media/production/timeline/InMemoryProjectTimelineStore.java",
+      "sha256": "b9f95546b91ceaf6f286d47d21f0377d90ba634c334529771f939e1705c18cbd"
+    },
+    {
+      "file": "runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaProjectTimelineContracts.java",
+      "sha256": "e5a48a5d6ad16346491178d88f039b904e542b8e786f38a033ac34be48c7d88b"
+    },
+    {
+      "file": "modules/production/timeline/build.gradle.kts",
+      "sha256": "b015ef64cca880590fe92b82e6ef4e7b95aa0e29936893b2bbae45d614a5700d"
+    },
+    {
+      "file": "gradle/wrapper/gradle-wrapper.properties",
+      "sha256": "16e84b1122b7987801043a426a5aa7ce5f6991fe47f6dbcb0a371925b1066c2b"
+    },
+    {
+      "file": "settings.gradle.kts",
+      "sha256": "fed0d03ee6d488b3d9e4ba1df3125eb2708d18e8e8175d328769841d436debc6"
+    }
+  ],
+  "limitations": [
+    "The regression verifies local engine receipt validation only; it does not qualify the PostgreSQL writer or actual workspace membership and source-rights authority.",
+    "The original task remains OPEN for Shared identity/workspace membership, live rights/artifact binding, authorized edit/undo UX, independent PDP-1 review, and production writer/runtime admission."
+  ],
+  "commandReference": "docs/development/remaining-work.json#tasks[media.dev.project-timeline-engine].verificationEvidence"
+}

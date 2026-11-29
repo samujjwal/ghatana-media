@@ -1,9 +1,11 @@
 package com.ghatana.media.provider.aws;
 
+import com.ghatana.launcher.config.RuntimeSecretReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
-import com.ghatana.launcher.config.RuntimeSecretReference;
 import com.ghatana.media.runtime.MediaDeploymentProfiles;
+import com.ghatana.media.runtime.HmacMediaLifecycleIdentifierRedactor;
+import com.ghatana.media.runtime.MediaLifecycleIdentifierRedactor;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.flywaydb.core.Flyway;
@@ -40,6 +42,7 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     private static MediaAwsPostgresqlRuntimeState shared;
     private static int references;
 
+    private final Map<String, String> environment;
     private final ObjectMapper mapper = JsonMapper.builder().addModules(tools.jackson.databind.cfg.MapperBuilder.findModules()).build();
     private final HikariDataSource dataSource;
     private final S3Client s3;
@@ -47,6 +50,7 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     private final String prefix;
     private final boolean configured;
     private final boolean productionEligible;
+    private volatile MediaLifecycleIdentifierRedactor lifecycleIdentifierRedactor;
     private final boolean sharedLifecycle;
     private final UnaryOperator<Connection> connectionDecorator;
     private final ScheduledThreadPoolExecutor commitCancelTimer = new ScheduledThreadPoolExecutor(
@@ -61,6 +65,7 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     private MediaAwsPostgresqlRuntimeState(
             Map<String, String> environment, boolean sharedLifecycle, UnaryOperator<S3Client> s3Decorator,
             UnaryOperator<Connection> connectionDecorator) {
+        this.environment = Map.copyOf(environment);
         this.sharedLifecycle = sharedLifecycle;
         this.connectionDecorator = connectionDecorator;
         commitCancelTimer.setRemoveOnCancelPolicy(true);
@@ -226,6 +231,31 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     boolean configured() { return configured && !closed.get(); }
     boolean productionEligible() { return configured() && productionEligible; }
     @Override public ObjectMapper mapper() { return mapper; }
+
+    String resolveRequiredSecret(String reference, String description) {
+        ensureConfigured();
+        if (reference == null || reference.isBlank()) {
+            throw new IllegalStateException(description + " reference is not configured");
+        }
+        return RuntimeSecretReference.resolveOptionalEnvironment(environment, reference, description, true);
+    }
+
+    /** Optional for source writers; native read APIs remain unavailable until this key is configured. */
+    MediaLifecycleIdentifierRedactor lifecycleIdentifierRedactor() {
+        MediaLifecycleIdentifierRedactor current = lifecycleIdentifierRedactor;
+        if (current != null) return current;
+        String reference = environment.getOrDefault("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "").trim();
+        if (reference.isBlank()) return null;
+        try {
+            String secret = RuntimeSecretReference.resolveOptionalEnvironment(
+                    environment, reference, "Media lifecycle redaction key", true);
+            current = new HmacMediaLifecycleIdentifierRedactor(secret.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            lifecycleIdentifierRedactor = current;
+            return current;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
     S3Client s3() { ensureConfigured(); return s3; }
     String bucket() { ensureConfigured(); return bucket; }
     String key(String relative) { ensureConfigured(); return prefix + "/" + relative; }

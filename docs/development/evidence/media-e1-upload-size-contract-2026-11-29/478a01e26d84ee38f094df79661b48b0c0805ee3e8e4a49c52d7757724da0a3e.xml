@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaRuntimeActiveTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-29T17:40:06.523Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="2.079">
+  <properties/>
+  <testcase name="resumedUploadUsesTheCurrentDeploymentSizeCapBeforeAppendOrCompletion()" classname="com.ghatana.media.launcher.MediaRuntimeActiveTest" time="2.056"/>
+  <system-out><![CDATA[{"instant":{"epochSecond":1795974008,"nanoOfSecond":26068794},"thread":"Test worker","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_STARTED tenantId=tenant-a uploadId=3ce1a594-5915-4256-9fa9-ba8090c4d945 contentType=application/octet-stream expectedSize=16 classification=RESTRICTED","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

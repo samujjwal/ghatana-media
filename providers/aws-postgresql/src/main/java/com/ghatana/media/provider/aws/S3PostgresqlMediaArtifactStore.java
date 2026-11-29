@@ -1,6 +1,8 @@
 package com.ghatana.media.provider.aws;
 
 import tools.jackson.core.type.TypeReference;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaRuntimeContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
@@ -14,6 +16,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.QuarantinedArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadBeginResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadCompletionResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactCompletionResult;
+import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
@@ -68,9 +71,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @doc.pattern Repository
  */
 public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore {
+    private static final String ABSOLUTE_EXPIRY_METADATA_KEY = "__mediaRuntimeAbsoluteExpiresAtEpochMillis";
     private static final int MIN_MULTIPART_PART_BYTES = 5 * 1024 * 1024;
-    private static final long MAX_UPLOAD_STARTED_EVENT_BYTES = 2_147_483_648L;
-    private static final long MAX_ARTIFACT_COMPLETED_EVENT_BYTES = 2_147_483_648L;
+    private static final int MAX_MULTIPART_PARTS = 10_000;
     private static final long FINALIZATION_STALE_MILLIS = Duration.ofMinutes(15).toMillis();
     private static final long DEDUP_RETENTION_TOLERANCE_MILLIS = Duration.ofMinutes(1).toMillis();
     private static final String FORMAT_ADMISSION_PREDICATE =
@@ -141,26 +144,34 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
 
     @Override
     public UploadBeginResult beginWithDisposition(UploadRequest request, String idempotencyKey) {
-        return beginInternal(request, idempotencyKey, null);
+        return beginInternal(request, idempotencyKey, null, null);
     }
 
     @Override
     public UploadBeginResult beginWithLifecycleIntent(
-            UploadRequest request, String idempotencyKey, String eventClassification) {
+            UploadRequest request, String idempotencyKey, String eventClassification,
+            String originCorrelationId) {
         java.util.Objects.requireNonNull(request, "request");
         if (!java.util.Set.of("INTERNAL", "CONFIDENTIAL", "RESTRICTED").contains(eventClassification)) {
             throw new IllegalArgumentException("eventClassification is not admitted by the Media event contract");
         }
-        return beginInternal(request, idempotencyKey, eventClassification);
+        if (originCorrelationId == null || originCorrelationId.isBlank() || originCorrelationId.length() > 255
+                || originCorrelationId.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("upload-started origin correlation must be bounded and nonblank");
+        }
+        return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim());
     }
 
     private UploadBeginResult beginInternal(
-            UploadRequest request, String idempotencyKey, String eventClassification) {
+            UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {
         ensureOpen();
         java.util.Objects.requireNonNull(request, "request");
         require(idempotencyKey, "Idempotency-Key");
         if (idempotencyKey.length() > 255) throw new IllegalArgumentException("Idempotency-Key must not exceed 255 characters");
         String fingerprint = MediaUploadRequestFingerprint.compute(request);
+        if (request.expectedSizeBytes() > MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES) {
+            throw new IllegalArgumentException("Upload exceeds the Media artifact size limit");
+        }
         String uploadId = UUID.randomUUID().toString();
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
@@ -172,15 +183,15 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                     connection.commit();
                     return new UploadBeginResult(existing.session(), false);
                 }
-                if (eventClassification != null
-                        && request.expectedSizeBytes() > MAX_UPLOAD_STARTED_EVENT_BYTES) {
-                    throw new IllegalArgumentException(
-                            "Upload exceeds the media.upload.started expectedByteLength contract limit");
-                }
                 Instant now = eventClassification == null
                         ? Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
                         : currentDatabaseTime(connection);
-                Instant expiresAt = now.plus(Duration.ofHours(1));
+                Instant expiresAt = request.absoluteExpiresAt() == null
+                        ? now.plus(Duration.ofHours(1)) : request.absoluteExpiresAt();
+                if (!expiresAt.isAfter(now)) {
+                    throw new IllegalArgumentException("absolute upload expiry must be in the future");
+                }
+                Map<String, Object> persistedMetadata = persistedUploadMetadata(request);
                 try (PreparedStatement statement = connection.prepareStatement(
                         "INSERT INTO media_upload_sessions "
                                 + "(tenant_id,upload_id,principal_id,file_name,content_type,expected_size_bytes,expected_sha256,"
@@ -201,7 +212,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                     statement.setLong(12, 0L);
                     statement.setInt(13, 0);
                     statement.setString(14, UploadStatus.OPEN.name());
-                    statement.setString(15, json(request.metadata()));
+                    statement.setString(15, json(persistedMetadata));
                     statement.setNull(16, java.sql.Types.VARCHAR);
                     statement.setLong(17, now.toEpochMilli());
                     statement.setNull(18, java.sql.Types.VARCHAR);
@@ -217,11 +228,13 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                     MediaLifecycleEventIntent intent = new MediaLifecycleEventIntent(
                             "media:media.upload.started:" + session.uploadId() + ":1",
                             "media.upload.started", MediaLifecycleEventIntent.EVENT_VERSION,
-                            request.tenantId(), null, "", "", "upload", session.uploadId(), 1L,
+                            request.tenantId(), session.principalId(), originCorrelationId, "",
+                            "upload", session.uploadId(), 1L,
                             session.createdAt(), eventClassification, Map.of(
                                     "uploadId", session.uploadId(),
                                     "expectedByteLength", session.expectedSizeBytes()));
-                    PostgresqlMediaLifecycleOutboxWriter.insertIntent(connection, state.mapper(), intent);
+                    PostgresqlMediaLifecycleOutboxWriter.insertIntent(
+                            connection, state.mapper(), intent, state.lifecycleIdentifierRedactor());
                 }
                 connection.commit();
                 return new UploadBeginResult(persisted.session(), true);
@@ -279,10 +292,22 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
 
     @Override
     public UploadSession append(String tenantId, String principalId, String uploadId, int chunkIndex, byte[] bytes) {
+        return append(tenantId, principalId, uploadId, chunkIndex, bytes,
+                MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES);
+    }
+
+    @Override
+    public UploadSession append(
+            String tenantId, String principalId, String uploadId, int chunkIndex, byte[] bytes,
+            long maximumArtifactBytes) {
         ensureOpen();
         require(tenantId, "tenantId");
         require(principalId, "principalId");
         require(uploadId, "uploadId");
+        if (maximumArtifactBytes < 1
+                || maximumArtifactBytes > MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES) {
+            throw new IllegalArgumentException("maximumArtifactBytes is outside the Media service limit");
+        }
         if (chunkIndex < 0) throw new IllegalArgumentException("chunkIndex must not be negative");
         if (bytes == null || bytes.length == 0) throw new IllegalArgumentException("chunk bytes are required");
         byte[] chunkBytes = snapshotChunk(bytes);
@@ -302,6 +327,9 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 }
                 if (current.status() != UploadStatus.OPEN) {
                     throw new IllegalStateException("Upload session is not open");
+                }
+                if (current.expectedSizeBytes() > maximumArtifactBytes) {
+                    throw new IllegalArgumentException("Media artifact exceeds MEDIA_MAX_ARTIFACT_BYTES");
                 }
                 if (current.expiresAt() <= System.currentTimeMillis()) {
                     markStatus(connection, tenantId, uploadId, UploadStatus.EXPIRED);
@@ -436,10 +464,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         boolean scanRejected = false;
         boolean scanCompleted = false;
         try {
-            if (eventClassification != null
-                    && claim.row().expectedSizeBytes() > MAX_ARTIFACT_COMPLETED_EVENT_BYTES) {
-                throw new IllegalArgumentException(
-                        "Artifact exceeds the media.artifact.completed byteLength contract limit");
+            if (claim.row().expectedSizeBytes() > MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES) {
+                throw new IllegalArgumentException("Artifact exceeds the Media artifact size limit");
             }
             // Read and validate the complete manifest before starting any multipart S3 operation.
             // Every later GET uses this immutable local snapshot of deterministic owned keys.
@@ -473,6 +499,9 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                     signaturePrefix.write(data, 0, Math.min(32 - signaturePrefix.size(), data.length));
                 }
                 totalBytes = Math.addExact(totalBytes, data.length);
+                if (totalBytes > claim.row().expectedSizeBytes()) {
+                    throw new IllegalStateException("Upload size exceeds expected size");
+                }
                 partBuffer.write(data);
                 if (partBuffer.size() >= MIN_MULTIPART_PART_BYTES) {
                     completedParts.add(uploadPart(finalKey, multipartId, partNumber++, partBuffer.toByteArray()));
@@ -590,7 +619,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         ensureOpen();
         try (Connection connection = state.connection();
              PreparedStatement statement = connection.prepareStatement(
-                     "SELECT principal_id,file_name,content_type,size_bytes,sha256,object_reference,classification,"
+                     "SELECT principal_id,version_id,file_name,content_type,size_bytes,sha256,object_reference,classification,"
                              + "created_at,expires_at,metadata_json FROM media_artifacts "
                              + "WHERE tenant_id=? AND artifact_id=? AND expires_at>? AND scan_status='CLEAN' "
                              + FORMAT_ADMISSION_PREDICATE)) {
@@ -602,6 +631,34 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             }
         } catch (SQLException failure) {
             throw databaseFailure("read Media artifact", failure);
+        }
+    }
+
+    /**
+     * Resolves the current tenant-scoped artifact version row only; this does not authorize rights, consent, or
+     * disclosure and does not read artifact bytes.
+     */
+    @Override
+    public Optional<MediaArtifact> artifact(String tenantId, MediaArtifactVersionReference reference) {
+        java.util.Objects.requireNonNull(reference, "reference");
+        ensureOpen();
+        try (Connection connection = state.connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT principal_id,version_id,file_name,content_type,size_bytes,sha256,object_reference,classification,"
+                             + "created_at,expires_at,metadata_json FROM media_artifacts "
+                             + "WHERE tenant_id=? AND artifact_id=? AND version_id=? AND expires_at>? "
+                             + "AND scan_status='CLEAN' " + FORMAT_ADMISSION_PREDICATE)) {
+            statement.setString(1, tenantId);
+            statement.setString(2, reference.artifactId());
+            statement.setString(3, reference.versionId());
+            statement.setLong(4, System.currentTimeMillis());
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next()
+                        ? Optional.of(readArtifact(tenantId, reference.artifactId(), result))
+                        : Optional.empty();
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("resolve Media artifact version reference", failure);
         }
     }
 
@@ -811,7 +868,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         java.util.Objects.requireNonNull(expectedVersion, "expectedVersion");
         try (Connection connection = state.connection();
              PreparedStatement statement = connection.prepareStatement(
-                     "SELECT principal_id,file_name,content_type,size_bytes,sha256,object_reference,classification,"
+                     "SELECT principal_id,version_id,file_name,content_type,size_bytes,sha256,object_reference,classification,"
                              + "created_at,expires_at,metadata_json FROM media_artifacts "
                              + "WHERE tenant_id=? AND artifact_id=? AND sha256=? AND expires_at>? AND scan_status='CLEAN' "
                              + FORMAT_ADMISSION_PREDICATE)) {
@@ -1092,7 +1149,12 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 }
                 long now = eventClassification == null
                         ? System.currentTimeMillis() : currentDatabaseTime(connection).toEpochMilli();
-                long expiresAt = Math.addExact(now, current.retentionMillis());
+                Instant fixedExpiry = absoluteExpiry(current.metadata());
+                long expiresAt = fixedExpiry == null
+                        ? Math.addExact(now, current.retentionMillis()) : fixedExpiry.toEpochMilli();
+                if (expiresAt <= now) {
+                    throw new IllegalStateException("Absolute Media artifact expiry elapsed before finalization");
+                }
                 ArtifactRowResolution artifactRow = resolveOrInsertArtifact(
                         connection, current, reference, totalBytes, digest, now, expiresAt, scan);
                 MediaArtifact artifact = artifactRow.artifact();
@@ -1116,15 +1178,23 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                     }
                 }
                 if (eventClassification != null && artifactRow.inserted()) {
+                    MediaLifecycleEvent origin = PostgresqlMediaLifecycleOutboxWriter.findOrigin(
+                            connection, state.mapper(), tenantId, "media.upload.started", "upload", uploadId);
+                    if (origin == null || !current.principalId().equals(origin.principalId())
+                            || origin.correlationId().isBlank()) {
+                        throw new SQLException("persisted upload origin identity is unavailable for artifact completion");
+                    }
                     MediaLifecycleEventIntent intent = new MediaLifecycleEventIntent(
                             "media:media.artifact.completed:" + artifact.artifactId() + ":1",
                             "media.artifact.completed", MediaLifecycleEventIntent.EVENT_VERSION,
-                            artifact.tenantId(), null, "", "", "artifact", artifact.artifactId(), 1L,
+                            artifact.tenantId(), current.principalId(), origin.correlationId(), origin.eventId(),
+                            "artifact", artifact.artifactId(), 1L,
                             Instant.ofEpochMilli(now), eventClassification, Map.of(
                                     "artifactId", artifact.artifactId(),
-                                    "artifactVersionId", artifact.version().value(),
+                                    "artifactVersionId", artifact.versionId(),
                                     "byteLength", artifact.sizeBytes()));
-                    PostgresqlMediaLifecycleOutboxWriter.insertIntent(connection, state.mapper(), intent);
+                    PostgresqlMediaLifecycleOutboxWriter.insertIntent(
+                            connection, state.mapper(), intent, state.lifecycleIdentifierRedactor());
                 }
                 connection.commit();
                 return artifactRow;
@@ -1280,9 +1350,10 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         if (existing != null) return new ArtifactRowResolution(existing, false);
 
         MediaArtifact candidate = new MediaArtifact(
-                current.tenantId(), current.principalId(), UUID.randomUUID().toString(), current.fileName(), current.contentType(),
+                current.tenantId(), current.principalId(), UUID.randomUUID().toString(), MediaArtifact.issueVersionId(),
+                current.fileName(), current.contentType(),
                 totalBytes, digest, reference, current.classification(), Instant.ofEpochMilli(now),
-                Instant.ofEpochMilli(expiresAt), current.metadata());
+                Instant.ofEpochMilli(expiresAt), artifactMetadata(current.metadata()));
         Savepoint deduplicationSavepoint = connection.setSavepoint("media_artifact_deduplication");
         try {
             insertArtifact(connection, candidate, scan);
@@ -1298,6 +1369,9 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     private CompletedPart uploadPart(String key, String uploadId, int partNumber, byte[] bytes) {
+        if (partNumber < 1 || partNumber > MAX_MULTIPART_PARTS) {
+            throw new IllegalStateException("Artifact exceeds the S3 multipart part-count limit");
+        }
         var response = state.s3().uploadPart(UploadPartRequest.builder()
                         .bucket(state.bucket()).key(key).uploadId(uploadId).partNumber(partNumber)
                         .contentLength((long) bytes.length).build(),
@@ -1494,24 +1568,25 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             Connection connection, MediaArtifact artifact, ArtifactScanDecision scan) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "INSERT INTO media_artifacts "
-                        + "(tenant_id,artifact_id,principal_id,file_name,content_type,size_bytes,sha256,object_reference,"
+                        + "(tenant_id,artifact_id,principal_id,version_id,file_name,content_type,size_bytes,sha256,object_reference,"
                         + "classification,created_at,expires_at,metadata_json,scan_status,scan_policy_version,scanner_id,scanned_at) "
-                        + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'CLEAN',?,?,?)")) {
+                        + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'CLEAN',?,?,?)")) {
             statement.setString(1, artifact.tenantId());
             statement.setString(2, artifact.artifactId());
             statement.setString(3, artifact.principalId());
-            statement.setString(4, artifact.fileName());
-            statement.setString(5, artifact.contentType());
-            statement.setLong(6, artifact.sizeBytes());
-            statement.setString(7, artifact.sha256());
-            statement.setString(8, artifact.objectReference());
-            statement.setString(9, artifact.classification());
-            statement.setLong(10, artifact.createdAt().toEpochMilli());
-            statement.setLong(11, artifact.expiresAt().toEpochMilli());
-            statement.setString(12, json(artifact.metadata()));
-            statement.setString(13, scan.policyId() + "/" + scan.policyVersion());
-            statement.setString(14, scan.scannerId() + "/" + scan.scannerVersion());
-            statement.setLong(15, scan.evaluatedAt().toEpochMilli());
+            statement.setString(4, artifact.versionId());
+            statement.setString(5, artifact.fileName());
+            statement.setString(6, artifact.contentType());
+            statement.setLong(7, artifact.sizeBytes());
+            statement.setString(8, artifact.sha256());
+            statement.setString(9, artifact.objectReference());
+            statement.setString(10, artifact.classification());
+            statement.setLong(11, artifact.createdAt().toEpochMilli());
+            statement.setLong(12, artifact.expiresAt().toEpochMilli());
+            statement.setString(13, json(artifact.metadata()));
+            statement.setString(14, scan.policyId() + "/" + scan.policyVersion());
+            statement.setString(15, scan.scannerId() + "/" + scan.scannerVersion());
+            statement.setLong(16, scan.evaluatedAt().toEpochMilli());
             statement.executeUpdate();
         }
     }
@@ -1525,7 +1600,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             long requiredExpiresAt) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT artifact_id,file_name,content_type,object_reference,classification,created_at,expires_at,"
-                        + "metadata_json,scan_status FROM media_artifacts WHERE tenant_id=? AND principal_id=? AND sha256=? AND size_bytes=? FOR UPDATE")) {
+                        + "metadata_json,scan_status,version_id FROM media_artifacts WHERE tenant_id=? AND principal_id=? AND sha256=? AND size_bytes=? FOR UPDATE")) {
             statement.setString(1, tenantId);
             statement.setString(2, requested.principalId());
             statement.setString(3, digest);
@@ -1536,7 +1611,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                     throw new IllegalStateException("Existing byte-identical Media artifact is not currently scan-verified");
                 }
                 MediaArtifact existing = new MediaArtifact(
-                        tenantId, requested.principalId(), result.getString("artifact_id"), result.getString("file_name"),
+                        tenantId, requested.principalId(), result.getString("artifact_id"), result.getString("version_id"),
+                        result.getString("file_name"),
                         result.getString("content_type"), size, digest, result.getString("object_reference"),
                         result.getString("classification"), Instant.ofEpochMilli(result.getLong("created_at")),
                         Instant.ofEpochMilli(result.getLong("expires_at")),
@@ -1546,8 +1622,11 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 if (!existing.contentType().equals(requested.contentType())) conflicts.add("contentType");
                 if (!existing.classification().equals(requested.classification())) conflicts.add("classification");
                 if (!existing.purpose().equals(requested.session().purpose())) conflicts.add("purpose");
-                if (!existing.metadata().equals(requested.metadata())) conflicts.add("metadata");
-                if (existing.expiresAt().toEpochMilli() + DEDUP_RETENTION_TOLERANCE_MILLIS
+                if (!existing.metadata().equals(artifactMetadata(requested.metadata()))) conflicts.add("metadata");
+                Instant fixedExpiry = absoluteExpiry(requested.metadata());
+                if (fixedExpiry != null) {
+                    if (!existing.expiresAt().equals(fixedExpiry)) conflicts.add("absoluteExpiry");
+                } else if (existing.expiresAt().toEpochMilli() + DEDUP_RETENTION_TOLERANCE_MILLIS
                         < requiredExpiresAt) conflicts.add("retention");
                 if (!conflicts.isEmpty()) {
                     throw new IllegalStateException(
@@ -1562,7 +1641,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     private MediaArtifact artifactForUpdate(Connection connection, String tenantId, String artifactId)
             throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT principal_id,file_name,content_type,size_bytes,sha256,object_reference,classification,created_at,"
+                "SELECT principal_id,version_id,file_name,content_type,size_bytes,sha256,object_reference,classification,created_at,"
                         + "expires_at,metadata_json,scan_status FROM media_artifacts WHERE tenant_id=? AND artifact_id=? "
                         + FORMAT_ADMISSION_PREDICATE + " FOR UPDATE")) {
             statement.setString(1, tenantId);
@@ -1580,9 +1659,14 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     private MediaArtifact readArtifact(String tenantId, String artifactId, ResultSet result) throws SQLException {
+        long sizeBytes = result.getLong("size_bytes");
+        if (sizeBytes < 1 || sizeBytes > MediaRuntimeContracts.MAX_ARTIFACT_READBACK_SIZE_BYTES) {
+            throw new IllegalStateException("Persisted Media artifact size exceeds the readback contract");
+        }
         return new MediaArtifact(
-                tenantId, result.getString("principal_id"), artifactId, result.getString("file_name"), result.getString("content_type"),
-                result.getLong("size_bytes"), result.getString("sha256"), result.getString("object_reference"),
+                tenantId, result.getString("principal_id"), artifactId, result.getString("version_id"),
+                result.getString("file_name"), result.getString("content_type"),
+                sizeBytes, result.getString("sha256"), result.getString("object_reference"),
                 result.getString("classification"), Instant.ofEpochMilli(result.getLong("created_at")),
                 Instant.ofEpochMilli(result.getLong("expires_at")), objectMap(result.getString("metadata_json")));
     }
@@ -1702,7 +1786,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         UploadSession session() {
             return new UploadSession(uploadId, tenantId, principalId, fileName, contentType, expectedSizeBytes,
                     expectedSha256, classification, java.time.Duration.ofMillis(retentionMillis), Instant.ofEpochMilli(createdAt),
-                    Instant.ofEpochMilli(expiresAt), bytesReceived, nextChunkIndex, status, metadata);
+                    Instant.ofEpochMilli(expiresAt), bytesReceived, nextChunkIndex, status,
+                    publicUploadMetadata(metadata));
         }
         UploadRow withProgress(long bytes, int next) {
             return new UploadRow(tenantId, uploadId, principalId, fileName, contentType, expectedSizeBytes,
@@ -1710,5 +1795,40 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                     status, metadata, artifactId, finalizationToken, finalizationStartedAt,
                     idempotencyKey, requestFingerprint, scanStatus);
         }
+    }
+
+    private static Map<String, Object> persistedUploadMetadata(UploadRequest request) {
+        Map<String, Object> metadata = new LinkedHashMap<>(request.metadata());
+        if (request.absoluteExpiresAt() != null) {
+            if (metadata.containsKey(ABSOLUTE_EXPIRY_METADATA_KEY)) {
+                throw new IllegalArgumentException("upload metadata contains a reserved runtime field");
+            }
+            metadata.put(ABSOLUTE_EXPIRY_METADATA_KEY, request.absoluteExpiresAt().toEpochMilli());
+        }
+        return Map.copyOf(metadata);
+    }
+
+    private static Instant absoluteExpiry(Map<String, Object> metadata) {
+        Object value = metadata.get(ABSOLUTE_EXPIRY_METADATA_KEY);
+        if (value == null) return null;
+        if (!(value instanceof Number number)) {
+            throw new IllegalStateException("Persisted absolute Media expiry is malformed");
+        }
+        try {
+            return Instant.ofEpochMilli(new java.math.BigDecimal(number.toString()).longValueExact());
+        } catch (RuntimeException malformed) {
+            throw new IllegalStateException("Persisted absolute Media expiry is malformed", malformed);
+        }
+    }
+
+    private static Map<String, Object> publicUploadMetadata(Map<String, Object> metadata) {
+        if (!metadata.containsKey(ABSOLUTE_EXPIRY_METADATA_KEY)) return metadata;
+        Map<String, Object> publicMetadata = new LinkedHashMap<>(metadata);
+        publicMetadata.remove(ABSOLUTE_EXPIRY_METADATA_KEY);
+        return Map.copyOf(publicMetadata);
+    }
+
+    private static Map<String, Object> artifactMetadata(Map<String, Object> metadata) {
+        return publicUploadMetadata(metadata);
     }
 }

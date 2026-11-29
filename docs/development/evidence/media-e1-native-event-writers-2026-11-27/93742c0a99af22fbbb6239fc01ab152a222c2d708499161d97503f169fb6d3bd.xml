@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.runtime.MediaAttemptIdTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-11-28T09:14:42.648Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="0.025">
+  <properties/>
+  <testcase name="rejectsMissingOrBlankKeyFieldsAndNonpositiveAttempts()" classname="com.ghatana.media.runtime.MediaAttemptIdTest" time="0.007"/>
+  <testcase name="lengthPrefixesFieldsToKeepAmbiguousBoundariesDistinct()" classname="com.ghatana.media.runtime.MediaAttemptIdTest" time="0.011"/>
+  <testcase name="distinguishesTenantJobAndAttemptComponents()" classname="com.ghatana.media.runtime.MediaAttemptIdTest" time="0.002"/>
+  <testcase name="derivesStableVersionedIdFromPersistedAttemptKey()" classname="com.ghatana.media.runtime.MediaAttemptIdTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaRuntimeOutputManifestTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-11-28T14:44:50.907Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="0.014">
+  <properties/>
+  <testcase name="unregisteredProviderArtifactClaimsCannotCompleteTtsManifest()" classname="com.ghatana.media.launcher.MediaRuntimeOutputManifestTest" time="0.002"/>
+  <testcase name="ttsManifestUsesOnlyTheRuntimeRegisteredArtifactReceipt()" classname="com.ghatana.media.launcher.MediaRuntimeOutputManifestTest" time="0.001"/>
+  <testcase name="unboundJobTypesCannotCarryProviderAuthoredOutputManifest()" classname="com.ghatana.media.launcher.MediaRuntimeOutputManifestTest" time="0.002"/>
+  <testcase name="transcodeManifestAndTypedResultUseTheSameRegisteredPackageVersion()" classname="com.ghatana.media.launcher.MediaRuntimeOutputManifestTest" time="0.002"/>
+  <testcase name="sttDeclaresEmptyArtifactManifestOnlyForTranscriptCommitBranch()" classname="com.ghatana.media.launcher.MediaRuntimeOutputManifestTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

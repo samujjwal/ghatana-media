@@ -261,9 +261,9 @@ final class MediaDevSimulationRuntime {
 
     private static List<OutputRef> outputsOf(Run run) {
         List<OutputRef> refs = new ArrayList<>();
-        refs.add(new OutputRef("result", run.result().artifactId(), run.result().version().value()));
-        if (run.plot() != null) refs.add(new OutputRef("plot", run.plot().artifactId(), run.plot().version().value()));
-        if (run.video() != null) refs.add(new OutputRef("video", run.video().artifactId(), run.video().version().value()));
+        refs.add(new OutputRef("result", run.result().artifactId(), run.result().versionId()));
+        if (run.plot() != null) refs.add(new OutputRef("plot", run.plot().artifactId(), run.plot().versionId()));
+        if (run.video() != null) refs.add(new OutputRef("video", run.video().artifactId(), run.video().versionId()));
         return refs;
     }
 
@@ -271,7 +271,7 @@ final class MediaDevSimulationRuntime {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("result")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
         return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.result().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.result(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }
 

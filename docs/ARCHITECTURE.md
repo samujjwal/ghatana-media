@@ -148,13 +148,14 @@ do not survive process restart.
 
 Consent administration persists tenant/principal grants and expiry/revocation.
 Privacy maintenance purges expired artifacts, jobs, and streams and performs
-the configured erasure work. Media can publish lifecycle events to Event Plane.
-The contract's production-like degradation policy is `queue-and-retry`, which
-requires a durable publication queue/worker before lifecycle exposure. The
-current local `MediaLifecyclePublisher` is intentionally a bounded synchronous
-HTTP publisher: it uses the lifecycle event ID as the idempotency key and
-reports failure as unconfirmed; local composition does not provide restart-safe
-publication retry.
+the configured erasure work. Persistent Media hosts use a PostgreSQL-backed,
+tenant-scoped native feed when its store and policy are ready. Supported,
+source-bound lifecycle intents commit with their business transitions; terminal
+events with unresolved identity or output-version fields fail closed. Event
+Plane is an optional outbound bridge. Its publisher uses bounded HTTP and the
+lifecycle event ID as the idempotency key; bridge failure affects external
+delivery only, while local native delivery remains independent. The bridge
+remains non-production-eligible pending its separate qualification.
 
 ## Dependencies and boundaries
 
@@ -162,7 +163,7 @@ publication retry.
 | --- | --- | --- |
 | Data Cloud | Optional, best-effort governed metadata integration when activated | Not required for local artifact/job/stream composition |
 | AI Inference | Optional boundary for generic model delegation; fail-closed when a selected Media provider needs it | Local diagnostic providers do not require remote AI Inference |
-| Event Plane | Optional lifecycle/progress/outcome publication | Production-like profiles require a durable queue-and-retry adapter; local uses bounded synchronous HTTP and explicit unconfirmed failure |
+| Event Plane | Optional lifecycle/progress/outcome distribution | Bridge defaults off, does not gate core readiness, and remains non-production-eligible; persistent hosts require the Media-native PostgreSQL feed and policy readiness |
 | PostgreSQL + S3 | Durable artifact, job, stream, consent, and privacy state | Activated by the s3-postgresql store IDs in durable profiles |
 | External media providers | Processing/streaming capabilities | Require endpoint, token, region, retention, and compatible consent/governance |
 

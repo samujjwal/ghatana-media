@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaHttpStreamIdentityTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-29T15:33:51.716Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="2.638">
+  <properties/>
+  <testcase name="jwtIdentityScopesStreamSessionAndForgedPrincipalCannotReadOrAdvanceIt()" classname="com.ghatana.media.launcher.MediaHttpStreamIdentityTest" time="2.634"/>
+  <system-out><![CDATA[{"instant":{"epochSecond":1795966434,"nanoOfSecond":71695918},"thread":"HTTP-Dispatcher","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_STREAM_OPENED tenantId=tenant-stream-identity sessionId=581fa10a-766f-4df2-baef-a256938edf1c kind=AUDIO provider=local-stream-identity-provider maxBufferedBytes=128 consentAuthority=","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":49,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795966434,"nanoOfSecond":277032797},"thread":"HTTP-Dispatcher","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_STREAM_CONNECTED tenantId=tenant-stream-identity sessionId=581fa10a-766f-4df2-baef-a256938edf1c reconnectCount=1 consentAuthority=","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":49,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+]]></system-out>
+  <system-err><![CDATA[Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+WARNING: A Java agent has been loaded dynamically (/home/samujjwal/.gradle/caches/modules-2/files-2.1/net.bytebuddy/byte-buddy-agent/1.18.8/ed5c6c9b3a146b4aa376df3b6770d6cabed20482/byte-buddy-agent-1.18.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+]]></system-err>
+</testsuite>

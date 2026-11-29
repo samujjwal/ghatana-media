@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaHttpUploadJourneyTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-29T15:01:43.402Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="1.814">
+  <properties/>
+  <testcase name="duplicateIdempotencyKeyHeadersAreRejectedBeforeUploadCreation()" classname="com.ghatana.media.launcher.MediaHttpUploadJourneyTest" time="1.809"/>
+  <system-out><![CDATA[{"instant":{"epochSecond":1795964504,"nanoOfSecond":788035445},"thread":"HTTP-Dispatcher","level":"INFO","loggerName":"media.auditTrail","message":"MEDIA_UPLOAD_STARTED tenantId=http-upload-tenant uploadId=d9ea7ebc-ac91-4082-9247-287884e3cce2 contentType=audio/wav expectedSize=12 classification=INTERNAL","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":47,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

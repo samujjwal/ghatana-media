@@ -72,8 +72,80 @@ test("P1 operation current-source review pins this source and preserves historic
   assert.equal(review.reviewKind, "P1_OWNER_SOURCE_RECONCILIATION");
   assert.equal(review.sourcePath, sourcePath);
   assert.equal(review.currentSourceSha256, sha256);
+  const currentDelta = review.currentSourceDeltaReview;
+  assert.equal(currentDelta.reviewId, "PDP1-OPERATIONS-CURRENT-SOURCE-DELTA-2026-11-29");
+  assert.equal(currentDelta.status, "INTERNAL_SOURCE_REVIEW_COMPLETE; PHASE_ACCEPTANCE_NOT_CLAIMED");
+  assert.equal(currentDelta.sourcePath, sourcePath);
+  assert.equal(currentDelta.baseline.commit, "ebcbdfca77aecfd8a1d1b3b252259fe914fd0208");
+  assert.equal(currentDelta.baseline.sourceSha256, "3e11254e703f6a827891f3523007144d93979ef009e41dec1ca2c1077e90516b");
+  assert.equal(currentDelta.currentSourceSha256,
+    "b29d0ca5db68a59d9121c3154781ce313da4bbb5593e763b87e9cd4a0f905f6d");
+  const successor = review.currentSourceSuccessorDeltaReview;
+  assert.equal(successor.reviewId, "PDP1-OPERATIONS-CURRENT-SOURCE-SUCCESSOR-2026-11-29");
+  assert.equal(successor.previousReviewRef, "currentSourceDeltaReview");
+  assert.equal(successor.predecessorSourceSha256, currentDelta.currentSourceSha256);
+  assert.equal(successor.currentSourceSha256, sha256);
+  assert.deepEqual(successor.sourceChangeGroups.map(({ decisionRef }) => decisionRef), [
+    ".product-experience/decision-log.md#PXD-268",
+    ".product-experience/decision-log.md#PXD-270",
+    ".product-experience/decision-log.md#PXD-252",
+  ]);
+  const sceneTextReview = successor.sourceChangeGroups.find(({ decisionRef }) =>
+    decisionRef === ".product-experience/decision-log.md#PXD-270");
+  assert.equal(sceneTextReview.sourcePath, sourcePath);
+  assert.match(sceneTextReview.sourceSelector,
+    /records\/@id=media\.operation\.capability\.media-vision-scene-text-observation-create$/u);
+  assert.equal(sceneTextReview.decisionRef, ".product-experience/decision-log.md#PXD-270");
+  assert.match(sceneTextReview.meaning, /acceptance-time observedAt.*exact authorized current input1\/input3 versions.*classification\/expiry.*no source-derived lineage/u);
+  assert.equal(sceneTextReview.focusedVerification.command,
+    "node tests/pdp1-scene-text-observation-content-contract.test.mjs");
+  assert.equal(sceneTextReview.focusedVerification.status, "PASS");
+  assert.equal(sceneTextReview.focusedVerification.passed, 4);
+  assert.equal(sceneTextReview.focusedVerification.total, 4);
+  assert.equal(sceneTextReview.sourceChecker.status, "PASS");
+  assert.deepEqual(successor.boundaries, {
+    definitionStatus: "SOURCE_RECONCILED_FOR_DEVELOPMENT",
+    ownerAcceptance: "NOT_CLAIMED",
+    independentReview: "OPEN",
+    phaseAcceptance: "NOT_CLAIMED",
+    runtimeAdmission: "NOT_ADMITTED",
+    transportAdmission: "NOT_ADMITTED",
+    denominatorChanged: false,
+  });
+  assert.equal(currentDelta.relatedOwnerSource.path, wirePath);
+  assert.equal(currentDelta.relatedOwnerSource.currentSourceSha256, wireSha256);
+  assert.deepEqual(currentDelta.sourceChangeGroups.map(({ decisionRef }) => decisionRef), [
+    ".product-experience/decision-log.md#PXD-238",
+    ".product-experience/decision-log.md#PXD-239",
+    ".product-experience/decision-log.md#PXD-242",
+    ".product-experience/decision-log.md#PXD-250",
+    ".product-experience/decision-log.md#PXD-258",
+    ".product-experience/decision-log.md#PXD-260",
+  ]);
+  assert.deepEqual(currentDelta.boundaries, {
+    definitionStatus: "SOURCE_RECONCILED_FOR_DEVELOPMENT",
+    ownerAcceptance: "NOT_CLAIMED",
+    independentReview: "OPEN",
+    runtimeAdmission: "NOT_ADMITTED",
+    transportAdmission: "NOT_ADMITTED",
+    phaseAcceptanceClaim: "NONE",
+    denominatorChanged: false,
+  });
+  assert.deepEqual(currentDelta.focusedVerification.aggregate,
+    { tests: 14, failures: 0, errors: 0, skipped: 0, status: "PASS" });
+  for (const pin of currentDelta.focusedVerification.testSourcePins) {
+    const actual = createHash("sha256").update(readFileSync(resolve(root, pin.path))).digest("hex");
+    assert.equal(actual, pin.sha256, `${pin.path} changed after its current-source review`);
+  }
+  const childCancellation = operations.get("media.operation-slice.cancel-job").ownerDefinition.childCancellationRule;
+  assert.equal(currentDelta.implementationStatusOnlyDelta.selector,
+    `${sourcePath}#individualOperationContracts/records/@id=media.operation-slice.cancel-job/ownerDefinition/childCancellationRule/scopeStatus`);
+  assert.equal(currentDelta.implementationStatusOnlyDelta.currentValue, childCancellation.scopeStatus);
+  assert.match(currentDelta.implementationStatusOnlyDelta.disposition, /IMPLEMENTATION_STATUS_ONLY/u);
+  assert.equal(currentDelta.implementationStatusOnlyDelta.evidenceRef,
+    "docs/development/evidence/media-e1-native-event-writers-2026-11-27/manifest.json#parentChildCancellationCausalRestartRun");
   const pairReview = review.currentCandidateMetricPairDefinitionReview;
-  assert.equal(pairReview.sourcePins["operations.yaml"], sha256);
+  assert.equal(pairReview.sourcePins["operations.yaml"], currentDelta.currentSourceSha256);
   assert.equal(pairReview.sourcePins["owner-action-wire-contracts.yaml"], wireSha256);
   assert.equal(pairReview.operation.id, "media.operation.action.compare-candidate-on-metric");
   assert.equal(pairReview.operation.currentContractVersion, 2);
@@ -92,7 +164,7 @@ test("P1 operation current-source review pins this source and preserves historic
   assert.equal(reinspection.currentSourceSha256, sha256);
   const visualJ05 = reinspection.supplementalVisualJ05Review;
   assert.equal(visualJ05.findingId, "PDP1-J05-VISUAL-OBSERVATION-SOURCE-REINSPECTION-2026-10-19");
-  assert.equal(visualJ05.currentSourceSha256, sha256);
+  assert.equal(visualJ05.currentSourceSha256, currentDelta.currentSourceSha256);
   assert.equal(visualJ05.operationId, "media.operation.vision-analysis");
   assert.ok(visualJ05.sourceSelectors.includes(
     ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/outputPayloadSchemas/@id=media.typed-output.typed-visual-analysis-result-with-applicability-and-uncertainty",
@@ -104,13 +176,14 @@ test("P1 operation current-source review pins this source and preserves historic
   assert.equal(visualJ05.focusedVerification.total, 8);
   assert.equal(reinspection.previousReviewedSourceSha256,
     "f2d32a678d1cbe197d92ac74c4a6ec2efbda7dedd506e38a07462bd739ba5087");
-  assert.equal(review.currentSourceCutDeltaReview.currentSourceSha256, sha256);
+  assert.equal(review.currentSourceCutDeltaReview.currentSourceSha256, currentDelta.currentSourceSha256);
   assert.equal(review.currentSourceCutDeltaReview.focusedVerification.status,
     "HISTORICAL_PASS_NOT_CURRENT_FOR_PXD164");
   assert.equal(review.currentSourceCutDeltaReview.focusedVerification.currentSourceSha256,
     "62d0a4050a43da1c58a63d12adaa7c27055c63afc51580bd1e2478d1da3dace8");
   assert.equal(review.currentSourceCutDeltaReview.supplementalPdp1DefinitionDelta.currentSourceSha256,
-    "a83eb064b7cc41c2914c8c1dd7249255af154859b08f4cd6d9b188945771bac5");
+    currentDelta.baseline.sourceSha256,
+    "the preceding PDP-1 definition-delta record remains pinned to the reviewed pre-delta cut");
   const definitionDelta = review.currentSourceCutDeltaReview.supplementalPdp1DefinitionDelta;
   assert.equal(definitionDelta.priorPdp1DefinitionFollowUp.findingId,
     "PDP1-TRANSCRIPTION-FINGERPRINT-OPTIONAL-FIELDS-OMITTED");
@@ -222,6 +295,22 @@ test("P1 current reinspection reconciles the 147-action and typed-observation in
   assert.equal(inventoryReview.declaredActionCount, 147);
   assert.equal(inventoryReview.dispositionRecordCount, 147);
   assert.equal(inventoryReview.registryRecordCount, 147);
+  const actionTransportReview = review.interfacePopulationReconciliation.actionTransportReconciliation;
+  const storyboardAction = actionRegistry.actions.find(({ id }) => id === "media.action.save-storyboard-revision");
+  assert.deepEqual(actionTransportReview, {
+    decisionRef: storyboardAction.transportBinding.decisionRef,
+    actionId: storyboardAction.id,
+    operationRef: storyboardAction.transportBinding.operationRef,
+    method: storyboardAction.transportBinding.method,
+    path: storyboardAction.transportBinding.path,
+    visibility: "DEV_ONLY",
+    productionOpenApi: "excluded",
+    productionRouteManifest: "excluded",
+    implementationStatus: storyboardAction.transportBinding.implementationStatus,
+    runtimeAdmission: storyboardAction.transportBinding.runtimeAdmission,
+    denominatorEffect: "existing-action-identity-only; action-denominator-remains-148",
+    boundary: "Source-bound development-only transport intent; no runtime, production route, or admission claim.",
+  });
 
   const semanticReview = reinspection.pxd163SemanticReconciliation;
   assert.equal(semanticReview.decisionRef, ".product-experience/decision-log.md#PXD-163");
@@ -626,6 +715,18 @@ test("P1 operation census semantically reconciles fixture CLI and SDK population
   assert.deepEqual(sdk.boundedCanonicalOperations, sdkReview.boundedCanonicalOperations);
   assert.deepEqual(sdk.boundedCanonicalReads, sdkReview.boundedCanonicalReads);
   assert.ok(sdkReview.boundedCanonicalReads.includes("media.sdk.getUploadSession"));
+  const developmentOnly = sdkRegistry.developmentOnlyMethods;
+  const reviewedDevelopmentOnly = sdkReview.developmentOnlyCandidates;
+  assert.equal(developmentOnly.count, 7);
+  assert.deepEqual(reviewedDevelopmentOnly.identities,
+    developmentOnly.methods.map(({ id }) => id));
+  assert.equal(reviewedDevelopmentOnly.count, developmentOnly.count);
+  assert.equal(reviewedDevelopmentOnly.authorityDecisionRef, developmentOnly.authorityDecisionRef);
+  assert.equal(reviewedDevelopmentOnly.includedInRawRegistryRecords, false);
+  assert.equal(reviewedDevelopmentOnly.includedInPublicMethodIdentities, false);
+  assert.equal(reviewedDevelopmentOnly.productionRouteManifest, "excluded");
+  assert.equal(reviewedDevelopmentOnly.productionOpenApi, "excluded");
+  assert.equal(reviewedDevelopmentOnly.runtimeAdmission, "NOT_ADMITTED");
 
   const flattenRoles = (roles) => Object.values(roles).flat();
   const rolePartitions = [
@@ -661,6 +762,93 @@ test("P1 operation census semantically reconciles fixture CLI and SDK population
   assert.match(sdkReview.equivalenceUnknownMeaning, /no remaining SDK exact-operation equivalence unknowns/u);
 });
 
+test("PXD-268 lifecycle route population is source-bound without operation or runtime admission", () => {
+  const reconciliation = review.interfacePopulationReconciliation.httpLifecycleRouteSourceReconciliation;
+  const openApi = readSourceYaml("contracts/openapi/media.yaml");
+  const apiRegistry = readSourceYaml(".product-experience/pdp-3-product-experience/api/api-registry.yaml");
+  const events = readSourceYaml(".product-experience/pdp-1-domain-data/events.yaml");
+  const parity = readSourceYaml(".product-experience/interface-parity/operation-parity.yaml");
+  const expected = [
+    {
+      operationId: "listMediaLifecycleEvents", method: "GET", path: "/api/v1/lifecycle-events",
+      p3OperationId: "media.http.listMediaLifecycleEvents", p1ResponseSchema: "MediaLifecycleEventPage.v1",
+    },
+    {
+      operationId: "getMediaLifecycleCheckpoint", method: "GET", path: "/api/v1/lifecycle-events/checkpoint",
+      p3OperationId: "media.http.getMediaLifecycleCheckpoint", p1ResponseSchema: "MediaLifecycleCheckpoint.v1",
+    },
+    {
+      operationId: "acknowledgeMediaLifecycleEvents", method: "PUT", path: "/api/v1/lifecycle-events/checkpoint",
+      p3OperationId: "media.http.acknowledgeMediaLifecycleEvents", p1RequestSchema: "LifecycleCheckpointAck.v1",
+      p1ResponseSchema: "MediaLifecycleCheckpoint.v1",
+    },
+    {
+      operationId: "getMediaJobByLifecycleRef", method: "GET", path: "/api/v1/jobs/by-lifecycle-ref/{aggregateRef}",
+      p3OperationId: "media.http.getMediaJobByLifecycleRef", p1ResponseSchema: "MediaLifecycleJobReadback.v1",
+    },
+  ];
+  const surface = parity.surfaces.find(({ surface: name }) => name === "HTTP");
+  const schemaNames = Object.keys(events.ownerEventContracts.standaloneDeliverySuccessor.publicV1Crosswalk.schemas);
+  const apiRoutes = apiRegistry.operations;
+  assert.equal(reconciliation.decisionRef, ".product-experience/decision-log.md#PXD-268");
+  assert.equal(reconciliation.p1EventContractRef,
+    ".product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk");
+  assert.equal(reconciliation.p3ApiRegistryRef,
+    ".product-experience/pdp-3-product-experience/api/api-registry.yaml#operations");
+  assert.equal(reconciliation.openApiOperationCount, 34);
+  assert.equal(reconciliation.operationParityDenominator, surface.denominator);
+  assert.equal(apiRoutes.length, 34);
+  assert.equal(reconciliation.sourceBoundNotAdmittedCount, expected.length);
+  assert.equal(reconciliation.acceptedDomainOperationBindingCount, 0);
+  assert.deepEqual(reconciliation.routes, expected);
+  assert.deepEqual(surface.sourceBoundNotAdmitted, expected.map(({ operationId }) => operationId));
+  assert.equal(surface.sourceBoundNotAdmittedBindings.runtimeAdmission, "NOT_ADMITTED");
+  assert.equal(reconciliation.runtimeAdmission, "NOT_ADMITTED");
+  const verification = reconciliation.focusedVerification;
+  assert.equal(verification.status, "PASS");
+  assert.deepEqual(verification.tests.map(({ status }) => status), ["PASS", "PASS", "PASS", "PASS"]);
+  assert.deepEqual(verification.tests.slice(0, 3).map(({ passed, total }) => ({ passed, total })), [
+    { passed: 6, total: 6 },
+    { passed: 2, total: 2 },
+    { passed: 11, total: 11 },
+  ]);
+  assert.deepEqual(
+    (({ command, ...fields }) => fields)(verification.tests[3]),
+    { status: "PASS", sourceFindings: 37, dispositioned: 37, unresolved: 0 },
+  );
+  assert.deepEqual(verification.testSourcePins.map(({ path }) => path), [
+    "tests/media-operation-parity-source-denominators.test.mjs",
+    "tests/pdp3-api-experience-source-bindings.test.mjs",
+    "tests/pdp-design-interface-parity.test.mjs",
+  ]);
+  for (const pin of verification.testSourcePins) {
+    const actual = createHash("sha256").update(readFileSync(resolve(root, pin.path))).digest("hex");
+    assert.equal(actual, pin.sha256, `${pin.path} changed after route crosswalk verification`);
+  }
+  assert.equal(verification.ownerAcceptance, "NOT_CLAIMED");
+  assert.equal(verification.independentAcceptance, "NOT_CLAIMED");
+  assert.equal(verification.phaseAcceptanceClaim, "NONE");
+  assert.equal(verification.runtimeAdmission, "NOT_ADMITTED");
+
+  for (const row of expected) {
+    const path = openApi.paths[row.path];
+    const operation = path?.[row.method.toLowerCase()];
+    const registryRow = apiRoutes.find(({ id }) => id === row.p3OperationId);
+    assert.equal(operation?.operationId, row.operationId);
+    assert.equal(registryRow?.operationId, row.operationId);
+    assert.equal(registryRow.method, row.method);
+    assert.equal(registryRow.path, row.path);
+    assert.ok(schemaNames.includes(row.p1ResponseSchema), `${row.operationId} P1 response schema resolves`);
+    if (row.p1RequestSchema) {
+      assert.ok(schemaNames.includes(row.p1RequestSchema), `${row.operationId} P1 request schema resolves`);
+    }
+    const typed = parity.typedHttpOperationContracts.find(({ identity }) => identity === row.operationId);
+    assert.equal(typed.bindingStatus, "SOURCE_BOUND_NOT_ADMITTED");
+    assert.equal(typed.canonicalOperationRef, null);
+    assert.equal(typed.sourceBindings.decisionRef, reconciliation.decisionRef);
+  }
+});
+
 test("the P1 source review does not imply implementation, admission, or phase acceptance", () => {
   assert.equal(review.scope.phase, "PDP-1");
   assert.equal(review.scope.definitionStatus, "SOURCE_RECONCILED_FOR_DEVELOPMENT");
@@ -684,15 +872,16 @@ test("P1 current source cut records job.submit identity authority as compare-onl
 
   assert.equal(review.currentSourceSha256, currentOperationsSha256);
   assert.equal(review.currentSourceReinspection.currentSourceSha256, currentOperationsSha256);
-  assert.equal(review.currentSourceCutDeltaReview.currentSourceSha256, currentOperationsSha256);
-  assert.equal(review.currentCandidateMetricPairDefinitionReview.sourcePins["operations.yaml"], currentOperationsSha256);
-  assert.equal(review.currentCandidateMetricPairDefinitionReview.sourcePins["operations.yaml"], currentOperationsSha256);
+  assert.equal(review.currentSourceCutDeltaReview.currentSourceSha256,
+    "b29d0ca5db68a59d9121c3154781ce313da4bbb5593e763b87e9cd4a0f905f6d");
+  assert.equal(review.currentCandidateMetricPairDefinitionReview.sourcePins["operations.yaml"],
+    "b29d0ca5db68a59d9121c3154781ce313da4bbb5593e763b87e9cd4a0f905f6d");
   assert.equal(owner.identityAuthorityRuleRef, exactAuthorityRef);
   assert.equal(delta.operationId, owner.id);
   assert.equal(delta.selector,
     ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/identityAuthorityRuleRef");
   assert.equal(delta.authorityRef, exactAuthorityRef);
-  assert.equal(delta.currentSourceSha256, currentOperationsSha256);
+  assert.equal(delta.currentSourceSha256, review.currentSourceCutDeltaReview.currentSourceSha256);
   assert.match(policy.authoritativeContext, /verified host-attested tenant, principal, and current delegation/u);
   assert.match(policy.ingressHints, /compare-only/u);
   assert.match(policy.ingressHints, /when absent, use the verified host context/u);

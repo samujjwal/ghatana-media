@@ -1,0 +1,105 @@
+{
+  "schemaVersion": "ghatana.media.verification.evidence.v1",
+  "evidenceId": "media-http-caption-version-read-query-2026-11-29",
+  "scope": "Local DEV_SOURCE_COMPOSITE GET /api/v1/caption-versions/{captionVersionId} behavior with mocked caption store/rights authority and synthetic authenticated exchange.",
+  "slice": "Reject undeclared caption-version detail query parameters before readiness probes or store lookup.",
+  "taskRefs": [
+    "media.dev.http-operation-parity"
+  ],
+  "runtime": {
+    "gradle": "9.8.2",
+    "jdk": "Temurin 27.0.1+35",
+    "database": "not used",
+    "artifactStore": "not used"
+  },
+  "runs": [
+    {
+      "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+      "compositeScope": "FULL",
+      "selector": "MediaHttpCaptionVersionReadTest.captionVersionPathIdentityMatchesOpenApiMaximumBeforeStoreLookup and MediaHttpContractParityTest",
+      "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/tmp/ghatana-media-gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH /home/samujjwal/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:launcher:test --tests com.ghatana.media.launcher.MediaHttpCaptionVersionReadTest.captionVersionPathIdentityMatchesOpenApiMaximumBeforeStoreLookup --tests com.ghatana.media.launcher.MediaHttpContractParityTest --no-build-cache --no-parallel --max-workers=2 --console=plain",
+      "result": {
+        "tests": 3,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "gradleSummary": "BUILD SUCCESSFUL in 1m 1s; 135 actionable tasks (5 executed, 130 up-to-date)"
+      }
+    }
+  ],
+  "result": {
+    "tests": 3,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "diffCheck": "PASS"
+  },
+  "materials": [
+    {
+      "path": "docs/development/evidence/media-http-caption-version-read-query-2026-11-29/7dd85ab776fcb36496b27f71de988792edfe337e5cfa53c781732495c1bc528c.xml",
+      "sha256": "7dd85ab776fcb36496b27f71de988792edfe337e5cfa53c781732495c1bc528c",
+      "role": "content-addressed JUnit report"
+    },
+    {
+      "path": "docs/development/evidence/media-http-caption-version-read-query-2026-11-29/b5103179a4da2f7b3d4e46cd8424bdff08e3c193ce71ec9dbd7443bc128fb16a.xml",
+      "sha256": "b5103179a4da2f7b3d4e46cd8424bdff08e3c193ce71ec9dbd7443bc128fb16a",
+      "role": "content-addressed JUnit report"
+    },
+    {
+      "path": "launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java",
+      "sha256": "34ec4fc26928e9c029d7f0aa356c4528f9ae8a557e84b097d7295afc81de38d3",
+      "role": "source under test"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpCaptionVersionReadTest.java",
+      "sha256": "cad8dfbd47096adfec3894486ec48c8f7249640c743a1ac332e2ae64ac68238a",
+      "role": "focused regression selector"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpContractParityTest.java",
+      "sha256": "4b291f8b8dca8de7261f1034d2c4d7b76824373dd7afb0f3f9d87ada92149833",
+      "role": "OpenAPI query/status assertion and route inventory parity"
+    },
+    {
+      "path": "contracts/openapi/media.yaml",
+      "sha256": "2cd937ab754791179d7b22a0522a2eb60565e7ff2e9bd9da9d202d2d130ce79c",
+      "role": "declared caption-version detail route contract"
+    }
+  ],
+  "claims": [
+    "OpenAPI declares no query parameters for GET /api/v1/caption-versions/{captionVersionId} and includes HTTP 400 invalid-request responses.",
+    "An undeclared cursor query returns HTTP 400 before caption-store and rights readiness probes or captionStore.version lookup.",
+    "A maximum-length caption version ID still reaches the scoped read, while an oversized path ID is rejected before store lookup.",
+    "MediaHttpContractParityTest asserts no query parameters and a 400 response for the caption-version detail route."
+  ],
+  "limitations": [
+    "Mocked caption store/rights and synthetic authentication only; no deployed caption authority, policy-engine admission, or production HTTP qualification is established.",
+    "HTTP-operation-parity remains OPEN for other routes and V1 canonical adapter admission."
+  ],
+  "sourceReuseAssessments": [
+    {
+      "scope": "Reject undeclared caption-version detail query parameters before readiness probes or store lookup.",
+      "executedSha256": "34ec4fc26928e9c029d7f0aa356c4528f9ae8a557e84b097d7295afc81de38d3",
+      "currentPath": "launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java",
+      "currentSha256": "4d8ed65538c7bda9c4e75866b02b93ad383c1fffb83155e358755c1dee3e2be4",
+      "delta": "Only GET /api/v1/streams/{sessionId} gained undeclared-query rejection, a 400 response declaration, and a matching contract assertion; the source behavior covered by this evidence is unchanged. Only GET /api/v1/artifacts/uploads/{uploadId} gained no-query validation before upload lookup; source behavior covered by this evidence is unchanged. Only GET /api/v1/providers gained no-query validation before health/catalog read; source behavior covered by this evidence is unchanged. Only DELETE /api/v1/consents/{consentId} gained undeclared-query rejection before consent readiness, correlation parsing, or admin effects; behavior covered by this evidence is unchanged. Only POST /api/v1/consents gained undeclared-query rejection before consent readiness/body parsing; route behavior covered by this evidence is unchanged. Only PUT /api/v1/artifacts/uploads/{uploadId}/chunks/{chunkIndex} gained query rejection before upload lookup/body read; other route behavior covered by this evidence is unchanged. Only POST /api/v1/artifacts/uploads gained undeclared-query rejection before body parsing/idempotency handling; route behavior covered by this evidence is unchanged. Only POST /api/v1/streams gained undeclared-query rejection before body parsing/session creation; behavior covered by this evidence is unchanged. Only POST /api/v1/artifacts/uploads/{uploadId}/complete gained undeclared-query rejection before lookup/finalization; behavior covered by this evidence is unchanged. Only POST /api/v1/jobs/{jobId}/cancel gained undeclared-query rejection before body parsing/job lookup; behavior covered by this evidence is unchanged. Caption registration and stream frame/connect now reject undeclared query parameters before readiness/body/registration or session lookup/mutation; the prior route behavior covered by this evidence is unchanged. POST /api/v1/jobs now rejects undeclared queries before body parsing or runtime.submit; the route-specific behavior covered by this earlier evidence is unchanged. POST /api/v1/streams/{sessionId}/close now rejects undeclared queries before lookup/close; prior route-specific behavior in this evidence is unchanged. Independent route-local query guards were added for caption registration, stream frame/connect/close, and job submission; the earlier route behavior covered by this evidence remains unchanged.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    },
+    {
+      "scope": "Reject undeclared caption-version detail query parameters before readiness probes or store lookup.",
+      "executedSha256": "4b291f8b8dca8de7261f1034d2c4d7b76824373dd7afb0f3f9d87ada92149833",
+      "currentPath": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpContractParityTest.java",
+      "currentSha256": "4de48763df53bf48fc59537df475fd61698c858d96c4e7a60fe4f0c113223ad0",
+      "delta": "Only GET /api/v1/streams/{sessionId} gained undeclared-query rejection, a 400 response declaration, and a matching contract assertion; the source behavior covered by this evidence is unchanged. A separate upload-detail no-query/400 contract assertion was added; existing route assertions are unchanged. A separate provider no-query/400 contract assertion was added; existing route assertions are unchanged. A separate consent-revocation no-query/400 contract assertion was added; existing route assertions are unchanged. A separate consent-grant no-query assertion was added; existing route contract assertions are unchanged. A no-query assertion for the upload-chunk PUT route was added; existing route contract assertions remain unchanged. A no-query assertion for POST /api/v1/artifacts/uploads was added; existing route contract assertions remain unchanged. A POST stream-open no-query assertion was added; existing route contract assertions remain unchanged. A no-query assertion for upload completion was added; existing route contract assertions remain unchanged. A job-cancellation no-query assertion was added; existing route contract assertions are unchanged. No-query contract assertions were added for caption registration and stream frame/connect; prior route contract assertions remain unchanged and the contract selector was rerun. The job-submission contract now asserts no query parameters and the existing 400 response; unrelated route contract assertions remain unchanged. Contract parity now asserts close no-query/400/404 and the existing 404 responses for connect/frame; prior route assertions remain unchanged and the suite was rerun. Contract parity now asserts 404 responses for upload chunk and completion; the full contract selector was rerun and prior route assertions remain passing. Contract parity now asserts the job-read 400 response; its route inventory and existing requestId contract assertion remain passing. Independent OpenAPI contract assertions were added for route query and 400/404/422 response parity; this earlier route-specific contract remains valid and full parity selectors passed in later slices.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    },
+    {
+      "scope": "Reject undeclared caption-version detail query parameters before readiness probes or store lookup.",
+      "executedSha256": "2cd937ab754791179d7b22a0522a2eb60565e7ff2e9bd9da9d202d2d130ce79c",
+      "currentPath": "contracts/openapi/media.yaml",
+      "currentSha256": "0cf33fb3c9e03a12f3b8aa7359ac2c386dff192e48fc06ca5f6d20cc5d9e2b74",
+      "delta": "Only GET /api/v1/streams/{sessionId} gained undeclared-query rejection, a 400 response declaration, and a matching contract assertion; the source behavior covered by this evidence is unchanged. Only the upload-detail operation gained its invalid-request 400 response; other route contracts covered by this evidence are unchanged. Only GET /api/v1/providers gained its invalid-request 400 response; other route contracts covered by this evidence are unchanged. Only consent revocation gained its invalid-request 400 response; other route contracts covered by this evidence are unchanged. The consent-grant operation already had its 400 response and no query parameters; this contract file is unchanged. The upload-chunk operation already declared 400 and no query parameters; the OpenAPI contract is unchanged. Upload creation already declared 400 and no query parameters; OpenAPI is unchanged. Stream-open already declared 400 and no query parameters; OpenAPI is unchanged. Upload completion gained the invalid-request 400 response; its declared query shape remains empty. Job cancellation already declared 400 and no query parameters; OpenAPI is unchanged. HTTP 400 invalid-request responses were added for stream frame and stream connect; other route contracts covered by this evidence are unchanged. OpenAPI now documents 400/404 for stream close and the existing 404 responses for connect/frame; other route contracts covered by this evidence are unchanged. OpenAPI now documents existing 404/UPLOAD_NOT_FOUND responses for PUT upload chunk and POST upload completion; other route contracts covered by this evidence are unchanged. OpenAPI now documents HTTP 400 for GET /api/v1/jobs/{jobId} invalid/malformed queries while preserving its declared requestId parameter; other route contracts covered by this evidence are unchanged. OpenAPI gained route-local 400/404/422 responses for independent HTTP operations; contract fields consumed by this earlier route evidence remain unchanged.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    }
+  ]
+}

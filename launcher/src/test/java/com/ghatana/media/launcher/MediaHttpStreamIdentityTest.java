@@ -46,12 +46,13 @@ class MediaHttpStreamIdentityTest {
     void jwtIdentityScopesStreamSessionAndForgedPrincipalCannotReadOrAdvanceIt() throws Exception {
         var root = Files.createTempDirectory("media-http-stream-identity-");
         var provider = new LocalAudioProvider();
+        var streamStore = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.StreamStore());
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "test", 8093, 1_024, 128, 1_024,
                         Duration.ofSeconds(2), 1, "", "", true, true, root),
                 new LocalMediaRuntimeSupport.FileArtifactStore(root),
                 new LocalMediaRuntimeSupport.JobStore(),
-                new LocalMediaRuntimeSupport.StreamStore(),
+                streamStore,
                 null,
                 List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
                 List.of(provider));
@@ -67,6 +68,12 @@ class MediaHttpStreamIdentityTest {
                     + "\"correlationId\":\"stream-identity-frame\",\"streamKind\":\"AUDIO\","
                     + "\"providerHint\":\"" + provider.providerId() + "\",\"maximumBufferedBytes\":128,"
                     + "\"leaseDuration\":\"PT30S\",\"metadata\":{}}";
+            Response unsupportedOpenQuery = send(client, base, "POST", "/api/v1/streams?cursor=x",
+                    "application/json", "subject-A", false, null, openBody.getBytes(StandardCharsets.UTF_8));
+            assertThat(unsupportedOpenQuery.status()).as(unsupportedOpenQuery.body()).isEqualTo(400);
+            assertThat(unsupportedOpenQuery.body()).contains("INVALID_REQUEST");
+            assertThat(streamStore.sessionCount()).as("query rejection must precede stream-session creation").isZero();
+
             Response opened = send(client, base, "POST", "/api/v1/streams", "application/json",
                     "subject-A", false, null, openBody.getBytes(StandardCharsets.UTF_8));
             assertThat(opened.status()).as(opened.body()).isEqualTo(201);
@@ -76,11 +83,33 @@ class MediaHttpStreamIdentityTest {
             assertThat(sessionId).isNotBlank();
             assertThat(streamToken).isNotBlank();
 
+            var beforeConnectQuery = streamStore.find(TENANT, sessionId).orElseThrow();
+            org.mockito.Mockito.clearInvocations(streamStore);
+            Response unsupportedConnectQuery = send(client, base, "POST",
+                    "/api/v1/streams/" + sessionId + "/connect?cursor=x",
+                    "application/json", "subject-A", false, streamToken, new byte[0]);
+            assertThat(unsupportedConnectQuery.status()).as(unsupportedConnectQuery.body()).isEqualTo(400);
+            assertThat(unsupportedConnectQuery.body()).contains("INVALID_REQUEST");
+            org.mockito.Mockito.verify(streamStore, org.mockito.Mockito.never()).find(TENANT, sessionId);
+            assertThat(streamStore.find(TENANT, sessionId).orElseThrow()).isEqualTo(beforeConnectQuery);
+            assertThat(provider.calls()).isZero();
+
             Response connected = send(client, base, "POST", "/api/v1/streams/" + sessionId + "/connect",
                     "application/json", "subject-A", false, streamToken, new byte[0]);
             assertThat(connected.status()).as(connected.body()).isEqualTo(200);
 
             byte[] audioFrame = new byte[] {0x00, 0x10, 0x20, 0x30, (byte) 0x80, (byte) 0xff};
+            var beforeFrameQuery = streamStore.find(TENANT, sessionId).orElseThrow();
+            org.mockito.Mockito.clearInvocations(streamStore);
+            Response unsupportedFrameQuery = send(client, base, "POST",
+                    "/api/v1/streams/" + sessionId + "/frames/0?cursor=x",
+                    "application/octet-stream", "subject-A", false, streamToken, audioFrame);
+            assertThat(unsupportedFrameQuery.status()).as(unsupportedFrameQuery.body()).isEqualTo(400);
+            assertThat(unsupportedFrameQuery.body()).contains("INVALID_REQUEST");
+            org.mockito.Mockito.verify(streamStore, org.mockito.Mockito.never()).find(TENANT, sessionId);
+            assertThat(streamStore.find(TENANT, sessionId).orElseThrow()).isEqualTo(beforeFrameQuery);
+            assertThat(provider.calls()).isZero();
+
             Response accepted = send(client, base, "POST", "/api/v1/streams/" + sessionId + "/frames/0",
                     "application/octet-stream", "subject-A", false, streamToken, audioFrame);
             assertThat(accepted.status()).as(accepted.body()).isEqualTo(202);
@@ -104,11 +133,32 @@ class MediaHttpStreamIdentityTest {
             assertSameNotFoundEnvelope(bFrame, absentFrame);
             assertThat(bFrame.body()).doesNotContain(sessionId);
 
+            Response unsupportedQuery = send(client, base, "GET", forgedReadPath + "?cursor=x", null,
+                    "subject-A", false, null, new byte[0]);
+            assertThat(unsupportedQuery.status()).as(unsupportedQuery.body()).isEqualTo(400);
+            assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
+
             Response readback = send(client, base, "GET", forgedReadPath, null,
                     "subject-A", false, null, new byte[0]);
             assertThat(readback.status()).as(readback.body()).isEqualTo(200);
             assertThat(JSON.readTree(readback.body()).path("lastSequence").asLong()).isZero();
             assertThat(provider.calls()).isEqualTo(1);
+
+            var beforeCloseQuery = streamStore.find(TENANT, sessionId).orElseThrow();
+            org.mockito.Mockito.clearInvocations(streamStore);
+            Response unsupportedCloseQuery = send(client, base, "POST",
+                    "/api/v1/streams/" + sessionId + "/close?cursor=x",
+                    "application/json", "subject-A", false, streamToken, new byte[0]);
+            assertThat(unsupportedCloseQuery.status()).as(unsupportedCloseQuery.body()).isEqualTo(400);
+            assertThat(unsupportedCloseQuery.body()).contains("INVALID_REQUEST");
+            org.mockito.Mockito.verify(streamStore, org.mockito.Mockito.never()).find(TENANT, sessionId);
+            assertThat(streamStore.find(TENANT, sessionId).orElseThrow()).isEqualTo(beforeCloseQuery);
+            assertThat(provider.calls()).isEqualTo(1);
+
+            Response closed = send(client, base, "POST", "/api/v1/streams/" + sessionId + "/close",
+                    "application/json", "subject-A", false, streamToken, new byte[0]);
+            assertThat(closed.status()).as(closed.body()).isEqualTo(200);
+            assertThat(JSON.readTree(closed.body()).path("state").asString()).isEqualTo("CLOSED");
         } finally {
             try {
                 if (server != null) server.stop(0);

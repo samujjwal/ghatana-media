@@ -40,7 +40,7 @@ public final class MediaResourceProfileHarness {
     public static final Duration MAX_BUDGET = Duration.ofSeconds(30);
 
     private static final long SAMPLE_PERIOD_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
-    private static final long PROCESS_RSS_SAMPLE_PERIOD_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
+    private static final long PROCESS_RESOURCE_SAMPLE_PERIOD_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
     private static final long TERMINATION_GRACE_MILLIS = 500;
     private static final AtomicInteger THREAD_SEQUENCE = new AtomicInteger();
     private static final MemoryMXBean MEMORY = ManagementFactory.getMemoryMXBean();
@@ -49,11 +49,17 @@ public final class MediaResourceProfileHarness {
             ManagementFactory.getOperatingSystemMXBean() instanceof com.sun.management.OperatingSystemMXBean bean
                     ? bean
                     : null;
+    private static final com.sun.management.UnixOperatingSystemMXBean UNIX_PROCESS =
+            PROCESS instanceof com.sun.management.UnixOperatingSystemMXBean bean
+                    ? bean
+                    : null;
 
     public enum Resource {
         PROCESS_CPU_TIME_NANOS,
         HEAP_PEAK_BYTES,
         PROCESS_RSS_BYTES,
+        PROCESS_OPEN_FILE_DESCRIPTORS_PEAK,
+        PROCESS_FILE_DESCRIPTOR_LIMIT,
         THREAD_PEAK,
         GPU_MEMORY_BYTES,
         NATIVE_MEMORY_BYTES,
@@ -189,6 +195,8 @@ public final class MediaResourceProfileHarness {
                     render(resources.get(Resource.PROCESS_CPU_TIME_NANOS)),
                     render(resources.get(Resource.HEAP_PEAK_BYTES)),
                     render(resources.get(Resource.PROCESS_RSS_BYTES)),
+                    render(resources.get(Resource.PROCESS_OPEN_FILE_DESCRIPTORS_PEAK)),
+                    render(resources.get(Resource.PROCESS_FILE_DESCRIPTOR_LIMIT)),
                     render(resources.get(Resource.THREAD_PEAK)),
                     render(resources.get(Resource.GPU_MEMORY_BYTES)),
                     render(resources.get(Resource.NATIVE_MEMORY_BYTES)),
@@ -217,6 +225,7 @@ public final class MediaResourceProfileHarness {
                     "failed_operations", "incomplete_operations", "outcome", "worker_pool_terminated",
                     "elapsed_ms", "throughput_ops_s", "p50_ms", "p95_ms", "p99_ms",
                     "process_cpu_time_nanos", "heap_sampled_peak_bytes", "process_rss_sampled_peak_bytes",
+                    "process_open_file_descriptors_sampled_peak", "process_file_descriptor_limit",
                     "thread_sampled_peak",
                     "gpu_memory_bytes", "native_memory_bytes", "connection_pool_size", "network_bytes",
                     "ffmpeg_child_processes",
@@ -239,6 +248,14 @@ public final class MediaResourceProfileHarness {
     }
 
     private record ResourceSnapshot(long heapUsedBytes, int threadCount, OptionalLong processCpuNanos) {}
+
+    /** Values collected together by the existing 250 ms process-resource sampler. */
+    private record ProcessResourceSample(OptionalLong rssBytes, OptionalLong openFileDescriptors) {
+        private ProcessResourceSample {
+            Objects.requireNonNull(rssBytes, "rssBytes");
+            Objects.requireNonNull(openFileDescriptors, "openFileDescriptors");
+        }
+    }
 
     private MediaResourceProfileHarness() {}
 
@@ -267,7 +284,7 @@ public final class MediaResourceProfileHarness {
 
         var latencies = new ConcurrentLinkedQueue<Long>();
         var snapshots = new ConcurrentLinkedQueue<ResourceSnapshot>();
-        var processRssSamples = new ConcurrentLinkedQueue<Long>();
+        var processSamples = new ConcurrentLinkedQueue<ProcessResourceSample>();
         var failures = new AtomicInteger();
         var completed = new AtomicInteger();
         var cancellationRequested = new AtomicBoolean();
@@ -279,11 +296,11 @@ public final class MediaResourceProfileHarness {
                 daemonFactory("media-profile-sampler-"));
         ResourceSnapshot before = snapshot();
         snapshots.add(before);
-        processRssSamples.add(readProcessRssBytes().orElse(-1));
+        processSamples.add(readProcessResourceSample());
         sampler.scheduleAtFixedRate(() -> snapshots.add(snapshot()), 0, SAMPLE_PERIOD_NANOS,
                 TimeUnit.NANOSECONDS);
-        sampler.scheduleAtFixedRate(() -> processRssSamples.add(readProcessRssBytes().orElse(-1)),
-                PROCESS_RSS_SAMPLE_PERIOD_NANOS, PROCESS_RSS_SAMPLE_PERIOD_NANOS, TimeUnit.NANOSECONDS);
+        sampler.scheduleAtFixedRate(() -> processSamples.add(readProcessResourceSample()),
+                PROCESS_RESOURCE_SAMPLE_PERIOD_NANOS, PROCESS_RESOURCE_SAMPLE_PERIOD_NANOS, TimeUnit.NANOSECONDS);
 
         long started = System.nanoTime();
         long deadline = started + budget.toNanos();
@@ -365,7 +382,7 @@ public final class MediaResourceProfileHarness {
         long finished = System.nanoTime();
         ResourceSnapshot after = snapshot();
         snapshots.add(after);
-        processRssSamples.add(readProcessRssBytes().orElse(-1));
+        processSamples.add(readProcessResourceSample());
 
         List<Long> orderedLatencies = new ArrayList<>(latencies);
         orderedLatencies.sort(Comparator.naturalOrder());
@@ -374,7 +391,8 @@ public final class MediaResourceProfileHarness {
         int failedCount = Math.min(failures.get(), completedCount);
         int incompleteCount = Math.max(0, operations - completedCount);
         double throughput = Report.successfulThroughputUpperBound(completedCount, failedCount, elapsed);
-        Map<Resource, Reading> resources = summarizeResources(before, after, snapshots, processRssSamples);
+        Map<Resource, Reading> resources = summarizeResources(before, after, snapshots, processSamples,
+                readProcessFileDescriptorLimit());
 
         return new Report(concurrency, operations, completedCount, failedCount, incompleteCount,
                 aborted ? Outcome.ABORTED : failedCount > 0 ? Outcome.FAILED : Outcome.COMPLETED,
@@ -385,7 +403,7 @@ public final class MediaResourceProfileHarness {
 
     private static Map<Resource, Reading> summarizeResources(
             ResourceSnapshot before, ResourceSnapshot after, ConcurrentLinkedQueue<ResourceSnapshot> samples,
-            ConcurrentLinkedQueue<Long> processRssSamples) {
+            ConcurrentLinkedQueue<ProcessResourceSample> processSamples, Reading processFileDescriptorLimit) {
         var result = new EnumMap<Resource, Reading>(Resource.class);
         if (before.processCpuNanos().isPresent() && after.processCpuNanos().isPresent()) {
             result.put(Resource.PROCESS_CPU_TIME_NANOS, Reading.measured(
@@ -399,7 +417,10 @@ public final class MediaResourceProfileHarness {
         result.put(Resource.HEAP_PEAK_BYTES, summarizeHeapPeak(
                 samples.stream().mapToLong(ResourceSnapshot::heapUsedBytes).toArray()));
         result.put(Resource.PROCESS_RSS_BYTES, summarizeProcessRss(
-                processRssSamples.stream().mapToLong(Long::longValue).toArray()));
+                processSamples.stream().mapToLong(sample -> sample.rssBytes().orElse(-1)).toArray()));
+        result.put(Resource.PROCESS_OPEN_FILE_DESCRIPTORS_PEAK, summarizeOpenFileDescriptorPeak(
+                processSamples.stream().mapToLong(sample -> sample.openFileDescriptors().orElse(-1)).toArray()));
+        result.put(Resource.PROCESS_FILE_DESCRIPTOR_LIMIT, processFileDescriptorLimit);
         result.put(Resource.THREAD_PEAK, Reading.measured(threadPeak, "threads"));
         for (Resource resource : List.of(Resource.GPU_MEMORY_BYTES, Resource.NATIVE_MEMORY_BYTES,
                 Resource.CONNECTION_POOL_SIZE, Resource.NETWORK_BYTES, Resource.FFMPEG_CHILD_PROCESSES,
@@ -411,6 +432,10 @@ public final class MediaResourceProfileHarness {
         result.put(Resource.CONTAINER_CPU_LIMIT_CORES, readCgroupCpuLimit());
         result.put(Resource.CONTAINER_PROCESS_LIMIT, readCgroupProcessLimit());
         return result;
+    }
+
+    private static ProcessResourceSample readProcessResourceSample() {
+        return new ProcessResourceSample(readProcessRssBytes(), readOpenFileDescriptorCount());
     }
 
     private static ResourceSnapshot snapshot() {
@@ -450,6 +475,51 @@ public final class MediaResourceProfileHarness {
         return peak < 0
                 ? Reading.notMeasured("bytes", "No process RSS samples were collected.")
                 : Reading.measured(peak, "bytes");
+    }
+
+    /** Preserve missing or invalid samples instead of presenting a partial descriptor peak. */
+    static Reading summarizeOpenFileDescriptorPeak(long... samples) {
+        long peak = -1;
+        for (long sample : samples) {
+            if (sample < 0) {
+                return Reading.notMeasured("descriptors",
+                        "At least one process open file-descriptor sample was unavailable or invalid.");
+            }
+            peak = Math.max(peak, sample);
+        }
+        return peak < 0
+                ? Reading.notMeasured("descriptors", "No process open file-descriptor samples were collected.")
+                : Reading.measured(peak, "descriptors");
+    }
+
+    static Reading summarizeProcessFileDescriptorLimit(long maximum) {
+        return maximum < 0
+                ? Reading.notMeasured("descriptors",
+                        "The operating system did not report a valid process file-descriptor limit.")
+                : Reading.measured(maximum, "descriptors");
+    }
+
+    private static OptionalLong readOpenFileDescriptorCount() {
+        if (UNIX_PROCESS == null) return OptionalLong.empty();
+        try {
+            long count = UNIX_PROCESS.getOpenFileDescriptorCount();
+            return count >= 0 ? OptionalLong.of(count) : OptionalLong.empty();
+        } catch (RuntimeException unavailable) {
+            return OptionalLong.empty();
+        }
+    }
+
+    private static Reading readProcessFileDescriptorLimit() {
+        if (UNIX_PROCESS == null) {
+            return Reading.notMeasured("descriptors",
+                    "The current operating system does not expose a Unix process file-descriptor limit.");
+        }
+        try {
+            return summarizeProcessFileDescriptorLimit(UNIX_PROCESS.getMaxFileDescriptorCount());
+        } catch (RuntimeException unavailable) {
+            return Reading.notMeasured("descriptors",
+                    "The operating system process file-descriptor limit is unavailable.");
+        }
     }
 
     private static OptionalLong readProcessRssBytes() {
@@ -635,6 +705,7 @@ public final class MediaResourceProfileHarness {
         return switch (resource) {
             case GPU_MEMORY_BYTES, NATIVE_MEMORY_BYTES, NETWORK_BYTES, CONTAINER_MEMORY_LIMIT_BYTES,
                     PROCESS_RSS_BYTES -> "bytes";
+            case PROCESS_OPEN_FILE_DESCRIPTORS_PEAK, PROCESS_FILE_DESCRIPTOR_LIMIT -> "descriptors";
             case CONNECTION_POOL_SIZE, FFMPEG_CHILD_PROCESSES -> "count";
             case MODEL_REAL_TIME_FACTOR -> "ratio";
             case VIDEO_FRAMES_PER_SECOND -> "frames/s";

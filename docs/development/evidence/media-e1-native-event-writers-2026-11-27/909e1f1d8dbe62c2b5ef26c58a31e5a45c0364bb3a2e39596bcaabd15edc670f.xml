@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-11-28T05:35:09.506Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="11.523">
+  <properties/>
+  <testcase name="uploadStartedNativeIntentIsAtomicAndSameKeyReplayDoesNotDuplicate()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="4.565"/>
+  <testcase name="artifactCompletedNativeIntentIsAtomicAndExistingArtifactReuseDoesNotDuplicate()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.9"/>
+  <testcase name="cancellationRequestedIntentCommitsWithJobAndReadsBackExactP1Payload()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.256"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

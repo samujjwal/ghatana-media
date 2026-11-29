@@ -125989,7 +125989,7 @@ ownerDefinitionSourceReconciliation:
         definition.
       acceptanceEffect: No transport conformance or executable CLI is claimed.
     - path: .product-experience/pdp-3-product-experience/action-registry.yaml
-      currentSha256: 53633fcf162cc0cd3abc98c6f2f17e26465081154dbb1d5298ebda2957952426
+      currentSha256: 8cbe06b7f9bf0cc87383201601c2a9e9307f8dde4e61a3856bade3ad8f6c0649
       historicalPinRef: .product-experience/pdp-3-product-experience/action-registry.yaml#experienceDefinitionSourceReconciliation/currentSha256
       changedDefinitionRefs:
         - actionDefinitionSemantics (146 original action records)
@@ -126055,6 +126055,30 @@ ownerDefinitionSourceReconciliation:
             capability coverage is promoted, and independent review, runtime
             admission, PDP phase acceptance, and Lifecycle acceptance remain
             open or NOT_ADMITTED.
+        - ownerDecisionRef: .product-experience/decision-log.md#PXD-236
+          previousSha256: 53633fcf162cc0cd3abc98c6f2f17e26465081154dbb1d5298ebda2957952426
+          currentSha256: 8cbe06b7f9bf0cc87383201601c2a9e9307f8dde4e61a3856bade3ad8f6c0649
+          sourceRefs:
+            - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.save-storyboard-revision/visibility
+            - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.save-storyboard-revision/transportBinding
+            - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.save-storyboard-revision/actionDefinitionSemantics/typedDefinition
+            - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.save-storyboard-revision/actionDefinitionSemantics/typedDefinition/devOnlyTransportBinding
+          changedDefinitionRefs:
+            - media.action.save-storyboard-revision DEV_ONLY transport and visibility
+            - explicit confirmation, exact ordered references, current rights, project-head CAS, and append-only receipt semantics
+          semanticImpact: PXD-236 binds the existing save-storyboard-revision action to the exact
+            DEV_ONLY POST /dev/v1/projects/{projectId}/storyboard-plans route and
+            the existing PDP-1 owner wire contract. Host-derived scope, exact plan,
+            scene, timeline and revision references, current rights, confirmation,
+            CAS, and append-only receipt are explicit. The route stays outside
+            production OpenAPI and the route manifest; runtime admission remains
+            NOT_ADMITTED.
+          capabilityImpact: No capability association, leaf disposition, or operation identity
+            changes. The 462-leaf denominator and 383 unresolved coverage
+            dispositions remain unchanged; machine-operation coverage remains zero.
+          acceptanceEffect: Current source reconciliation of an existing delegated PXD-236
+            definition only; no capability coverage, implementation, independent
+            PDP acceptance, runtime admission, or Lifecycle receipt is claimed.
       semanticImpact: Current action semantics and public-taxonomy candidates are
         recorded as an additive current overlay. The 146-action historical
         inventory, prior bounded PXD slices, and source-chain tips remain

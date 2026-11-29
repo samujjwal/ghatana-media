@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -481,6 +482,8 @@ class PostgresqlMediaLifecycleOutboxSourceTest {
                 verifyExpiredClaimRecovery();
                 verifyExpiredClaimBeforePostReadsBackThenPublishes();
                 verifyPriorAttemptReadsBackBeforePublish();
+                verifyUnknownOutcomeExactReadbackOnly();
+                verifyUnknownOutcomeAbsenceAndIndeterminateStayQuarantined();
                 verifyAmbiguousAppendIsNotRetried();
                 verifyExpiredOwnerCannotAcknowledgeWithoutReplacement();
                 verifyInvalidLimitRejectedBeforePublisherReadinessCheck();
@@ -1084,6 +1087,110 @@ class PostgresqlMediaLifecycleOutboxSourceTest {
         }
     }
 
+    private static void verifyUnknownOutcomeExactReadbackOnly() throws Exception {
+        String eventId = "media:test:outbox-unknown-readback";
+        insertEvent(eventId);
+        AtomicInteger appendCalls = new AtomicInteger();
+        AtomicInteger lookupCalls = new AtomicInteger();
+        var source = source(3, Duration.ofSeconds(2), Duration.ofMillis(1), Duration.ofMillis(4), () -> 0.0);
+        MediaLifecycleEventPublisher ambiguous = publisher(event -> {
+            appendCalls.incrementAndGet();
+            throw new MediaLifecyclePublicationOutcomeUnknownException("append response was lost");
+        });
+        try {
+            assertThat(source.publishPending(ambiguous, 1).failed()).isEqualTo(1);
+            assertThat(source.countUnknownOutcomes()).isEqualTo(1);
+            assertThat(source.publishPending(ambiguous, 1).attempted()).isZero();
+            assertThat(appendCalls).hasValue(1);
+
+            Thread.sleep(10);
+            MediaLifecycleEventPublisher readOnly = readOnlyPublisher(event -> Optional.of(
+                    receipt(event, "17")), lookupCalls, new AtomicInteger());
+            assertThat(source.reconcileUnknown(readOnly, 1)).isEqualTo(1);
+            assertThat(lookupCalls).hasValue(1);
+            assertThat(source.countUnknownOutcomes()).isZero();
+            assertThat(appendCalls).hasValue(1);
+
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try (var connection = state.connection();
+                 var outbox = connection.prepareStatement(
+                         "SELECT published_at,dead_lettered_at,dead_letter_reason,event_plane_offset "
+                                 + "FROM media_processing_lifecycle_outbox WHERE event_id=?");
+                 var cursor = connection.prepareStatement(
+                         "SELECT last_offset,last_event_id FROM media_processing_lifecycle_event_plane_cursor "
+                                 + "WHERE tenant_id=?")) {
+                outbox.setString(1, eventId);
+                try (var row = outbox.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong("published_at")).isPositive();
+                    assertThat(row.getObject("dead_lettered_at")).isNull();
+                    assertThat(row.getString("dead_letter_reason")).isNull();
+                    assertThat(row.getString("event_plane_offset")).isEqualTo("17");
+                }
+                cursor.setString(1, "tenant-a");
+                try (var row = cursor.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString("last_offset")).isEqualTo("17");
+                    assertThat(row.getString("last_event_id")).isEqualTo(eventId);
+                }
+            } finally {
+                state.release();
+            }
+        } finally {
+            source.close();
+        }
+    }
+
+    private static void verifyUnknownOutcomeAbsenceAndIndeterminateStayQuarantined() throws Exception {
+        for (boolean indeterminate : List.of(false, true)) {
+            String eventId = indeterminate
+                    ? "media:test:outbox-unknown-readback-indeterminate"
+                    : "media:test:outbox-unknown-readback-absent";
+            insertEvent(eventId);
+            AtomicInteger appendCalls = new AtomicInteger();
+            AtomicInteger lookupCalls = new AtomicInteger();
+            AtomicInteger unexpectedPublishCalls = new AtomicInteger();
+            var source = source(3, Duration.ofSeconds(2), Duration.ofMillis(1), Duration.ofMillis(4), () -> 0.0);
+            try {
+                assertThat(source.publishPending(publisher(event -> {
+                    appendCalls.incrementAndGet();
+                    throw new MediaLifecyclePublicationOutcomeUnknownException("append response was lost");
+                }), 1).failed()).isEqualTo(1);
+                Thread.sleep(10);
+                MediaLifecycleEventPublisher readOnly = readOnlyPublisher(event -> {
+                    if (indeterminate) {
+                        throw new MediaLifecyclePublicationOutcomeUnknownException("exact readback is unavailable");
+                    }
+                    return Optional.empty();
+                }, lookupCalls, unexpectedPublishCalls);
+                assertThat(source.reconcileUnknown(readOnly, 1)).isZero();
+                assertThat(source.publishPending(readOnly, 1).attempted()).isZero();
+                assertThat(lookupCalls).hasValue(1);
+                assertThat(appendCalls).hasValue(1);
+                assertThat(unexpectedPublishCalls).hasValue(0);
+                assertThat(source.countUnknownOutcomes()).isEqualTo(1);
+
+                MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+                try (var connection = state.connection(); var query = connection.prepareStatement(
+                        "SELECT published_at,dead_letter_reason,claim_owner FROM "
+                                + "media_processing_lifecycle_outbox WHERE event_id=?")) {
+                    query.setString(1, eventId);
+                    try (var row = query.executeQuery()) {
+                        assertThat(row.next()).isTrue();
+                        assertThat(row.getObject("published_at")).isNull();
+                        assertThat(row.getString("dead_letter_reason")).isEqualTo("OUTCOME_UNKNOWN");
+                        assertThat(row.getString("claim_owner")).isNull();
+                    }
+                } finally {
+                    state.release();
+                }
+            } finally {
+                source.close();
+            }
+            deleteOutboxEvent(eventId);
+        }
+    }
+
     private static void verifyAmbiguousAppendIsNotRetried() throws Exception {
         String eventId = "media:test:outbox-append-unknown";
         insertEvent(eventId);
@@ -1434,6 +1541,19 @@ class PostgresqlMediaLifecycleOutboxSourceTest {
         }
     }
 
+    private static void deleteOutboxEvent(String eventId) {
+        MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+        try (var connection = state.connection(); var delete = connection.prepareStatement(
+                "DELETE FROM media_processing_lifecycle_outbox WHERE event_id=?")) {
+            delete.setString(1, eventId);
+            delete.executeUpdate();
+        } catch (Exception failure) {
+            throw new IllegalStateException("Unable to clean up test outbox event", failure);
+        } finally {
+            state.release();
+        }
+    }
+
     private static void addUnexpectedAcceptedEventAttribute(String eventId) throws Exception {
         MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
         try (var connection = state.connection()) {
@@ -1490,6 +1610,29 @@ class PostgresqlMediaLifecycleOutboxSourceTest {
                         "media-lifecycle", offsetForEvent.apply(event));
             }
         };
+    }
+
+    private static MediaLifecycleEventPublisher readOnlyPublisher(
+            Function<MediaLifecycleEvent, Optional<MediaLifecyclePublicationReceipt>> lookup,
+            AtomicInteger lookupCalls,
+            AtomicInteger publishCalls) {
+        return new MediaLifecycleEventPublisher() {
+            @Override public String publisherId() { return "read-only-test-publisher"; }
+            @Override public boolean ready() { return true; }
+            @Override public boolean productionEligible() { return false; }
+            @Override public void publish(MediaLifecycleEvent event) { publishCalls.incrementAndGet(); }
+            @Override public Optional<MediaLifecyclePublicationReceipt> lookupExactReceipt(
+                    MediaLifecycleEvent event) {
+                lookupCalls.incrementAndGet();
+                return lookup.apply(event);
+            }
+        };
+    }
+
+    private static MediaLifecyclePublicationReceipt receipt(MediaLifecycleEvent event, String offset) {
+        return new MediaLifecyclePublicationReceipt(event.eventId(),
+                MediaLifecyclePublicationReceipt.stableStoredEventId(event.eventId()),
+                "media-lifecycle", offset);
     }
 
     private static MediaLifecycleEventPublisher reconcilingPublisher(

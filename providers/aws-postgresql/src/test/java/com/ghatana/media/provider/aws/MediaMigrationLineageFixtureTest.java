@@ -74,7 +74,8 @@ class MediaMigrationLineageFixtureTest {
         }
 
         MigrateResult forward = flyway(ds, null).migrate();
-        assertThat(forward.migrationsExecuted).isEqualTo(32); // V010..V029 plus additive V031..V033, V035, V036, V037 (H2 vendor no-op), V038 (DEV request ledger), V039 (erasure and legal hold), V040 (DEV artifact version ledger), V041 (DEV head ledger), V042 (DEV region-edit versions), and V043 (lifecycle Event Plane receipts/cursor).
+        assertThat(forward.migrationsExecuted).isEqualTo(43); // includes H2 vendor V052/V053 and V054 target-operation binding.
+        String historicalVersionId;
 
         try (Connection connection = ds.getConnection()) {
             assertThat(count(connection, "media_processing_jobs")).isEqualTo(3);
@@ -89,6 +90,13 @@ class MediaMigrationLineageFixtureTest {
             assertThat(column(connection,
                     "SELECT submission_digest FROM media_processing_jobs WHERE job_id='job-hist-legacy'"))
                     .isEqualTo("");
+            assertThat(column(connection,
+                    "SELECT canonical_target_operation_ref FROM media_processing_jobs WHERE job_id='job-hist-fp'"))
+                    .isNull();
+            assertThat(column(connection,
+                    "SELECT CAST(canonical_target_operation_version AS VARCHAR) FROM media_processing_jobs "
+                            + "WHERE job_id='job-hist-fp'"))
+                    .isNull();
 
             // Lease ownership history is preserved, not reset into a phantom claim.
             assertThat(column(connection,
@@ -102,6 +110,9 @@ class MediaMigrationLineageFixtureTest {
             assertThat(column(connection,
                     "SELECT scan_status FROM media_artifacts WHERE artifact_id='art-hist'"))
                     .isEqualTo("UNVERIFIED");
+            historicalVersionId = column(connection,
+                    "SELECT version_id FROM media_artifacts WHERE artifact_id='art-hist'");
+            assertThat(historicalVersionId).startsWith("av1_").doesNotContain("aaaaaaaaaaaaaaaa");
             assertThat(column(connection,
                     "SELECT CAST(legal_hold AS VARCHAR) FROM media_artifacts WHERE artifact_id='art-hist'"))
                     .isEqualTo("FALSE");
@@ -128,7 +139,7 @@ class MediaMigrationLineageFixtureTest {
                     "SELECT COUNT(*), SUM(CASE WHEN success THEN 0 ELSE 1 END)"
                             + " FROM flyway_schema_history WHERE version IS NOT NULL")) {
                 history.next();
-                assertThat(history.getLong(1)).isEqualTo(41); // includes V037 (H2 vendor counterpart), V038..V043.
+                assertThat(history.getLong(1)).isEqualTo(52); // includes H2 vendor V037/V045..V047/V050..V053 plus V054.
                 assertThat(history.getLong(2)).isZero();
             }
             assertThat(tableExists(connection, "media_delivery_operations")).isTrue();
@@ -138,14 +149,103 @@ class MediaMigrationLineageFixtureTest {
             assertThat(columnExists(connection, "media_delivery_operations", "dispatch_claim_expires_at")).isTrue();
         }
 
-        // Mid-backfill crash/retry equivalence: a second migrate is a strict no-op and the
-        // backfilled digest is stable — replay fencing is lossless across re-runs.
+        // Retry equivalence: migration replay is a strict no-op and the backfilled opaque
+        // artifact identity remains stable across subsequent store openings.
         MigrateResult again = flyway(ds, null).migrate();
         assertThat(again.migrationsExecuted).isZero();
         try (Connection connection = ds.getConnection()) {
             assertThat(column(connection,
                     "SELECT submission_digest FROM media_processing_jobs WHERE job_id='job-hist-fp'"))
                     .isEqualTo(FINGERPRINT);
+            assertThat(column(connection,
+                    "SELECT version_id FROM media_artifacts WHERE artifact_id='art-hist'"))
+                    .isEqualTo(historicalVersionId);
+        }
+    }
+
+    @Test
+    void v053BackfillsOnlyRegionEditArtifactReferencesWithExactArtifactRows() throws Exception {
+        JdbcDataSource ds = dataSource();
+        flyway(ds, "52").migrate();
+        String artifactSha = "a".repeat(64);
+        String manifestSha = "b".repeat(64);
+        String orphanSha = "c".repeat(64);
+        try (Connection connection = ds.getConnection()) {
+            insertArtifact(connection);
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO media_artifacts (tenant_id, artifact_id, file_name, content_type,"
+                            + " size_bytes, sha256, object_reference, classification, created_at,"
+                            + " expires_at, metadata_json, principal_id) VALUES"
+                            + " ('tenant-h', 'art-manifest', 'manifest.json', 'application/json', 128, ?"
+                            + ", 's3://bucket/manifest', 'RESTRICTED', 1700000000000, 1800000000000, '{}', 'principal-h')")) {
+                insert.setString(1, manifestSha);
+                insert.executeUpdate();
+            }
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO media_dev_region_edit_versions (tenant_id,principal_id,lineage_id,version_number,"
+                            + "kind,request_id,artifact_id,artifact_version_id,content_sha256,size_bytes,"
+                            + "manifest_artifact_id,manifest_artifact_version_id,parent_version_number,"
+                            + "restores_version_number,detail_json,created_at) VALUES"
+                            + " ('tenant-h','principal-h','matched-line',2,'EDIT','edit-1','art-hist',?,?,128,"
+                            + "'art-manifest',?,1,NULL,'{}',CURRENT_TIMESTAMP)")) {
+                insert.setString(1, "sha256:" + artifactSha);
+                insert.setString(2, artifactSha);
+                insert.setString(3, "sha256:" + manifestSha);
+                insert.executeUpdate();
+            }
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO media_dev_region_edit_versions (tenant_id,principal_id,lineage_id,version_number,"
+                            + "kind,request_id,artifact_id,artifact_version_id,content_sha256,size_bytes,"
+                            + "manifest_artifact_id,manifest_artifact_version_id,parent_version_number,"
+                            + "restores_version_number,detail_json,created_at) VALUES"
+                            + " ('tenant-h','principal-h','manifest-mismatch-line',2,'EDIT','edit-manifest-mismatch',"
+                            + "'art-hist',?,?,128,'art-manifest',?,1,NULL,'{}',CURRENT_TIMESTAMP)")) {
+                insert.setString(1, "sha256:" + artifactSha);
+                insert.setString(2, artifactSha);
+                insert.setString(3, "sha256:" + orphanSha);
+                insert.executeUpdate();
+            }
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO media_dev_region_edit_versions (tenant_id,principal_id,lineage_id,version_number,"
+                            + "kind,request_id,artifact_id,artifact_version_id,content_sha256,size_bytes,"
+                            + "manifest_artifact_id,manifest_artifact_version_id,parent_version_number,"
+                            + "restores_version_number,detail_json,created_at) VALUES"
+                            + " ('tenant-h','principal-h','unmatched-line',1,'BASE','base-1','missing-art',?,?,128,"
+                            + "NULL,NULL,NULL,NULL,'{}',CURRENT_TIMESTAMP)")) {
+                insert.setString(1, "sha256:" + orphanSha);
+                insert.setString(2, orphanSha);
+                insert.executeUpdate();
+            }
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO media_dev_region_edit_versions (tenant_id,principal_id,lineage_id,version_number,"
+                            + "kind,request_id,artifact_id,artifact_version_id,content_sha256,size_bytes,"
+                            + "manifest_artifact_id,manifest_artifact_version_id,parent_version_number,"
+                            + "restores_version_number,detail_json,created_at) VALUES"
+                            + " ('tenant-h','principal-h','content-mismatch-line',1,'BASE','base-mismatch',"
+                            + "'art-hist',?,?,128,NULL,NULL,NULL,NULL,'{}',CURRENT_TIMESTAMP)")) {
+                insert.setString(1, "sha256:" + artifactSha);
+                insert.setString(2, "d".repeat(64));
+                insert.executeUpdate();
+            }
+        }
+
+        MigrateResult migrated = flyway(ds, null).migrate();
+        assertThat(migrated.migrationsExecuted).isEqualTo(1);
+        try (Connection connection = ds.getConnection()) {
+            String artifactVersionId = column(connection,
+                    "SELECT version_id FROM media_artifacts WHERE artifact_id='art-hist'");
+            String manifestVersionId = column(connection,
+                    "SELECT version_id FROM media_artifacts WHERE artifact_id='art-manifest'");
+            assertThat(column(connection, "SELECT artifact_version_id FROM media_dev_region_edit_versions"
+                    + " WHERE lineage_id='matched-line' AND version_number=2")).isEqualTo(artifactVersionId);
+            assertThat(column(connection, "SELECT manifest_artifact_version_id FROM media_dev_region_edit_versions"
+                    + " WHERE lineage_id='matched-line' AND version_number=2")).isEqualTo(manifestVersionId);
+            assertThat(column(connection, "SELECT manifest_artifact_version_id FROM media_dev_region_edit_versions"
+                    + " WHERE lineage_id='manifest-mismatch-line' AND version_number=2")).isEqualTo("sha256:" + orphanSha);
+            assertThat(column(connection, "SELECT artifact_version_id FROM media_dev_region_edit_versions"
+                    + " WHERE lineage_id='unmatched-line' AND version_number=1")).isEqualTo("sha256:" + orphanSha);
+            assertThat(column(connection, "SELECT artifact_version_id FROM media_dev_region_edit_versions"
+                    + " WHERE lineage_id='content-mismatch-line' AND version_number=1")).isEqualTo("sha256:" + artifactSha);
         }
     }
 

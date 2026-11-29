@@ -21,6 +21,23 @@ class MultimodalOperationSpecTest {
 
     private static final String SHA_A = "a".repeat(64);
     private static final String SHA_B = "b".repeat(64);
+    private static final List<CanonicalOperation> CANONICAL_OPERATIONS = List.of(
+            new CanonicalOperation("media.multimodal.analyze.cross-modal",
+                    "media.operation.capability.media-multimodal-analyze-cross-modal", true),
+            new CanonicalOperation("media.multimodal.describe",
+                    "media.operation.capability.media-multimodal-describe", false),
+            new CanonicalOperation("media.multimodal.summarize",
+                    "media.operation.capability.media-multimodal-summarize", false),
+            new CanonicalOperation("media.multimodal.extract.structured",
+                    "media.operation.capability.media-multimodal-extract-structured", false),
+            new CanonicalOperation("media.multimodal.associate.speaker-face",
+                    "media.operation.capability.media-multimodal-associate-speaker-face", false),
+            new CanonicalOperation("media.multimodal.relate.scene-audio",
+                    "media.operation.capability.media-multimodal-relate-scene-audio", false),
+            new CanonicalOperation("media.multimodal.observe.source-grounded",
+                    "media.operation.capability.media-multimodal-observe-source-grounded", false));
+
+    private record CanonicalOperation(String capabilityRef, String operationRef, boolean crossModal) { }
 
     @Test
     void specRoundTripsThroughParametersAndDigestIsStable() {
@@ -80,19 +97,77 @@ class MultimodalOperationSpecTest {
     }
 
     @Test
+    void allSevenCanonicalOperationsRoundTripWithoutAddingChildCardinalityRules() {
+        for (CanonicalOperation operation : CANONICAL_OPERATIONS) {
+            List<MultimodalOperationSpec.ChildOperationSpec> children = operation.crossModal()
+                    ? List.of(child("stt"), visionChild())
+                    : List.of(child("stt"));
+            MultimodalOperationSpec spec = operationSpec(
+                    operation.capabilityRef(), operation.operationRef(), children);
+
+            assertThat(MultimodalOperationSpec.fromParameterValue(spec.toParametersValue()))
+                    .as("canonical operation pair %s / %s", operation.capabilityRef(), operation.operationRef())
+                    .isEqualTo(spec);
+        }
+    }
+
+    @Test
+    void unknownCrossedAndUnsupportedVersionedOperationPairsFailClosed() {
+        assertThatThrownBy(() -> operationSpec(
+                "media.multimodal.unknown",
+                "media.operation.capability.media-multimodal-describe",
+                List.of(child("stt"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("canonical version-1 pair");
+        assertThatThrownBy(() -> operationSpec(
+                "media.multimodal.describe",
+                "media.operation.capability.media-multimodal-unknown",
+                List.of(child("stt"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("canonical version-1 pair");
+        assertThatThrownBy(() -> operationSpec(
+                "media.multimodal.describe",
+                "media.operation.capability.media-multimodal-summarize",
+                List.of(child("stt"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("canonical version-1 pair");
+        assertThatThrownBy(() -> new MultimodalOperationSpec(
+                MultimodalOperationSpec.SPEC_VERSION,
+                "media.multimodal.describe",
+                "media.operation.capability.media-multimodal-describe",
+                2, "src", "sha256:" + SHA_A, SHA_A, List.of(child("stt")), null, Map.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("canonical version-1 pair");
+
+        Map<String, Object> crossed = new java.util.LinkedHashMap<>(spec().toParametersValue());
+        crossed.put("operationRef", "media.operation.capability.media-multimodal-describe");
+        assertThatThrownBy(() -> MultimodalOperationSpec.fromParameterValue(crossed))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("canonical version-1 pair");
+    }
+
+    @Test
     void crossModalMinimumIsLimitedToTheExactCapabilityOperationPair() {
         assertThat(operationSpec(
                 "media.multimodal.observe.source-grounded",
                 "media.operation.capability.media-multimodal-observe-source-grounded",
                 List.of(child("stt"))).children()).hasSize(1);
         assertThat(operationSpec(
+                "media.multimodal.describe",
+                "media.operation.capability.media-multimodal-describe",
+                List.of(child("stt"))).children()).hasSize(1);
+        assertThatThrownBy(() -> operationSpec(
                 "media.multimodal.analyze.cross-modal",
-                "media.operation.other",
-                List.of(child("stt"))).children()).hasSize(1);
-        assertThat(operationSpec(
-                "media.capability.other",
+                "media.operation.capability.media-multimodal-describe",
+                List.of(child("stt"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("canonical version-1 pair");
+        assertThatThrownBy(() -> operationSpec(
+                "media.multimodal.describe",
                 "media.operation.capability.media-multimodal-analyze-cross-modal",
-                List.of(child("stt"))).children()).hasSize(1);
+                List.of(child("stt"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("canonical version-1 pair");
     }
 
     @Test
@@ -104,7 +179,9 @@ class MultimodalOperationSpecTest {
         List<MultimodalOperationSpec.ChildOperationSpec> underreported = underreported(children);
         assertThat(underreported.size()).isEqualTo(1);
         assertThatThrownBy(() -> new MultimodalOperationSpec(
-                MultimodalOperationSpec.SPEC_VERSION, "cap", "op", 1, "src",
+                MultimodalOperationSpec.SPEC_VERSION,
+                "media.multimodal.observe.source-grounded",
+                "media.operation.capability.media-multimodal-observe-source-grounded", 1, "src",
                 "sha256:" + SHA_A, SHA_A, underreported, null, Map.of()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("exceeds its bound");
@@ -290,7 +367,9 @@ class MultimodalOperationSpecTest {
         var binding = new MultimodalOperationSpec.SourceClockBinding(
                 "evidence-1", 48_000, 0, "clock-1", 96_000);
         var spec = new MultimodalOperationSpec(
-                MultimodalOperationSpec.SPEC_VERSION, "cap", "op", 1,
+                MultimodalOperationSpec.SPEC_VERSION,
+                "media.multimodal.observe.source-grounded",
+                "media.operation.capability.media-multimodal-observe-source-grounded", 1,
                 "src", "sha256:" + SHA_A, SHA_A, List.of(child("stt")), binding, Map.of());
         var decoded = MultimodalOperationSpec.fromParameterValue(spec.toParametersValue());
         assertThat(decoded.sourceClock()).isEqualTo(binding);
@@ -528,7 +607,9 @@ class MultimodalOperationSpecTest {
     private static MultimodalOperationSpec clockedSpec(
             MultimodalOperationSpec.SourceClockBinding binding) {
         return new MultimodalOperationSpec(
-                MultimodalOperationSpec.SPEC_VERSION, "cap", "op", 1,
+                MultimodalOperationSpec.SPEC_VERSION,
+                "media.multimodal.observe.source-grounded",
+                "media.operation.capability.media-multimodal-observe-source-grounded", 1,
                 "src", "sha256:" + SHA_A, SHA_A, List.of(child("stt")), binding, Map.of());
     }
 

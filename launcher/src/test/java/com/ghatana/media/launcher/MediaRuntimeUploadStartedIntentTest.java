@@ -24,6 +24,7 @@ class MediaRuntimeUploadStartedIntentTest {
         var root = Files.createTempDirectory("media-upload-start-intent-");
         var backingStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
         var eventClassifications = new ArrayList<String>();
+        var originCorrelations = new ArrayList<String>();
         var directPublications = new AtomicInteger();
         MediaArtifactStore artifactStore = (MediaArtifactStore) Proxy.newProxyInstance(
                 MediaArtifactStore.class.getClassLoader(),
@@ -32,6 +33,7 @@ class MediaRuntimeUploadStartedIntentTest {
                     if (method.getName().equals("supportsAtomicUploadStartedLifecycleEvent")) return true;
                     if (method.getName().equals("beginWithLifecycleIntent")) {
                         eventClassifications.add((String) arguments[2]);
+                        originCorrelations.add((String) arguments[3]);
                         return backingStore.beginWithDisposition(
                                 (UploadRequest) arguments[0], (String) arguments[1]);
                     }
@@ -57,13 +59,23 @@ class MediaRuntimeUploadStartedIntentTest {
         UploadRequest request = new UploadRequest(
                 "tenant-upload-start", "principal-upload-start", "source.bin", "application/octet-stream",
                 17, "a".repeat(64), "PUBLIC", Duration.ofDays(1), Map.of());
+        var authenticated = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                request.tenantId(), request.principalId(), java.time.Instant.now());
 
         try {
-            var created = runtime.beginUpload(request, "upload-start-key");
-            var replay = runtime.beginUpload(request, "upload-start-key");
+            var created = runtime.beginUpload(request, "upload-start-key", authenticated,
+                    "trusted-upload-correlation-a");
+            var replay = runtime.beginUpload(request, "upload-start-key", authenticated,
+                    "trusted-upload-correlation-b");
+            runtime.beginUpload(request, "upload-start-key-with-generated-correlation", authenticated);
 
             assertThat(replay.uploadId()).isEqualTo(created.uploadId());
-            assertThat(eventClassifications).containsExactly("INTERNAL", "INTERNAL");
+            assertThat(eventClassifications).containsExactly("INTERNAL", "INTERNAL", "INTERNAL");
+            assertThat(originCorrelations).hasSize(3);
+            assertThat(originCorrelations.subList(0, 2))
+                    .containsExactly("trusted-upload-correlation-a", "trusted-upload-correlation-b");
+            assertThat(originCorrelations.getLast()).isNotEqualTo("upload-start-key-with-generated-correlation");
+            assertThat(java.util.UUID.fromString(originCorrelations.getLast())).isNotNull();
             assertThat(directPublications).hasValue(0);
         } finally {
             runtime.close();

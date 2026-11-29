@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" tests="12" skipped="0" failures="0" errors="0" timestamp="2026-11-29T13:13:57.441Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="16.099">
+  <properties/>
+  <testcase name="artifactCompletedEventIdentityConflictRollsBackArtifactAndSessionFinality()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="7.466"/>
+  <testcase name="uploadAndArtifactOperationsAreScopedByTenant()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.347"/>
+  <testcase name="uploadStartedNativeIntentIsAtomicAndSameKeyReplayDoesNotDuplicate()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.265"/>
+  <testcase name="expiredRetentionOnlyRemovesExpiredTenantArtifactsAndUploads()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.485"/>
+  <testcase name="idempotentBeginAndCompletionSurviveStoreRecreation()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.204"/>
+  <testcase name="artifactCompletedIntentRejectsLegacyOversizedSessionBeforeFinalization()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.196"/>
+  <testcase name="exactCurrentOpaqueArtifactVersionLookupIsTenantScopedAndRejectsStaleReferences()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.195"/>
+  <testcase name="uploadStartedEventIdentityConflictRollsBackSessionInsert()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.201"/>
+  <testcase name="identicalCrossTenantUploadsKeepIdempotencyAndArtifactObjectsTenantScoped()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.41"/>
+  <testcase name="cancellationRequestedEventIdentityConflictRollsBackJobReservation()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.235"/>
+  <testcase name="artifactCompletedNativeIntentIsAtomicAndExistingArtifactReuseDoesNotDuplicate()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.428"/>
+  <testcase name="cancellationRequestedIntentCommitsWithJobAndReadsBackExactP1Payload()" classname="com.ghatana.media.provider.aws.MediaPostgresqlS3TenantIsolationTest" time="0.141"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

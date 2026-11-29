@@ -1,5 +1,14 @@
 package com.ghatana.media.integration;
 
+import com.ghatana.audio.video.infrastructure.messaging.MediaLifecycleEventConsumer;
+import com.ghatana.media.provider.aws.PostgresqlMediaLifecycleProjectionStore;
+import com.ghatana.media.provider.aws.TestAwsStateInstall;
+import com.ghatana.media.runtime.MediaAttemptId;
+import com.ghatana.media.runtime.HmacMediaLifecycleIdentifierRedactor;
+import com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus;
+import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
+import com.ghatana.messaging.EventEnvelope;
+import com.ghatana.messaging.SimpleEventId;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Assumptions;
@@ -27,6 +36,7 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -34,7 +44,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -43,7 +55,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static com.ghatana.media.integration.MediaLauncherProcessFixtures.*;
@@ -75,9 +91,15 @@ class MediaDevJobRestartRecoveryIT {
 
     private record Source(String artifactId, String sha256, byte[] bytes) { }
 
+    private record ConsumedTerminalLifecycle(long checkpointVersion, long nativePosition) { }
+
+    private record EventPlaneOutboxSnapshot(
+            String eventId, Long publishedAt, Long deadLetteredAt, String deadLetterReason,
+            int attempts, String eventPlaneOffset, boolean claimed) { }
+
     @Test
     void killedLauncherJobsAreReconciledAcrossRestartWithoutRerunAndTheExplorerWatchesThem() throws Exception {
-        Fixture f = fixture(true);
+        Fixture f = fixture(true, true);
         Process launcher = null;
         Process browser = null;
         try {
@@ -204,12 +226,17 @@ class MediaDevJobRestartRecoveryIT {
                 assertThat(Files.exists(opDir(f, id).resolve("out.part"))).isFalse();
                 assertThat(Files.exists(opDir(f, id).resolve("receipt.json"))).isFalse();
             }
-            // Killed after the commit but before the job store learned of it: completed from the receipt, not re-run.
-            assertThat(finalC.path("status").asString()).isEqualTo("COMPLETED");
-            assertThat(finalC.path("result").path("providerOutcome").asString()).isEqualTo("SUCCEEDED");
-            assertThat(finalC.path("result").path("reconciliation").asString()).contains("not re-run");
-            assertThat(finalC.path("result").path("outputSha256").asString()).isEqualTo(outShaBeforeKill);
-            assertDecodedOutput(f, idC, finalC, c);
+            // Provider success alone cannot authorize package registration after restart. Preserve the
+            // receipt and bytes, but keep finality UNKNOWN until current source authority is available.
+            assertThat(finalC.path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(finalC.path("failureCode").asString()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
+            assertThat(finalC.path("result").path("providerOutcome").asString()).isEqualTo("UNKNOWN");
+            assertThat(finalC.path("result").path("reconciliation").asString())
+                    .isEqualTo("provider outcome unknown after runtime restart");
+            assertThat(finalC.path("result").has("outputSha256")).isFalse();
+            assertThat(finalC.path("result").has("outputVersionRefs")).isFalse();
+            assertThat(sha256(Files.readAllBytes(opDir(f, idC).resolve("out.bin")))).isEqualTo(outShaBeforeKill);
+            assertThat(Files.exists(opDir(f, idC).resolve("out.bin"))).isTrue();
             assertThat(Files.readAllBytes(receiptC)).isEqualTo(receiptBeforeKill);
             assertThat(Files.getLastModifiedTime(opDir(f, idC).resolve("out.bin")).toMillis()).isEqualTo(outMtimeBeforeKill);
             try (Stream<Path> reached = Files.list(f.gate)) {
@@ -218,7 +245,7 @@ class MediaDevJobRestartRecoveryIT {
             }
             assertThat(attemptStates(f, idA)).containsExactly("NO_EFFECT_PROVEN");
             assertThat(attemptStates(f, idB)).containsExactly("NO_EFFECT_PROVEN");
-            assertThat(attemptStates(f, idC)).containsExactly("SUCCEEDED");
+            assertThat(attemptStates(f, idC)).containsExactly("OUTCOME_UNKNOWN");
             assertThat(attemptStates(f, idE)).containsExactly("SUCCEEDED");
             assertThat(get(f, owner, idD).path("status").asString()).isEqualTo("CANCELLED");
 
@@ -230,22 +257,23 @@ class MediaDevJobRestartRecoveryIT {
             // Same requestId replays the same job; it never starts a second attempt.
             JsonNode replay = submit(f, owner, c, "c-" + f.run, Map.of());
             assertThat(replay.path("jobId").asString()).isEqualTo(idC);
-            assertThat(replay.path("status").asString()).isEqualTo("COMPLETED");
-            assertThat(attemptStates(f, idC)).containsExactly("SUCCEEDED");
+            assertThat(replay.path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(attemptStates(f, idC)).containsExactly("OUTCOME_UNKNOWN");
 
             // The browser followed the whole story and reports the reconciled terminal state.
-            browserCommand(browser, Map.of("cmd", "expectObservation", "text", "COMPLETED", "timeoutMs", 30000));
+            browserCommand(browser, Map.of("cmd", "expectObservation", "text", "OUTCOME_UNKNOWN", "timeoutMs", 30000));
             JsonNode snapshot = browserCommand(browser, Map.of("cmd", "snapshot"));
             List<String> observed = new ArrayList<>();
             snapshot.path("observed").forEach(node -> observed.add(node.asString()));
             assertThat(observed.get(0)).startsWith("RUNNING");
             int down = indexContaining(observed, "unreachable"), up = indexContaining(observed, "reachable again"),
-                    done = indexContaining(observed, "COMPLETED");
+                    done = indexContaining(observed, "OUTCOME_UNKNOWN");
             assertThat(down).isGreaterThan(0);
             assertThat(up).isGreaterThan(down);
             assertThat(done).isGreaterThan(up);
-            assertThat(snapshot.path("detail").asString()).contains("SUCCEEDED").contains(outShaBeforeKill);
-            assertThat(snapshot.path("status").asString()).contains("Final state observed: COMPLETED");
+            assertThat(snapshot.path("detail").asString()).contains("PROCESSING_OUTCOME_UNKNOWN");
+            assertThat(snapshot.path("detail").asString()).doesNotContain(outShaBeforeKill);
+            assertThat(snapshot.path("status").asString()).contains("OUTCOME_UNKNOWN");
             assertThat(snapshot.path("storage").asInt()).isZero();
             assertThat(snapshot.path("overflow").asBoolean()).isFalse();
             assertThat(snapshot.path("mutations").asInt()).isZero();
@@ -274,7 +302,8 @@ class MediaDevJobRestartRecoveryIT {
             for (var entry : before.entrySet()) {
                 assertThat(get(f, owner, entry.getKey())).isEqualTo(entry.getValue());
             }
-            assertThat(attemptStates(f, idC)).containsExactly("SUCCEEDED");
+            assertThat(attemptStates(f, idC)).containsExactly("OUTCOME_UNKNOWN");
+            consumeAcceptedLifecycleEventAfterRestart(f, idC);
         } finally {
             if (browser != null) browser.destroyForcibly();
             if (launcher != null) { launcher.destroyForcibly(); }
@@ -283,8 +312,510 @@ class MediaDevJobRestartRecoveryIT {
     }
 
     @Test
+    void canonicalAttemptCancellationSurvivesRestartAndReachesNativeFeedAndReadback() throws Exception {
+        Fixture f = fixture(true, true);
+        Process launcher = null;
+        try {
+            launcher = start(f, true);
+            String owner = token(f.tenant, f.principal);
+            Source source = upload(f, owner, 17);
+            String submitRequestId = "native-cancel-submit-" + f.run;
+            String cancellationRequestId = "native-cancel-request-" + f.run;
+            hold(f, "after-ffmpeg", source);
+            JsonNode submitted = submit(f, owner, source, submitRequestId, Map.of());
+            String jobId = submitted.path("jobId").asString();
+            assertThat(submitted.path("status").asString()).isIn("ACCEPTED", "RUNNING");
+            awaitReached(f, "after-ffmpeg", source);
+            JsonNode running = get(f, owner, jobId);
+            assertThat(running.path("status").asString()).isEqualTo("RUNNING");
+
+            // Hold the canonical attempt row while the cancellation response is returned. The
+            // worker can persist the request intent, but its in-process cancellation observation
+            // cannot replace the restart reconciler's authoritative provider receipt check.
+            try (Connection attemptLock = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
+                attemptLock.setAutoCommit(false);
+                try (PreparedStatement lock = attemptLock.prepareStatement(
+                        "SELECT attempt_number FROM media_processing_attempts "
+                                + "WHERE tenant_id=? AND job_id=? FOR UPDATE")) {
+                    lock.setString(1, f.tenant);
+                    lock.setString(2, jobId);
+                    try (var rows = lock.executeQuery()) {
+                        assertThat(rows.next()).as("canonical provider attempt exists before cancellation").isTrue();
+                        assertThat(rows.getInt("attempt_number")).isEqualTo(1);
+                        assertThat(rows.next()).isFalse();
+                    }
+                }
+
+                HttpResponse<String> cancellationResponse = postCanonicalCancellation(
+                        f, owner, jobId, cancellationRequestId, running.path("version").asLong());
+                assertThat(cancellationResponse.statusCode()).as(cancellationResponse.body()).isEqualTo(202);
+                JsonNode cancellation = JSON.readTree(cancellationResponse.body());
+                assertThat(cancellation.path("state").asString()).isEqualTo("CANCEL_REQUESTED");
+                assertThat(cancellation.path("replayed").asBoolean()).isFalse();
+                assertThat(cancellation.path("cancellationRequestId").asString()).isEqualTo(cancellationRequestId);
+                assertThat(cancellation.path("currentJobState").asString()).isEqualTo("RUNNING");
+
+                awaitAttemptFinalizationLock(f);
+                launcher.destroyForcibly();
+                assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
+                launcher = null;
+                attemptLock.rollback();
+            }
+
+            clearGate(f);
+            launcher = start(f, true);
+            owner = token(f.tenant, f.principal);
+            JsonNode cancelled = awaitStatus(f, owner, jobId, "CANCELLED", 150);
+            assertThat(cancelled.path("failureCode").asString()).isEqualTo("CANCELLED");
+            assertThat(cancelled.path("result").path("cancellationRequest").path("requestId").asString())
+                    .isEqualTo(cancellationRequestId);
+            assertThat(cancelled.path("result").path("cancellationRequest").path("providerOutcome").asString())
+                    .isEqualTo("NO_EFFECT_PROVEN");
+            assertThat(attemptStates(f, jobId)).containsExactly("NO_EFFECT_PROVEN");
+            assertThat(Files.exists(opDir(f, jobId).resolve("out.bin"))).isFalse();
+            assertThat(Files.exists(opDir(f, jobId).resolve("receipt.json"))).isFalse();
+
+            ConsumedTerminalLifecycle consumed = consumeCancellationLifecycleEventsAfterRestart(
+                    f, jobId, cancellationRequestId);
+
+            // Checkpoint and effect receipts survive another launcher/store reconstruction; the
+            // acknowledged native events are not replayed as new records.
+            stop(launcher);
+            launcher = null;
+            launcher = start(f, true);
+            String lifecycleOwner = lifecycleToken(f.tenant, f.principal);
+            HttpResponse<String> checkpointResponse = http(f, f.tenant, lifecycleOwner, "GET",
+                    "/api/v1/lifecycle-events/checkpoint", null);
+            assertThat(checkpointResponse.statusCode()).as(checkpointResponse.body()).isEqualTo(200);
+            JsonNode checkpoint = JSON.readTree(checkpointResponse.body());
+            assertThat(checkpoint.path("version").asLong()).isEqualTo(consumed.checkpointVersion());
+            assertThat(checkpoint.path("nativePosition").asLong()).isEqualTo(consumed.nativePosition());
+            HttpResponse<String> emptyPage = http(f, f.tenant, lifecycleOwner, "GET",
+                    "/api/v1/lifecycle-events?limit=1", null);
+            assertThat(emptyPage.statusCode()).as(emptyPage.body()).isEqualTo(200);
+            assertThat(JSON.readTree(emptyPage.body()).path("records").isEmpty()).isTrue();
+        } finally {
+            if (launcher != null) launcher.destroyForcibly();
+            cleanup(f);
+        }
+    }
+
+    @Test
+    void failedAttemptAfterRestartReachesNativeFeedAndTerminalReadback() throws Exception {
+        Fixture f = fixture(true, true);
+        Process launcher = null;
+        try {
+            launcher = start(f, true);
+            String owner = token(f.tenant, f.principal);
+            Source source = upload(f, owner, 19);
+            String requestId = "failed-event-restart-" + f.run;
+            hold(f, "before-effect", source);
+            String jobId = submitWithProvider(f, owner, source, requestId, "local-diagnostic")
+                    .path("jobId").asString();
+            awaitReached(f, "before-effect", source);
+
+            launcher.destroyForcibly();
+            assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
+            launcher = null;
+            clearGate(f);
+
+            launcher = start(f, true);
+            owner = token(f.tenant, f.principal);
+            JsonNode failed = awaitStatus(f, owner, jobId, "FAILED", 150);
+            assertThat(failed.path("failureCode").asString()).isEqualTo("RESTART_NO_EFFECT_PROVEN");
+            assertThat(failed.path("result").path("providerOutcome").asString()).isEqualTo("NO_EFFECT_PROVEN");
+            assertThat(attemptStates(f, jobId)).containsExactly("NO_EFFECT_PROVEN");
+
+            consumeFailedLifecycleEventAfterRestart(f, jobId, requestId, failed);
+        } finally {
+            if (launcher != null) launcher.destroyForcibly();
+            cleanup(f);
+        }
+    }
+
+    @Test
+    void streamOpenCloseEventsReachAuthorizedFeedAfterLauncherRestart() throws Exception {
+        Fixture f = fixture(false, true);
+        Process launcher = null;
+        try {
+            launcher = start(f, false);
+            String streamOwner = streamToken(f.tenant, f.principal);
+            String correlationId = "stream-feed-restart-" + f.run;
+            String openBody = JSON.writeValueAsString(Map.of(
+                    "tenantId", f.tenant,
+                    "principalId", f.principal,
+                    "correlationId", correlationId,
+                    "streamKind", "AUDIO",
+                    "providerHint", "local-stream-diagnostic",
+                    "maximumBufferedBytes", 128,
+                    "leaseDuration", "PT30S",
+                    "metadata", Map.of()));
+            HttpResponse<String> openedResponse = http(f, f.tenant, streamOwner,
+                    "POST", "/api/v1/streams", openBody);
+            assertThat(openedResponse.statusCode()).as(openedResponse.body()).isEqualTo(201);
+            JsonNode registration = JSON.readTree(openedResponse.body());
+            String sessionId = registration.path("session").path("sessionId").asString();
+            String connectionToken = registration.path("connectionToken").asString();
+            assertThat(sessionId).isNotBlank();
+            assertThat(connectionToken).isNotBlank();
+            assertThat(registration.path("session").path("state").asString()).isEqualTo("OPEN");
+
+            HttpRequest closeRequest = HttpRequest.newBuilder(URI.create(
+                            "http://127.0.0.1:" + f.port + "/api/v1/streams/" + sessionId + "/close"))
+                    .header("X-Tenant-Id", f.tenant)
+                    .header("Authorization", "Bearer " + streamOwner)
+                    .header("X-Stream-Token", connectionToken)
+                    .POST(HttpRequest.BodyPublishers.noBody())
+                    .build();
+            HttpResponse<String> closedResponse = HttpClient.newHttpClient().send(
+                    closeRequest, HttpResponse.BodyHandlers.ofString());
+            assertThat(closedResponse.statusCode()).as(closedResponse.body()).isEqualTo(200);
+            JsonNode closedSession = JSON.readTree(closedResponse.body());
+            assertThat(closedSession.path("state").asString()).isEqualTo("CLOSED");
+            assertThat(closedSession.path("version").asLong()).isEqualTo(2);
+            assertThat(closedSession.path("lastSequence").asLong()).isEqualTo(-1);
+
+            stop(launcher);
+            launcher = null;
+            launcher = start(f, false);
+            String lifecycleOwner = lifecycleToken(f.tenant, f.principal);
+            HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
+                    f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
+            String openEventId = "media:media.stream.opened:" + sessionId + ":1";
+            String closeEventId = "media:media.stream.closed:" + sessionId + ":2";
+            String aggregateRef = redactor.redact("aggregate", sessionId);
+
+            HttpResponse<String> checkpointBeforeResponse = http(f, f.tenant, lifecycleOwner,
+                    "GET", "/api/v1/lifecycle-events/checkpoint", null);
+            assertThat(checkpointBeforeResponse.statusCode()).as(checkpointBeforeResponse.body()).isEqualTo(200);
+            JsonNode checkpointBefore = JSON.readTree(checkpointBeforeResponse.body());
+            assertThat(checkpointBefore.path("version").asLong()).isZero();
+            assertThat(checkpointBefore.path("nativePosition").asLong()).isZero();
+
+            HttpResponse<String> feedResponse = http(f, f.tenant, lifecycleOwner,
+                    "GET", "/api/v1/lifecycle-events?limit=10", null);
+            assertThat(feedResponse.statusCode()).as(feedResponse.body()).isEqualTo(200);
+            JsonNode page = JSON.readTree(feedResponse.body());
+            assertThat(page.path("deliveryReceipt").asString()).isNotBlank();
+            assertThat(page.path("checkpointVersion").asLong()).isZero();
+            assertThat(page.path("records")).hasSize(2);
+
+            JsonNode openedRecord = page.path("records").get(0);
+            JsonNode closedRecord = page.path("records").get(1);
+            assertThat(openedRecord.path("recordVersion").asInt()).isEqualTo(1);
+            assertThat(closedRecord.path("recordVersion").asInt()).isEqualTo(1);
+            MediaPublicLifecycleEvent openedEvent = MediaPublicLifecycleEvent.fromPayload(
+                    JSON.convertValue(openedRecord.path("event"), Map.class));
+            MediaPublicLifecycleEvent closedEvent = MediaPublicLifecycleEvent.fromPayload(
+                    JSON.convertValue(closedRecord.path("event"), Map.class));
+            String tenantRef = redactor.redact("tenant", f.tenant);
+            String principalRef = redactor.redact("principal", f.principal);
+            String correlationRef = redactor.redact("correlation", correlationId);
+
+            assertThat(openedEvent.schemaVersion()).isEqualTo(MediaPublicLifecycleEvent.SCHEMA_VERSION);
+            assertThat(openedEvent.eventType().wireName()).isEqualTo("media.stream.opened");
+            assertThat(openedEvent.aggregateType()).isEqualTo("stream");
+            assertThat(openedEvent.aggregateVersion()).isEqualTo(1);
+            assertThat(openedEvent.classification()).isEqualTo("INTERNAL");
+            assertThat(openedEvent.appendFinality()).isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
+            assertThat(openedEvent.terminalReadbackRequired()).isFalse();
+            assertThat(openedEvent.eventRef()).isEqualTo(redactor.redact("event", openEventId));
+            assertThat(openedEvent.tenantRef()).isEqualTo(tenantRef);
+            assertThat(openedEvent.principalRef()).isEqualTo(principalRef);
+            assertThat(openedEvent.correlationRef()).isEqualTo(correlationRef);
+            assertThat(openedEvent.causationRef()).isEmpty();
+            assertThat(openedEvent.aggregateRef()).isEqualTo(aggregateRef);
+            assertThat(JSON.convertValue(openedRecord.path("data"), Map.class))
+                    .containsExactlyInAnyOrderEntriesOf(Map.of(
+                            "streamSessionId", aggregateRef,
+                            "streamKind", "AUDIO",
+                            "streamState", "OPEN"));
+
+            assertThat(closedEvent.schemaVersion()).isEqualTo(MediaPublicLifecycleEvent.SCHEMA_VERSION);
+            assertThat(closedEvent.eventType().wireName()).isEqualTo("media.stream.closed");
+            assertThat(closedEvent.aggregateType()).isEqualTo("stream");
+            assertThat(closedEvent.aggregateVersion()).isEqualTo(2);
+            assertThat(closedEvent.classification()).isEqualTo("INTERNAL");
+            assertThat(closedEvent.appendFinality()).isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
+            assertThat(closedEvent.terminalReadbackRequired()).isFalse();
+            assertThat(closedEvent.eventRef()).isEqualTo(redactor.redact("event", closeEventId));
+            assertThat(closedEvent.tenantRef()).isEqualTo(tenantRef);
+            assertThat(closedEvent.principalRef()).isEqualTo(principalRef);
+            assertThat(closedEvent.correlationRef()).isEqualTo(correlationRef);
+            assertThat(closedEvent.causationRef()).isEqualTo(redactor.redact("causation", openEventId));
+            assertThat(closedEvent.aggregateRef()).isEqualTo(aggregateRef);
+            assertThat(closedRecord.path("data").path("lastAcceptedSequence").isIntegralNumber()).isTrue();
+            assertThat(closedRecord.path("data").path("lastAcceptedSequence").asLong()).isEqualTo(-1);
+            assertThat(JSON.convertValue(closedRecord.path("data"), Map.class))
+                    .containsExactlyInAnyOrderEntriesOf(Map.of(
+                            "streamSessionId", aggregateRef,
+                            "lastAcceptedSequence", -1,
+                            "streamState", "CLOSED"));
+
+            assertThat(List.of(openedEvent.eventRef(), closedEvent.eventRef())).doesNotHaveDuplicates();
+            for (String rawIdentifier : List.of(
+                    f.tenant, f.principal, sessionId, correlationId, openEventId, closeEventId, connectionToken)) {
+                assertThat(page.toString()).doesNotContain(rawIdentifier);
+            }
+
+            HttpResponse<String> checkpointAfterResponse = http(f, f.tenant, lifecycleOwner,
+                    "GET", "/api/v1/lifecycle-events/checkpoint", null);
+            assertThat(checkpointAfterResponse.statusCode()).as(checkpointAfterResponse.body()).isEqualTo(200);
+            JsonNode checkpointAfter = JSON.readTree(checkpointAfterResponse.body());
+            assertThat(checkpointAfter.path("version").asLong()).isZero();
+            assertThat(checkpointAfter.path("nativePosition").asLong()).isZero();
+        } finally {
+            if (launcher != null) launcher.destroyForcibly();
+            cleanup(f);
+        }
+    }
+
+    @Test
+    void eventPlaneLostAppendAckLeavesNativeFeedAvailableAndReconcilesWithoutDuplicate() throws Exception {
+        Fixture f = fixture(false, true);
+        Process launcher = null;
+        try (EventPlaneLostAckFixture bridge = new EventPlaneLostAckFixture()) {
+            f.environment.put("MEDIA_EVENT_PLANE_ENABLED", "true");
+            f.environment.put("MEDIA_EVENT_PLANE_URL", bridge.baseUrl());
+            f.environment.put("MEDIA_EVENT_PLANE_TOKEN_REFERENCE", "secret:env:MEDIA_EVENT_PLANE_TOKEN");
+            f.environment.put("MEDIA_EVENT_PLANE_TOKEN", "media-event-plane-test-token");
+            f.environment.put("MEDIA_EVENT_PLANE_READ_TOKEN_REFERENCE", "secret:env:MEDIA_EVENT_PLANE_READ_TOKEN");
+            f.environment.put("MEDIA_EVENT_PLANE_READ_TOKEN", "media-event-plane-test-read-token");
+            f.environment.put("MEDIA_EVENT_PLANE_TIMEOUT_MS", "60000");
+
+            launcher = start(f, false);
+            String owner = token(f.tenant, f.principal);
+            assertThat(metrics(f, owner)).contains("media_lifecycle_event_plane_bridge_status"
+                    + "{contract_version=\"v1\",service=\"launcher\",status=\"ready\"} 1.0");
+            Source source = upload(f, owner, 41);
+            String requestId = "bridge-outage-" + f.run;
+            String jobId = submitWithProvider(f, owner, source, requestId, "local-diagnostic")
+                    .path("jobId").asString();
+            assertThat(jobId).isNotBlank();
+
+            EventPlaneOutboxSnapshot pending = awaitEventPlaneAppendInFlight(f, jobId, bridge);
+            assertThat(pending.publishedAt()).isNull();
+            assertThat(pending.eventPlaneOffset()).isNull();
+            assertThat(pending.claimed()).as("the optional bridge append is still in flight").isTrue();
+            assertThat(bridge.postCalls(pending.eventId())).isEqualTo(1);
+            assertThat(bridge.lookupCalls(pending.eventId())).isZero();
+
+            // The native Media feed, local projection receipt, checkpoint ACK, and canonical job
+            // readback remain available while the optional Event Plane append acknowledgement is delayed.
+            JsonNode localBeforeRecovery = get(f, owner, jobId);
+            assertThat(localBeforeRecovery.path("jobId").asString()).isEqualTo(jobId);
+            consumeAcceptedLifecycleEventAfterRestart(f, jobId);
+            HttpResponse<String> checkpointResponse = http(f, f.tenant,
+                    lifecycleToken(f.tenant, f.principal), "GET", "/api/v1/lifecycle-events/checkpoint", null);
+            assertThat(checkpointResponse.statusCode()).as(checkpointResponse.body()).isEqualTo(200);
+            JsonNode checkpoint = JSON.readTree(checkpointResponse.body());
+            assertThat(checkpoint.path("version").asLong()).isPositive();
+            JsonNode localAfterAck = get(f, owner, jobId);
+            assertThat(localAfterAck.path("jobId").asString()).isEqualTo(jobId);
+            assertThat(outboxSnapshot(f, jobId).publishedAt()).isNull();
+
+            bridge.releaseLostAcknowledgement();
+            EventPlaneOutboxSnapshot unknown = awaitEventPlaneOutboxUnknown(f, jobId, bridge);
+            assertThat(unknown.publishedAt()).isNull();
+            assertThat(unknown.deadLetterReason()).isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(bridge.postCalls(pending.eventId())).as("ambiguous append is never blindly replayed")
+                    .isEqualTo(1);
+            assertThat(bridge.lookupCalls(pending.eventId())).as("initial exact readback is indeterminate")
+                    .isEqualTo(1);
+
+            EventPlaneOutboxSnapshot reconciled = awaitEventPlaneOutboxPublished(f, jobId, bridge);
+            assertThat(reconciled.publishedAt()).isPositive();
+            assertThat(reconciled.deadLetteredAt()).isNull();
+            assertThat(reconciled.deadLetterReason()).isNull();
+            assertThat(reconciled.eventPlaneOffset()).isEqualTo(bridge.offset(pending.eventId()));
+            assertThat(bridge.postCalls()).as("lost append acknowledgement is reconciled by exact readback")
+                    .isEqualTo(1);
+            assertThat(bridge.postCalls(pending.eventId())).as("no duplicate append for the accepted event")
+                    .isEqualTo(1);
+            assertThat(bridge.lookupCalls(pending.eventId())).as("failed then recovered by read-only lookup")
+                    .isEqualTo(2);
+
+            String recoveredMetrics = metrics(f, owner);
+            assertThat(recoveredMetrics).contains("media_lifecycle_event_plane_bridge_status"
+                    + "{contract_version=\"v1\",service=\"launcher\",status=\"ready\"} 1.0");
+            assertThat(recoveredMetrics).contains("media_workflow_outbox_unknown{contract_version=\"v1\",service=\"launcher\"} 0.0");
+        } finally {
+            if (launcher != null) launcher.destroyForcibly();
+            cleanup(f);
+        }
+    }
+
+    @Test
+    void artifactCompletionEventsReachAuthorizedFeedAfterLauncherRestart() throws Exception {
+        Fixture f = fixture(false, true);
+        Process launcher = null;
+        try {
+            launcher = start(f, false);
+            String owner = token(f.tenant, f.principal);
+            Source source = upload(f, owner, 8);
+
+            String uploadId;
+            String uploadEventId;
+            String artifactEventId;
+            String correlationId;
+            String artifactVersionId;
+            try (Connection connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
+                try (PreparedStatement query = connection.prepareStatement(
+                        "SELECT event_id,payload_json FROM media_processing_lifecycle_outbox "
+                                + "WHERE tenant_id=? AND event_type='media.artifact.completed' AND aggregate_id=?")) {
+                    query.setString(1, f.tenant);
+                    query.setString(2, source.artifactId());
+                    try (var rows = query.executeQuery()) {
+                        assertThat(rows.next()).as("first artifact completion is persisted").isTrue();
+                        artifactEventId = rows.getString("event_id");
+                        JsonNode artifactEvent = JSON.readTree(rows.getString("payload_json"));
+                        assertThat(artifactEvent.path("eventType").asString()).isEqualTo("media.artifact.completed");
+                        uploadEventId = artifactEvent.path("causationId").asString();
+                        correlationId = artifactEvent.path("correlationId").asString();
+                        assertThat(artifactEvent.path("aggregateId").asString()).isEqualTo(source.artifactId());
+                        assertThat(rows.next()).as("one event records the first artifact registration").isFalse();
+                    }
+                }
+                assertThat(uploadEventId).isNotBlank();
+                assertThat(correlationId).isNotBlank();
+                try (PreparedStatement query = connection.prepareStatement(
+                        "SELECT payload_json FROM media_processing_lifecycle_outbox WHERE tenant_id=? AND event_id=?")) {
+                    query.setString(1, f.tenant);
+                    query.setString(2, uploadEventId);
+                    try (var rows = query.executeQuery()) {
+                        assertThat(rows.next()).as("artifact causation identifies the upload-start event").isTrue();
+                        JsonNode uploadEvent = JSON.readTree(rows.getString("payload_json"));
+                        assertThat(uploadEvent.path("eventType").asString()).isEqualTo("media.upload.started");
+                        uploadId = uploadEvent.path("aggregateId").asString();
+                        assertThat(uploadEvent.path("correlationId").asString()).isEqualTo(correlationId);
+                        assertThat(rows.next()).isFalse();
+                    }
+                }
+                try (PreparedStatement query = connection.prepareStatement(
+                        "SELECT version_id FROM media_artifacts WHERE tenant_id=? AND artifact_id=?")) {
+                    query.setString(1, f.tenant);
+                    query.setString(2, source.artifactId());
+                    try (var rows = query.executeQuery()) {
+                        assertThat(rows.next()).as("opaque owner-issued artifact version is persisted").isTrue();
+                        artifactVersionId = rows.getString("version_id");
+                        assertThat(rows.next()).isFalse();
+                    }
+                }
+            }
+            assertThat(uploadId).isNotBlank();
+            assertThat(artifactVersionId).isNotBlank().isNotEqualTo(source.sha256());
+            assertThat(uploadEventId).isEqualTo("media:media.upload.started:" + uploadId + ":1");
+            assertThat(artifactEventId).isEqualTo(
+                    "media:media.artifact.completed:" + source.artifactId() + ":1");
+
+            stop(launcher);
+            launcher = null;
+            launcher = start(f, false);
+            String lifecycleOwner = lifecycleToken(f.tenant, f.principal);
+            HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
+                    f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
+            HttpResponse<String> checkpointBeforeResponse = http(f, f.tenant, lifecycleOwner,
+                    "GET", "/api/v1/lifecycle-events/checkpoint", null);
+            assertThat(checkpointBeforeResponse.statusCode()).as(checkpointBeforeResponse.body()).isEqualTo(200);
+            JsonNode checkpointBefore = JSON.readTree(checkpointBeforeResponse.body());
+            assertThat(checkpointBefore.path("version").asLong()).isZero();
+            assertThat(checkpointBefore.path("nativePosition").asLong()).isZero();
+
+            HttpResponse<String> feedResponse = http(f, f.tenant, lifecycleOwner,
+                    "GET", "/api/v1/lifecycle-events?limit=10", null);
+            assertThat(feedResponse.statusCode()).as(feedResponse.body()).isEqualTo(200);
+            JsonNode page = JSON.readTree(feedResponse.body());
+            assertThat(page.path("deliveryReceipt").asString()).isNotBlank();
+            assertThat(page.path("checkpointVersion").asLong()).isZero();
+            assertThat(page.path("records")).hasSize(2);
+
+            JsonNode uploadRecord = page.path("records").get(0);
+            JsonNode artifactRecord = page.path("records").get(1);
+            assertThat(JSON.convertValue(uploadRecord, Map.class).keySet())
+                    .containsExactlyInAnyOrder("recordVersion", "event", "data");
+            assertThat(JSON.convertValue(artifactRecord, Map.class).keySet())
+                    .containsExactlyInAnyOrder("recordVersion", "event", "data");
+            assertThat(uploadRecord.has("nativePosition")).isFalse();
+            assertThat(artifactRecord.has("nativePosition")).isFalse();
+            assertThat(uploadRecord.path("recordVersion").asInt()).isEqualTo(1);
+            assertThat(artifactRecord.path("recordVersion").asInt()).isEqualTo(1);
+            MediaPublicLifecycleEvent uploadEvent = MediaPublicLifecycleEvent.fromPayload(
+                    JSON.convertValue(uploadRecord.path("event"), Map.class));
+            MediaPublicLifecycleEvent artifactEvent = MediaPublicLifecycleEvent.fromPayload(
+                    JSON.convertValue(artifactRecord.path("event"), Map.class));
+
+            String tenantRef = redactor.redact("tenant", f.tenant);
+            String principalRef = redactor.redact("principal", f.principal);
+            String correlationRef = redactor.redact("correlation", correlationId);
+            String uploadAggregateRef = redactor.redact("aggregate", uploadId);
+            String artifactAggregateRef = redactor.redact("aggregate", source.artifactId());
+
+            assertThat(uploadEvent.schemaVersion()).isEqualTo(MediaPublicLifecycleEvent.SCHEMA_VERSION);
+            assertThat(uploadEvent.eventType().wireName()).isEqualTo("media.upload.started");
+            assertThat(uploadEvent.aggregateType()).isEqualTo("upload");
+            assertThat(uploadEvent.aggregateVersion()).isEqualTo(1);
+            assertThat(uploadEvent.classification()).isEqualTo("CONFIDENTIAL");
+            assertThat(uploadEvent.appendFinality()).isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
+            assertThat(uploadEvent.terminalReadbackRequired()).isFalse();
+            assertThat(uploadEvent.eventRef()).isEqualTo(redactor.redact("event", uploadEventId));
+            assertThat(uploadEvent.tenantRef()).isEqualTo(tenantRef);
+            assertThat(uploadEvent.principalRef()).isEqualTo(principalRef);
+            assertThat(uploadEvent.correlationRef()).isEqualTo(correlationRef);
+            assertThat(uploadEvent.causationRef()).isEmpty();
+            assertThat(uploadEvent.aggregateRef()).isEqualTo(uploadAggregateRef);
+            assertThat(JSON.convertValue(uploadRecord.path("data"), Map.class).keySet())
+                    .containsExactlyInAnyOrder("uploadId", "expectedByteLength");
+            assertThat(uploadRecord.path("data").path("uploadId").asString()).isEqualTo(uploadAggregateRef);
+            assertThat(uploadRecord.path("data").path("expectedByteLength").isIntegralNumber()).isTrue();
+            assertThat(uploadRecord.path("data").path("expectedByteLength").asLong()).isEqualTo(source.bytes().length);
+
+            assertThat(artifactEvent.schemaVersion()).isEqualTo(MediaPublicLifecycleEvent.SCHEMA_VERSION);
+            assertThat(artifactEvent.eventType().wireName()).isEqualTo("media.artifact.completed");
+            assertThat(artifactEvent.aggregateType()).isEqualTo("artifact");
+            assertThat(artifactEvent.aggregateVersion()).isEqualTo(1);
+            assertThat(artifactEvent.classification()).isEqualTo("CONFIDENTIAL");
+            assertThat(artifactEvent.appendFinality()).isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
+            assertThat(artifactEvent.terminalReadbackRequired()).isFalse();
+            assertThat(artifactEvent.eventRef()).isEqualTo(redactor.redact("event", artifactEventId));
+            assertThat(artifactEvent.tenantRef()).isEqualTo(tenantRef);
+            assertThat(artifactEvent.principalRef()).isEqualTo(principalRef);
+            assertThat(artifactEvent.correlationRef()).isEqualTo(correlationRef);
+            assertThat(artifactEvent.causationRef()).isEqualTo(redactor.redact("causation", uploadEventId));
+            assertThat(artifactEvent.aggregateRef()).isEqualTo(artifactAggregateRef);
+            assertThat(JSON.convertValue(artifactRecord.path("data"), Map.class).keySet())
+                    .containsExactlyInAnyOrder("artifactId", "artifactVersionId", "byteLength");
+            assertThat(artifactRecord.path("data").path("artifactId").asString())
+                    .isEqualTo(artifactAggregateRef);
+            assertThat(artifactRecord.path("data").path("artifactVersionId").asString())
+                    .isEqualTo(redactor.redact("artifact-version", artifactVersionId));
+            assertThat(artifactRecord.path("data").path("byteLength").isIntegralNumber()).isTrue();
+            assertThat(artifactRecord.path("data").path("byteLength").asLong()).isEqualTo(source.bytes().length);
+            assertThat(artifactRecord.path("data").has("contentDigest")).isFalse();
+            assertThat(List.of(uploadEvent.eventRef(), artifactEvent.eventRef())).doesNotHaveDuplicates();
+
+            for (String rawIdentifier : List.of(
+                    f.tenant, f.principal, uploadId, source.artifactId(), artifactVersionId,
+                    source.sha256(), correlationId, uploadEventId, artifactEventId)) {
+                assertThat(page.toString()).doesNotContain(rawIdentifier);
+            }
+
+            HttpResponse<String> checkpointAfterResponse = http(f, f.tenant, lifecycleOwner,
+                    "GET", "/api/v1/lifecycle-events/checkpoint", null);
+            assertThat(checkpointAfterResponse.statusCode()).as(checkpointAfterResponse.body()).isEqualTo(200);
+            JsonNode checkpointAfter = JSON.readTree(checkpointAfterResponse.body());
+            assertThat(checkpointAfter.path("version").asLong()).isZero();
+            assertThat(checkpointAfter.path("nativePosition").asLong()).isZero();
+        } finally {
+            if (launcher != null) launcher.destroyForcibly();
+            cleanup(f);
+        }
+    }
+
+    @Test
     void installedCliReconcilesLostSubmitAcknowledgementAfterRestartWithoutSecondEffect() throws Exception {
-        Fixture f = fixture(true);
+        Fixture f = fixture(true, true);
         Process launcher = null;
         Path droppedAcknowledgement = Files.createTempFile("media-cli-job-ack-", ".json");
         Files.deleteIfExists(droppedAcknowledgement);
@@ -346,6 +877,9 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(statusOutput.path("commandId").asString()).isEqualTo("media.cli.local-development.job.get");
             assertCliJobReadback(statusOutput.path("job"), restartedJob, jobId, requestId);
 
+            assertCompletedTranscodeNativeReadback(f, lifecycleToken(f.tenant, f.principal),
+                    jobId, requestId, completedBeforeRestart);
+
             assertThat(get(f, owner, jobId)).isEqualTo(completedBeforeRestart);
             assertThat(jobCountByRequest(f, requestId)).isEqualTo(1);
             assertThat(attemptStates(f, jobId)).containsExactly("SUCCEEDED");
@@ -403,6 +937,10 @@ class MediaDevJobRestartRecoveryIT {
     // ---- fixtures and helpers -------------------------------------------------------------------------------
 
     private static Fixture fixture(boolean requireFfmpeg) throws Exception {
+        return fixture(requireFfmpeg, false);
+    }
+
+    private static Fixture fixture(boolean requireFfmpeg, boolean enableNativeLifecycle) throws Exception {
         String ffmpeg = System.getenv("MEDIA_FFMPEG"), ffprobe = System.getenv("MEDIA_FFPROBE");
         Assumptions.assumeTrue(!requireFfmpeg || (ffmpeg != null && ffprobe != null),
                 "MEDIA_FFMPEG and MEDIA_FFPROBE must name a working FFmpeg pair");
@@ -425,6 +963,7 @@ class MediaDevJobRestartRecoveryIT {
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
         env.put("MEDIA_HTTP_PORT", Integer.toString(port));
         env.put("MEDIA_LOCAL_PROVIDER_ENABLED", "true");
+        env.put("MEDIA_EVENT_PLANE_ENABLED", "false");
         env.put("MEDIA_JOB_TIMEOUT_MS", "20000");
         env.put("MEDIA_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
         env.put("MEDIA_POSTGRES_USER", POSTGRES.getUsername());
@@ -441,6 +980,14 @@ class MediaDevJobRestartRecoveryIT {
         env.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_SECRET");
         env.put("MEDIA_LAUNCHER_ACCESS", LOCALSTACK.getAccessKey());
         env.put("MEDIA_LAUNCHER_SECRET", LOCALSTACK.getSecretKey());
+        env.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_JOB_RESTART_FEED_TOKEN_KEY");
+        env.put("MEDIA_JOB_RESTART_FEED_TOKEN_KEY", "media-job-restart-feed-token-key-" + run);
+        env.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_JOB_RESTART_REDACTION_KEY");
+        env.put("MEDIA_JOB_RESTART_REDACTION_KEY", "media-job-restart-redaction-key-" + run);
+        if (enableNativeLifecycle) {
+            env.put("MEDIA_FIXTURE_NATIVE_LIFECYCLE_TENANT", "tenant-job-restart-" + run);
+            env.put("MEDIA_FIXTURE_NATIVE_LIFECYCLE_PRINCIPAL", "principal-job-restart-" + run);
+        }
         // The Explorer's DEV_ONLY context route (/dev/v1/context) is served by the dev project host.
         env.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
         env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
@@ -468,6 +1015,12 @@ class MediaDevJobRestartRecoveryIT {
         }
         String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         ProcessBuilder builder = new ProcessBuilder(javaBin, "-cp", f.classpath, "com.ghatana.media.launcher.MediaLauncher");
+        builder.environment().keySet().removeIf(key -> {
+            String normalized = key.toUpperCase(java.util.Locale.ROOT);
+            return normalized.contains("EVENT_PLANE") || normalized.contains("KAFKA")
+                    || "MEDIA_FIXTURE_NATIVE_LIFECYCLE_TENANT".equals(key)
+                    || "MEDIA_FIXTURE_NATIVE_LIFECYCLE_PRINCIPAL".equals(key);
+        });
         builder.environment().putAll(env);
         builder.redirectErrorStream(true);
         builder.redirectOutput(ProcessBuilder.Redirect.appendTo(f.log.toFile()));
@@ -496,11 +1049,29 @@ class MediaDevJobRestartRecoveryIT {
     }
 
     private static String token(String tenant, String principal) throws Exception {
+        return token(tenant, principal, false);
+    }
+
+    private static String lifecycleToken(String tenant, String principal) throws Exception {
+        return token(tenant, principal, true);
+    }
+
+    private static String token(String tenant, String principal, boolean lifecyclePermissions) throws Exception {
+        return token(tenant, principal, lifecyclePermissions, List.of());
+    }
+
+    private static String token(
+            String tenant, String principal, boolean lifecyclePermissions, List<String> additionalPermissions)
+            throws Exception {
         Path repoRoot = repoRoot();
         List<String> command = new ArrayList<>(List.of("node", "scripts/media-dev-identity-token.mjs",
                 "--tenant", tenant, "--subject", principal, "--expires-in", "300"));
-        for (String permission : List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
-                "media:job:create", "media:job:read", "media:job:cancel", "media:project:dev:read")) {
+        List<String> permissions = new ArrayList<>(List.of("media:artifact:create", "media:artifact:write",
+                "media:artifact:read", "media:job:create", "media:job:read", "media:job:cancel",
+                "media:project:dev:read"));
+        if (lifecyclePermissions) permissions.addAll(List.of("media:event:read", "media:event:checkpoint"));
+        permissions.addAll(additionalPermissions);
+        for (String permission : permissions) {
             command.add("--permission");
             command.add(permission);
         }
@@ -516,6 +1087,10 @@ class MediaDevJobRestartRecoveryIT {
         assertThat(issuer.waitFor(10, TimeUnit.SECONDS)).isTrue();
         assertThat(issuer.exitValue()).as("DEV_ONLY issuer output: " + output).isZero();
         return output;
+    }
+
+    private static String streamToken(String tenant, String principal) throws Exception {
+        return token(tenant, principal, false, List.of("media:stream:create", "media:stream:close"));
     }
 
     private static Path repoRoot() {
@@ -583,6 +1158,78 @@ class MediaDevJobRestartRecoveryIT {
                 return rows.getInt(1);
             }
         }
+    }
+
+    private static EventPlaneOutboxSnapshot outboxSnapshot(Fixture f, String jobId) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT event_id,published_at,dead_lettered_at,dead_letter_reason,attempts,event_plane_offset,claim_owner "
+                             + "FROM media_processing_lifecycle_outbox "
+                             + "WHERE tenant_id=? AND aggregate_id=? AND event_type='media.job.accepted'")) {
+            query.setString(1, f.tenant);
+            query.setString(2, jobId);
+            try (var rows = query.executeQuery()) {
+                if (!rows.next()) return null;
+                Object published = rows.getObject("published_at");
+                Long publishedAt = published instanceof Number number ? number.longValue() : null;
+                Object deadLettered = rows.getObject("dead_lettered_at");
+                Long deadLetteredAt = deadLettered instanceof Number number ? number.longValue() : null;
+                EventPlaneOutboxSnapshot snapshot = new EventPlaneOutboxSnapshot(
+                        rows.getString("event_id"), publishedAt, deadLetteredAt,
+                        rows.getString("dead_letter_reason"), rows.getInt("attempts"),
+                        rows.getString("event_plane_offset"), rows.getString("claim_owner") != null);
+                assertThat(rows.next()).as("one canonical accepted bridge intent per job").isFalse();
+                return snapshot;
+            }
+        }
+    }
+
+    private static EventPlaneOutboxSnapshot awaitEventPlaneAppendInFlight(
+            Fixture f, String jobId, EventPlaneLostAckFixture bridge) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+        EventPlaneOutboxSnapshot snapshot = null;
+        while (System.nanoTime() < deadline) {
+            snapshot = outboxSnapshot(f, jobId);
+            if (snapshot != null && snapshot.claimed() && bridge.postCalls(snapshot.eventId()) > 0) {
+                return snapshot;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Event Plane append did not become in-flight; snapshot=" + snapshot
+                + ", POSTs=" + bridge.postCalls() + ", GETs=" + bridge.lookupCalls());
+    }
+
+    private static EventPlaneOutboxSnapshot awaitEventPlaneOutboxPublished(
+            Fixture f, String jobId, EventPlaneLostAckFixture bridge) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
+        EventPlaneOutboxSnapshot snapshot = null;
+        while (System.nanoTime() < deadline) {
+            snapshot = outboxSnapshot(f, jobId);
+            if (snapshot != null && snapshot.attempts() > 0 && bridge.postCalls(snapshot.eventId()) > 0
+                    && bridge.lookupCalls(snapshot.eventId()) > 0 && snapshot.publishedAt() != null) {
+                return snapshot;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("Event Plane outbox did not reach published state"
+                + "; snapshot=" + snapshot + ", POSTs=" + bridge.postCalls() + ", GETs=" + bridge.lookupCalls());
+    }
+
+    private static EventPlaneOutboxSnapshot awaitEventPlaneOutboxUnknown(
+            Fixture f, String jobId, EventPlaneLostAckFixture bridge) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        EventPlaneOutboxSnapshot snapshot = null;
+        while (System.nanoTime() < deadline) {
+            snapshot = outboxSnapshot(f, jobId);
+            if (snapshot != null && "OUTCOME_UNKNOWN".equals(snapshot.deadLetterReason())
+                    && bridge.lookupCalls(snapshot.eventId()) > 0) {
+                return snapshot;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Event Plane outbox did not persist UNKNOWN before readback recovery"
+                + "; snapshot=" + snapshot + ", POSTs=" + bridge.postCalls() + ", GETs=" + bridge.lookupCalls());
     }
 
     private static void assertSourceArtifactReadback(Fixture f, String bearerToken, Source source) throws Exception {
@@ -679,16 +1326,739 @@ class MediaDevJobRestartRecoveryIT {
         @Override public void close() { server.stop(0); }
     }
 
+    /** Simulates an Event Plane append committed before its acknowledgement is lost. */
+    private static final class EventPlaneLostAckFixture implements AutoCloseable {
+        private static final String APPEND_PATH = "/api/v1/streams/media-lifecycle/events";
+        private final HttpServer server;
+        private final CountDownLatch lostAcknowledgementRelease = new CountDownLatch(1);
+        private final AtomicInteger postCalls = new AtomicInteger();
+        private final AtomicInteger lookupCalls = new AtomicInteger();
+        private final AtomicInteger nextOffset = new AtomicInteger(40);
+        private final Map<String, StoredEventPlaneAppend> committedAppends = new ConcurrentHashMap<>();
+        private final Map<String, AtomicInteger> postCallsByEvent = new ConcurrentHashMap<>();
+        private final Map<String, AtomicInteger> lookupCallsByEvent = new ConcurrentHashMap<>();
+
+        private record StoredEventPlaneAppend(JsonNode request, String offset, String idempotencyKey) { }
+
+        private EventPlaneLostAckFixture() throws IOException {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext(APPEND_PATH, this::handle);
+            server.start();
+        }
+
+        private String baseUrl() { return "http://127.0.0.1:" + server.getAddress().getPort(); }
+        private int postCalls() { return postCalls.get(); }
+        private int lookupCalls() { return lookupCalls.get(); }
+        private int postCalls(String eventId) {
+            AtomicInteger count = postCallsByEvent.get(eventId);
+            return count == null ? 0 : count.get();
+        }
+        private int lookupCalls(String eventId) {
+            AtomicInteger count = lookupCallsByEvent.get(eventId);
+            return count == null ? 0 : count.get();
+        }
+        private String offset(String eventId) {
+            StoredEventPlaneAppend stored = committedAppends.get(eventId);
+            return stored == null ? null : stored.offset();
+        }
+        private void releaseLostAcknowledgement() { lostAcknowledgementRelease.countDown(); }
+
+        private void handle(HttpExchange exchange) throws IOException {
+            try (exchange) {
+                if ("POST".equals(exchange.getRequestMethod())) {
+                    JsonNode request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                    String eventId = request.path("eventId").asString();
+                    committedAppends.computeIfAbsent(eventId,
+                            ignored -> new StoredEventPlaneAppend(request,
+                                    Integer.toString(nextOffset.incrementAndGet()),
+                                    exchange.getRequestHeaders().getFirst("Idempotency-Key")));
+                    postCalls.incrementAndGet();
+                    postCallsByEvent.computeIfAbsent(eventId, ignored -> new AtomicInteger()).incrementAndGet();
+                    // Hold the accepted append while Media serves the native feed, then drop its ACK.
+                    try {
+                        if (!lostAcknowledgementRelease.await(55, TimeUnit.SECONDS)) {
+                            exchange.close();
+                            return;
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                    exchange.close();
+                    return;
+                }
+                if (!"GET".equals(exchange.getRequestMethod())) {
+                    send(exchange, 405, "method not allowed");
+                    return;
+                }
+                String rawPath = exchange.getRequestURI().getRawPath();
+                String requestedId = URLDecoder.decode(rawPath.substring(APPEND_PATH.length() + 1),
+                        StandardCharsets.UTF_8);
+                lookupCalls.incrementAndGet();
+                int eventLookup = lookupCallsByEvent.computeIfAbsent(requestedId, ignored -> new AtomicInteger())
+                        .incrementAndGet();
+                StoredEventPlaneAppend stored = committedAppends.get(requestedId);
+                if (eventLookup == 1 || stored == null) {
+                    // The append is committed, but the first exact lookup is unavailable. A later
+                    // GET can reconcile it; this fixture never authorizes a second POST.
+                    send(exchange, 503, "exact lookup unavailable");
+                    return;
+                }
+                JsonNode request = stored.request();
+                String callerEventId = request.path("eventId").asString();
+                if (!callerEventId.equals(requestedId)) {
+                    send(exchange, 404, "event not found");
+                    return;
+                }
+                String idempotencyKey = stored.idempotencyKey();
+                String tenantId = exchange.getRequestHeaders().getFirst("X-Tenant-Id");
+                Map<String, Object> headers = new LinkedHashMap<>(
+                        JSON.convertValue(request.path("headers"), Map.class));
+                headers.put("tenantId", tenantId);
+                headers.put("principalId", "media-event-plane-relay");
+                headers.put("callerEventId", callerEventId);
+                headers.put("streamId", "media-lifecycle");
+                headers.put("correlationId", request.path("correlationId").asString());
+
+                String storedEventId = UUID.nameUUIDFromBytes(callerEventId.getBytes(StandardCharsets.UTF_8)).toString();
+                Map<String, Object> readback = new LinkedHashMap<>();
+                readback.put("eventId", storedEventId);
+                readback.put("storedEventId", storedEventId);
+                readback.put("callerEventId", callerEventId);
+                readback.put("streamId", "media-lifecycle");
+                readback.put("offset", stored.offset());
+                readback.put("eventType", request.path("eventType").asString());
+                readback.put("eventVersion", request.path("eventVersion").asString());
+                readback.put("timestamp", request.path("timestamp").asString());
+                readback.put("contentType", request.path("contentType").asString());
+                readback.put("headers", headers);
+                readback.put("idempotencyKey", idempotencyKey);
+                readback.put("correlationId", request.path("correlationId").asString());
+                readback.put("causationId", request.path("causationId").asString(""));
+                readback.put("source", request.path("source").asString());
+                readback.put("payload", request.path("payload").toString());
+                send(exchange, 200, JSON.writeValueAsString(readback));
+            }
+        }
+
+        private static void send(HttpExchange exchange, int status, String body) throws IOException {
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, bytes.length);
+            try (OutputStream response = exchange.getResponseBody()) { response.write(bytes); }
+        }
+
+        @Override public void close() { server.stop(0); }
+    }
+
     private static HttpResponse<String> http(Fixture f, String tenant, String token, String method, String path,
                                              String body) throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + f.port + path))
                 .header("X-Tenant-Id", tenant).header("Authorization", "Bearer " + token);
         if ("POST".equals(method)) {
-            request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body == null ? "" : body));
+            request.header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body == null ? "" : body));
+        } else if ("PUT".equals(method)) {
+            request.header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString(body == null ? "" : body));
         } else {
             request.GET();
         }
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static String metrics(Fixture f, String token) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + f.port + "/metrics"))
+                .header("X-Tenant-Id", f.tenant)
+                .header("Authorization", "Bearer " + token)
+                .header("Accept", "text/plain;version=0.0.4;charset=utf-8")
+                .GET().build();
+        HttpResponse<String> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return response.body();
+    }
+
+    private static HttpResponse<String> postCanonicalCancellation(
+            Fixture f, String token, String jobId, String requestId, long expectedJobVersion) throws Exception {
+        String body = JSON.writeValueAsString(Map.of(
+                "requestId", requestId,
+                "expectedJobVersion", expectedJobVersion,
+                "reason", "USER_REQUEST"));
+        HttpRequest request = HttpRequest.newBuilder(URI.create(
+                        "http://127.0.0.1:" + f.port + "/api/v1/jobs/" + jobId + "/cancel"))
+                .header("X-Tenant-Id", f.tenant)
+                .header("Authorization", "Bearer " + token)
+                .header("Idempotency-Key", requestId)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static void awaitAttemptFinalizationLock(Fixture f) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        String updatePattern = "%UPDATE media_processing_attempts SET state='OUTCOME_UNKNOWN'%";
+        while (System.nanoTime() < deadline) {
+            try (Connection connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 PreparedStatement waiting = connection.prepareStatement(
+                         "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() "
+                                 + "AND wait_event_type='Lock' AND query ILIKE ?")) {
+                waiting.setString(1, updatePattern);
+                try (var rows = waiting.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                    if (rows.getInt(1) > 0) return;
+                }
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("launcher worker never blocked while persisting attempt cancellation finality\n"
+                + (Files.exists(f.log) ? Files.readString(f.log) : "<no launcher log>"));
+    }
+
+    private static void consumeAcceptedLifecycleEventAfterRestart(Fixture f, String jobId) throws Exception {
+        String owner = lifecycleToken(f.tenant, f.principal);
+        HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
+                f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
+        String expectedAggregateRef = redactor.redact("aggregate", jobId);
+        String expectedTenantRef = redactor.redact("tenant", f.tenant);
+        String expectedPrincipalRef = redactor.redact("principal", f.principal);
+
+        try (AutoCloseable installed = TestAwsStateInstall.install(f.environment)) {
+            HttpResponse<String> initialCheckpoint = http(f, f.tenant, owner, "GET",
+                    "/api/v1/lifecycle-events/checkpoint", null);
+            assertThat(initialCheckpoint.statusCode()).as(initialCheckpoint.body()).isEqualTo(200);
+            JsonNode checkpointResponse = JSON.readTree(initialCheckpoint.body());
+            assertThat(checkpointResponse.path("version").asLong()).isZero();
+            assertThat(checkpointResponse.path("nativePosition").asLong()).isZero();
+            long expectedPosition = checkpointResponse.path("nativePosition").asLong() + 1;
+            long expectedVersion = checkpointResponse.path("version").asLong();
+            MediaPublicLifecycleEvent accepted = null;
+            long acceptedPosition = -1;
+
+            MediaLifecycleEventConsumer.Authorization authorization = new MediaLifecycleEventConsumer.Authorization() {
+                @Override
+                public boolean mayObserve(String consumerPrincipal, String tenantId, String redactedEventPrincipal) {
+                    return f.principal.equals(consumerPrincipal) && f.tenant.equals(tenantId)
+                            && expectedPrincipalRef.equals(redactedEventPrincipal);
+                }
+
+                @Override
+                public boolean mayReadTerminalJob(String consumerPrincipal, String tenantId, String redactedJobRef) {
+                    return false;
+                }
+            };
+
+            try (PostgresqlMediaLifecycleProjectionStore projection = new PostgresqlMediaLifecycleProjectionStore()) {
+                MediaLifecycleEventConsumer consumer = new MediaLifecycleEventConsumer(
+                        redactor, authorization, projection,
+                        (consumerPrincipal, tenantId, redactedJobRef) -> java.util.Optional.empty());
+                for (int delivered = 0; delivered < 100 && accepted == null; delivered++) {
+                    HttpResponse<String> pulled = http(f, f.tenant, owner, "GET",
+                            "/api/v1/lifecycle-events?limit=1", null);
+                    assertThat(pulled.statusCode()).as(pulled.body()).isEqualTo(200);
+                    JsonNode page = JSON.readTree(pulled.body());
+                    assertThat(page.path("records")).hasSize(1);
+                    assertThat(page.path("deliveryReceipt").asString()).isNotBlank();
+                    long pageVersion = page.path("checkpointVersion").asLong();
+                    assertThat(pageVersion).isEqualTo(expectedVersion);
+                    JsonNode record = page.path("records").get(0);
+                    Map<String, Object> publicPayload = JSON.convertValue(record.path("event"), Map.class);
+                    MediaPublicLifecycleEvent event = MediaPublicLifecycleEvent.fromPayload(publicPayload);
+                    assertThat(event.tenantRef()).isEqualTo(expectedTenantRef);
+                    assertThat(event.principalRef()).isEqualTo(expectedPrincipalRef);
+                    assertThat(event.terminalReadbackRequired())
+                            .as("the accepted-event proof must stop before any terminal event")
+                            .isFalse();
+                    String aggregateDataField = switch (event.aggregateType()) {
+                        case "upload" -> "uploadId";
+                        case "artifact" -> "artifactId";
+                        case "stream" -> "streamSessionId";
+                        default -> "jobId";
+                    };
+                    assertThat(record.path("data").path(aggregateDataField).asString())
+                            .isEqualTo(event.aggregateRef());
+                    EventEnvelope<?> envelope = nativeEnvelope(event, f.tenant);
+                    MediaLifecycleEventConsumer.Observation observation = consumer.consume(f.principal, envelope);
+                    assertThat(observation.disposition())
+                            .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
+                    assertThat(observation.appendFinality())
+                            .isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
+                    assertThat(observation.terminalReadbackRequired()).isFalse();
+
+                    HttpResponse<String> acknowledged = http(f, f.tenant, owner, "PUT",
+                            "/api/v1/lifecycle-events/checkpoint",
+                            JSON.writeValueAsString(Map.of("expectedVersion", pageVersion,
+                                    "deliveryReceipt", page.path("deliveryReceipt").asString())));
+                    assertThat(acknowledged.statusCode()).as(acknowledged.body()).isEqualTo(200);
+                    JsonNode ack = JSON.readTree(acknowledged.body());
+                    assertThat(ack.path("version").asLong()).isEqualTo(expectedVersion + 1);
+                    assertThat(ack.path("nativePosition").asLong()).isEqualTo(expectedPosition);
+                    expectedVersion++;
+
+                    if ("media.job.accepted".equals(event.eventType().wireName())
+                            && expectedAggregateRef.equals(event.aggregateRef())) {
+                        accepted = event;
+                        acceptedPosition = expectedPosition;
+                    } else {
+                        assertThat(event.eventType().wireName()).isNotIn(
+                                "media.job.completed", "media.job.failed", "media.job.cancelled");
+                    }
+                    expectedPosition++;
+                }
+            }
+
+            assertThat(accepted).as("the restarted native feed contains idC's accepted event").isNotNull();
+            assertThat(accepted.aggregateRef()).isEqualTo(expectedAggregateRef);
+            assertThat(accepted.terminalReadbackRequired()).isFalse();
+            assertThat(acceptedPosition).isGreaterThan(0);
+            assertProjectionReceipt(f, accepted);
+            HttpResponse<String> finalCheckpoint = http(f, f.tenant, owner, "GET",
+                    "/api/v1/lifecycle-events/checkpoint", null);
+            assertThat(finalCheckpoint.statusCode()).as(finalCheckpoint.body()).isEqualTo(200);
+            JsonNode persisted = JSON.readTree(finalCheckpoint.body());
+            assertThat(persisted.path("version").asLong()).isEqualTo(expectedVersion);
+            assertThat(persisted.path("nativePosition").asLong()).isEqualTo(acceptedPosition);
+        }
+    }
+
+    private static void consumeFailedLifecycleEventAfterRestart(
+            Fixture f, String jobId, String requestId, JsonNode failedJob) throws Exception {
+        String owner = lifecycleToken(f.tenant, f.principal);
+        HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
+                f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
+        String aggregateRef = redactor.redact("aggregate", jobId);
+        String tenantRef = redactor.redact("tenant", f.tenant);
+        String principalRef = redactor.redact("principal", f.principal);
+        String attemptId = MediaAttemptId.fromPersistedKey(f.tenant, jobId, 1);
+        String attemptRef = redactor.redact("attempt", attemptId);
+
+        try (AutoCloseable installed = TestAwsStateInstall.install(f.environment)) {
+            HttpResponse<String> initialResponse = http(f, f.tenant, owner, "GET",
+                    "/api/v1/lifecycle-events/checkpoint", null);
+            assertThat(initialResponse.statusCode()).as(initialResponse.body()).isEqualTo(200);
+            JsonNode initial = JSON.readTree(initialResponse.body());
+            assertThat(initial.path("version").asLong()).isZero();
+            assertThat(initial.path("nativePosition").asLong()).isZero();
+
+            HttpResponse<String> pageResponse = http(f, f.tenant, owner, "GET",
+                    "/api/v1/lifecycle-events?limit=100", null);
+            assertThat(pageResponse.statusCode()).as(pageResponse.body()).isEqualTo(200);
+            JsonNode page = JSON.readTree(pageResponse.body());
+            assertThat(page.path("records").size()).isGreaterThan(0);
+            assertThat(page.path("deliveryReceipt").asString()).isNotBlank();
+            assertThat(page.path("checkpointVersion").asLong()).isZero();
+
+            java.util.concurrent.atomic.AtomicReference<JsonNode> readbackBody =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            MediaLifecycleEventConsumer.Authorization authorization = new MediaLifecycleEventConsumer.Authorization() {
+                @Override
+                public boolean mayObserve(String consumerPrincipal, String tenantId, String redactedEventPrincipal) {
+                    return f.principal.equals(consumerPrincipal) && f.tenant.equals(tenantId)
+                            && principalRef.equals(redactedEventPrincipal);
+                }
+
+                @Override
+                public boolean mayReadTerminalJob(String consumerPrincipal, String tenantId, String redactedJobRef) {
+                    return f.principal.equals(consumerPrincipal) && f.tenant.equals(tenantId)
+                            && aggregateRef.equals(redactedJobRef);
+                }
+            };
+            try (PostgresqlMediaLifecycleProjectionStore projection = new PostgresqlMediaLifecycleProjectionStore()) {
+                MediaLifecycleEventConsumer consumer = new MediaLifecycleEventConsumer(
+                        redactor, authorization, projection, (consumerPrincipal, tenantId, redactedJobRef) -> {
+                            if (!aggregateRef.equals(redactedJobRef)) return java.util.Optional.empty();
+                            try {
+                                HttpResponse<String> response = http(f, tenantId, owner, "GET",
+                                        "/api/v1/jobs/by-lifecycle-ref/" + redactedJobRef, null);
+                                assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+                                JsonNode body = JSON.readTree(response.body());
+                                readbackBody.set(body);
+                                return java.util.Optional.of(new MediaLifecycleEventConsumer.TerminalJobSnapshot(
+                                        LogicalJobStatus.valueOf(body.path("jobState").asString()),
+                                        body.path("aggregateVersion").asLong()));
+                            } catch (Exception failure) {
+                                throw new IllegalStateException("authorized failed-job readback request failed", failure);
+                            }
+                        });
+
+                MediaPublicLifecycleEvent accepted = null;
+                MediaPublicLifecycleEvent failed = null;
+                for (JsonNode record : page.path("records")) {
+                    assertThat(record.path("recordVersion").asInt()).isEqualTo(1);
+                    MediaPublicLifecycleEvent event = MediaPublicLifecycleEvent.fromPayload(
+                            JSON.convertValue(record.path("event"), Map.class));
+                    assertThat(event.tenantRef()).isEqualTo(tenantRef);
+                    assertThat(event.principalRef()).isEqualTo(principalRef);
+                    String dataAggregateField = switch (event.aggregateType()) {
+                        case "upload" -> "uploadId";
+                        case "artifact" -> "artifactId";
+                        case "stream" -> "streamSessionId";
+                        default -> "jobId";
+                    };
+                    assertThat(record.path("data").path(dataAggregateField).asString())
+                            .isEqualTo(event.aggregateRef());
+                    assertThat(record.toString()).doesNotContain(jobId, requestId, attemptId);
+
+                    boolean targetJob = "job".equals(event.aggregateType())
+                            && aggregateRef.equals(event.aggregateRef());
+                    if (targetJob && "media.job.accepted".equals(event.eventType().wireName())) {
+                        accepted = event;
+                        assertThat(event.terminalReadbackRequired()).isFalse();
+                    } else if (targetJob && "media.job.failed".equals(event.eventType().wireName())) {
+                        failed = event;
+                        assertThat(event.terminalReadbackRequired()).isTrue();
+                        assertThat(record.path("data").path("jobId").asString()).isEqualTo(aggregateRef);
+                        assertThat(record.path("data").path("attemptId").asString()).isEqualTo(attemptRef);
+                        assertThat(record.path("data").path("jobState").asString()).isEqualTo("FAILED");
+                        assertThat(record.path("data").path("failureCode").asString())
+                                .isEqualTo(failedJob.path("failureCode").asString());
+                        assertThat(event.aggregateVersion()).isEqualTo(failedJob.path("version").asLong());
+                    } else {
+                        assertThat(event.terminalReadbackRequired()).isFalse();
+                        assertThat(event.eventType().wireName()).isNotEqualTo("media.job.failed");
+                    }
+
+                    MediaLifecycleEventConsumer.Observation observation = consumer.consume(
+                            f.principal, nativeEnvelope(event, f.tenant));
+                    assertThat(observation.disposition())
+                            .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
+                    assertThat(observation.appendFinality())
+                            .isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
+                    assertThat(observation.terminalReadbackRequired()).isEqualTo(event.terminalReadbackRequired());
+                    if (targetJob && "media.job.failed".equals(event.eventType().wireName())) {
+                        assertProjectionReceipt(f, event);
+                    }
+                }
+                assertThat(accepted).as("the native feed contains this job's accepted event").isNotNull();
+                assertThat(failed).as("the restarted native feed contains one failed event").isNotNull();
+                assertThat(failed.correlationRef()).isEqualTo(accepted.correlationRef());
+                assertThat(failed.aggregateVersion()).isGreaterThan(accepted.aggregateVersion());
+
+                var terminalReadback = consumer.readTerminalJob(f.principal, f.tenant, jobId);
+                assertThat(terminalReadback.disposition())
+                        .isEqualTo(MediaLifecycleEventConsumer.TerminalReadbackDisposition.TERMINAL_READBACK_CONFIRMED);
+                assertThat(terminalReadback.terminalStatus()).isEqualTo(LogicalJobStatus.FAILED);
+                assertThat(terminalReadback.version()).isEqualTo(failed.aggregateVersion());
+                assertThat(readbackBody.get()).isNotNull();
+                assertThat(readbackBody.get().path("authorityRef").asString()).isNotBlank();
+                assertThat(readbackBody.get().path("aggregateRef").asString()).isEqualTo(aggregateRef);
+                assertThat(readbackBody.get().path("jobState").asString()).isEqualTo("FAILED");
+                assertThat(readbackBody.get().path("terminal").asBoolean()).isTrue();
+                assertThat(readbackBody.get().toString()).doesNotContain(jobId, requestId, attemptId);
+            }
+
+            HttpResponse<String> ackResponse = http(f, f.tenant, owner, "PUT",
+                    "/api/v1/lifecycle-events/checkpoint",
+                    JSON.writeValueAsString(Map.of("expectedVersion", page.path("checkpointVersion").asLong(),
+                            "deliveryReceipt", page.path("deliveryReceipt").asString())));
+            assertThat(ackResponse.statusCode()).as(ackResponse.body()).isEqualTo(200);
+            JsonNode acknowledged = JSON.readTree(ackResponse.body());
+            assertThat(acknowledged.path("version").asLong()).isEqualTo(1);
+            assertThat(acknowledged.path("nativePosition").asLong()).isGreaterThan(0);
+            HttpResponse<String> finalResponse = http(f, f.tenant, owner, "GET",
+                    "/api/v1/lifecycle-events/checkpoint", null);
+            assertThat(finalResponse.statusCode()).as(finalResponse.body()).isEqualTo(200);
+            JsonNode finalCheckpoint = JSON.readTree(finalResponse.body());
+            assertThat(finalCheckpoint.path("version").asLong()).isEqualTo(acknowledged.path("version").asLong());
+            assertThat(finalCheckpoint.path("nativePosition").asLong())
+                    .isEqualTo(acknowledged.path("nativePosition").asLong());
+        }
+    }
+
+    private static void assertCompletedTranscodeNativeReadback(
+            Fixture f, String lifecycleOwner, String jobId, String requestId, JsonNode completedJob) throws Exception {
+        JsonNode result = completedJob.path("result");
+        JsonNode outputRefs = result.path("outputVersionRefs");
+        assertThat(outputRefs).as("TRANSCODE has one committed artifact-version output").hasSize(1);
+        String outputVersionRef = outputRefs.get(0).asString();
+        assertThat(outputVersionRef).startsWith("media-artifact-version:v1:");
+
+        JsonNode rawTranscodeResult = result.path("transcodeResult");
+        assertThat(rawTranscodeResult.path("operationRef").asString()).isEqualTo("media.deliver.transcode");
+        assertThat(rawTranscodeResult.path("artifactType").asString()).isEqualTo("DELIVERY_PACKAGE");
+        assertThat(rawTranscodeResult.path("result").path("kind").asString()).isEqualTo("DELIVERY_PACKAGE");
+        assertThat(rawTranscodeResult.path("result").path("artifactVersionRef").asString())
+                .isEqualTo(outputVersionRef);
+
+        String attemptId = MediaAttemptId.fromPersistedKey(f.tenant, jobId, 1);
+        HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
+                f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
+        String aggregateRef = redactor.redact("aggregate", jobId);
+        String attemptRef = redactor.redact("attempt", attemptId);
+        String outputVersionAlias = redactor.redact("output-version", outputVersionRef);
+
+        HttpResponse<String> pageResponse = http(f, f.tenant, lifecycleOwner, "GET",
+                "/api/v1/lifecycle-events?limit=100", null);
+        assertThat(pageResponse.statusCode()).as(pageResponse.body()).isEqualTo(200);
+        JsonNode page = JSON.readTree(pageResponse.body());
+        assertThat(page.path("deliveryReceipt").asString()).isNotBlank();
+        assertThat(page.path("records").isArray()).isTrue();
+
+        JsonNode completedRecord = null;
+        int matchingCompletionCount = 0;
+        for (JsonNode record : page.path("records")) {
+            assertThat(record.path("recordVersion").asInt()).isEqualTo(1);
+            JsonNode eventPayload = record.path("event");
+            MediaPublicLifecycleEvent event = MediaPublicLifecycleEvent.fromPayload(
+                    JSON.convertValue(eventPayload, Map.class));
+            if (!"media.job.completed".equals(event.eventType().wireName())
+                    || !aggregateRef.equals(event.aggregateRef())) continue;
+
+            matchingCompletionCount++;
+            completedRecord = record;
+            JsonNode data = record.path("data");
+            assertThat(event.terminalReadbackRequired()).isTrue();
+            assertThat(data.path("jobId").asString()).isEqualTo(aggregateRef);
+            assertThat(data.path("attemptId").asString()).isEqualTo(attemptRef);
+            assertThat(data.path("jobState").asString()).isEqualTo("COMPLETED");
+            assertThat(data.path("outputVersionRefs")).hasSize(1);
+            assertThat(data.path("outputVersionRefs").get(0).asString()).isEqualTo(outputVersionAlias);
+            JsonNode transcodeResult = data.path("transcodeResult");
+            assertThat(transcodeResult.path("operationRef").asString()).isEqualTo("media.deliver.transcode");
+            assertThat(transcodeResult.path("artifactType").asString()).isEqualTo("DELIVERY_PACKAGE");
+            assertThat(transcodeResult.path("result").path("kind").asString()).isEqualTo("DELIVERY_PACKAGE");
+            assertThat(transcodeResult.path("result").path("artifactVersionRef").asString())
+                    .isEqualTo(outputVersionAlias);
+            assertThat(record.toString()).doesNotContain(jobId, requestId, attemptId, outputVersionRef);
+        }
+        assertThat(matchingCompletionCount).as("exactly one completed event for this job").isEqualTo(1);
+        assertThat(completedRecord).isNotNull();
+
+        HttpResponse<String> terminalResponse = http(f, f.tenant, lifecycleOwner, "GET",
+                "/api/v1/jobs/by-lifecycle-ref/" + aggregateRef, null);
+        assertThat(terminalResponse.statusCode()).as(terminalResponse.body()).isEqualTo(200);
+        JsonNode terminal = JSON.readTree(terminalResponse.body());
+        assertThat(terminal.path("authorityRef").asString()).isNotBlank();
+        assertThat(terminal.path("aggregateRef").asString()).isEqualTo(aggregateRef);
+        assertThat(terminal.path("jobState").asString()).isEqualTo("COMPLETED");
+        assertThat(terminal.path("terminal").asBoolean()).isTrue();
+        JsonNode terminalTranscodeResult = terminal.path("transcodeResult");
+        assertThat(terminalTranscodeResult.path("operationRef").asString()).isEqualTo("media.deliver.transcode");
+        assertThat(terminalTranscodeResult.path("artifactType").asString()).isEqualTo("DELIVERY_PACKAGE");
+        assertThat(terminalTranscodeResult.path("result").path("kind").asString()).isEqualTo("DELIVERY_PACKAGE");
+        assertThat(terminalTranscodeResult.path("result").path("artifactVersionRef").asString())
+                .isEqualTo(outputVersionRef);
+        assertThat(terminal.toString()).doesNotContain(jobId, requestId, attemptId);
+
+        long checkpointVersion = page.path("checkpointVersion").asLong();
+        HttpResponse<String> ackResponse = http(f, f.tenant, lifecycleOwner, "PUT",
+                "/api/v1/lifecycle-events/checkpoint",
+                JSON.writeValueAsString(Map.of("expectedVersion", checkpointVersion,
+                        "deliveryReceipt", page.path("deliveryReceipt").asString())));
+        assertThat(ackResponse.statusCode()).as(ackResponse.body()).isEqualTo(200);
+        JsonNode acknowledged = JSON.readTree(ackResponse.body());
+        assertThat(acknowledged.path("version").asLong()).isEqualTo(checkpointVersion + 1);
+        HttpResponse<String> checkpointResponse = http(f, f.tenant, lifecycleOwner, "GET",
+                "/api/v1/lifecycle-events/checkpoint", null);
+        assertThat(checkpointResponse.statusCode()).as(checkpointResponse.body()).isEqualTo(200);
+        JsonNode checkpoint = JSON.readTree(checkpointResponse.body());
+        assertThat(checkpoint.path("authorityRef").asString())
+                .isEqualTo(acknowledged.path("authorityRef").asString());
+        assertThat(checkpoint.path("consumerGroup").asString())
+                .isEqualTo(acknowledged.path("consumerGroup").asString());
+        assertThat(checkpoint.path("version").asLong()).isEqualTo(acknowledged.path("version").asLong());
+        assertThat(checkpoint.path("nativePosition").asLong())
+                .isEqualTo(acknowledged.path("nativePosition").asLong());
+        assertThat(checkpoint.path("cursor").asString()).isNotBlank();
+    }
+
+    private static ConsumedTerminalLifecycle consumeCancellationLifecycleEventsAfterRestart(
+            Fixture f, String jobId, String cancellationRequestId) throws Exception {
+        String lifecycleOwner = lifecycleToken(f.tenant, f.principal);
+        HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
+                f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
+        String expectedAggregateRef = redactor.redact("aggregate", jobId);
+        String expectedTenantRef = redactor.redact("tenant", f.tenant);
+        String expectedPrincipalRef = redactor.redact("principal", f.principal);
+        String expectedCancellationRef = redactor.redact("cancellation-request", cancellationRequestId);
+        String expectedAttemptRef = redactor.redact("attempt", MediaAttemptId.fromPersistedKey(f.tenant, jobId, 1));
+        String cancellationEventIdentity = "media.job.cancel_requested:" + f.tenant + ":" + jobId + ":"
+                + cancellationRequestId;
+        String cancellationEventId = "media:media.job.cancel_requested:"
+                + UUID.nameUUIDFromBytes(cancellationEventIdentity.getBytes(StandardCharsets.UTF_8));
+
+        try (AutoCloseable installed = TestAwsStateInstall.install(f.environment)) {
+            HttpResponse<String> initialCheckpoint = http(f, f.tenant, lifecycleOwner, "GET",
+                    "/api/v1/lifecycle-events/checkpoint", null);
+            assertThat(initialCheckpoint.statusCode()).as(initialCheckpoint.body()).isEqualTo(200);
+            JsonNode initial = JSON.readTree(initialCheckpoint.body());
+            assertThat(initial.path("version").asLong()).isZero();
+            assertThat(initial.path("nativePosition").asLong()).isZero();
+            long expectedPosition = 1;
+            long expectedVersion = 0;
+            MediaPublicLifecycleEvent cancellationRequested = null;
+            MediaPublicLifecycleEvent cancelled = null;
+            java.util.concurrent.atomic.AtomicReference<JsonNode> terminalReadbackBody =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+
+            MediaLifecycleEventConsumer.Authorization authorization = new MediaLifecycleEventConsumer.Authorization() {
+                @Override
+                public boolean mayObserve(String consumerPrincipal, String tenantId, String redactedEventPrincipal) {
+                    return f.principal.equals(consumerPrincipal) && f.tenant.equals(tenantId)
+                            && expectedPrincipalRef.equals(redactedEventPrincipal);
+                }
+
+                @Override
+                public boolean mayReadTerminalJob(String consumerPrincipal, String tenantId, String redactedJobRef) {
+                    return f.principal.equals(consumerPrincipal) && f.tenant.equals(tenantId)
+                            && expectedAggregateRef.equals(redactedJobRef);
+                }
+            };
+
+            try (PostgresqlMediaLifecycleProjectionStore projection = new PostgresqlMediaLifecycleProjectionStore()) {
+                MediaLifecycleEventConsumer consumer = new MediaLifecycleEventConsumer(
+                        redactor, authorization, projection, (consumerPrincipal, tenantId, redactedJobRef) -> {
+                            if (!expectedAggregateRef.equals(redactedJobRef)) return java.util.Optional.empty();
+                            try {
+                                HttpResponse<String> response = http(f, tenantId, lifecycleOwner, "GET",
+                                        "/api/v1/jobs/by-lifecycle-ref/" + redactedJobRef, null);
+                                assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+                                JsonNode body = JSON.readTree(response.body());
+                                terminalReadbackBody.set(body);
+                                return java.util.Optional.of(new MediaLifecycleEventConsumer.TerminalJobSnapshot(
+                                        LogicalJobStatus.valueOf(body.path("jobState").asString()),
+                                        body.path("aggregateVersion").asLong()));
+                            } catch (Exception failure) {
+                                throw new IllegalStateException("authorized terminal readback request failed", failure);
+                            }
+                        });
+
+                for (int delivered = 0; delivered < 20 && cancelled == null; delivered++) {
+                    HttpResponse<String> pulled = http(f, f.tenant, lifecycleOwner, "GET",
+                            "/api/v1/lifecycle-events?limit=1", null);
+                    assertThat(pulled.statusCode()).as(pulled.body()).isEqualTo(200);
+                    JsonNode page = JSON.readTree(pulled.body());
+                    assertThat(page.path("records")).hasSize(1);
+                    assertThat(page.path("deliveryReceipt").asString()).isNotBlank();
+                    long pageVersion = page.path("checkpointVersion").asLong();
+                    assertThat(pageVersion).isEqualTo(expectedVersion);
+                    JsonNode record = page.path("records").get(0);
+                    MediaPublicLifecycleEvent event = MediaPublicLifecycleEvent.fromPayload(
+                            JSON.convertValue(record.path("event"), Map.class));
+                    assertThat(event.tenantRef()).isEqualTo(expectedTenantRef);
+                    assertThat(event.principalRef()).isEqualTo(expectedPrincipalRef);
+                    if ("job".equals(event.aggregateType())) {
+                        assertThat(event.aggregateRef()).isEqualTo(expectedAggregateRef);
+                    }
+                    assertThat(record.toString()).doesNotContain(jobId).doesNotContain(cancellationRequestId);
+
+                    String aggregateDataField = switch (event.aggregateType()) {
+                        case "upload" -> "uploadId";
+                        case "artifact" -> "artifactId";
+                        case "stream" -> "streamSessionId";
+                        default -> "jobId";
+                    };
+                    assertThat(record.path("data").path(aggregateDataField).asString())
+                            .isEqualTo(event.aggregateRef());
+                    if ("media.job.cancel_requested".equals(event.eventType().wireName())) {
+                        cancellationRequested = event;
+                        assertThat(record.path("data").path("cancellationRequestId").asString())
+                                .isEqualTo(expectedCancellationRef);
+                        assertThat(event.terminalReadbackRequired()).isFalse();
+                    } else if ("media.job.cancelled".equals(event.eventType().wireName())) {
+                        cancelled = event;
+                        assertThat(record.path("data").path("attemptId").asString()).isEqualTo(expectedAttemptRef);
+                        assertThat(record.path("data").path("cancellationDisposition").asString())
+                                .isEqualTo("CONFIRMED_CANCELLED");
+                        assertThat(event.terminalReadbackRequired()).isTrue();
+                        assertThat(event.causationRef()).isEqualTo(redactor.redact("causation", cancellationEventId));
+                    }
+
+                    EventEnvelope<?> envelope = nativeEnvelope(event, f.tenant);
+                    MediaLifecycleEventConsumer.Observation observation = consumer.consume(f.principal, envelope);
+                    assertThat(observation.appendFinality())
+                            .isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
+                    assertThat(observation.disposition())
+                            .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.APPLIED);
+                    assertThat(observation.terminalReadbackRequired()).isEqualTo(event.terminalReadbackRequired());
+                    if ("media.job.cancelled".equals(event.eventType().wireName())) {
+                        var replay = consumer.consume(f.principal, envelope);
+                        assertThat(replay.disposition())
+                                .isEqualTo(MediaLifecycleEventConsumer.ProjectionDisposition.DUPLICATE);
+                        assertThat(replay.appendFinality())
+                                .isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
+                    }
+                    assertProjectionReceipt(f, event);
+
+                    String receipt = page.path("deliveryReceipt").asString();
+                    HttpResponse<String> acknowledged = http(f, f.tenant, lifecycleOwner, "PUT",
+                            "/api/v1/lifecycle-events/checkpoint",
+                            JSON.writeValueAsString(Map.of(
+                                    "expectedVersion", pageVersion,
+                                    "deliveryReceipt", receipt)));
+                    assertThat(acknowledged.statusCode()).as(acknowledged.body()).isEqualTo(200);
+                    JsonNode ack = JSON.readTree(acknowledged.body());
+                    assertThat(ack.path("version").asLong()).isEqualTo(expectedVersion + 1);
+                    assertThat(ack.path("nativePosition").asLong()).isEqualTo(expectedPosition);
+                    if ("media.job.cancelled".equals(event.eventType().wireName())) {
+                        HttpResponse<String> replayedAck = http(f, f.tenant, lifecycleOwner, "PUT",
+                                "/api/v1/lifecycle-events/checkpoint",
+                                JSON.writeValueAsString(Map.of(
+                                        "expectedVersion", pageVersion,
+                                        "deliveryReceipt", receipt)));
+                        assertThat(replayedAck.statusCode()).as(replayedAck.body()).isEqualTo(200);
+                        JsonNode replayed = JSON.readTree(replayedAck.body());
+                        assertThat(replayed.path("version").asLong()).isEqualTo(ack.path("version").asLong());
+                        assertThat(replayed.path("nativePosition").asLong())
+                                .isEqualTo(ack.path("nativePosition").asLong());
+                    }
+                    expectedVersion++;
+                    expectedPosition++;
+                }
+                assertThat(cancellationRequested).as("native feed contains the persisted cancellation request").isNotNull();
+                assertThat(cancelled).as("native feed contains provider-confirmed terminal cancellation").isNotNull();
+                assertThat(cancellationRequested.aggregateRef()).isEqualTo(expectedAggregateRef);
+                assertThat(cancelled.aggregateRef()).isEqualTo(expectedAggregateRef);
+                assertThat(cancelled.aggregateVersion()).isGreaterThan(cancellationRequested.aggregateVersion());
+                assertThat(cancelled.correlationRef()).isEqualTo(cancellationRequested.correlationRef());
+
+                var terminalReadback = consumer.readTerminalJob(f.principal, f.tenant, jobId);
+                assertThat(terminalReadback.disposition())
+                        .isEqualTo(MediaLifecycleEventConsumer.TerminalReadbackDisposition.TERMINAL_READBACK_CONFIRMED);
+                assertThat(terminalReadback.terminalStatus()).isEqualTo(LogicalJobStatus.CANCELLED);
+                assertThat(terminalReadback.version()).isEqualTo(cancelled.aggregateVersion());
+                assertThat(terminalReadbackBody.get()).isNotNull();
+                assertThat(terminalReadbackBody.get().path("authorityRef").asString()).isNotBlank();
+                assertThat(terminalReadbackBody.get().path("aggregateRef").asString()).isEqualTo(expectedAggregateRef);
+                assertThat(terminalReadbackBody.get().path("jobState").asString()).isEqualTo("CANCELLED");
+                assertThat(terminalReadbackBody.get().path("terminal").asBoolean()).isTrue();
+                assertThat(terminalReadbackBody.get().toString()).doesNotContain(jobId);
+
+                HttpResponse<String> finalCheckpoint = http(f, f.tenant, lifecycleOwner, "GET",
+                        "/api/v1/lifecycle-events/checkpoint", null);
+                assertThat(finalCheckpoint.statusCode()).as(finalCheckpoint.body()).isEqualTo(200);
+                JsonNode finalState = JSON.readTree(finalCheckpoint.body());
+                assertThat(finalState.path("version").asLong()).isEqualTo(expectedVersion);
+                assertThat(finalState.path("nativePosition").asLong()).isEqualTo(expectedPosition - 1);
+                return new ConsumedTerminalLifecycle(expectedVersion, expectedPosition - 1);
+            }
+        }
+    }
+
+    private static EventEnvelope<?> nativeEnvelope(MediaPublicLifecycleEvent event, String trustedTenantId) {
+        return new EventEnvelope<>(SimpleEventId.of(event.eventRef()), event.toPayload(),
+                event.occurredAt().toEpochMilli(), MediaLifecycleEventConsumer.TOPIC,
+                event.eventType().wireName(), MediaPublicLifecycleEvent.SCHEMA_VERSION,
+                "media-runtime", trustedTenantId, event.correlationRef(), MediaPublicLifecycleEvent.SCHEMA_URI,
+                event.aggregateRef(), event.eventRef(), Map.of(), "application/json");
+    }
+
+    private static void assertProjectionReceipt(Fixture f, MediaPublicLifecycleEvent event) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement receipts = connection.prepareStatement(
+                     "SELECT aggregate_type,aggregate_ref,aggregate_version FROM media_lifecycle_projection_receipts "
+                             + "WHERE tenant_id=? AND event_ref=?")) {
+            receipts.setString(1, f.tenant);
+            receipts.setString(2, event.eventRef());
+            try (var rows = receipts.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString("aggregate_type")).isEqualTo(event.aggregateType());
+                assertThat(rows.getString("aggregate_ref")).isEqualTo(event.aggregateRef());
+                assertThat(rows.getLong("aggregate_version")).isEqualTo(event.aggregateVersion());
+                assertThat(rows.next()).isFalse();
+            }
+        }
     }
 
     private static Source upload(Fixture f, String token, int seed) throws Exception {
@@ -728,12 +2098,26 @@ class MediaDevJobRestartRecoveryIT {
         return JSON.readTree(response.body());
     }
 
+    private static JsonNode submitWithProvider(
+            Fixture f, String token, Source source, String requestId, String providerHint) throws Exception {
+        HttpResponse<String> response = submitRaw(f, token, source, requestId,
+                "{\"container\":\"flac\",\"sampleRateHz\":8000,\"channels\":1}", providerHint);
+        assertThat(response.statusCode()).as(response.body()).isIn(200, 202);
+        return JSON.readTree(response.body());
+    }
+
     private static HttpResponse<String> submitRaw(Fixture f, String token, Source source, String requestId,
                                                   String parametersJson) throws Exception {
+        return submitRaw(f, token, source, requestId, parametersJson, PROVIDER);
+    }
+
+    private static HttpResponse<String> submitRaw(Fixture f, String token, Source source, String requestId,
+                                                  String parametersJson, String providerHint) throws Exception {
         String request = """
                 {"requestId":"%s","tenantId":"%s","principalId":"%s","correlationId":"corr-%s","artifactId":"%s",
                  "expectedArtifactVersion":"sha256:%s","jobType":"TRANSCODE","providerHint":"%s","parameters":%s}
-                """.formatted(requestId, f.tenant, f.principal, requestId, source.artifactId(), source.sha256(), PROVIDER, parametersJson);
+                """.formatted(requestId, f.tenant, f.principal, requestId, source.artifactId(), source.sha256(),
+                providerHint, parametersJson);
         return http(f, f.tenant, token, "POST", "/api/v1/jobs", request);
     }
 

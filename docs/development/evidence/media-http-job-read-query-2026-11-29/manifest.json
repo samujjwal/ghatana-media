@@ -1,0 +1,94 @@
+{
+  "schemaVersion": "ghatana.media.verification.evidence.v1",
+  "evidenceId": "media-http-job-read-query-2026-11-29",
+  "scope": "Local DEV_SOURCE_COMPOSITE GET /api/v1/jobs/{jobId} behavior using a tenant/principal-scoped in-memory job store and synthetic authenticated HTTP exchanges.",
+  "slice": "Reject undeclared job-read query parameters before the scoped job-store read.",
+  "taskRefs": [
+    "media.dev.http-operation-parity"
+  ],
+  "runtime": {
+    "gradle": "9.8.2",
+    "jdk": "Temurin 27.0.1+35",
+    "database": "not used",
+    "artifactStore": "not used"
+  },
+  "runs": [
+    {
+      "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+      "compositeScope": "FULL",
+      "selector": "MediaJobReconciliationReadTest.jobReadReturnsUnknownOnlyForExactRequestIdAndNeverDispatchesWork",
+      "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/tmp/ghatana-media-gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH /home/samujjwal/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:launcher:test --tests com.ghatana.media.launcher.MediaJobReconciliationReadTest.jobReadReturnsUnknownOnlyForExactRequestIdAndNeverDispatchesWork --no-build-cache --no-parallel --max-workers=2 --console=plain",
+      "result": {
+        "tests": 1,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "gradleSummary": "BUILD SUCCESSFUL in 1m 9s; 135 actionable tasks (5 executed, 130 up-to-date)"
+      }
+    }
+  ],
+  "result": {
+    "tests": 1,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "diffCheck": "PASS"
+  },
+  "materials": [
+    {
+      "path": "docs/development/evidence/media-http-job-read-query-2026-11-29/7846ea4082ad7b80ab64e84f6bb004eecaf25f8d18c9846a302e36df326a7684.xml",
+      "sha256": "7846ea4082ad7b80ab64e84f6bb004eecaf25f8d18c9846a302e36df326a7684",
+      "role": "JUnit report copied outside volatile Gradle test-results"
+    },
+    {
+      "path": "launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java",
+      "sha256": "388938288aaa430987ed285a6a42ef128e0c0ee37125ef45cc2bce26a20c6965",
+      "role": "source under test"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaJobReconciliationReadTest.java",
+      "sha256": "67b08da554ab70c0ff43872f179485c53b8cd588a5807705dca916531d63df68",
+      "role": "focused regression selector"
+    },
+    {
+      "path": "contracts/openapi/media.yaml",
+      "sha256": "c760f144d8e45a9427f5aadb6d0f0d6eedbb3c2002745d41408729b650ace71d",
+      "role": "declared requestId query contract"
+    }
+  ],
+  "claims": [
+    "OpenAPI declares only the optional requestId query parameter for GET /api/v1/jobs/{jobId}.",
+    "An undeclared cursor parameter, alone or alongside requestId, returns HTTP 400 before MediaJobStore.find is called.",
+    "Declared exact requestId reconciliation, literal and encoded plus handling, malformed UTF-8 rejection, and no-provider-dispatch behavior continue to pass in the same focused test."
+  ],
+  "limitations": [
+    "Local in-memory store and synthetic authentication only; no deployed identity, policy-engine admission, durable-store qualification, or production HTTP qualification is established.",
+    "HTTP-operation-parity remains OPEN for other route semantics and V1 canonical adapter admission."
+  ],
+  "sourceReuseAssessments": [
+    {
+      "scope": "GET /api/v1/jobs/{jobId} requestId query parsing and read order",
+      "executedSha256": "388938288aaa430987ed285a6a42ef128e0c0ee37125ef45cc2bce26a20c6965",
+      "currentPath": "launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java",
+      "currentSha256": "4d8ed65538c7bda9c4e75866b02b93ad383c1fffb83155e358755c1dee3e2be4",
+      "delta": "The only later handler change adds no-query validation to GET /api/v1/artifacts/{artifactId}; job reconciliation parsing and lookup order are unchanged. later edits validate artifact and consent-detail query input; job-read requestId parser and lookup order are unchanged. Only GET /api/v1/streams/{sessionId} gained undeclared-query rejection, a 400 response declaration, and a matching contract assertion; the source behavior covered by this evidence is unchanged. Only GET /api/v1/artifacts/uploads/{uploadId} gained no-query validation before upload lookup; source behavior covered by this evidence is unchanged. Only GET /api/v1/providers gained no-query validation before health/catalog read; source behavior covered by this evidence is unchanged. Only DELETE /api/v1/consents/{consentId} gained undeclared-query rejection before consent readiness, correlation parsing, or admin effects; behavior covered by this evidence is unchanged. Only POST /api/v1/consents gained undeclared-query rejection before consent readiness/body parsing; route behavior covered by this evidence is unchanged. Only PUT /api/v1/artifacts/uploads/{uploadId}/chunks/{chunkIndex} gained query rejection before upload lookup/body read; other route behavior covered by this evidence is unchanged. Only POST /api/v1/artifacts/uploads gained undeclared-query rejection before body parsing/idempotency handling; route behavior covered by this evidence is unchanged. Only POST /api/v1/streams gained undeclared-query rejection before body parsing/session creation; behavior covered by this evidence is unchanged. Only POST /api/v1/artifacts/uploads/{uploadId}/complete gained undeclared-query rejection before lookup/finalization; behavior covered by this evidence is unchanged. Only POST /api/v1/jobs/{jobId}/cancel gained undeclared-query rejection before body parsing/job lookup; behavior covered by this evidence is unchanged. Caption registration and stream frame/connect now reject undeclared query parameters before readiness/body/registration or session lookup/mutation; the prior route behavior covered by this evidence is unchanged. POST /api/v1/jobs now rejects undeclared queries before body parsing or runtime.submit; the route-specific behavior covered by this earlier evidence is unchanged. POST /api/v1/streams/{sessionId}/close now rejects undeclared queries before lookup/close; prior route-specific behavior in this evidence is unchanged. Independent route-local query guards were added for caption registration, stream frame/connect/close, and job submission; the earlier route behavior covered by this evidence remains unchanged.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    },
+    {
+      "scope": "Previously verified route contract unrelated to artifact-read response correction",
+      "executedSha256": "c760f144d8e45a9427f5aadb6d0f0d6eedbb3c2002745d41408729b650ace71d",
+      "currentPath": "contracts/openapi/media.yaml",
+      "currentSha256": "0cf33fb3c9e03a12f3b8aa7359ac2c386dff192e48fc06ca5f6d20cc5d9e2b74",
+      "delta": "Only GET /api/v1/artifacts/{artifactId} gained its already-returned 400 invalid-request response; this evidence route contract is unchanged. later changes add 400 declarations to artifact and consent-detail reads; job-read requestId contract is unchanged. Only GET /api/v1/streams/{sessionId} gained undeclared-query rejection, a 400 response declaration, and a matching contract assertion; the source behavior covered by this evidence is unchanged. Only the upload-detail operation gained its invalid-request 400 response; other route contracts covered by this evidence are unchanged. Only GET /api/v1/providers gained its invalid-request 400 response; other route contracts covered by this evidence are unchanged. Only consent revocation gained its invalid-request 400 response; other route contracts covered by this evidence are unchanged. The consent-grant operation already had its 400 response and no query parameters; this contract file is unchanged. The upload-chunk operation already declared 400 and no query parameters; the OpenAPI contract is unchanged. Upload creation already declared 400 and no query parameters; OpenAPI is unchanged. Stream-open already declared 400 and no query parameters; OpenAPI is unchanged. Upload completion gained the invalid-request 400 response; its declared query shape remains empty. Job cancellation already declared 400 and no query parameters; OpenAPI is unchanged. HTTP 400 invalid-request responses were added for stream frame and stream connect; other route contracts covered by this evidence are unchanged. OpenAPI now documents 400/404 for stream close and the existing 404 responses for connect/frame; other route contracts covered by this evidence are unchanged. OpenAPI now documents existing 404/UPLOAD_NOT_FOUND responses for PUT upload chunk and POST upload completion; other route contracts covered by this evidence are unchanged. OpenAPI now documents HTTP 400 for GET /api/v1/jobs/{jobId} invalid/malformed queries while preserving its declared requestId parameter; other route contracts covered by this evidence are unchanged. OpenAPI gained route-local 400/404/422 responses for independent HTTP operations; contract fields consumed by this earlier route evidence remain unchanged.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    },
+    {
+      "scope": "Reject undeclared job-read query parameters before the scoped job-store read.",
+      "executedSha256": "67b08da554ab70c0ff43872f179485c53b8cd588a5807705dca916531d63df68",
+      "currentPath": "launcher/src/test/java/com/ghatana/media/launcher/MediaJobReconciliationReadTest.java",
+      "currentSha256": "cab8eabfc266b0a44d0705094472194475e6ff996478536fdb564de5a61c8b61",
+      "delta": "The existing typed zero-effect STT admission regression gained a query-bearing 400 case before its query-free 422 case; assertions for other routes covered by this evidence are unchanged. Separate job-read and STT submission regression coverage was extended for invalid query and typed 422 outcomes; unrelated list snapshot behavior covered by this evidence remains unchanged.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    }
+  ]
+}

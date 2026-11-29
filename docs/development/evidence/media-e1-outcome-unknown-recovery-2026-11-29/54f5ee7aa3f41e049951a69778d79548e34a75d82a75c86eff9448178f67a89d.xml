@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.PostgresqlMediaLifecycleOutboxSourceTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-11-29T12:35:07.112Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="8.121">
+  <properties/>
+  <testcase name="acceptedJobAndCanonicalOutboxCommitAtomicallyAndReplayWithoutDuplicatePublication()" classname="com.ghatana.media.provider.aws.PostgresqlMediaLifecycleOutboxSourceTest" time="5.696"/>
+  <testcase name="retryDeadlineRejectsEpochMillisOverflow()" classname="com.ghatana.media.provider.aws.PostgresqlMediaLifecycleOutboxSourceTest" time="0.002"/>
+  <testcase name="acceptedEventClassificationUsesArtifactFloorAndFailsClosedBeforePublication()" classname="com.ghatana.media.provider.aws.PostgresqlMediaLifecycleOutboxSourceTest" time="0.857"/>
+  <testcase name="fencesConcurrentAndExpiredClaimsAndBoundsRetries()" classname="com.ghatana.media.provider.aws.PostgresqlMediaLifecycleOutboxSourceTest" time="1.511"/>
+  <testcase name="claimLeaseMustRemainPositiveAfterMillisecondPersistenceConversion()" classname="com.ghatana.media.provider.aws.PostgresqlMediaLifecycleOutboxSourceTest" time="0.001"/>
+  <testcase name="retryDelayUsesCappedFullJitterWithinPositiveBounds()" classname="com.ghatana.media.provider.aws.PostgresqlMediaLifecycleOutboxSourceTest" time="0.004"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[SLF4J(W): No SLF4J providers were found.
+SLF4J(W): Defaulting to no-operation (NOP) logger implementation
+SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
+SLF4J(W): Class path contains SLF4J bindings targeting slf4j-api versions 1.7.x or earlier.
+SLF4J(W): Ignoring binding found at [jar:file:/home/samujjwal/.gradle/caches/modules-2/files-2.1/org.apache.logging.log4j/log4j-slf4j-impl/2.26.1/84890149850d2871247ad55be6d1dd51ee7f3702/log4j-slf4j-impl-2.26.1.jar!/org/slf4j/impl/StaticLoggerBinder.class]
+SLF4J(W): See https://www.slf4j.org/codes.html#ignoredBindings for an explanation.
+]]></system-err>
+</testsuite>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.runtime.MediaArtifactVersionReferenceTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-11-28T09:14:42.412Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="0.234">
+  <properties/>
+  <testcase name="canonicalReferenceRoundTripsExactArtifactAndVersion()" classname="com.ghatana.media.runtime.MediaArtifactVersionReferenceTest" time="0.184"/>
+  <testcase name="rejectsAmbiguousNonCanonicalOrMalformedReferences()" classname="com.ghatana.media.runtime.MediaArtifactVersionReferenceTest" time="0.008"/>
+  <testcase name="requiresBoundedArtifactIdentityAndExactSha256Version()" classname="com.ghatana.media.runtime.MediaArtifactVersionReferenceTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

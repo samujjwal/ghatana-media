@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaDevRequestLedgerTest" tests="12" skipped="0" failures="0" errors="0" timestamp="2026-11-28T13:07:16.395Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="0.939">
+  <properties/>
+  <testcase name="aRunOwnedByAProvablyDeadLocalProcessIsTakenOverImmediatelyWithoutWaitingForTheLease()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.406"/>
+  <testcase name="outputReplayMatchesOpaqueIdsAndOnlyTheSameArtifactsLegacyDigest()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.014"/>
+  <testcase name="compositionHonoursTheBackendSelectorAndBounds()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.009"/>
+  <testcase name="aLiveLeaseIsReportedInProgressAfterTheBoundedWaitAndAStaleLeaseIsTakenOver()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.004"/>
+  <testcase name="anUnreadableRegisteredOutputIsATypedRefusalNotARerun()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.003"/>
+  <testcase name="concurrentCallsWithTheSameKeyRunTheModelExactlyOnceAndTheOthersReplayIt()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.414"/>
+  <testcase name="aDifferentFingerprintUnderTheSameRequestIdIsRefusedAndNothingRuns()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.012"/>
+  <testcase name="aFailedRunReleasesTheClaimSoTheRetryRunsAgainAndNothingWasRecorded()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.009"/>
+  <testcase name="aRetryAfterSuccessReplaysTheStoredOutputEvenWhenTheModelWouldProduceDifferentBytes()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.002"/>
+  <testcase name="fingerprintsAreLengthPrefixedSoPartBoundariesCannotCollide()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.005"/>
+  <testcase name="theKeyIsScopedToTenantAndPrincipal()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.009"/>
+  <testcase name="ownerLivenessIsOnlyEverProvenForThisHostsDeadProcesses()" classname="com.ghatana.media.launcher.MediaDevRequestLedgerTest" time="0.003"/>
+  <system-out><![CDATA[{"instant":{"epochSecond":1795871236,"nanoOfSecond":623180064},"thread":"Test worker","level":"WARN","loggerName":"com.ghatana.media.launcher.MediaDevRequestLedger","message":"DEV request ledger reclaiming a run owned by a dead local process lane=test.lane","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795871236,"nanoOfSecond":807154323},"thread":"Test worker","level":"WARN","loggerName":"com.ghatana.media.launcher.MediaDevRequestLedger","message":"DEV request ledger took over a stale lease lane=test.lane attempt=2","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795871236,"nanoOfSecond":855030396},"thread":"Test worker","level":"WARN","loggerName":"com.ghatana.media.launcher.MediaDevRequestLedger","message":"DEV request ledger is process-local (non-durable) by explicit configuration","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795871236,"nanoOfSecond":857945649},"thread":"Test worker","level":"WARN","loggerName":"com.ghatana.media.launcher.MediaDevRequestLedger","message":"DEV request ledger is process-local (non-durable): no canonical PostgreSQL datasource is configured","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+{"instant":{"epochSecond":1795871236,"nanoOfSecond":864438162},"thread":"Test worker","level":"WARN","loggerName":"com.ghatana.media.launcher.MediaDevRequestLedger","message":"DEV request ledger took over a stale lease lane=test.lane attempt=2","contextMap":{},"endOfBatch":false,"loggerFqcn":"org.apache.logging.slf4j.Log4jLogger","threadId":3,"threadPriority":5,"serviceName":"media","version":"0.0.1"}
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

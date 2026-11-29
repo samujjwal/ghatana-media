@@ -26,8 +26,8 @@ are inventory counts, not completeness or semantic-acceptance claims.
 
 ### Coverage and reconciliation findings
 
-The current registries contain **39 domain-object records, 13 value-object
-records and 11 proposed relationship records**. PXD-058 and PXD-062 supply
+The current registries contain **40 domain-object records, 13 value-object
+records and 17 proposed relationship records**. PXD-058 and PXD-062 supply
 bounded canonical caption/transcript version definitions; their runtime
 materialization and independent acceptance remain unqualified. The domain catalog intentionally combines PDP-0 proposed concepts
 with observed runtime projections; it does not mean all listed concepts exist

@@ -160,7 +160,7 @@ class MediaDevVisionTrackingHttpTest {
 
             // Lineage binds the exact source version digest and the digest-qualified model.
             Map<String, Object> lineage = obj(view.get("lineage"));
-            assertThat(obj(lineage.get("source"))).containsEntry("artifactVersionId", source.version().value())
+            assertThat(obj(lineage.get("source"))).containsEntry("artifactVersionId", source.versionId())
                     .containsEntry("sha256", source.sha256()).containsEntry("contentType", "video/mp4");
             assertThat(obj(((List<?>) lineage.get("models")).get(0))).containsEntry("id", LocalVisionEngine.FLORENCE_MODEL_ID)
                     .containsEntry("spdxLicense", "MIT");
@@ -540,7 +540,7 @@ class MediaDevVisionTrackingHttpTest {
             assertThat(reopened.statusCode()).as(new String(reopened.body())).isEqualTo(200);
             Map<String, Object> view = map(reopened);
             Map<String, Object> lineage = obj(view.get("lineage"));
-            assertThat(obj(lineage.get("source"))).containsEntry("artifactVersionId", source.version().value())
+            assertThat(obj(lineage.get("source"))).containsEntry("artifactVersionId", source.versionId())
                     .containsEntry("sha256", source.sha256());
             assertThat(obj(lineage.get("video"))).containsEntry("variableFrameRate", true);
             assertThat(obj(lineage.get("tracking"))).containsEntry("algorithm", "GREEDY_IOU_LABEL_V1");

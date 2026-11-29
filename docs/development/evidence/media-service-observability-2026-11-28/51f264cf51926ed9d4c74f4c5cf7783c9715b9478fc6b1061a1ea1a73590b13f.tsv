@@ -1,0 +1,4 @@
+profile	concurrency	requested	completed	failed	elapsed_ms	throughput_ops_s	p50_ms	p95_ms	p99_ms	process_cpu_ms	heap_sampled_peak_bytes	thread_sampled_peak
+local-media-runtime-dev	1	96	96	0	266.26355	360.54503141718044	2.084131	3.91259	48.368389	880.0	45910440	14
+local-media-runtime-dev	16	96	96	0	43.17671	2223.4209137287207	4.937878	17.797521	21.006685	380.0	59541928	29
+local-media-runtime-dev	64	96	96	0	38.868455	2469.869203702591	8.189813	22.578001	25.424492	340.0	96242088	77

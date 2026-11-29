@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.MediaMigrationLineageFixtureTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-11-28T12:54:57.488Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="2.62">
+  <properties/>
+  <testcase name="v053BackfillsOnlyRegionEditArtifactReferencesWithExactArtifactRows()" classname="com.ghatana.media.provider.aws.MediaMigrationLineageFixtureTest" time="1.244"/>
+  <testcase name="mismatchedAppliedChecksumFailsClosedBeforeApplyingAnotherVersion()" classname="com.ghatana.media.provider.aws.MediaMigrationLineageFixtureTest" time="0.306"/>
+  <testcase name="preV010LineageMigratesForwardWithoutRowLossOrPhantomState()" classname="com.ghatana.media.provider.aws.MediaMigrationLineageFixtureTest" time="0.599"/>
+  <testcase name="failedForwardMigrationLeavesHistoryFailClosedWithoutRepair(Path)" classname="com.ghatana.media.provider.aws.MediaMigrationLineageFixtureTest" time="0.469"/>
+  <system-out><![CDATA[2026-11-28T12:55:00.072830913Z Test worker ERROR Migration of schema "public" to version "090 - ip06 recovery probe" failed! Please restore backups and roll back database and code!
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

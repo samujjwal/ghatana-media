@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" tests="19" skipped="0" failures="0" errors="0" timestamp="2026-11-28T14:44:46.440Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="1.587">
+  <properties/>
+  <testcase name="aVerifiedReceiptIsSucceededWithTheOutputDigestRecomputedFromTheFile()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.658"/>
+  <testcase name="anOperationThatNeverStartedIsProvenNoEffectAndNothingIsInvented()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.018"/>
+  <testcase name="anUncommittedRunWhoseOwnerMayStillBeAliveOrIsOnAnotherHostStaysUnknown()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.014"/>
+  <testcase name="anInvalidTranscodeParameterIsRefusedAtSubmissionBeforeAnyEffect()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.039"/>
+  <testcase name="transcodeParametersAreClosedAndBounded()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.014"/>
+  <testcase name="aCommittedOutputIsDescribedAndStreamedOnlyAfterReceiptAndBytesVerify()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.046"/>
+  <testcase name="outputCopyFailsClosedForTamperedForeignWrongAttemptAndMissingBindings()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.036"/>
+  <testcase name="aCommittedAttemptWhoseJobIsStillRunningIsKeptBecauseItStillNeedsReconciliation()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.021"/>
+  <testcase name="theProviderIsOnlyComposedWhenSpoolAndAbsoluteFfmpegPathsAreConfigured()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.006"/>
+  <testcase name="onlyTheExplicitDevLibraryPathIsPassedToFfmpegChildren()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.004"/>
+  <testcase name="retentionDefaultsToSevenDaysAndRejectsMalformedOrOutOfRangeValues()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.004"/>
+  <testcase name="aSpoolThatHasNoDirectoryYetPrunesNothing()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.005"/>
+  <testcase name="aTerminalJobsOldAttemptIsPrunedWhetherItCommittedOrNeverFinished()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.02"/>
+  <testcase name="recentOrUnprovableDirectoriesAreKeptEvenForTerminalJobs()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.022"/>
+  <testcase name="aQueryForAnotherProviderOrAForgedOperationIdentityIsUnknown()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.008"/>
+  <testcase name="aTamperedOutputAForeignTenantOrAWrongFingerprintIsUnknownNotSucceeded()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.012"/>
+  <testcase name="theJobStoreIsConsultedForEveryCandidateAndAFailingLookupKeepsTheDirectory()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.009"/>
+  <testcase name="theExaminationBoundLimitsOnePassAndTheRemainderIsPrunedLater()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.048"/>
+  <testcase name="anUncommittedRunWhoseOwnerIsGoneIsNoEffectAndItsPartialIsDiscarded()" classname="com.ghatana.media.launcher.MediaDevFfmpegTranscodeProviderTest" time="0.011"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

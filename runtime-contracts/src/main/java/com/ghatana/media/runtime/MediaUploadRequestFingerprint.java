@@ -29,6 +29,10 @@ public final class MediaUploadRequestFingerprint {
         envelope.put("retention", Map.of(
                 "seconds", request.retention().getSeconds(),
                 "nanos", request.retention().getNano()));
+        // Keep the historical canonical payload byte-for-byte for requests without a fixed expiry.
+        if (request.absoluteExpiresAt() != null) {
+            envelope.put("absoluteExpiresAt", request.absoluteExpiresAt().toEpochMilli());
+        }
         envelope.put("metadata", request.metadata());
         try {
             byte[] bytes = canonical(envelope).getBytes(StandardCharsets.UTF_8);

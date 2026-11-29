@@ -119,6 +119,15 @@ public final class MediaWorkflowMetrics {
         UNAVAILABLE
     }
 
+    /** Fixed optional bridge states; bridge health is reported separately from core readiness. */
+    public enum BridgeStatus {
+        DISABLED,
+        NOT_CONFIGURED,
+        NOT_ADMITTED,
+        READY,
+        DEGRADED
+    }
+
     /**
      * Source-owned provider/profile observation. Quality freshness is NaN when no real quality
      * observation exists; a readiness check alone never fabricates model quality.
@@ -242,6 +251,9 @@ public final class MediaWorkflowMetrics {
     private final AtomicReference<Double> aggregateStoreQueriesSupported = new AtomicReference<>(Double.NaN);
     private final AtomicReference<Double> overdueOutboxClaims = new AtomicReference<>(Double.NaN);
     private final AtomicReference<Double> outboxStoreQueriesSupported = new AtomicReference<>(Double.NaN);
+    private final AtomicReference<Double> unknownOutboxOutcomes = new AtomicReference<>(Double.NaN);
+    private final AtomicReference<Double> unknownOutboxQueriesSupported = new AtomicReference<>(Double.NaN);
+    private final AtomicReference<BridgeStatus> eventPlaneBridgeStatus = new AtomicReference<>();
 
     private static final class ProviderProfileGauges {
         private final AtomicReference<Double> readiness = new AtomicReference<>(Double.NaN);
@@ -309,6 +321,28 @@ public final class MediaWorkflowMetrics {
                 .tag("service", safeService)
                 .tag("contract_version", CONTRACT_VERSION)
                 .register(registry);
+        Gauge.builder("media.workflow.outbox.unknown", unknownOutboxOutcomes, AtomicReference::get)
+                .description("Unresolved durable Media lifecycle append outcomes; NaN until a complete source query")
+                .tag("service", safeService)
+                .tag("contract_version", CONTRACT_VERSION)
+                .register(registry);
+        Gauge.builder("media.workflow.outbox.unknown_store_queries_supported", unknownOutboxQueriesSupported,
+                        AtomicReference::get)
+                .description("1 for a complete durable unknown-outcome count, 0 for unsupported or failed queries, NaN before refresh")
+                .tag("service", safeService)
+                .tag("contract_version", CONTRACT_VERSION)
+                .register(registry);
+        for (BridgeStatus status : BridgeStatus.values()) {
+            Gauge.builder("media.lifecycle.event_plane.bridge.status", eventPlaneBridgeStatus, observed -> {
+                        BridgeStatus current = observed.get();
+                        return current == null ? Double.NaN : current == status ? 1.0 : 0.0;
+                    })
+                    .description("One-hot optional Event Plane bridge state; READY is not production eligibility and never gates core readiness")
+                    .tag("service", safeService)
+                    .tag("status", status.name().toLowerCase(java.util.Locale.ROOT))
+                    .tag("contract_version", CONTRACT_VERSION)
+                    .register(registry);
+        }
         registerRuntimeResourceGauges();
     }
 
@@ -834,6 +868,20 @@ public final class MediaWorkflowMetrics {
         overdueOutboxClaims.set(measuredCount(count));
     }
 
+    public void setUnknownOutboxOutcomes(long count) {
+        unknownOutboxOutcomes.set(measuredCount(count));
+    }
+
+    /** Update only the fixed optional-bridge state; instrumentation never affects bridge behavior. */
+    public void setEventPlaneBridgeStatus(BridgeStatus status) {
+        if (status == null) return;
+        try {
+            eventPlaneBridgeStatus.set(status);
+        } catch (RuntimeException ignored) {
+            // Optional bridge metrics must not replace a publication or readiness result.
+        }
+    }
+
     public void setOutboxStoreQueriesSupported(boolean supported) {
         if (!supported) {
             outboxStoreQueriesSupported.set(0.0);
@@ -842,6 +890,15 @@ public final class MediaWorkflowMetrics {
         }
 
         outboxStoreQueriesSupported.set(Double.isFinite(overdueOutboxClaims.get()) ? 1.0 : Double.NaN);
+    }
+
+    public void setUnknownOutboxQueriesSupported(boolean supported) {
+        if (!supported) {
+            unknownOutboxQueriesSupported.set(0.0);
+            unknownOutboxOutcomes.set(Double.NaN);
+            return;
+        }
+        unknownOutboxQueriesSupported.set(Double.isFinite(unknownOutboxOutcomes.get()) ? 1.0 : Double.NaN);
     }
 
     public void setAggregateStoreQueriesSupported(boolean supported) {

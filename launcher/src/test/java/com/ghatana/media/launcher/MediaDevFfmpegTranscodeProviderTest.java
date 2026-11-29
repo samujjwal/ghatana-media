@@ -5,10 +5,13 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptObservation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptQuery;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderOutputDescriptor;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderOutputKind;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,7 +51,7 @@ class MediaDevFfmpegTranscodeProviderTest {
     private static ProviderAttemptQuery query(String jobId, String fingerprint) {
         String operation = "local-ffmpeg-transcode:" + jobId + ":1";
         return new ProviderAttemptQuery("tenant-a", jobId, "request-" + jobId, 1, 1, fingerprint,
-                MediaDevFfmpegTranscodeProvider.PROVIDER_ID, operation, sha(operation + ":" + FINGERPRINT));
+                MediaDevFfmpegTranscodeProvider.PROVIDER_ID, operation, sha(operation + ":" + fingerprint));
     }
 
     private Path dir(ProviderAttemptQuery query) {
@@ -76,16 +79,24 @@ class MediaDevFfmpegTranscodeProviderTest {
     private void writeCommit(ProviderAttemptQuery query, byte[] output, String tenant) throws Exception {
         Files.createDirectories(dir(query));
         Files.write(dir(query).resolve("out.bin"), output);
+        Instant committedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        long retentionMillis = Duration.ofDays(MediaDevFfmpegTranscodeProvider.DEFAULT_RETENTION_DAYS).toMillis();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("outputSha256", sha(output));
         result.put("outputBytes", output.length);
+        result.put("outputContentType", "audio/flac");
         Map<String, Object> receipt = new LinkedHashMap<>();
         receipt.put("tenantId", tenant);
         receipt.put("jobId", query.jobId());
+        receipt.put("requestId", query.requestId());
+        receipt.put("attemptNumber", query.attemptNumber());
         receipt.put("requestFingerprint", query.requestFingerprint());
         receipt.put("operationId", query.providerOperationId());
         receipt.put("receiptId", query.providerReceiptId());
         receipt.put("result", result);
+        receipt.put("committedAt", committedAt.toString());
+        receipt.put("retentionMillis", retentionMillis);
+        receipt.put("expiresAt", committedAt.plusMillis(retentionMillis).toString());
         Files.write(dir(query).resolve("receipt.json"), JSON.writeValueAsBytes(receipt));
     }
 
@@ -121,8 +132,111 @@ class MediaDevFfmpegTranscodeProviderTest {
         writeCommit(foreign, "bytes".getBytes(StandardCharsets.UTF_8), "tenant-b");
         assertThat(observe(foreign).finality()).isEqualTo(AttemptFinality.UNKNOWN);
 
+        writeCommit(query("job-fingerprint", FINGERPRINT), "bytes".getBytes(StandardCharsets.UTF_8), "tenant-a");
         ProviderAttemptQuery other = query("job-fingerprint", "b".repeat(64));
         assertThat(observe(other).finality()).isEqualTo(AttemptFinality.UNKNOWN);
+    }
+
+    @Test
+    void aCommittedOutputIsDescribedAndStreamedOnlyAfterReceiptAndBytesVerify() throws Exception {
+        ProviderAttemptQuery query = query("job-output", FINGERPRINT);
+        byte[] bytes = "verified-flac-output".getBytes(StandardCharsets.UTF_8);
+        writeCommit(query, bytes, "tenant-a");
+        Path receiptFile = dir(query).resolve("receipt.json");
+        Map<String, Object> receipt = JSON.readValue(Files.readAllBytes(receiptFile), new tools.jackson.core.type.TypeReference<>() { });
+        Map<String, Object> resultWithUntrustedFields = new LinkedHashMap<>();
+        ((Map<?, ?>) receipt.get("result")).forEach((key, value) -> resultWithUntrustedFields.put(String.valueOf(key), value));
+        resultWithUntrustedFields.put("outputPath", dir(query).resolve("out.bin").toString());
+        resultWithUntrustedFields.put("outputBytesBase64", java.util.Base64.getEncoder().encodeToString(bytes));
+        receipt.put("result", resultWithUntrustedFields);
+        Files.write(receiptFile, JSON.writeValueAsBytes(receipt));
+        ByteArrayOutputStream tooSmall = new ByteArrayOutputStream();
+        assertThat(provider().copyCommittedOutput(query, tooSmall, bytes.length - 1L)).isEmpty();
+        assertThat(tooSmall.toByteArray()).isEmpty();
+        ByteArrayOutputStream target = new ByteArrayOutputStream();
+
+        var descriptor = provider().copyCommittedOutput(query, target, 1024);
+
+        assertThat(descriptor).contains(new ProviderOutputDescriptor(
+                ProviderOutputKind.DELIVERY_PACKAGE, "audio/flac", bytes.length, sha(bytes),
+                Instant.parse((String) JSON.readValue(Files.readAllBytes(receiptFile),
+                        new tools.jackson.core.type.TypeReference<Map<String, Object>>() { }).get("expiresAt"))));
+        assertThat(target.toByteArray()).containsExactly(bytes);
+        Map<String, Object> observedResult = observe(query).result();
+        assertThat(observedResult.keySet()).doesNotContain("outputPath", "outputBytesBase64");
+    }
+
+    @Test
+    void outputCopyFailsClosedForTamperedForeignWrongAttemptAndMissingBindings() throws Exception {
+        ProviderAttemptQuery tampered = query("job-copy-tampered", FINGERPRINT);
+        writeCommit(tampered, "original".getBytes(StandardCharsets.UTF_8), "tenant-a");
+        Files.write(dir(tampered).resolve("out.bin"), "changed".getBytes(StandardCharsets.UTF_8));
+        assertCopyRejected(tampered);
+
+        ProviderAttemptQuery foreign = query("job-copy-foreign", FINGERPRINT);
+        writeCommit(foreign, "bytes".getBytes(StandardCharsets.UTF_8), "tenant-b");
+        assertCopyRejected(foreign);
+
+        ProviderAttemptQuery wrongAttempt = query("job-copy-attempt", FINGERPRINT);
+        writeCommit(wrongAttempt, "bytes".getBytes(StandardCharsets.UTF_8), "tenant-a");
+        Path receiptFile = dir(wrongAttempt).resolve("receipt.json");
+        Map<String, Object> receipt = JSON.readValue(Files.readAllBytes(receiptFile), new tools.jackson.core.type.TypeReference<>() { });
+        receipt.put("attemptNumber", 2);
+        Files.write(receiptFile, JSON.writeValueAsBytes(receipt));
+        assertCopyRejected(wrongAttempt);
+
+        ProviderAttemptQuery wrongRequest = query("job-copy-request", FINGERPRINT);
+        writeCommit(wrongRequest, "bytes".getBytes(StandardCharsets.UTF_8), "tenant-a");
+        Path wrongRequestReceipt = dir(wrongRequest).resolve("receipt.json");
+        Map<String, Object> wrongRequestValue = JSON.readValue(Files.readAllBytes(wrongRequestReceipt),
+                new tools.jackson.core.type.TypeReference<>() { });
+        wrongRequestValue.put("requestId", "foreign-request");
+        Files.write(wrongRequestReceipt, JSON.writeValueAsBytes(wrongRequestValue));
+        assertCopyRejected(wrongRequest);
+
+        ProviderAttemptQuery bound = query("job-copy-binding", FINGERPRINT);
+        writeCommit(bound, "bytes".getBytes(StandardCharsets.UTF_8), "tenant-a");
+        assertCopyRejected(query(bound.jobId(), "b".repeat(64)));
+        ProviderAttemptQuery wrongOperation = new ProviderAttemptQuery(bound.tenantId(), bound.jobId(), bound.requestId(),
+                bound.attemptNumber(), bound.fencingToken(), bound.requestFingerprint(), bound.providerId(),
+                "local-ffmpeg-transcode:some-other-job:1", bound.providerReceiptId());
+        assertCopyRejected(wrongOperation);
+        ProviderAttemptQuery wrongReceipt = new ProviderAttemptQuery(bound.tenantId(), bound.jobId(), bound.requestId(),
+                bound.attemptNumber(), bound.fencingToken(), bound.requestFingerprint(), bound.providerId(),
+                bound.providerOperationId(), "0".repeat(64));
+        assertCopyRejected(wrongReceipt);
+        ProviderAttemptQuery missing = query("job-copy-missing", FINGERPRINT);
+        assertCopyRejected(missing);
+        ProviderAttemptQuery missingOutput = query("job-copy-no-file", FINGERPRINT);
+        writeCommit(missingOutput, "bytes".getBytes(StandardCharsets.UTF_8), "tenant-a");
+        Files.delete(dir(missingOutput).resolve("out.bin"));
+        assertCopyRejected(missingOutput);
+
+        ProviderAttemptQuery expired = query("job-copy-expired", FINGERPRINT);
+        writeCommit(expired, "bytes".getBytes(StandardCharsets.UTF_8), "tenant-a");
+        Path expiredReceipt = dir(expired).resolve("receipt.json");
+        Map<String, Object> expiredValue = JSON.readValue(Files.readAllBytes(expiredReceipt),
+                new tools.jackson.core.type.TypeReference<>() { });
+        Instant oldCommit = Instant.now().minus(Duration.ofDays(8)).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        expiredValue.put("committedAt", oldCommit.toString());
+        expiredValue.put("expiresAt", oldCommit.plus(Duration.ofDays(7)).toString());
+        Files.write(expiredReceipt, JSON.writeValueAsBytes(expiredValue));
+        assertCopyRejected(expired);
+
+        ProviderAttemptQuery malformedExpiry = query("job-copy-malformed-expiry", FINGERPRINT);
+        writeCommit(malformedExpiry, "bytes".getBytes(StandardCharsets.UTF_8), "tenant-a");
+        Path malformedReceipt = dir(malformedExpiry).resolve("receipt.json");
+        Map<String, Object> malformedValue = JSON.readValue(Files.readAllBytes(malformedReceipt),
+                new tools.jackson.core.type.TypeReference<>() { });
+        malformedValue.remove("expiresAt");
+        Files.write(malformedReceipt, JSON.writeValueAsBytes(malformedValue));
+        assertCopyRejected(malformedExpiry);
+    }
+
+    private void assertCopyRejected(ProviderAttemptQuery query) throws Exception {
+        ByteArrayOutputStream target = new ByteArrayOutputStream();
+        assertThat(provider().copyCommittedOutput(query, target, 1024)).isEmpty();
+        assertThat(target.toByteArray()).as("invalid output must not reach caller").isEmpty();
     }
 
     @Test

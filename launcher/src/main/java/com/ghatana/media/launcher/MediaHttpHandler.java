@@ -19,6 +19,9 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobListUnavailableException;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.FeedException;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Failure;
 import com.ghatana.media.runtime.MediaStreamOutcomeUnknownException;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.IdempotencyConflictException;
@@ -83,6 +86,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private static final Pattern ARTIFACT_PATH = Pattern.compile("^/api/v1/artifacts/([^/]+)$");
     private static final Pattern OPAQUE_ARTIFACT_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
     private static final Pattern JOB_PATH = Pattern.compile("^/api/v1/jobs/([^/]+)$");
+    private static final Pattern LIFECYCLE_JOB_REF_PATH = Pattern.compile("^/api/v1/jobs/by-lifecycle-ref/([^/]+)$");
     private static final Pattern CANCEL_PATH = Pattern.compile("^/api/v1/jobs/([^/]+)/cancel$");
     private static final Pattern STREAM_PATH = Pattern.compile("^/api/v1/streams/([^/]+)$");
     private static final Pattern STREAM_CONNECT_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/connect$");
@@ -373,7 +377,9 @@ public final class MediaHttpHandler implements HttpHandler {
                 return;
             }
             runtime.recordHttpRequest();
-            if (!runtime.ready()) {
+            boolean terminalLifecycleReadback = "GET".equals(method)
+                    && LIFECYCLE_JOB_REF_PATH.matcher(path).matches();
+            if (!terminalLifecycleReadback && !runtime.ready()) {
                 error(exchange, 503, "RUNTIME_NOT_READY", "Media Runtime is not ready");
                 return;
             }
@@ -396,6 +402,51 @@ public final class MediaHttpHandler implements HttpHandler {
                 if ("POST".equals(method)) grantConsent(exchange, tenantId, principalId);
                 else if ("GET".equals(method)) listConsents(exchange, tenantId, principalId);
                 else methodNotAllowed(exchange, "GET, POST");
+                return;
+            }
+            if ("/api/v1/lifecycle-events".equals(path)) {
+                if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
+                NativeLifecycleQuery query = nativeLifecycleQuery(exchange);
+                MediaNativeLifecycleFeedContracts.Authorized<MediaNativeLifecycleFeedContracts.FeedPage> result =
+                        runtime.nativeLifecycleFeed().pull(new MediaNativeLifecycleFeedContracts.Scope(authenticated),
+                                query.limit(), query.cursor());
+                json(exchange, 200, nativeLifecyclePage(result));
+                return;
+            }
+            if ("/api/v1/lifecycle-events/checkpoint".equals(path)) {
+                if ("GET".equals(method)) {
+                    rejectQuery(exchange);
+                    var result = runtime.nativeLifecycleFeed().readCheckpoint(
+                            new MediaNativeLifecycleFeedContracts.Scope(authenticated));
+                    json(exchange, 200, nativeLifecycleCheckpoint(result));
+                } else if ("PUT".equals(method)) {
+                    rejectQuery(exchange);
+                    Map<String, Object> body = nativeLifecycleAckBody(exchange);
+                    var result = runtime.nativeLifecycleFeed().acknowledge(
+                            new MediaNativeLifecycleFeedContracts.Scope(authenticated),
+                            new MediaNativeLifecycleFeedContracts.CheckpointAck(
+                                    integral(body.get("expectedVersion")), stringValue(body.get("deliveryReceipt"))));
+                    json(exchange, 200, nativeLifecycleCheckpoint(result));
+                } else methodNotAllowed(exchange, "GET, PUT");
+                return;
+            }
+            Matcher lifecycleJobRef = LIFECYCLE_JOB_REF_PATH.matcher(path);
+            if (lifecycleJobRef.matches()) {
+                if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
+                rejectQuery(exchange);
+                String ref = decodePathSegment(lifecycleJobRef.group(1));
+                var result = runtime.nativeLifecycleFeed().readTerminalJob(
+                        new MediaNativeLifecycleFeedContracts.Scope(authenticated), ref);
+                Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("authorityRef", result.authorityRef());
+                payload.put("aggregateRef", result.value().aggregateRef());
+                payload.put("jobState", result.value().jobState());
+                payload.put("aggregateVersion", result.value().aggregateVersion());
+                payload.put("terminal", true);
+                if (!result.value().transcodeResult().isEmpty()) {
+                    payload.put("transcodeResult", result.value().transcodeResult());
+                }
+                json(exchange, 200, payload);
                 return;
             }
             Matcher consent = CONSENT_PATH.matcher(path);
@@ -528,6 +579,8 @@ public final class MediaHttpHandler implements HttpHandler {
                     "A different cancellation request already owns this job; inspect the durable job state");
         } catch (MediaJobListUnavailableException failure) {
             error(exchange, 503, "UNAVAILABLE", "Media job-list store is unavailable");
+        } catch (FeedException failure) {
+            nativeLifecycleFailure(exchange, failure);
         } catch (SecurityException failure) {
             runtime.recordDeniedRequest();
             error(exchange, 403, "TENANT_FORBIDDEN", "Request tenant is not permitted");
@@ -543,6 +596,7 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private void grantConsent(HttpExchange exchange, String tenantId, String principalId) throws IOException {
+        rejectQuery(exchange);
         MediaConsentAdministration administration = requireConsentAdministration();
         ConsentGrantBody body;
         try {
@@ -1180,12 +1234,13 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private void listConsents(HttpExchange exchange, String tenantId, String principalId) throws IOException {
         MediaConsentAdministration administration = requireConsentAdministration();
-        var values = administration.list(tenantId, principalId, queryLimit(exchange, 100));
+        var values = administration.list(tenantId, principalId, queryLimit(exchange, 100, true));
         json(exchange, 200, Map.of("consents", values, "count", values.size()));
     }
 
     private void readConsent(HttpExchange exchange, String tenantId, String principalId, String consentId)
             throws IOException {
+        rejectQuery(exchange);
         MediaConsentAdministration administration = requireConsentAdministration();
         var record = administration.find(tenantId, principalId, consentId);
         if (record.isEmpty()) {
@@ -1197,6 +1252,7 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private void revokeConsent(HttpExchange exchange, String tenantId, String principalId, String consentId)
             throws IOException {
+        rejectQuery(exchange);
         MediaConsentAdministration administration = requireConsentAdministration();
         String correlationId = requiredCorrelationHeader(exchange);
         var record = administration.revoke(tenantId, principalId, consentId, correlationId);
@@ -1208,6 +1264,7 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private void beginUpload(HttpExchange exchange, String tenantId, String principalId) throws IOException {
+        rejectQuery(exchange);
         UploadRequest request;
         try {
             request = mapper.readValue(
@@ -1232,12 +1289,14 @@ public final class MediaHttpHandler implements HttpHandler {
                 request.retention(),
                 MediaMetadataSanitizer.sanitize(request.metadata()));
         String idempotencyKey = requiredHeader(exchange, "Idempotency-Key");
+        String originCorrelationId = optionalCorrelationHeader(exchange);
         json(exchange, 201, UploadSessionObservation.from(
-                runtime.beginUpload(sanitized, idempotencyKey, authenticatedPrincipal(exchange))));
+                runtime.beginUpload(sanitized, idempotencyKey, authenticatedPrincipal(exchange), originCorrelationId)));
     }
 
     private void appendChunk(
             HttpExchange exchange, String tenantId, String principalId, String uploadId, int index) throws IOException {
+        rejectQuery(exchange);
         UploadSession existing = runtime.upload(tenantId, principalId, uploadId).orElse(null);
         if (existing == null) {
             error(exchange, 404, "UPLOAD_NOT_FOUND", "Upload session not found");
@@ -1264,15 +1323,18 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private void completeUpload(
             HttpExchange exchange, String tenantId, String principalId, String uploadId) throws IOException {
+        rejectQuery(exchange);
         UploadSession existing = runtime.upload(tenantId, principalId, uploadId).orElse(null);
         if (existing == null) {
             error(exchange, 404, "UPLOAD_NOT_FOUND", "Upload session not found");
             return;
         }
-        json(exchange, 201, runtime.completeUpload(authenticatedPrincipal(exchange), uploadId));
+        json(exchange, 201, ArtifactResponse.from(
+                runtime.completeUpload(authenticatedPrincipal(exchange), uploadId)));
     }
 
     private void upload(HttpExchange exchange, String tenantId, String principalId, String uploadId) throws IOException {
+        rejectQuery(exchange);
         UploadSession session = runtime.upload(tenantId, principalId, uploadId).orElse(null);
         if (session == null) {
             error(exchange, 404, "UPLOAD_NOT_FOUND", "Upload session not found"); return;
@@ -1281,14 +1343,16 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private void artifact(HttpExchange exchange, String tenantId, String principalId, String artifactId) throws IOException {
+        rejectQuery(exchange);
         MediaArtifact artifact = runtime.artifact(tenantId, principalId, artifactId).orElse(null);
         if (artifact == null) {
             error(exchange, 404, "ARTIFACT_NOT_FOUND", "Media artifact not found"); return;
         }
-        json(exchange, 200, artifact);
+        json(exchange, 200, ArtifactResponse.from(artifact));
     }
 
     private void submit(HttpExchange exchange, String tenantId, String principalId) throws IOException {
+        rejectQuery(exchange);
         ProcessingJobRequest request;
         try {
             request = mapper.readValue(
@@ -1306,7 +1370,7 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private void listJobs(HttpExchange exchange, String tenantId, String principalId) throws IOException {
-        var observation = runtime.jobListSnapshot(tenantId, principalId, queryLimit(exchange, 100));
+        var observation = runtime.jobListSnapshot(tenantId, principalId, jobListLimit(exchange));
         if (!observation.observed()) {
             error(exchange, 503, "UNKNOWN_OBSERVATION", "Media job-list snapshot could not be established");
             return;
@@ -1319,8 +1383,8 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private void job(HttpExchange exchange, String tenantId, String principalId, String jobId) throws IOException {
-        ProcessingJob job = runtime.job(tenantId, principalId, jobId).orElse(null);
         String requestId = reconciliationRequestId(exchange);
+        ProcessingJob job = runtime.job(tenantId, principalId, jobId).orElse(null);
         if (job == null || !matchesRequestIdentity(job, requestId)) {
             error(exchange, 404, "JOB_NOT_FOUND", "Media job not found"); return;
         }
@@ -1328,6 +1392,7 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private void cancel(HttpExchange exchange, String tenantId, String principalId, String jobId) throws IOException {
+        rejectQuery(exchange);
         Map<String, Object> body = mapper.readValue(
                 boundedBody(exchange, runtime.config().maximumBodyBytes()), new TypeReference<>() { });
         if (body == null || body.keySet().stream()
@@ -1366,6 +1431,7 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private void openStream(HttpExchange exchange, String tenantId, String principalId) throws IOException {
+        rejectQuery(exchange);
         StreamSessionRequest request;
         try {
             request = mapper.readValue(
@@ -1396,6 +1462,7 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private void connectStream(
             HttpExchange exchange, String tenantId, String principalId, String sessionId) throws IOException {
+        rejectQuery(exchange);
         if (runtime.stream(tenantId, principalId, sessionId).isEmpty()) {
             error(exchange, 404, "STREAM_NOT_FOUND", "Media stream not found"); return;
         }
@@ -1405,6 +1472,7 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private void frame(
             HttpExchange exchange, String tenantId, String principalId, String sessionId, long sequence) throws IOException {
+        rejectQuery(exchange);
         if (runtime.stream(tenantId, principalId, sessionId).isEmpty()) {
             error(exchange, 404, "STREAM_NOT_FOUND", "Media stream not found"); return;
         }
@@ -1419,6 +1487,7 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private void closeStream(
             HttpExchange exchange, String tenantId, String principalId, String sessionId) throws IOException {
+        rejectQuery(exchange);
         if (runtime.stream(tenantId, principalId, sessionId).isEmpty()) {
             error(exchange, 404, "STREAM_NOT_FOUND", "Media stream not found"); return;
         }
@@ -1427,6 +1496,7 @@ public final class MediaHttpHandler implements HttpHandler {
     }
 
     private void stream(HttpExchange exchange, String tenantId, String principalId, String sessionId) throws IOException {
+        rejectQuery(exchange);
         StreamSession session = runtime.stream(tenantId, principalId, sessionId).orElse(null);
         if (session == null) {
             error(exchange, 404, "STREAM_NOT_FOUND", "Media stream not found"); return;
@@ -1444,6 +1514,7 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private void registerCaptionVersion(
             HttpExchange exchange, String tenantId, String principalId) throws IOException {
+        rejectQuery(exchange);
         MediaCaptionRuntime captionRuntime = requireCaptionRuntime();
         CaptionRegistrationBody body;
         try {
@@ -1503,6 +1574,7 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private void listCaptionVersions(
             HttpExchange exchange, String tenantId, String principalId) throws IOException {
+        rejectUnsupportedQueryParameters(exchange, Set.of("sourceArtifactId", "sourceArtifactVersionId"));
         MediaCaptionRuntime captionRuntime = requireCaptionRuntime();
         String sourceArtifactId = requiredQuery(exchange, "sourceArtifactId");
         String sourceArtifactVersionId = requiredQuery(exchange, "sourceArtifactVersionId");
@@ -1510,8 +1582,122 @@ public final class MediaHttpHandler implements HttpHandler {
         json(exchange, 200, Map.of("captionVersions", versions, "count", versions.size()));
     }
 
+    private static NativeLifecycleQuery nativeLifecycleQuery(HttpExchange exchange) {
+        String raw = exchange.getRequestURI().getRawQuery();
+        if (raw == null || raw.isEmpty()) return new NativeLifecycleQuery(50, "");
+        if (raw.length() > 8192) throw new IllegalArgumentException("lifecycle query is too long");
+        Integer limit = null;
+        String cursor = "";
+        boolean cursorSeen = false;
+        for (String part : raw.split("&", -1)) {
+            if (part.isEmpty()) throw new IllegalArgumentException("lifecycle query contains an empty parameter");
+            int separator = part.indexOf('=');
+            if (separator <= 0 || separator == part.length() - 1) {
+                throw new IllegalArgumentException("lifecycle query parameters must have values");
+            }
+            String name = decodeOpaqueQueryValue(part.substring(0, separator));
+            String value = decodeOpaqueQueryValue(part.substring(separator + 1));
+            if ("limit".equals(name)) {
+                if (limit != null || !value.matches("[0-9]{1,3}")) {
+                    throw new IllegalArgumentException("limit must be supplied once as a bounded integer");
+                }
+                limit = Integer.parseInt(value);
+                if (limit < 1 || limit > 100) throw new IllegalArgumentException("limit must be between 1 and 100");
+            } else if ("cursor".equals(name)) {
+                if (cursorSeen || value.length() > 16_384) throw new IllegalArgumentException("cursor is invalid");
+                cursorSeen = true;
+                cursor = value;
+            } else {
+                throw new IllegalArgumentException("lifecycle query contains an unsupported parameter");
+            }
+        }
+        return new NativeLifecycleQuery(limit == null ? 50 : limit, cursor);
+    }
+
+    private static void rejectQuery(HttpExchange exchange) {
+        if (exchange.getRequestURI().getRawQuery() != null) {
+            throw new IllegalArgumentException("query parameters are not supported for this route");
+        }
+    }
+
+    private Map<String, Object> nativeLifecycleAckBody(HttpExchange exchange) throws IOException {
+        Object parsed;
+        try { parsed = mapper.readValue(boundedBody(exchange, runtime.config().maximumBodyBytes()), Map.class); }
+        catch (Exception invalidBody) { throw new IllegalArgumentException("checkpoint ACK body is invalid", invalidBody); }
+        if (!(parsed instanceof Map<?, ?> values)
+                || !values.keySet().equals(Set.of("expectedVersion", "deliveryReceipt"))) {
+            throw new IllegalArgumentException("checkpoint ACK body must contain exactly expectedVersion and deliveryReceipt");
+        }
+        if (values.get("expectedVersion") == null || values.get("deliveryReceipt") == null) {
+            throw new IllegalArgumentException("checkpoint ACK fields must not be null");
+        }
+        return Map.of("expectedVersion", values.get("expectedVersion"), "deliveryReceipt", values.get("deliveryReceipt"));
+    }
+
+    private static long integral(Object value) {
+        if (!(value instanceof Byte || value instanceof Short || value instanceof Integer
+                || value instanceof Long || value instanceof java.math.BigInteger || value instanceof java.math.BigDecimal)) {
+            throw new IllegalArgumentException("expectedVersion must be an integer");
+        }
+        try {
+            long result = value instanceof java.math.BigDecimal decimal ? decimal.longValueExact()
+                    : value instanceof java.math.BigInteger integer ? integer.longValueExact() : ((Number) value).longValue();
+            if (result < 0) throw new IllegalArgumentException("expectedVersion must not be negative");
+            return result;
+        } catch (ArithmeticException invalid) { throw new IllegalArgumentException("expectedVersion is out of range", invalid); }
+    }
+
+    private static String stringValue(Object value) {
+        if (!(value instanceof String text) || text.isBlank() || text.length() > 16_384) {
+            throw new IllegalArgumentException("deliveryReceipt must be a bounded nonempty string");
+        }
+        return text;
+    }
+
+    private static Map<String, Object> nativeLifecyclePage(
+            MediaNativeLifecycleFeedContracts.Authorized<MediaNativeLifecycleFeedContracts.FeedPage> result) {
+        var page = result.value();
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("authorityRef", result.authorityRef());
+        body.put("records", page.records().stream().map(record -> record.record().toPayload()).toList());
+        body.put("checkpointVersion", page.checkpointVersion());
+        if (!page.nextCursor().isBlank()) body.put("nextCursor", page.nextCursor());
+        if (!page.deliveryReceipt().isBlank()) body.put("deliveryReceipt", page.deliveryReceipt());
+        return Map.copyOf(body);
+    }
+
+    private static Map<String, Object> nativeLifecycleCheckpoint(
+            MediaNativeLifecycleFeedContracts.Authorized<MediaNativeLifecycleFeedContracts.Checkpoint> result) {
+        var checkpoint = result.value();
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("authorityRef", result.authorityRef());
+        body.put("consumerGroup", checkpoint.consumerGroup());
+        body.put("version", checkpoint.version());
+        body.put("nativePosition", checkpoint.nativePosition());
+        if (!checkpoint.cursor().isBlank()) body.put("cursor", checkpoint.cursor());
+        return Map.copyOf(body);
+    }
+
+    private void nativeLifecycleFailure(HttpExchange exchange, FeedException failure) throws IOException {
+        int status = switch (failure.failure()) {
+            case INVALID_REQUEST -> 400;
+            case NOT_FOUND -> 404;
+            case FORBIDDEN -> 403;
+            case RESET_REQUIRED -> 410;
+            case CONFLICT -> 409;
+            case UNAVAILABLE -> 503;
+        };
+        String code = failure.failure() == Failure.RESET_REQUIRED ? "RESET_REQUIRED"
+                : failure.failure() == Failure.CONFLICT ? "CHECKPOINT_CONFLICT"
+                : failure.failure() == Failure.NOT_FOUND ? "JOB_NOT_FOUND"
+                : failure.failure() == Failure.FORBIDDEN ? "FORBIDDEN"
+                : failure.failure() == Failure.UNAVAILABLE ? "UNAVAILABLE" : "INVALID_REQUEST";
+        error(exchange, status, code, "Native Media lifecycle operation could not be completed");
+    }
+
     private void readCaptionVersion(HttpExchange exchange, String tenantId, String principalId,
                                     String captionVersionId) throws IOException {
+        rejectQuery(exchange);
         MediaCaptionRuntime captionRuntime = requireCaptionRuntime();
         var snapshot = captionRuntime.version(tenantId, principalId, captionVersionId);
         if (snapshot.isEmpty()) {
@@ -1551,6 +1737,21 @@ public final class MediaHttpHandler implements HttpHandler {
             throw new IllegalArgumentException(name + " query parameter exceeds 256 characters");
         }
         return value;
+    }
+
+    private static void rejectUnsupportedQueryParameters(HttpExchange exchange, Set<String> allowedNames) {
+        String query = exchange.getRequestURI().getRawQuery();
+        if (query == null || query.isEmpty()) return;
+        if (query.length() > 8192) throw new IllegalArgumentException("query is too long");
+        for (String part : query.split("&", -1)) {
+            if (part.isEmpty()) throw new IllegalArgumentException("query contains an empty parameter");
+            int separator = part.indexOf('=');
+            String rawName = separator < 0 ? part : part.substring(0, separator);
+            String name = decode(rawName);
+            if (!allowedNames.contains(name)) {
+                throw new IllegalArgumentException("query contains an unsupported parameter");
+            }
+        }
     }
 
     /** Parses only the two PDP-1 list parameters; duplicate, malformed, and trusted-context overrides fail closed. */
@@ -1617,6 +1818,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private record ProjectListQueryParameters(String workspaceId, String pageToken) { }
 
     private void providers(HttpExchange exchange) throws IOException {
+        rejectQuery(exchange);
         Map<String, Object> health = runtime.healthSnapshot();
         Map<String, Object> response = new java.util.LinkedHashMap<>();
         response.put("processingProviders", runtime.providerIds());
@@ -1748,11 +1950,20 @@ public final class MediaHttpHandler implements HttpHandler {
         return bytes;
     }
 
+    private static int jobListLimit(HttpExchange exchange) {
+        return queryLimit(exchange, 100, true);
+    }
+
     private static int queryLimit(HttpExchange exchange, int fallback) {
+        return queryLimit(exchange, fallback, false);
+    }
+
+    private static int queryLimit(
+            HttpExchange exchange, int fallback, boolean rejectUnsupportedParameters) {
         String query = exchange.getRequestURI().getRawQuery();
         if (query == null) return fallback;
         Integer limit = null;
-        for (String part : query.split("&")) {
+        for (String part : query.split("&", -1)) {
             String[] pair = part.split("=", 2);
             if (pair.length > 0 && "limit".equals(decode(pair[0]))) {
                 if (limit != null || pair.length != 2) {
@@ -1766,6 +1977,8 @@ public final class MediaHttpHandler implements HttpHandler {
                 if (limit < 1 || limit > 1_000) {
                     throw new IllegalArgumentException("limit must be between 1 and 1000");
                 }
+            } else if (rejectUnsupportedParameters) {
+                throw new IllegalArgumentException("Unsupported query parameter");
             }
         }
         return limit == null ? fallback : limit;
@@ -1773,6 +1986,7 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Optional exact request identity for a read-only reconciliation lookup. */
     private static String reconciliationRequestId(HttpExchange exchange) {
+        rejectUnsupportedQueryParameters(exchange, Set.of("requestId"));
         String query = exchange.getRequestURI().getRawQuery();
         if (query == null) return null;
         String requestId = null;
@@ -1828,6 +2042,20 @@ public final class MediaHttpHandler implements HttpHandler {
             throw new IllegalArgumentException("X-Correlation-Id header exceeds 255 characters");
         }
         String value = requiredHeader(exchange, "X-Correlation-Id");
+        return value;
+    }
+
+    private static String optionalCorrelationHeader(HttpExchange exchange) {
+        List<String> values = exchange.getRequestHeaders().get("X-Correlation-Id");
+        if (values == null || values.isEmpty()) return UUID.randomUUID().toString();
+        if (values.size() != 1 || values.getFirst() == null) {
+            throw new IllegalArgumentException("X-Correlation-Id must be supplied at most once");
+        }
+        String value = values.getFirst().trim();
+        if (value.isBlank()) return UUID.randomUUID().toString();
+        if (value.length() > 255 || value.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("X-Correlation-Id must not exceed 255 characters or contain controls");
+        }
         return value;
     }
 
@@ -2252,6 +2480,30 @@ public final class MediaHttpHandler implements HttpHandler {
     private record CaptionSegmentBody(
             String segmentId, String text, long startTick, long endTick,
             String origin, String speakerLabel) { }
+
+    private record NativeLifecycleQuery(int limit, String cursor) { }
+
+    /** Stable public artifact response; owner-issued version IDs remain internal. */
+    private record ArtifactResponse(
+            String tenantId,
+            String principalId,
+            String artifactId,
+            String fileName,
+            String contentType,
+            long sizeBytes,
+            String sha256,
+            String objectReference,
+            String classification,
+            Instant createdAt,
+            Instant expiresAt,
+            Map<String, Object> metadata) {
+        private static ArtifactResponse from(MediaArtifact artifact) {
+            return new ArtifactResponse(artifact.tenantId(), artifact.principalId(), artifact.artifactId(),
+                    artifact.fileName(), artifact.contentType(), artifact.sizeBytes(), artifact.sha256(),
+                    artifact.objectReference(), artifact.classification(), artifact.createdAt(), artifact.expiresAt(),
+                    artifact.metadata());
+        }
+    }
 
     /** HTTP projection that omits credential hashes and internal provider-attempt identifiers. */
     private record StreamSessionView(

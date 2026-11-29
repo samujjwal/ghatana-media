@@ -1,0 +1,31 @@
+schemaVersion: media.api-operation.v1
+operationId: listMediaLifecycleEvents
+route: { method: GET, path: /api/v1/lifecycle-events }
+decisionRef: .product-experience/decision-log.md#PXD-268
+authorityRefs:
+  - .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk
+  - .product-experience/pdp-2-design-interface-system/api/auth.yaml#nativeLifecycleEventOperations
+authentication: verified-host-identity
+permission: media:event:read
+request:
+  query:
+    limit: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    cursor: { type: string, format: opaque-signed-cursor, optional: true }
+    cursorBinding: [trustedTenant, verifiedPrincipal, exactQuery, feedRevision]
+    cursorLifetime: PT15M
+response:
+  status: 200
+  schema: MediaLifecycleEventPage.v1
+  schemaRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/MediaLifecycleEventPage.v1
+  fields: [authorityRef, records, checkpointVersion, "nextCursor?", "deliveryReceipt?"]
+  recordsSchema: MediaNativeLifecycleFeedRecord.v1
+  tokens: nonempty-page-requires-deliveryReceipt; nextCursor-present-only-when-another-page-exists-at-the-same-feed-snapshot; empty-page-has-neither-token
+  cursorBehavior: Reusing-the-same-cursor-replays-the-same-start-range; absent-request-cursor-starts-after-the-checkpoint-or-retained-floor-before-first-ACK; pull-does-not-advance-checkpoint
+errors:
+  400: malformed-limit-cursor-or-query
+  401: missing-or-invalid-verified-identity
+  403: missing-current-exact-PolicyEngine-ALLOW
+  410: RESET_REQUIRED-for-expired-cursor-or-retention-floor
+  503: authoritative-PolicyEngine-or-feed-store-unavailable-or-unmapped-legacy-event; no-cursor-advance
+negativeCases: [caller-tenant-or-principal-header-used-as-scope,cursor-used-for-other-tenant-principal-query-or-revision,unmapped-event-skipped,unknown-payload-field-accepted,pull-advances-checkpoint,delivery-receipt-treated-as-effect]
+status: owner-defined-contract; implementation-and-runtime-admission-open

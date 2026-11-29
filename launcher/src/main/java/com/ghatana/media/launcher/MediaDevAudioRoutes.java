@@ -193,7 +193,7 @@ final class MediaDevAudioRoutes {
         Map<?, ?> provenance = (Map<?, ?>) result.lineage().get("provenance");
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("artifactId", artifact.artifactId());
-        payload.put("versionId", artifact.version().value());
+        payload.put("versionId", artifact.versionId());
         payload.put("declaredMediaType", artifact.contentType());
         payload.put("declaredByteLength", artifact.sizeBytes());
         Object input1 = result.lineage().get("input1");

@@ -1,0 +1,97 @@
+{
+  "schemaVersion": "ghatana.media.verification.evidence.v1",
+  "evidenceId": "media-http-stream-close-query-2026-11-29",
+  "scope": "Local DEV_SOURCE_COMPOSITE POST /api/v1/streams/{sessionId}/close behavior with synthetic authenticated exchange and local stream runtime.",
+  "slice": "Reject undeclared close queries before stream lookup/state change; align existing 400/404 route responses for close, connect, and frame.",
+  "taskRefs": [
+    "media.dev.http-operation-parity"
+  ],
+  "runtime": {
+    "gradle": "9.8.2",
+    "jdk": "Temurin 27.0.1+35",
+    "database": "not used",
+    "artifactStore": "not used"
+  },
+  "runs": [
+    {
+      "workingDirectory": "/home/samujjwal/Developments/ghatana-media",
+      "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+      "compositeScope": "FULL",
+      "selector": "MediaHttpStreamIdentityTest.jwtIdentityScopesStreamSessionAndForgedPrincipalCannotReadOrAdvanceIt and MediaHttpContractParityTest",
+      "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/tmp/ghatana-media-gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH /home/samujjwal/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:launcher:test --tests 'com.ghatana.media.launcher.MediaHttpStreamIdentityTest.jwtIdentityScopesStreamSessionAndForgedPrincipalCannotReadOrAdvanceIt' --tests com.ghatana.media.launcher.MediaHttpContractParityTest --no-build-cache --no-parallel --max-workers=2 --console=plain",
+      "result": {
+        "tests": 6,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "gradleSummary": "BUILD SUCCESSFUL; 135 actionable tasks"
+      }
+    }
+  ],
+  "result": {
+    "tests": 6,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "diffCheck": "PASS"
+  },
+  "materials": [
+    {
+      "path": "docs/development/evidence/media-http-stream-close-query-2026-11-29/41eb53ace9ef5c2d84491210971e7e83eb1e5d68b906b92fdd9ef3c4fb86ae8a.xml",
+      "sha256": "41eb53ace9ef5c2d84491210971e7e83eb1e5d68b906b92fdd9ef3c4fb86ae8a",
+      "role": "content-addressed JUnit report"
+    },
+    {
+      "path": "docs/development/evidence/media-http-stream-close-query-2026-11-29/84a2c6738f6b0997154bee3a8f76c7abac628c3974918d570ba0a317095491a4.xml",
+      "sha256": "84a2c6738f6b0997154bee3a8f76c7abac628c3974918d570ba0a317095491a4",
+      "role": "content-addressed JUnit report"
+    },
+    {
+      "path": "launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java",
+      "sha256": "4d8ed65538c7bda9c4e75866b02b93ad383c1fffb83155e358755c1dee3e2be4",
+      "role": "source under test"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpStreamIdentityTest.java",
+      "sha256": "5458c1b8e928a568dcecbc77b0684efbc5c5ee57d4790ee5b9410e2715b48a96",
+      "role": "authenticated stream close regression"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpContractParityTest.java",
+      "sha256": "f1fdd88fb55946805b8bde89c3815fb533a066c3b766486727845d8aa42eefb9",
+      "role": "OpenAPI status/query assertions and route inventory parity"
+    },
+    {
+      "path": "contracts/openapi/media.yaml",
+      "sha256": "b54d19e465e830826046a56ebdee2a20697c63693718276e8badcc6dcb1bff14",
+      "role": "declared close/connect/frame route responses"
+    }
+  ],
+  "claims": [
+    "POST /api/v1/streams/{sessionId}/close now rejects undeclared query parameters with 400/INVALID_REQUEST before StreamStore lookup; session state is unchanged and no provider call occurs.",
+    "The query-free close control succeeds with 200 and returns the session in CLOSED state.",
+    "OpenAPI declares no query for close and documents 400/404 for close; existing connect/frame routes now document their 404 responses while retaining 400. Contract parity asserts these responses."
+  ],
+  "limitations": [
+    "Synthetic authenticated exchange and local stream runtime only; deployed identity, production provider behavior, and production HTTP qualification are not established.",
+    "HTTP-operation-parity remains OPEN for other routes, owner acceptance, and V1 canonical adapter admission."
+  ],
+  "sourceReuseAssessments": [
+    {
+      "scope": "Reject undeclared close queries before stream lookup/state change; align existing 400/404 route responses for close, connect, and frame.",
+      "executedSha256": "b54d19e465e830826046a56ebdee2a20697c63693718276e8badcc6dcb1bff14",
+      "currentPath": "contracts/openapi/media.yaml",
+      "currentSha256": "0cf33fb3c9e03a12f3b8aa7359ac2c386dff192e48fc06ca5f6d20cc5d9e2b74",
+      "delta": "OpenAPI now documents existing 404/UPLOAD_NOT_FOUND responses for PUT upload chunk and POST upload completion; other route contracts covered by this evidence are unchanged. OpenAPI now documents HTTP 400 for GET /api/v1/jobs/{jobId} invalid/malformed queries while preserving its declared requestId parameter; other route contracts covered by this evidence are unchanged. OpenAPI gained route-local 400/404/422 responses for independent HTTP operations; contract fields consumed by this earlier route evidence remain unchanged.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    },
+    {
+      "scope": "Reject undeclared close queries before stream lookup/state change; align existing 400/404 route responses for close, connect, and frame.",
+      "executedSha256": "f1fdd88fb55946805b8bde89c3815fb533a066c3b766486727845d8aa42eefb9",
+      "currentPath": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpContractParityTest.java",
+      "currentSha256": "4de48763df53bf48fc59537df475fd61698c858d96c4e7a60fe4f0c113223ad0",
+      "delta": "Contract parity now asserts 404 responses for upload chunk and completion; the full contract selector was rerun and prior route assertions remain passing. Contract parity now asserts the job-read 400 response; its route inventory and existing requestId contract assertion remain passing. Independent OpenAPI contract assertions were added for route query and 400/404/422 response parity; this earlier route-specific contract remains valid and full parity selectors passed in later slices.",
+      "decision": "REUSE the prior route-specific result; current changes are scoped to independent HTTP routes and contract responses."
+    }
+  ]
+}

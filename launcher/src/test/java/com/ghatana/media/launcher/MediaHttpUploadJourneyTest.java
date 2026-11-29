@@ -59,6 +59,17 @@ class MediaHttpUploadJourneyTest {
             firstRuntime = runtime(root);
             firstServer = server(firstRuntime);
             String firstBase = base(firstServer);
+            HttpResponse<String> missingUploadChunk = send(firstBase, "PUT",
+                    "/api/v1/artifacts/uploads/missing-upload/chunks/0", first,
+                    PRINCIPAL, PERMISSIONS, "application/octet-stream", null);
+            assertThat(missingUploadChunk.statusCode()).as(missingUploadChunk.body()).isEqualTo(404);
+            assertThat(missingUploadChunk.body()).contains("UPLOAD_NOT_FOUND");
+            HttpResponse<String> missingUploadCompletion = send(firstBase, "POST",
+                    "/api/v1/artifacts/uploads/missing-upload/complete", new byte[0],
+                    PRINCIPAL, PERMISSIONS, null, null);
+            assertThat(missingUploadCompletion.statusCode()).as(missingUploadCompletion.body()).isEqualTo(404);
+            assertThat(missingUploadCompletion.body()).contains("UPLOAD_NOT_FOUND");
+
             UploadRequest request = new UploadRequest(TENANT, PRINCIPAL, "source.wav", "audio/wav",
                     complete.length, sha256(complete), "INTERNAL", Duration.ofMinutes(10), Map.of());
             HttpResponse<String> created = send(firstBase, "POST", "/api/v1/artifacts/uploads",
@@ -72,6 +83,26 @@ class MediaHttpUploadJourneyTest {
                     PRINCIPAL, PERMISSIONS, "application/octet-stream", null);
             assertThat(firstAccepted.statusCode()).as(firstAccepted.body()).isEqualTo(200);
             assertThat(JSON.readTree(firstAccepted.body()).path("bytesReceived").asLong()).isEqualTo(first.length);
+
+            HttpResponse<String> unsupportedQuery = send(firstBase, "GET",
+                    "/api/v1/artifacts/uploads/" + uploadId + "?cursor=x", new byte[0],
+                    PRINCIPAL, Set.of("media:artifact:read"), null, null);
+            assertThat(unsupportedQuery.statusCode()).as(unsupportedQuery.body()).isEqualTo(400);
+            assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
+
+            HttpResponse<String> unsupportedChunkQuery = send(firstBase, "PUT",
+                    "/api/v1/artifacts/uploads/" + uploadId + "/chunks/1?cursor=x", second,
+                    PRINCIPAL, PERMISSIONS, "application/octet-stream", null);
+            assertThat(unsupportedChunkQuery.statusCode()).as(unsupportedChunkQuery.body()).isEqualTo(400);
+            assertThat(unsupportedChunkQuery.body()).contains("INVALID_REQUEST");
+            HttpResponse<String> afterUnsupportedChunkQuery = send(firstBase, "GET",
+                    "/api/v1/artifacts/uploads/" + uploadId, new byte[0], PRINCIPAL,
+                    Set.of("media:artifact:read"), null, null);
+            assertThat(afterUnsupportedChunkQuery.statusCode()).as(afterUnsupportedChunkQuery.body()).isEqualTo(200);
+            assertThat(JSON.readTree(afterUnsupportedChunkQuery.body()).path("bytesReceived").asLong())
+                    .isEqualTo(first.length);
+            assertThat(JSON.readTree(afterUnsupportedChunkQuery.body()).path("nextChunkIndex").asInt())
+                    .isEqualTo(1);
 
             HttpResponse<String> foreignAppend = send(firstBase, "PUT",
                     "/api/v1/artifacts/uploads/" + uploadId + "/chunks/1", second,
@@ -141,11 +172,26 @@ class MediaHttpUploadJourneyTest {
                     "/api/v1/artifacts/uploads/" + uploadId + "/chunks/1", second,
                     PRINCIPAL, Set.of("media:artifact:write"), "application/octet-stream", null);
             assertThat(secondAccepted.statusCode()).as(secondAccepted.body()).isEqualTo(200);
+            HttpResponse<String> unsupportedCompletionQuery = send(restartedBase, "POST",
+                    "/api/v1/artifacts/uploads/" + uploadId + "/complete?cursor=x", new byte[0],
+                    PRINCIPAL, Set.of("media:artifact:write"), null, null);
+            assertThat(unsupportedCompletionQuery.statusCode()).as(unsupportedCompletionQuery.body()).isEqualTo(400);
+            assertThat(unsupportedCompletionQuery.body()).contains("INVALID_REQUEST");
+            HttpResponse<String> afterUnsupportedCompletionQuery = send(restartedBase, "GET",
+                    "/api/v1/artifacts/uploads/" + uploadId, new byte[0], PRINCIPAL,
+                    Set.of("media:artifact:read"), null, null);
+            assertThat(afterUnsupportedCompletionQuery.statusCode()).as(afterUnsupportedCompletionQuery.body())
+                    .isEqualTo(200);
+            JsonNode stillOpen = JSON.readTree(afterUnsupportedCompletionQuery.body());
+            assertThat(stillOpen.path("status").asText()).isEqualTo("OPEN");
+            assertThat(stillOpen.path("bytesReceived").asLong()).isEqualTo(complete.length);
+            assertThat(stillOpen.path("nextChunkIndex").asInt()).isEqualTo(2);
             HttpResponse<String> completed = send(restartedBase, "POST",
                     "/api/v1/artifacts/uploads/" + uploadId + "/complete", new byte[0],
                     PRINCIPAL, Set.of("media:artifact:write"), null, null);
             assertThat(completed.statusCode()).as(completed.body()).isEqualTo(201);
             JsonNode artifact = JSON.readTree(completed.body());
+            assertThat(artifact.has("versionId")).isFalse();
             assertThat(artifact.path("tenantId").asString()).isEqualTo(TENANT);
             assertThat(artifact.path("principalId").asString()).isEqualTo(PRINCIPAL);
             assertThat(artifact.path("sizeBytes").asLong()).isEqualTo(complete.length);
@@ -155,7 +201,19 @@ class MediaHttpUploadJourneyTest {
                     "/api/v1/artifacts/" + artifact.path("artifactId").asString(), new byte[0],
                     PRINCIPAL, Set.of("media:artifact:read"), null, null);
             assertThat(readback.statusCode()).as(readback.body()).isEqualTo(200);
-            assertThat(JSON.readTree(readback.body()).path("sha256").asString()).isEqualTo(sha256(complete));
+            JsonNode artifactReadback = JSON.readTree(readback.body());
+            assertThat(artifactReadback.has("versionId")).isFalse();
+            assertThat(artifactReadback.path("sha256").asString()).isEqualTo(sha256(complete));
+
+            String persistedVersionId = restartedRuntime.artifact(
+                    TENANT, PRINCIPAL, artifact.path("artifactId").asString()).orElseThrow().versionId();
+            restartedServer.stop(0);
+            restartedServer = null;
+            restartedRuntime.close();
+            restartedRuntime = runtime(root);
+            assertThat(restartedRuntime.artifact(
+                    TENANT, PRINCIPAL, artifact.path("artifactId").asString()).orElseThrow().versionId())
+                    .isEqualTo(persistedVersionId);
         } finally {
             if (firstServer != null) firstServer.stop(0);
             if (restartedServer != null) restartedServer.stop(0);
@@ -177,6 +235,15 @@ class MediaHttpUploadJourneyTest {
             byte[] content = "valid-upload".getBytes(StandardCharsets.UTF_8);
             UploadRequest request = new UploadRequest(TENANT, PRINCIPAL, "source.wav", "audio/wav",
                     content.length, sha256(content), "INTERNAL", Duration.ofMinutes(10), Map.of());
+            HttpResponse<String> unsupportedQuery = send(base(server), "POST",
+                    "/api/v1/artifacts/uploads?cursor=x", JSON.writeValueAsBytes(request),
+                    PRINCIPAL, PERMISSIONS, "application/json", "upload-key-query");
+            assertThat(unsupportedQuery.statusCode()).as(unsupportedQuery.body()).isEqualTo(400);
+            assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
+            try (var uploadFiles = Files.list(root.resolve("uploads"))) {
+                assertThat(uploadFiles.count()).isZero();
+            }
+
             HttpRequest duplicateKeyRequest = HttpRequest.newBuilder(
                             URI.create(base(server) + "/api/v1/artifacts/uploads"))
                     .header("Authorization", "Bearer " + signedJwt(PRINCIPAL, PERMISSIONS))

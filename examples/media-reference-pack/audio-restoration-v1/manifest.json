@@ -1,0 +1,158 @@
+{
+  "files": [
+    {
+      "bytes": 192044,
+      "path": "clean-reference.wav",
+      "role": "clean mathematical reference",
+      "sha256": "7439189d353694cc77af7ba3722848b4afa8036984f0279b41a2562d75f197e2"
+    },
+    {
+      "bytes": 192044,
+      "path": "white-noise-12db.wav",
+      "role": "known additive white-noise variant",
+      "sha256": "5887d0e1bc6593d8c1aaf494eb340c5354635cb35c8502bb80d0ebe737318289"
+    },
+    {
+      "bytes": 192044,
+      "path": "hard-clipped.wav",
+      "role": "known hard-clipping variant",
+      "sha256": "715a05e23dc9db7c82d2cd3696cb7b3ae6be33b45f839f271b7ab4b5e11b4920"
+    },
+    {
+      "bytes": 192044,
+      "path": "noise-hum-clipped.wav",
+      "role": "combined noise, hum, and clipping variant",
+      "sha256": "76b6354997c3f2aafef1a38e34734445f2fe48d9742c6dcca6f36b127accef20"
+    },
+    {
+      "bytes": 216044,
+      "path": "rms-gate-clean-reference.wav",
+      "role": "shape-matched clean reference with silence over the declared noise-only prefix",
+      "sha256": "6292b6e89d1035da78eb1fc707e27699d1065afeba39210540f71ed54a9f846b"
+    },
+    {
+      "bytes": 216044,
+      "path": "rms-gate-source-noise-prefix.wav",
+      "role": "source with declared noise-only prefix followed by the exact existing white-noise variant",
+      "sha256": "8a73c470d1af07b28de10a6a3cb59b23ffef56ffeda675a44d63056c21db4a0c"
+    }
+  ],
+  "format": {
+    "channels": 1,
+    "codec": "PCM signed 16-bit little-endian",
+    "container": "RIFF/WAVE PCM",
+    "durationSeconds": 2.0,
+    "frames": 96000,
+    "sampleRateHz": 48000
+  },
+  "independentMeasurements": {
+    "cleanClippedPlateauSamples": 0,
+    "combined250HzPhaseDeltaDegrees": 0.09427009952526387,
+    "combinedBestLagSamplesWithinPlusMinus96": 0,
+    "combinedDegradedPlateauSamples": 7118,
+    "combinedHumNoiseClippedSnrDb": 12.780616949937997,
+    "hardClippedPlateauSamples": 59000,
+    "method": "Verifier independently decodes checked-in WAV bytes, then computes energy SNR, RMS, flat-top runs, bounded cross-correlation lag, and 250 Hz sine/cosine projection phase. The designated noise-only prefix is independently regenerated from the declared seed and checked sample-for-sample; the verifier does not import the generator.",
+    "pairedCleanReferenceClippedPlateauSamples": 0,
+    "pairedCleanReferencePrefixNonzeroSamples": 0,
+    "pairedCleanSuffixMatchesExistingCleanReference": true,
+    "pairedContentSnrDb": 11.982171411397395,
+    "pairedFullSnrDb": 11.478065840754423,
+    "pairedNoiseOnlyPrefixNonzeroSamples": 11994,
+    "pairedNoiseOnlyPrefixRmsPcm": 1031.0196349973166,
+    "pairedSourceClippedPlateauSamples": 0,
+    "pairedSourceContent250HzPhaseDeltaDegrees": 0.09704819818735998,
+    "pairedSourceContentBestLagSamplesWithinPlusMinus96": 0,
+    "pairedSourceSuffixMatchesExistingWhiteNoiseVariant": true,
+    "whiteNoise250HzPhaseDeltaDegrees": 0.09704819818735998,
+    "whiteNoiseBestLagSamplesWithinPlusMinus96": 0,
+    "whiteNoiseSnrDb": 11.982171411397395
+  },
+  "pairedRmsBlockGateFixture": {
+    "cleanReferencePath": "rms-gate-clean-reference.wav",
+    "contentFrameRange": {
+      "endFrame": 108000,
+      "startFrame": 12000
+    },
+    "contentPairing": "After the prefix, source samples exactly match white-noise-12db.wav and clean-reference samples exactly match clean-reference.wav.",
+    "format": {
+      "channels": 1,
+      "codec": "PCM signed 16-bit little-endian",
+      "container": "RIFF/WAVE PCM",
+      "durationSeconds": 2.25,
+      "frames": 108000,
+      "sampleRateHz": 48000
+    },
+    "noiseOnlyFrameRange": {
+      "endFrame": 12000,
+      "startFrame": 0
+    },
+    "noiseOnlyFrameRangeSemantics": "Half-open decoded PCM frame span [startFrame,endFrame) in the exact source artifact/version; this is authored noise-only content, not Media classification.",
+    "noisePrefixRecipe": "SplitMix64 stream, twelve U[-1,1] samples divided by two per PCM frame, scaled to the same 12 dB target noise RMS as the noisy content; no tonal signal is added in this prefix.",
+    "noisePrefixSeed": 20261130,
+    "scope": "LOCAL_TEST_AND_DEV_ONLY_INPUTS; not production rights or quality qualification",
+    "sourcePath": "rms-gate-source-noise-prefix.wav"
+  },
+  "provenance": {
+    "basis": "Generated from the included deterministic math script; no recording, human voice, model, or third-party audio is used.",
+    "generator": "generate_pack.py",
+    "generatorSha256": "86e85ab0c17bae0f7cb975579932df0d0db8cc09dc47ca7a595790106493cc6e",
+    "permittedPurpose": "Local TEST/DEV_ONLY audio-restoration processing and algorithm comparison in this repository.",
+    "rightsBoundary": "No production-use authorization, human perceptual acceptance, or real-world quality claim is made.",
+    "seed": 20261129,
+    "verifier": "verify_pack.py",
+    "verifierSha256": "0e4b9654e6febd46586a044420e416470e20496665888915bddbe7258a0eb82f"
+  },
+  "recipe": {
+    "cleanSignal": "sum of 250/500/1000/1750 Hz sine components at amplitudes 5000/2600/1400/600 PCM units; integer-cycle two-second duration",
+    "hardClip": "symmetrical ceiling at 60 percent of the relevant pre-clip sample peak",
+    "hum": "50 Hz at amplitude 330 plus 100 Hz at amplitude 132 PCM units",
+    "pairedRmsBlockGate": "A 0.25-second SplitMix64 noise-only prefix is added before the existing two-second paired body. The clean reference has matching silence in that prefix; after it, the clean and noisy bodies are byte-decoded sample-for-sample identical to the existing clean-reference.wav and white-noise-12db.wav files.",
+    "whiteNoise": "SplitMix64 stream; twelve U[-1,1] samples divided by two per frame; amplitude normalized to target 12 dB SNR against decoded clean PCM"
+  },
+  "schemaVersion": "ghatana.media.reference-pack.audio-restoration.v1",
+  "scope": "LOCAL_TEST_AND_DEV_ONLY_INPUTS; not production rights or quality qualification",
+  "tolerances": {
+    "cleanClippedPlateauSamples": {
+      "equals": 0
+    },
+    "combined250HzPhaseDeltaDegrees": {
+      "absoluteValueLessThan": 2.0
+    },
+    "combinedDegradedPlateauSamples": {
+      "greaterThan": 100
+    },
+    "hardClippedPlateauSamples": {
+      "greaterThan": 100
+    },
+    "pairedRmsBlockGateFixture": {
+      "cleanReferencePrefixAllZero": true,
+      "content250HzPhaseDeltaDegreesAbsoluteValueLessThan": 0.5,
+      "contentBestLagSamples": 0,
+      "contentSnrDb": {
+        "absoluteErrorLessThan": 0.05,
+        "target": 12.0
+      },
+      "noiseOnlyFrameRange": [
+        0,
+        12000
+      ],
+      "sourceAndCleanSuffixesMatchExistingFixtures": true,
+      "sourceNoisePrefixMatchesIndependentRecipe": true
+    },
+    "whiteNoise250HzPhaseDeltaDegrees": {
+      "absoluteValueLessThan": 0.5
+    },
+    "whiteNoiseAndCombinedBestLagSamples": {
+      "equals": 0,
+      "searchRange": [
+        -96,
+        96
+      ]
+    },
+    "whiteNoiseSnrDb": {
+      "absoluteErrorLessThan": 0.05,
+      "target": 12.0
+    }
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "taskId": "media.dev.transactional-event-outbox",
+  "slice": "PXD-268 E1.4 optional Event Plane bridge and core-readiness boundary",
+  "scope": "Focused local launcher behavior only. Does not qualify persistent native feed/policy, production readiness, an external Event Plane receipt, or consumer effects.",
+  "runtime": {
+    "gradle": "9.8.2",
+    "jdk": "27",
+    "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+    "compositeScope": "FOCUSED",
+    "focusedModules": "launcher"
+  },
+  "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/home/samujjwal/.gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH ./gradlew --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FOCUSED -Pghatana.media.focusedModules=launcher :services:media:launcher:test --tests com.ghatana.media.launcher.MediaRuntimeActiveTest.disabledOptionalEventPlaneDoesNotGateLocalCoreReadiness --tests com.ghatana.media.launcher.MediaRuntimeConfigValidationTest.eventPlaneDefaultsOffAndRejectsInvalidOrAmbiguousLegacyConfiguration --tests com.ghatana.media.launcher.MediaLifecyclePublisherTest.bridgeIsOptInAndMissingConfigurationDoesNotBlockCoreComposition --tests com.ghatana.media.launcher.MediaLifecyclePublisherTest.unreachableBridgeIsDegradedButRemainsConfiguredForBoundedRetry --no-parallel --max-workers=2 --console=plain",
+  "selectors": [
+    "MediaRuntimeActiveTest.disabledOptionalEventPlaneDoesNotGateLocalCoreReadiness",
+    "MediaRuntimeConfigValidationTest.eventPlaneDefaultsOffAndRejectsInvalidOrAmbiguousLegacyConfiguration",
+    "MediaLifecyclePublisherTest.bridgeIsOptInAndMissingConfigurationDoesNotBlockCoreComposition",
+    "MediaLifecyclePublisherTest.unreachableBridgeIsDegradedButRemainsConfiguredForBoundedRetry"
+  ],
+  "result": {
+    "passed": 4,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "gradleTasks": "135 actionable: 13 executed, 122 up-to-date"
+  },
+  "reports": [
+    {
+      "path": "ff9930a1a9ce1905c4f3e0a83f6f766de28de4cfe809d9ddf762d740b86357dc.xml",
+      "sha256": "ff9930a1a9ce1905c4f3e0a83f6f766de28de4cfe809d9ddf762d740b86357dc"
+    },
+    {
+      "path": "437e3b018d8e98df6ed41290a72959a46e6ba18800a88787f66f88eddc5b0360.xml",
+      "sha256": "437e3b018d8e98df6ed41290a72959a46e6ba18800a88787f66f88eddc5b0360"
+    },
+    {
+      "path": "ac79b19ccebe5f60ecd343403a89efac15252573efd148baa6a206f832c1921b.xml",
+      "sha256": "ac79b19ccebe5f60ecd343403a89efac15252573efd148baa6a206f832c1921b"
+    }
+  ],
+  "materialInputSha256": {
+    "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java": "732128503e8deba930cd527a6c20515e376b3174cabddff6a6e947db09539769",
+    "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntimeConfig.java": "15ee24762d5b716c0a0ad3b13cdcbf288bdaaa11869b790f7dd13ca0fa9cda12",
+    "launcher/src/main/java/com/ghatana/media/launcher/MediaLifecyclePublisher.java": "b73aa76c4c5336f51f6c440c85976f46525e81247d7fcf6f278721beae6e68c5",
+    "launcher/src/test/java/com/ghatana/media/launcher/MediaRuntimeActiveTest.java": "ab8afd193b3e1db7f61ac9620e63d1cac2273224bc8f62fe2cf65871f4decd74",
+    "launcher/src/test/java/com/ghatana/media/launcher/MediaRuntimeConfigValidationTest.java": "baae0eac02acae4b21939ba0a39825861179b3c40702b148792475f439f69cf0",
+    "launcher/src/test/java/com/ghatana/media/launcher/MediaLifecyclePublisherTest.java": "64bef40b63778df4e8689be316f9b3bad94ff908a389fa89b504ea68a1cee9ad",
+    ".product-experience/decision-log.md": "43bd8181095f5703d5fad18709690e2bd45f8c6b246c5b9107959dda555e7670",
+    ".env.example": "168d2b9245aa768f831fe6308663bab8af8dd6365d9a20e877b429a357024f4a",
+    "docs/OPERATIONS.md": "c8954a4f3ec29b534936b2a8eb6805b052f536a29043c3f0650382ea61564c42",
+    "docs/ARCHITECTURE.md": "cea9aabb17c50c932629363d27f3672076142e780199b443d588463782d413c5"
+  },
+  "diffCheck": "PASS"
+}

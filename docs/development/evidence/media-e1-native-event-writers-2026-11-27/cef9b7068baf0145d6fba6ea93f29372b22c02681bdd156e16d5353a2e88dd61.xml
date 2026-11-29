@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-11-28T14:40:03.267Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="32.792">
+  <properties/>
+  <testcase name="providerSuccessWithDeliveryRegistrationFailureCommitsTruthfulFailedJobAndNativeFailure()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="14.521"/>
+  <testcase name="h2VendorLineageCreatesTheSameOutputManifestSchema()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="4.241"/>
+  <testcase name="reconcilesConfirmedNoDispatchCancellationFromPersistedIntentWithoutAttempt()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.568"/>
+  <testcase name="persistsAndReadsBackAttemptBoundExplicitNoPackageWithRecordedEmptyManifest()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.604"/>
+  <testcase name="omitsAttemptIdForFailedJobOnlyAfterPersistedNoAttemptQuery()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.444"/>
+  <testcase name="rejectsWrongTenantPrincipalVersionDuplicateAndInvalidManifestsAtomically()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="1.508"/>
+  <testcase name="refusesNoAttemptIdentityWhenLegacyV011AttemptHistoryExists()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.335"/>
+  <testcase name="commitsConfirmedCancellationWithPersistedAttemptAndOriginIdentity()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.374"/>
+  <testcase name="persistsExactAttemptOutputRefsAndRejectsUnmappedEmptyTranscodeManifest()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.681"/>
+  <testcase name="successfulUnmappedCompletionCommitsCoreStateWithoutInventingAnEmptyManifestOrNativeEvent()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.376"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

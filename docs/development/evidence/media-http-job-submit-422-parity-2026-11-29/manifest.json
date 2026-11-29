@@ -1,0 +1,75 @@
+{
+  "schemaVersion": "ghatana.media.verification.evidence.v1",
+  "evidenceId": "media-http-job-submit-422-parity-2026-11-29",
+  "scope": "Local DEV_SOURCE_COMPOSITE POST /api/v1/jobs typed NOT_ADMITTED response contract with unadmitted STT fixture.",
+  "slice": "Document the existing HTTP 422 MEDIA_CAPABILITY_NOT_ADMITTED response for unadmitted job submission.",
+  "taskRefs": [
+    "media.dev.http-operation-parity"
+  ],
+  "runtime": {
+    "gradle": "9.8.2",
+    "jdk": "Temurin 27.0.1+35",
+    "database": "local job store fixture",
+    "artifactStore": "local file fixture"
+  },
+  "runs": [
+    {
+      "workingDirectory": "/home/samujjwal/Developments/ghatana-media",
+      "dependencyProfile": "DEV_SOURCE_COMPOSITE",
+      "compositeScope": "FULL",
+      "selector": "MediaJobReconciliationReadTest.unadmittedSpeechToTextReturnsTypedZeroEffectApiError and MediaHttpContractParityTest",
+      "command": "env JAVA_HOME=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2 GRADLE_USER_HOME=/tmp/ghatana-media-gradle PATH=/home/samujjwal/.gradle/jdks/eclipse_adoptium-27-amd64-linux.2/bin:$PATH /tmp/ghatana-media-gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/bin/gradle --offline --no-daemon -Pghatana.media.dependencyProfile=DEV_SOURCE_COMPOSITE -Pghatana.media.compositeScope=FULL :services:media:launcher:test --tests 'com.ghatana.media.launcher.MediaJobReconciliationReadTest.unadmittedSpeechToTextReturnsTypedZeroEffectApiError' --tests com.ghatana.media.launcher.MediaHttpContractParityTest --no-build-cache --no-parallel --max-workers=2 --console=plain",
+      "result": {
+        "tests": 6,
+        "skipped": 0,
+        "failures": 0,
+        "errors": 0,
+        "gradleSummary": "BUILD SUCCESSFUL; 135 actionable tasks (4 executed, 131 up-to-date)"
+      }
+    }
+  ],
+  "result": {
+    "tests": 6,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "diffCheck": "PASS"
+  },
+  "materials": [
+    {
+      "path": "docs/development/evidence/media-http-job-submit-422-parity-2026-11-29/fe4df591df83d82af4d1a923f61f9c2f29c903e53755066984799432446a3480.xml",
+      "sha256": "fe4df591df83d82af4d1a923f61f9c2f29c903e53755066984799432446a3480",
+      "role": "content-addressed JUnit report"
+    },
+    {
+      "path": "docs/development/evidence/media-http-job-submit-422-parity-2026-11-29/eb2f3f054cb80afb094f758d31e35e80a9b3a4ff8b4273e9a70d36c2ba541edb.xml",
+      "sha256": "eb2f3f054cb80afb094f758d31e35e80a9b3a4ff8b4273e9a70d36c2ba541edb",
+      "role": "content-addressed JUnit report"
+    },
+    {
+      "path": "contracts/openapi/media.yaml",
+      "sha256": "0cf33fb3c9e03a12f3b8aa7359ac2c386dff192e48fc06ca5f6d20cc5d9e2b74",
+      "role": "job submission 422 response contract"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaHttpContractParityTest.java",
+      "sha256": "4de48763df53bf48fc59537df475fd61698c858d96c4e7a60fe4f0c113223ad0",
+      "role": "job submission 422 contract assertion"
+    },
+    {
+      "path": "launcher/src/test/java/com/ghatana/media/launcher/MediaJobReconciliationReadTest.java",
+      "sha256": "cab8eabfc266b0a44d0705094472194475e6ff996478536fdb564de5a61c8b61",
+      "role": "existing typed zero-effect STT regression"
+    }
+  ],
+  "claims": [
+    "POST /api/v1/jobs now documents HTTP 422 through the shared Error response for a NOT_ADMITTED capability outcome.",
+    "The existing STT regression confirms query-free unadmitted submission returns 422/MEDIA_CAPABILITY_NOT_ADMITTED with no persisted job and no provider call.",
+    "MediaHttpContractParityTest asserts the operation documents 422; handler behavior was unchanged."
+  ],
+  "limitations": [
+    "Local unadmitted STT fixture only; no qualified STT provider, deployed identity, or production HTTP qualification is established.",
+    "HTTP-operation-parity remains OPEN for authentic owner/deployed identity and PolicyEngine admission plus complete route/journey acceptance."
+  ],
+  "sourceReuseAssessments": []
+}

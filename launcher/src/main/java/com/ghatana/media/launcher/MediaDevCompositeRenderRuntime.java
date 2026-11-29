@@ -288,7 +288,7 @@ final class MediaDevCompositeRenderRuntime {
                 outputs -> replay(tenantId, principalId, outputs),
                 () -> produce(tenantId, principalId, request, revision, timeline, planned, sources, evidence),
                 result -> List.of(new OutputRef("render", result.artifact().artifactId(),
-                        result.artifact().version().value())),
+                        result.artifact().versionId())),
                 () -> new MediaDevSpeechRuntime.SpeechRequestReusedException(
                         new IllegalArgumentException("requestId used with a different request")));
     }
@@ -1042,7 +1042,7 @@ final class MediaDevCompositeRenderRuntime {
         for (OutputRef ref : outputs) {
             if (!"render".equals(ref.role())) continue;
             return runtime.artifact(tenantId, principalId, ref.artifactId())
-                    .filter(artifact -> artifact.version().value().equals(ref.versionId()))
+                    .filter(artifact -> MediaDevRequestLedger.matchesOutput(artifact, ref))
                     .filter(artifact -> SCHEMA.equals(artifact.metadata().get("renderSchema")))
                     .map(MediaDevCompositeRenderRuntime::view)
                     .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));

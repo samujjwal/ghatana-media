@@ -367,9 +367,9 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                 () -> produce(tenantId, principalId, request, source, resolution),
                 result -> {
                     List<OutputRef> refs = new ArrayList<>();
-                    refs.add(new OutputRef("result", result.report().artifactId(), result.report().version().value()));
+                    refs.add(new OutputRef("result", result.report().artifactId(), result.report().versionId()));
                     if (result.chosen() != null) {
-                        refs.add(new OutputRef("chosen", result.chosen().artifactId(), result.chosen().version().value()));
+                        refs.add(new OutputRef("chosen", result.chosen().artifactId(), result.chosen().versionId()));
                     }
                     return refs;
                 },
@@ -380,7 +380,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                                  Resolution resolution) {
         OutputRef reportRef = outputs.getFirst();
         QualityResult found = reopenReport(tenantId, principalId, reportRef.artifactId())
-                .filter(r -> r.report().version().value().equals(reportRef.versionId()))
+                .filter(r -> MediaDevRequestLedger.matchesOutput(r.report(), reportRef))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
         Event applied = null;
         if (found.chosen() != null) {

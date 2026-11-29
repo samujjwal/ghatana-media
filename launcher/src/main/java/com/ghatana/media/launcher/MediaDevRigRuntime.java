@@ -291,9 +291,9 @@ final class MediaDevRigRuntime {
                 outputs -> replay(tenantId, principalId, outputs),
                 () -> produce(tenantId, principalId, request, parsed, assets),
                 render -> List.of(
-                        new OutputRef("manifest", render.manifest().artifactId(), render.manifest().version().value()),
-                        new OutputRef("video", render.video().artifactId(), render.video().version().value()),
-                        new OutputRef("glb", render.glb().artifactId(), render.glb().version().value())),
+                        new OutputRef("manifest", render.manifest().artifactId(), render.manifest().versionId()),
+                        new OutputRef("video", render.video().artifactId(), render.video().versionId()),
+                        new OutputRef("glb", render.glb().artifactId(), render.glb().versionId())),
                 RigRequestReusedException::new);
     }
 
@@ -301,7 +301,7 @@ final class MediaDevRigRuntime {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("manifest")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
         return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.manifest().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.manifest(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }
 

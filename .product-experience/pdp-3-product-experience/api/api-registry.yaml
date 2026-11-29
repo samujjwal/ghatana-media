@@ -1,11 +1,11 @@
 schemaVersion: media.api-registry.v1
 productId: media
 source: contracts/openapi/media.yaml
-status: source-inventory; five-bounded-upload-artifact-definition-crosslinks; full-wire-semantics-runtime-admission-and-independent-review-open
+status: source-inventory; five-bounded-upload-artifact-definition-crosslinks-plus-four-PXD-268-native-event-operation-definitions; full-wire-runtime-parity-admission-and-independent-review-open
 authorityDisposition: OpenAPI-and-runtime-route-manifest-provide-exact-observed-route-identities; bounded-PDP1-operation-slices-own-only-the-crosslinked-product-meaning; neither source-proves-production-host-qualification
-semanticAuthority: exact PDP-1 operation slices govern only the five individually crosslinked upload/artifact identities; other operation bindings remain unresolved
-sourceAlignment: all-30-OpenAPI-operationIds-exactly-match-route-manifest-method-path-operationId
-boundedDefinitionBindingCount: 5
+semanticAuthority: exact PDP-1 operation slices govern the five upload/artifact identities; PXD-268 owns the four additive native-event operation semantics; other operation bindings remain unresolved
+sourceAlignment: 30 existing OpenAPI operationIds match the current route manifest; the four PXD-268 route IDs are source-defined and current runtime/OpenAPI parity remains BUILD work
+boundedDefinitionBindingCount: 9
 unresolvedLogicalOperationBindings: 25
 operations:
   - id: media.http.getMediaHealth
@@ -198,6 +198,46 @@ operations:
     requestSchema: none
     responseStatuses: [200, 404]
     experienceBinding: pending-owner-review
+  - id: media.http.listMediaLifecycleEvents
+    contractFile: operations/listMediaLifecycleEvents.yaml
+    method: GET
+    path: "/api/v1/lifecycle-events"
+    operationId: listMediaLifecycleEvents
+    parameters: [limit, cursor]
+    requestSchema: none
+    responseSchema: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/MediaLifecycleEventPage.v1
+    responseStatuses: [200, 400, 401, 403, 410, 503]
+    experienceBinding: PXD-268-native-feed-v1; runtime-not-admitted
+  - id: media.http.getMediaLifecycleCheckpoint
+    contractFile: operations/getMediaLifecycleCheckpoint.yaml
+    method: GET
+    path: "/api/v1/lifecycle-events/checkpoint"
+    operationId: getMediaLifecycleCheckpoint
+    parameters: []
+    requestSchema: none
+    responseSchema: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/MediaLifecycleCheckpoint.v1
+    responseStatuses: [200, 401, 403, 410, 503]
+    experienceBinding: PXD-268-native-feed-v1; runtime-not-admitted
+  - id: media.http.acknowledgeMediaLifecycleEvents
+    contractFile: operations/acknowledgeMediaLifecycleEvents.yaml
+    method: PUT
+    path: "/api/v1/lifecycle-events/checkpoint"
+    operationId: acknowledgeMediaLifecycleEvents
+    parameters: []
+    requestSchema: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/LifecycleCheckpointAck.v1
+    responseSchema: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/MediaLifecycleCheckpoint.v1
+    responseStatuses: [200, 400, 401, 403, 409, 410, 503]
+    experienceBinding: PXD-268-native-feed-v1; delivery-receipt-only; runtime-not-admitted
+  - id: media.http.getMediaJobByLifecycleRef
+    contractFile: operations/getMediaJobByLifecycleRef.yaml
+    method: GET
+    path: "/api/v1/jobs/by-lifecycle-ref/{aggregateRef}"
+    operationId: getMediaJobByLifecycleRef
+    parameters: []
+    requestSchema: none
+    responseSchema: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/MediaLifecycleJobReadback.v1
+    responseStatuses: [200, 401, 403, 404, 503]
+    experienceBinding: PXD-268-terminal-readback; runtime-not-admitted
   - id: media.http.cancelMediaJob
     contractFile: operations/cancelMediaJob.yaml
     method: POST

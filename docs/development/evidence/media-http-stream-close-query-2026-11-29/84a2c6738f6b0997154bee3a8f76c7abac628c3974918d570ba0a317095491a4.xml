@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaHttpContractParityTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-11-29T15:54:20.975Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="1.409">
+  <properties/>
+  <testcase name="jobCancellationDeclaresNoQueryParameters()" classname="com.ghatana.media.launcher.MediaHttpContractParityTest" time="0.502"/>
+  <testcase name="runtimeManifestRouteInventoryAndOpenApiOperationsAreIdentical()" classname="com.ghatana.media.launcher.MediaHttpContractParityTest" time="0.211"/>
+  <testcase name="consentGrantAndStreamOpenDoNotClaimReplaySafeIdempotency()" classname="com.ghatana.media.launcher.MediaHttpContractParityTest" time="0.064"/>
+  <testcase name="streamOpenDeclaresNoQueryParameters()" classname="com.ghatana.media.launcher.MediaHttpContractParityTest" time="0.048"/>
+  <testcase name="consentGrantDeclaresNoQueryParameters()" classname="com.ghatana.media.launcher.MediaHttpContractParityTest" time="0.054"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -38,6 +38,9 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 class DelegatingMultimodalProviderTest {
 
     private static final String SHA = "ab".repeat(32);
+    private static final String TARGET_CAPABILITY_REF = "media.multimodal.observe.source-grounded";
+    private static final String TARGET_OPERATION_REF =
+            "media.operation.capability.media-multimodal-observe-source-grounded";
 
     @Test
     void preparedIdentityKeepsUnknownSubmissionAndReadbackBoundToTheSameAttempt() throws Exception {
@@ -947,7 +950,7 @@ class DelegatingMultimodalProviderTest {
     private static ProcessingJobRequest twoChildRequest() {
         var spec = new MultimodalOperationSpec(
                 MultimodalOperationSpec.SPEC_VERSION,
-                "cap", "op", 1, "src", "sha256:" + SHA, SHA,
+                TARGET_CAPABILITY_REF, TARGET_OPERATION_REF, 1, "src", "sha256:" + SHA, SHA,
                 List.of(new MultimodalOperationSpec.ChildOperationSpec(
                         "stt", JobType.SPEECH_TO_TEXT, "stt-art",
                         "sha256:" + SHA, SHA, "", Map.of()),
@@ -957,7 +960,9 @@ class DelegatingMultimodalProviderTest {
                 null, Map.of());
         return new ProcessingJobRequest("req-1", "tenant-a", "principal-a", "corr-1",
                 "src", "sha256:" + SHA, JobType.MULTIMODAL, "",
-                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()));
+                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()),
+                MediaGovernanceContext.compatibilityDefault(), spec.operationRef(),
+                (long) spec.operationVersion());
     }
 
     private static ProcessingJobRequest crossModalRequest() {
@@ -983,27 +988,30 @@ class DelegatingMultimodalProviderTest {
                 null, Map.of("analysisRequest", analysisRequest));
         return new ProcessingJobRequest("req-1", "tenant-a", "principal-a", "corr-1",
                 "src", "sha256:" + SHA, JobType.MULTIMODAL, "",
-                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()));
+                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()),
+                MediaGovernanceContext.compatibilityDefault(), spec.operationRef(),
+                (long) spec.operationVersion());
     }
 
     private static ProcessingJobRequest singleChildRequest(
             Map<String, Object> childParameters, MediaGovernanceContext governance) {
         var spec = new MultimodalOperationSpec(
                 MultimodalOperationSpec.SPEC_VERSION,
-                "cap", "op", 1, "src", "sha256:" + SHA, SHA,
+                TARGET_CAPABILITY_REF, TARGET_OPERATION_REF, 1, "src", "sha256:" + SHA, SHA,
                 List.of(new MultimodalOperationSpec.ChildOperationSpec(
                         "stt", JobType.SPEECH_TO_TEXT, "child-art",
                         "sha256:" + SHA, SHA, "", childParameters)),
                 null, Map.of());
         return new ProcessingJobRequest("req-1", "tenant-a", "principal-a", "corr-1",
                 "src", "sha256:" + SHA, JobType.MULTIMODAL, "",
-                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()), governance);
+                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()), governance,
+                spec.operationRef(), (long) spec.operationVersion());
     }
 
     private static ProcessingContext clockedContext(FixtureDispatcher dispatcher) {
         var spec = new MultimodalOperationSpec(
                 MultimodalOperationSpec.SPEC_VERSION,
-                "cap", "op", 1, "src", "sha256:" + SHA, SHA,
+                TARGET_CAPABILITY_REF, TARGET_OPERATION_REF, 1, "src", "sha256:" + SHA, SHA,
                 List.of(new MultimodalOperationSpec.ChildOperationSpec(
                         "stt", JobType.SPEECH_TO_TEXT, "child-art",
                         "sha256:" + SHA, SHA, "", Map.of())),
@@ -1012,7 +1020,9 @@ class DelegatingMultimodalProviderTest {
                 Map.of());
         var request = new ProcessingJobRequest("req-1", "tenant-a", "principal-a", "corr-1",
                 "src", "sha256:" + SHA, JobType.MULTIMODAL, "",
-                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()));
+                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()),
+                MediaGovernanceContext.compatibilityDefault(), spec.operationRef(),
+                (long) spec.operationVersion());
         return new ProcessingContext(request, artifact(), new Cancellation(), null,
                 null, null, dispatcher);
     }
@@ -1020,14 +1030,16 @@ class DelegatingMultimodalProviderTest {
     private static ProcessingJobRequest request() {
         var spec = new MultimodalOperationSpec(
                 MultimodalOperationSpec.SPEC_VERSION,
-                "cap", "op", 1, "src", "sha256:" + SHA, SHA,
+                TARGET_CAPABILITY_REF, TARGET_OPERATION_REF, 1, "src", "sha256:" + SHA, SHA,
                 List.of(new MultimodalOperationSpec.ChildOperationSpec(
                         "stt", JobType.SPEECH_TO_TEXT, "child-art",
                         "sha256:" + SHA, SHA, "", Map.of())),
                 null, Map.of());
         return new ProcessingJobRequest("req-1", "tenant-a", "principal-a", "corr-1",
                 "src", "sha256:" + SHA, JobType.MULTIMODAL, "",
-                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()));
+                Map.of(MultimodalOperationSpec.PARAMETERS_KEY, spec.toParametersValue()),
+                MediaGovernanceContext.compatibilityDefault(), spec.operationRef(),
+                (long) spec.operationVersion());
     }
 
     private static MediaArtifact artifact() {

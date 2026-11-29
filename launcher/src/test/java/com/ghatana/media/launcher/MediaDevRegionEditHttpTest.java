@@ -355,7 +355,7 @@ class MediaDevRegionEditHttpTest {
             Map<String, Object> notATrack = editMap("t-4", 1, h, Map.of("type", "FILL"), 4, 0);
             Map<String, Object> ref = (Map<String, Object>) notATrack.get("track");
             ref.put("artifactId", h.video().artifactId());
-            ref.put("artifactVersionId", h.video().version().value());
+            ref.put("artifactVersionId", h.video().versionId());
             HttpResponse<String> wrongKind = send(h.base(), "POST", LINEAGES + "/line-5/edits", JSON.writeValueAsString(notATrack),
                     OWNER, PERMISSIONS);
             assertThat(wrongKind.statusCode()).isEqualTo(422);
@@ -440,7 +440,7 @@ class MediaDevRegionEditHttpTest {
 
     private static String lineageBody(String lineageId, MediaArtifact video) throws Exception {
         return JSON.writeValueAsString(Map.of("lineageId", lineageId, "artifactId", video.artifactId(),
-                "artifactVersionId", video.version().value()));
+                "artifactVersionId", video.versionId()));
     }
 
     private static Map<String, Object> editMap(String requestId, int baseVersion, Harness h, Map<String, Object> effect,
@@ -449,7 +449,7 @@ class MediaDevRegionEditHttpTest {
         body.put("requestId", requestId);
         body.put("baseVersion", baseVersion);
         body.put("track", new LinkedHashMap<>(Map.of("artifactId", h.tracks().artifactId(),
-                "artifactVersionId", h.tracks().version().value(), "trackId", "t1")));
+                "artifactVersionId", h.tracks().versionId(), "trackId", "t1")));
         body.put("effect", effect);
         body.put("paddingPx", padding);
         body.put("encoder", Map.of("crf", crf));
@@ -485,7 +485,7 @@ class MediaDevRegionEditHttpTest {
         }
         Map<String, Object> document = new LinkedHashMap<>();
         document.put("schema", MediaDevVisionTrackingRuntime.TRACKS_SCHEMA);
-        document.put("source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.version().value(),
+        document.put("source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
                 "sha256", source.sha256(), "contentType", source.contentType()));
         document.put("video", Map.of("width", W, "height", H, "timeBase", Map.of("num", 1, "den", 10240),
                 "frameCount", pts.length));
@@ -499,14 +499,14 @@ class MediaDevRegionEditHttpTest {
         metadata.put("visionSchema", MediaDevVisionRuntime.SCHEMA);
         metadata.put("kind", MediaDevVisionTrackingRuntime.KIND_TRACKS);
         metadata.put("requestId", requestId);
-        metadata.put("source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.version().value(),
+        metadata.put("source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
                 "sha256", source.sha256()));
         MediaArtifact artifact = upload(runtime, "tracks-" + requestId + ".json", "application/json", bytes, metadata);
         if (throughLedger) {
             String fingerprint = MediaDevRequestLedger.fingerprint("fixture", requestId);
             ledger.run(TENANT, OWNER, MediaDevVisionTrackingRuntime.LANE_TRACK, requestId, fingerprint,
                     outputs -> artifact, () -> artifact,
-                    result -> List.of(new OutputRef("result", result.artifactId(), result.version().value())),
+                    result -> List.of(new OutputRef("result", result.artifactId(), result.versionId())),
                     IllegalStateException::new);
         }
         return artifact;

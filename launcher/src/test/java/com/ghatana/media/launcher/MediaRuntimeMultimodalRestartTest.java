@@ -37,6 +37,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** M5: restart recovery of a crashed multimodal parent from durable spec + child states. */
 class MediaRuntimeMultimodalRestartTest {
 
+    private static final String TARGET_CAPABILITY_REF = "media.multimodal.observe.source-grounded";
+    private static final String TARGET_OPERATION_REF =
+            "media.operation.capability.media-multimodal-observe-source-grounded";
+
     private static LocalMediaRuntimeSupport.JobStore crashRecoveryJobStore() {
         // These restart cases model a worker process that has been gone long enough for its
         // lease to expire. Advance only the fixture recovery clock; live lease protection in
@@ -95,7 +99,7 @@ class MediaRuntimeMultimodalRestartTest {
                 "stt", JobType.SPEECH_TO_TEXT, "child-artifact", childVersion,
                 childDigest, "", sttParameters());
         var operation = new MultimodalOperationSpec(
-                MultimodalOperationSpec.SPEC_VERSION, "cap", "op", 1,
+                MultimodalOperationSpec.SPEC_VERSION, TARGET_CAPABILITY_REF, TARGET_OPERATION_REF, 1,
                 "parent-artifact", parentVersion, parentDigest, List.of(declared), null, Map.of());
         var parent = new ProcessingJobRequest("req-mm", "tenant-a", "principal-a", "corr-mm",
                 "parent-artifact", parentVersion, JobType.MULTIMODAL, "",
@@ -104,7 +108,8 @@ class MediaRuntimeMultimodalRestartTest {
                         com.ghatana.media.runtime.MediaRuntimeContracts.DataClassification.CONFIDENTIAL,
                         "us", Set.of("us"), true, "short-lived-media", false, false, "",
                         com.ghatana.media.runtime.MediaRuntimeContracts.BiometricSensitivity.NONE,
-                        com.ghatana.media.runtime.MediaRuntimeContracts.AutomationRisk.ASSISTIVE));
+                        com.ghatana.media.runtime.MediaRuntimeContracts.AutomationRisk.ASSISTIVE),
+                operation.operationRef(), (long) operation.operationVersion());
         var child = new ProcessingJobRequest("req-mm:stt", "tenant-a", "principal-a", "corr-mm:stt",
                 "child-artifact", childVersion, JobType.SPEECH_TO_TEXT, "", sttParameters(),
                 parent.governanceContext());
@@ -132,24 +137,39 @@ class MediaRuntimeMultimodalRestartTest {
         var parent = new ProcessingJob("parent", "parent-request", "tenant-a", "principal-a",
                 "source", JobType.MULTIMODAL, "mm", JobStatus.OUTCOME_UNKNOWN,
                 now, now, null, Map.of(), "", 1, sourceVersion,
-                "sha256:" + "b".repeat(64));
+                "sha256:" + "b".repeat(64), TARGET_OPERATION_REF, 1L);
         var child = new MultimodalOperationSpec.ChildOperationSpec(
                 "stt", JobType.SPEECH_TO_TEXT, "stt-artifact",
                 "sha256:" + "c".repeat(64), "c".repeat(64), "", Map.of());
         var matching = new MultimodalOperationSpec(
-                MultimodalOperationSpec.SPEC_VERSION, "cap", "op", 1,
+                MultimodalOperationSpec.SPEC_VERSION, TARGET_CAPABILITY_REF, TARGET_OPERATION_REF, 1,
                 "source", sourceVersion, sourceDigest, List.of(child), null, Map.of());
         var wrongArtifact = new MultimodalOperationSpec(
-                MultimodalOperationSpec.SPEC_VERSION, "cap", "op", 1,
+                MultimodalOperationSpec.SPEC_VERSION, TARGET_CAPABILITY_REF, TARGET_OPERATION_REF, 1,
                 "other-source", sourceVersion, sourceDigest, List.of(child), null, Map.of());
         String otherDigest = "d".repeat(64);
         var wrongVersion = new MultimodalOperationSpec(
-                MultimodalOperationSpec.SPEC_VERSION, "cap", "op", 1,
+                MultimodalOperationSpec.SPEC_VERSION, TARGET_CAPABILITY_REF, TARGET_OPERATION_REF, 1,
                 "source", "sha256:" + otherDigest, otherDigest, List.of(child), null, Map.of());
+        var wrongOperation = new MultimodalOperationSpec(
+                MultimodalOperationSpec.SPEC_VERSION,
+                "media.multimodal.describe", "media.operation.capability.media-multimodal-describe", 1,
+                "source", sourceVersion, sourceDigest, List.of(child), null, Map.of());
+        var missingOperationBinding = new ProcessingJob(
+                "parent", "parent-request", "tenant-a", "principal-a", "source", JobType.MULTIMODAL,
+                "mm", JobStatus.OUTCOME_UNKNOWN, now, now, null, Map.of(), "", 1, sourceVersion,
+                "sha256:" + "b".repeat(64));
+        var wrongOperationVersion = new ProcessingJob(
+                "parent", "parent-request", "tenant-a", "principal-a", "source", JobType.MULTIMODAL,
+                "mm", JobStatus.OUTCOME_UNKNOWN, now, now, null, Map.of(), "", 1, sourceVersion,
+                "sha256:" + "b".repeat(64), TARGET_OPERATION_REF, 2L);
 
         assertThat(MediaRuntime.matchesMultimodalParentSourceBinding(parent, matching)).isTrue();
         assertThat(MediaRuntime.matchesMultimodalParentSourceBinding(parent, wrongArtifact)).isFalse();
         assertThat(MediaRuntime.matchesMultimodalParentSourceBinding(parent, wrongVersion)).isFalse();
+        assertThat(MediaRuntime.matchesMultimodalParentSourceBinding(parent, wrongOperation)).isFalse();
+        assertThat(MediaRuntime.matchesMultimodalParentSourceBinding(missingOperationBinding, matching)).isFalse();
+        assertThat(MediaRuntime.matchesMultimodalParentSourceBinding(wrongOperationVersion, matching)).isFalse();
         assertThat(MediaRuntime.matchesMultimodalParentSourceBinding(null, matching)).isFalse();
     }
 
@@ -159,7 +179,7 @@ class MediaRuntimeMultimodalRestartTest {
         var parent = new ProcessingJob("parent", "parent-request", "tenant-a", "principal-a",
                 "source", JobType.MULTIMODAL, "mm", JobStatus.OUTCOME_UNKNOWN,
                 now, now, null, Map.of(), "", 1, "sha256:" + "a".repeat(64),
-                "sha256:" + "b".repeat(64));
+                "sha256:" + "b".repeat(64), TARGET_OPERATION_REF, 1L);
         var childSpec = new MultimodalOperationSpec.ChildOperationSpec(
                 "stt", JobType.SPEECH_TO_TEXT, "stt-artifact",
                 "sha256:" + "c".repeat(64), "c".repeat(64), "", Map.of());
@@ -352,7 +372,7 @@ class MediaRuntimeMultimodalRestartTest {
     }
 
     @Test
-    void crashedParentWithFailedAndCancelledChildrenDoesNotClaimNoEffect() throws Exception {
+    void crashedParentWithFailedAndUnconfirmedCancellationDoesNotClaimNoEffect() throws Exception {
         var root = Files.createTempDirectory("media-mm-restart-cancelled-child-");
         var jobStore = crashRecoveryJobStore();
         var submitted = new CountDownLatch(1);
@@ -368,17 +388,24 @@ class MediaRuntimeMultimodalRestartTest {
         awaitStatus(jobStore, "req-mm:stt", JobStatus.FAILED);
         awaitStatus(jobStore, "req-mm:vision", JobStatus.RUNNING);
         var vision = jobStore.findByRequest("tenant-a", "req-mm:vision").orElseThrow();
-        assertThat(runtime1.cancel("tenant-a", "principal-a", vision.jobId()).status())
-                .isEqualTo(JobStatus.CANCELLED);
+        var cancellation = runtime1.requestJobCancellation(
+                "tenant-a", "principal-a", vision.jobId(), "cancel-vision-restart",
+                vision.version(), "USER_REQUEST");
+        assertThat(cancellation.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
+        var afterStopAcknowledgement = jobStore.findByRequest("tenant-a", "req-mm:vision").orElseThrow();
+        assertThat(afterStopAcknowledgement.status()).isEqualTo(JobStatus.RUNNING);
+        assertThat(((Map<?, ?>) afterStopAcknowledgement.result().get("cancellationRequest"))
+                .get("providerOutcome")).isEqualTo("CONFIRMED");
         runtime1.close();
 
         var runtime2 = runtime(root, jobStore, providers);
         try {
+            awaitStatus(jobStore, "req-mm:vision", JobStatus.OUTCOME_UNKNOWN);
             var parent = jobStore.findByRequest("tenant-a", "req-mm").orElseThrow();
             assertThat(parent.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
             assertThat(parent.result()).containsEntry("providerOutcome", "UNKNOWN");
             assertThat(jobStore.findByRequest("tenant-a", "req-mm:vision").orElseThrow().status())
-                    .isEqualTo(JobStatus.CANCELLED);
+                    .isEqualTo(JobStatus.OUTCOME_UNKNOWN);
         } finally {
             runtime2.close();
         }
@@ -690,7 +717,7 @@ class MediaRuntimeMultimodalRestartTest {
             com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact source,
             com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact child) {
         return new MultimodalOperationSpec(
-                MultimodalOperationSpec.SPEC_VERSION, "cap", "op", 1,
+                MultimodalOperationSpec.SPEC_VERSION, TARGET_CAPABILITY_REF, TARGET_OPERATION_REF, 1,
                 source.artifactId(), source.version().value(), source.sha256(),
                 List.of(new MultimodalOperationSpec.ChildOperationSpec("stt",
                         JobType.SPEECH_TO_TEXT, child.artifactId(), child.version().value(),
@@ -705,7 +732,7 @@ class MediaRuntimeMultimodalRestartTest {
             com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact stt,
             com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact vision) {
         return new MultimodalOperationSpec(
-                MultimodalOperationSpec.SPEC_VERSION, "cap", "op", 1,
+                MultimodalOperationSpec.SPEC_VERSION, TARGET_CAPABILITY_REF, TARGET_OPERATION_REF, 1,
                 source.artifactId(), source.version().value(), source.sha256(),
                 List.of(new MultimodalOperationSpec.ChildOperationSpec("stt",
                                 JobType.SPEECH_TO_TEXT, stt.artifactId(), stt.version().value(),
@@ -728,7 +755,8 @@ class MediaRuntimeMultimodalRestartTest {
                         com.ghatana.media.runtime.MediaRuntimeContracts.DataClassification.CONFIDENTIAL,
                         "us", Set.of("us"), true, "short-lived-media", false, false, "",
                         com.ghatana.media.runtime.MediaRuntimeContracts.BiometricSensitivity.NONE,
-                        com.ghatana.media.runtime.MediaRuntimeContracts.AutomationRisk.ASSISTIVE));
+                        com.ghatana.media.runtime.MediaRuntimeContracts.AutomationRisk.ASSISTIVE),
+                spec.operationRef(), (long) spec.operationVersion());
     }
 
     private static com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact artifact(

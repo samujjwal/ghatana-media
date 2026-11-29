@@ -745,7 +745,10 @@ export type {
 } from './dev-creative-output.js';
 
 export { MediaDevOnlySimulationClient } from './dev-simulation.js';
-export type { DevSimulation, DevSimulationArtifact, DevSimulationLineage } from './dev-simulation.js';
+export type {
+  DevSimulation, DevSimulationArtifact, DevSimulationJsonValue, DevSimulationLineage,
+  DevSimulationRequest, DevSimulationScenario,
+} from './dev-simulation.js';
 
 export {
   MediaSceneTextAdmissionError, recognizeAuthorizedMediaSceneText,

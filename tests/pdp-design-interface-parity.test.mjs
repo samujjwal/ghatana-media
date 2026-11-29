@@ -137,6 +137,7 @@ test("HTTP health and diagnostic identities have exact source-backed transport d
     boundedDefinition: Object.keys(surface.boundedDefinitionBindings.identities),
     transportOnly: nonOperation.TRANSPORT_ONLY,
     readinessReadModel: nonOperation.READINESS_READ_MODEL,
+    sourceBoundNotAdmitted: surface.sourceBoundNotAdmitted,
     unresolved: surface.unresolved,
   };
   assertPartition(surface.identities, groups, "HTTP");
@@ -146,6 +147,7 @@ test("HTTP health and diagnostic identities have exact source-backed transport d
     boundedDefinition: groups.boundedDefinition.length,
     transportOnly: groups.transportOnly.length,
     readinessReadModel: groups.readinessReadModel.length,
+    sourceBoundNotAdmitted: groups.sourceBoundNotAdmitted.length,
     unresolved: groups.unresolved.length,
   });
   assert.deepEqual(parity.typedInterfaceIdentityDispositions.http.transportOnly, groups.transportOnly);
@@ -224,6 +226,8 @@ test("HTTP identities carry exact route, request/result, role, and bounded-or-ca
   const bounded = surface.boundedDefinitionBindings.identities;
   const transport = new Set(surface.sourceBackedNonOperationDispositions.TRANSPORT_ONLY);
   const readinessReadModel = new Set(surface.sourceBackedNonOperationDispositions.READINESS_READ_MODEL);
+  const sourceBoundNotAdmitted = new Set(surface.sourceBoundNotAdmitted);
+  const lifecycleBinding = surface.sourceBoundNotAdmittedBindings;
   const candidates = new Map(Object.entries(surface.proposedSemanticCandidates).flatMap(([family, ids]) => ids.map((id) => [id, family])));
   const fieldParityCounts = {};
   assert.equal(contracts.length, surface.denominator);
@@ -276,6 +280,21 @@ test("HTTP identities carry exact route, request/result, role, and bounded-or-ca
       assert.equal(contract.role, "READINESS_READ_MODEL");
       assert.equal(contract.canonicalOperationRef, null);
       assert.match(contract.bindingBasis, /not a Media domain operation, provider admission, technical qualification/u);
+    } else if (sourceBoundNotAdmitted.has(contract.identity)) {
+      assert.equal(contract.bindingStatus, "SOURCE_BOUND_NOT_ADMITTED");
+      assert.equal(contract.fieldParityStatus,
+        "SOURCE_BOUND_NOT_ADMITTED; exact-route-and-schema-source-only; no-domain-operation-field-parity");
+      assert.equal(contract.role, "SOURCE_BOUND_NOT_ADMITTED");
+      assert.equal(contract.canonicalOperationRef, null,
+        `${contract.identity} must not infer a canonical operation from route naming`);
+      assert.deepEqual(contract.sourceBindings, {
+        decisionRef: lifecycleBinding.decisionRef,
+        pdp1EventContractRef: lifecycleBinding.pdp1EventContractRef,
+        pdp3ApiRegistryRef: `${lifecycleBinding.pdp3ApiRegistryRef}/@id=media.http.${contract.identity}`,
+      });
+      assert.equal(lifecycleBinding.runtimeAdmission, "NOT_ADMITTED");
+      assert.match(lifecycleBinding.boundary, /no-accepted-domain-operation-equivalence-or-runtime-admission/u);
+      assert.match(contract.bindingBasis, /PXD-268.*no accepted domain-operation equivalence or runtime admission/u);
     } else if (bounded[contract.identity]) {
       assert.equal(contract.bindingStatus, "BOUNDED_DEFINITION");
       assert.equal(contract.fieldParityStatus, "BOUNDED_DEFINITION_ONLY; full-wire-field-parity-not-asserted");
@@ -298,6 +317,7 @@ test("HTTP identities carry exact route, request/result, role, and bounded-or-ca
     "SOURCE_BACKED_NON_OPERATION; canonical-operation-field-parity-not-applicable": 9,
     "FAMILY_CANDIDATE_ONLY; leaf-and-field-parity-not-asserted": 16,
     "BOUNDED_DEFINITION_ONLY; full-wire-field-parity-not-asserted": 5,
+    "SOURCE_BOUND_NOT_ADMITTED; exact-route-and-schema-source-only; no-domain-operation-field-parity": 4,
   });
 });
 

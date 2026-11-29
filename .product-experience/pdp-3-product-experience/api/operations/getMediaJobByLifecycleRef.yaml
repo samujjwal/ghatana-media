@@ -1,0 +1,28 @@
+schemaVersion: media.api-operation.v1
+operationId: getMediaJobByLifecycleRef
+route: { method: GET, path: "/api/v1/jobs/by-lifecycle-ref/{aggregateRef}" }
+decisionRef: .product-experience/decision-log.md#PXD-268
+authorityRefs:
+  - .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/terminalReadback
+  - .product-experience/pdp-2-design-interface-system/api/auth.yaml#nativeLifecycleEventOperations
+authentication: verified-host-identity
+permission: media:job:read
+path:
+  aggregateRef: { type: string, pattern: '^r1_[0-9a-f]{64}$' }
+  scope: trusted-tenant-only
+authorization: bypass-handler-aggregate-readiness-preflight; current-exact-Media-job-read-PolicyEngine-ALLOW-for-verified-tenant/principal-and-requested-aggregateRef-declared-read-scope-before-persisted-store-readiness/alias-resolution; after-ALLOW-check-feed-store-readiness-then-resolve-alias-and-read-canonical-job; alias-possession-is-not-authority
+response:
+  status: 200
+  schema: MediaLifecycleJobReadback.v1
+  schemaRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/publicV1Crosswalk/schemas/MediaLifecycleJobReadback.v1
+  fields: [authorityRef, aggregateRef, jobState, aggregateVersion, terminal, optional-transcodeResult]
+  transcodeResult: exact-committed-MediaTranscodeResult.v1-when-present; never-inferred-from-provider-JSON; explicit-no-package-means-NO_RECONSTRUCTION_OR_INFERENCE-and-does-not-prove-delivery-or-recipient-acknowledgement
+  jobIdentity: never-return-raw-canonical-job-id
+  finality: only-the-current-canonical-job-row-establishes-terminal-state
+errors:
+  401: missing-or-invalid-verified-identity
+  403: missing-current-exact-PolicyEngine-ALLOW
+  404: alias-unknown-ambiguous-or-outside-authorized-scope
+  503: authoritative-PolicyEngine-or-alias-index-or-canonical-job-store-unavailable
+negativeCases: [redacted-reference-possession-treated-as-authority,cross-tenant-alias-resolution,stale-policy-reused,event-terminal-flag-used-as-job-finality,raw-job-id-returned]
+status: owner-defined-contract; implementation-and-runtime-admission-open

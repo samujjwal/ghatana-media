@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-11-29T01:43:34.984Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="12.483">
+  <properties/>
+  <testcase name="missingManifestForExactMappedVisionOrMultimodalBindingRejectsBeforePersistingFinality()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="6.261"/>
+  <testcase name="mappedOperationRegistryMatchesP1TerminalOutputMappings()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.006"/>
+  <testcase name="successfulUnmappedVisionCompletionCommitsCoreStateWithoutInventingAnEmptyManifestOrNativeEvent()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.294"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

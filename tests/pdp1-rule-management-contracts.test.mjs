@@ -410,7 +410,7 @@ test("PDP-1 rule proposal identity is registered without entering canonical oper
   const operations = parse(readFileSync(resolve(root, ".product-experience/pdp-1-domain-data/operations.yaml"), "utf8"));
   const objects = parse(readFileSync(resolve(root, ".product-experience/pdp-1-domain-data/domain-objects.yaml"), "utf8"));
   const values = parse(readFileSync(resolve(root, ".product-experience/pdp-1-domain-data/value-objects.yaml"), "utf8"));
-  assert.equal(objects.objects.length, 39);
+  assert.equal(objects.objects.length, 40);
   assert.equal(values.values.length, 13);
   assert.equal(buildPdp1SourceCensus(root).sourceRecordCount.canonicalOperationSchemaCount, 448);
   assert.equal(operations.ownerDefinedOperationContracts.records.some((row) => ["media.rules.compile-candidate.v1", "media.rules.validate-candidate.v1", "media.rules.reuse-candidate.v1"].includes(row.id)), false);

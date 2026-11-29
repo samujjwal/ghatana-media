@@ -249,7 +249,7 @@ final class MediaDevReferenceSceneRuntime {
         return ledger.run(tenantId, principalId, LANE_SET, request.requestId(), fingerprint,
                 outputs -> replaySet(tenantId, principalId, outputs),
                 () -> produceSet(tenantId, principalId, request, resolved),
-                set -> List.of(new OutputRef("set", set.artifact().artifactId(), set.artifact().version().value())),
+                set -> List.of(new OutputRef("set", set.artifact().artifactId(), set.artifact().versionId())),
                 RefSceneRequestReusedException::new);
     }
 
@@ -297,7 +297,7 @@ final class MediaDevReferenceSceneRuntime {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("set")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_SET));
         return reopenSet(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_SET));
     }
 
@@ -342,10 +342,10 @@ final class MediaDevReferenceSceneRuntime {
                 () -> produce(tenantId, principalId, request, spec, specSha, set, used),
                 run -> {
                     List<OutputRef> refs = new ArrayList<>();
-                    refs.add(new OutputRef("manifest", run.manifest().artifactId(), run.manifest().version().value()));
+                    refs.add(new OutputRef("manifest", run.manifest().artifactId(), run.manifest().versionId()));
                     for (int i = 0; i < run.scenes().size(); i++) {
                         refs.add(new OutputRef("scene-" + i, run.scenes().get(i).artifactId(),
-                                run.scenes().get(i).version().value()));
+                                run.scenes().get(i).versionId()));
                     }
                     return refs;
                 },
@@ -400,7 +400,7 @@ final class MediaDevReferenceSceneRuntime {
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("manifest")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_RUN));
         return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> found.manifest().version().value().equals(ref.versionId()))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.manifest(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_RUN));
     }
 

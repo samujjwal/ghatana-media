@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.InMemoryMediaRequestLedger;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Acquired;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Claim;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Erased;
@@ -384,6 +385,21 @@ final class MediaDevRequestLedger implements AutoCloseable {
     /** Marks the replay rows of erased outputs as erased in a process-local ledger; durable rows are erased in the erasure transaction. */
     int eraseOutputs(String tenantId, java.util.Set<String> artifactIds) {
         return ledger.eraseOutputs(tenantId, artifactIds);
+    }
+
+    /**
+     * Matches a persisted request-ledger output to its current artifact row. New rows use the owner-issued opaque ID;
+     * rows written before the opaque-ID migration may still contain that same artifact's legacy digest reference.
+     */
+    static boolean matchesOutput(MediaArtifact artifact, OutputRef ref) {
+        return artifact != null && ref != null && artifact.artifactId().equals(ref.artifactId())
+                && matchesArtifactVersion(artifact, ref.versionId());
+    }
+
+    /** Exact opaque ID or a legacy digest reference to this same immutable artifact version. */
+    static boolean matchesArtifactVersion(MediaArtifact artifact, String versionId) {
+        return artifact != null && versionId != null && (artifact.versionId().equals(versionId)
+                || artifact.version().value().equals(versionId));
     }
 
     static LedgerRefusedException outputUnavailable(String lane) {

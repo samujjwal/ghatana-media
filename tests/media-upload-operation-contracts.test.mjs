@@ -193,14 +193,14 @@ test('upload OpenAPI schemas match the source DTO bounds and reject unknown requ
   const session = f.openapiSchemas.UploadSession;
   const artifact = f.openapiSchemas.MediaArtifact;
   assert.equal(request.additionalProperties, false);
-  assert.equal(request.properties.expectedSizeBytes.maximum, 1_099_511_627_776);
+  assert.equal(request.properties.expectedSizeBytes.maximum, 2_147_483_648);
   assert.equal(session.additionalProperties, false);
   assert.deepEqual(session.required, [
     'uploadId', 'tenantId', 'principalId', 'fileName', 'contentType', 'expectedSizeBytes',
-    'expectedSha256', 'classification', 'createdAt', 'expiresAt', 'bytesReceived',
+    'expectedSha256', 'classification', 'retention', 'createdAt', 'expiresAt', 'bytesReceived',
     'nextChunkIndex', 'status', 'metadata',
   ]);
-  assert.equal(session.properties.expectedSizeBytes.maximum, 1_099_511_627_776);
+  assert.equal(session.properties.expectedSizeBytes.maximum, 2_147_483_648);
   assert.deepEqual(session.properties.status.enum, ['OPEN', 'FINALIZING', 'COMPLETED', 'ABORTED', 'EXPIRED']);
   assert.equal(artifact.additionalProperties, false);
   assert.deepEqual(artifact.required, [
@@ -208,6 +208,7 @@ test('upload OpenAPI schemas match the source DTO bounds and reject unknown requ
     'objectReference', 'classification', 'createdAt', 'expiresAt', 'metadata',
   ]);
   assert.equal(artifact.properties.sizeBytes.maximum, 1_099_511_627_776);
+  assert.match(artifact.properties.sizeBytes.description, /historical 1 TiB service contract/u);
   assert.match(artifact.properties.objectReference.description, /not an authorization credential/u);
 });
 

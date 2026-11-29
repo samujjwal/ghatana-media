@@ -6,3 +6,15 @@ scopeStatus: proposal; deployment and credential mechanisms are not specified he
 acceptance: {criteria: [authenticate through admitted Shared identity boundary, authorize tenant/workspace/project/resource and action independently, deny by default], status: pending-identity-and-product-owner-review}
 verification: {method: Review authorization matrix and negative cross-tenant/resource tests at API integration, status: not-run}
 rules: [never accept credentials in query strings, never treat possession of an identifier as permission, re-check authorization for reads and mutations, propagate least-privilege context, redact credentials from diagnostics, consent and rights are separate policy inputs]
+nativeLifecycleEventOperations:
+  definitionRef: .product-experience/decision-log.md#PXD-268
+  identitySource: MediaSecurityFilter-authenticated-host-context-only; request-tenant-and-principal-headers-are-not-authority
+  operationPermissions:
+    GET-/api/v1/lifecycle-events: media:event:read
+    GET-/api/v1/lifecycle-events/checkpoint: media:event:read
+    PUT-/api/v1/lifecycle-events/checkpoint: media:event:checkpoint
+    GET-/api/v1/jobs/by-lifecycle-ref/{aggregateRef}: media:job:read
+  policyDecision: Every operation additionally requires a current authoritative Media PolicyEngine ALLOW whose decisionId is its request-scoped authorityRef under PXD-261; token permissions alone do not authorize tenant event retrieval, checkpoint progress, or object readback.
+  terminalReadbackTarget: For GET-/api/v1/jobs/by-lifecycle-ref/{aggregateRef}, bypass only the handler's aggregate readiness preflight, then bind one current policy decision to the exact requested public aggregateRef as the declared read scope before persisted store readiness or alias resolution; after ALLOW, check the feed-store readiness, resolve the tenant-scoped alias and read the matching canonical job, returning that same decisionId as authorityRef.
+  negativeCases: [missing-or-expired-identity,caller-supplied-tenant-or-principal-used-as-authority,event-ref-or-cursor-possession-treated-as-permission,stale-or-denied-policy-decision,policy-context-tenant-principal-operation-or-target-mismatch,authorization-not-rechecked-on-checkpoint-or-readback]
+  runtimeStatus: owner-defined-interface-only; no-current-event-consumer-policy-adapter-or-route-admission-is-claimed

@@ -24,6 +24,29 @@ import java.util.function.ToDoubleFunction;
 
 class MediaWorkflowMetricsTest {
     @Test
+    void optionalEventPlaneBridgeStatusUsesFixedOneHotGauges() {
+        var registry = new SimpleMeterRegistry();
+        try {
+            MediaWorkflowMetrics metrics = new MediaWorkflowMetrics(registry, "launcher");
+            assertThat(registry.find("media.lifecycle.event_plane.bridge.status").gauges()).hasSize(5);
+            assertThat(registry.find("media.lifecycle.event_plane.bridge.status").gauges())
+                    .allSatisfy(gauge -> assertThat(gauge.value()).isNaN());
+
+            for (MediaWorkflowMetrics.BridgeStatus current : MediaWorkflowMetrics.BridgeStatus.values()) {
+                metrics.setEventPlaneBridgeStatus(current);
+                for (MediaWorkflowMetrics.BridgeStatus status : MediaWorkflowMetrics.BridgeStatus.values()) {
+                    Gauge gauge = registry.find("media.lifecycle.event_plane.bridge.status")
+                            .tag("status", status.name().toLowerCase(java.util.Locale.ROOT)).gauge();
+                    assertThat(gauge).isNotNull();
+                    assertThat(gauge.value()).isEqualTo(current == status ? 1.0 : 0.0);
+                }
+            }
+        } finally {
+            registry.close();
+        }
+    }
+
+    @Test
     void providerProfileGaugeRegistrationFailureIsContainedAndLeavesReadinessUnknown() {
         var registry = new ProviderProfileGaugeFailureRegistry();
         try {
@@ -492,6 +515,28 @@ class MediaWorkflowMetricsTest {
 
         metrics.setOutboxStoreQueriesSupported(false);
         assertThat(overdueClaims.value()).isNaN();
+        assertThat(querySupport.value()).isZero();
+    }
+
+    @Test
+    void distinguishesMeasuredUnknownOutboxZeroFromUnsupportedSource() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        MediaWorkflowMetrics metrics = new MediaWorkflowMetrics(registry, "launcher");
+        var unknownOutcomes = registry.get("media.workflow.outbox.unknown").gauge();
+        var querySupport = registry.get("media.workflow.outbox.unknown_store_queries_supported").gauge();
+
+        assertThat(unknownOutcomes.value()).isNaN();
+        assertThat(querySupport.value()).isNaN();
+
+        metrics.setUnknownOutboxOutcomes(0);
+        metrics.setUnknownOutboxQueriesSupported(true);
+        assertThat(unknownOutcomes.value()).isZero();
+        assertThat(querySupport.value()).isEqualTo(1.0);
+
+        metrics.setUnknownOutboxOutcomes(3);
+        assertThat(unknownOutcomes.value()).isEqualTo(3.0);
+        metrics.setUnknownOutboxQueriesSupported(false);
+        assertThat(unknownOutcomes.value()).isNaN();
         assertThat(querySupport.value()).isZero();
     }
 

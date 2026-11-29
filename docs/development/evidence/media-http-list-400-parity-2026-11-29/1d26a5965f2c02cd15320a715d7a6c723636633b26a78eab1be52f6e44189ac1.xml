@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.launcher.MediaJobReconciliationReadTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-29T16:10:13.951Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="0.534">
+  <properties/>
+  <testcase name="listLimitRejectsDuplicateAndOutOfSchemaValuesWithoutChangingQueryMeaning()" classname="com.ghatana.media.launcher.MediaJobReconciliationReadTest" time="0.531"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

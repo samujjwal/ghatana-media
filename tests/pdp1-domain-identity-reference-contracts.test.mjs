@@ -62,7 +62,7 @@ function assertRelationshipReferencesValid(rows, identityContracts) {
 }
 
 test("PDP-1 identity catalog keeps the canonical population distinct from historical observations", () => {
-  assert.equal(objects.objects.length, 39);
+  assert.equal(objects.objects.length, 40);
   assert.equal(values.values.length, 13);
   assert.equal(relationships.relationships.length, 17);
   assert.equal(relationships.relationshipPopulationAdjudication.observedRelationshipCount, 17);
@@ -73,13 +73,20 @@ test("PDP-1 identity catalog keeps the canonical population distinct from histor
     "coordinator-reviewed-logical-relationship-definitions; storage-and-runtime-parity-not-admitted");
   assert.deepEqual(relationships.relationships.map(({ id }) => id), expectedRelationships.map(([id]) => id),
     "current source inventory preserves prior relationships and adds the exact storyboard bindings");
-  assert.equal(objects.canonicalIdentityAdjudication.registeredObjectIdentityCount, 38);
-  assert.equal(objects.canonicalIdentityAdjudication.canonicalProductObjectCount, 37);
+  assert.equal(objects.canonicalIdentityAdjudication.registeredObjectIdentityCount, 39);
+  assert.equal(objects.canonicalIdentityAdjudication.canonicalProductObjectCount, 38);
+  assert.equal(objects.canonicalIdentityAdjudication.noncanonicalSourceObservationCount, 1);
 
   const objectIds = new Set(objects.objects.map((row) => row.id));
   const identityContracts = objects.ownerTypedIdentityContracts.records;
   const byId = new Map(identityContracts.map((row) => [row.objectRef, row]));
-  assert.equal(identityContracts.length, 38);
+  const registeredRefs = objects.canonicalIdentityAdjudication.registeredObjectIdentityRefs;
+  const registeredObjectIds = registeredRefs.map(({ objectId }) => objectId);
+  assert.equal(identityContracts.length, 39);
+  assert.equal(registeredRefs.length, 39);
+  assert.equal(new Set(registeredObjectIds).size, registeredObjectIds.length);
+  assert.deepEqual([...registeredObjectIds].sort(), identityContracts.map(({ objectRef }) => objectRef).sort());
+  assert.equal(registeredRefs.filter(({ disposition }) => disposition === "MEDIA_PRODUCT_IDENTITY_DEFINED").length, 38);
   assert.equal(new Set(identityContracts.map((row) => row.id)).size, identityContracts.length);
 
   for (const row of identityContracts) {
@@ -101,6 +108,11 @@ test("PDP-1 identity catalog keeps the canonical population distinct from histor
   const persistedAudio = byId.get("media.domain.persisted-audio-file");
   assert.equal(persistedAudio.canonicalDisposition, "SOURCE_OBSERVATION_NON_EQUIVALENCE");
   assert.deepEqual(persistedAudio.canonicalIdentityTuple, []);
+  const transcodeNoPackage = byId.get("media.domain.transcode-no-package-result");
+  assert.equal(transcodeNoPackage.canonicalDisposition, "CANONICAL_MEDIA_IDENTITY");
+  assert.deepEqual(transcodeNoPackage.canonicalIdentityTuple, ["tenantId", "jobId", "attemptId"]);
+  assert.ok(registeredObjectIds.includes("media.domain.transcode-no-package-result"));
+  assert.equal(registeredObjectIds.includes("media.domain.transcription"), false);
   assert.equal(byId.has("media.domain.transcription"), false,
     "legacy transcription UUID observation is not promoted to a canonical identity");
   assert.equal(byId.get("media.domain.transcript-version").canonicalIdentityTuple.join("+"), "tenantId+transcriptVersionId");

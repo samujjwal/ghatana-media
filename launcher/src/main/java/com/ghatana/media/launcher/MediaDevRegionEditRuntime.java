@@ -299,7 +299,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         }
         try {
             Appended base = regionLedger.createLineage(tenantId, principalId, id, "lineage-base", artifact.artifactId(),
-                    artifact.version().value(), artifact.sha256(), artifact.sizeBytes(),
+                    artifact.versionId(), artifact.sha256(), artifact.sizeBytes(),
                     json(Map.of("kind", "BASE", "note", "the user's own video, registered by reference and never changed")));
             return new Outcome(base.version(), null, base.deduplicated());
         } catch (LineageExistsException exists) {
@@ -528,7 +528,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
 
     private MediaArtifact exact(String tenantId, String principalId, String artifactId, String versionId) {
         return runtime.artifact(tenantId, principalId, artifactId)
-                .filter(found -> found.version().value().equals(versionId))
+                .filter(found -> MediaDevRequestLedger.matchesArtifactVersion(found, versionId))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
     }
 
@@ -567,7 +567,7 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
             produced = requestLedger.find(tenantId, principalId, MediaDevVisionTrackingRuntime.LANE_TRACK, trackRequestId)
                     .filter(entry -> entry.state() == com.ghatana.media.runtime.MediaRequestLedgerContracts.State.COMPLETED)
                     .map(entry -> entry.outputs().stream().anyMatch(output -> output.artifactId().equals(artifact.artifactId())
-                            && output.versionId().equals(artifact.version().value())))
+                            && MediaDevRequestLedger.matchesOutput(artifact, output)))
                     .orElse(false);
         } catch (IllegalArgumentException malformedRequestId) {
             produced = false;
@@ -578,7 +578,8 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         }
         if (!(metadata.get("source") instanceof Map<?, ?> source)
                 || !root.artifactId().equals(source.get("artifactId"))
-                || !root.version().value().equals(source.get("artifactVersionId"))
+                || !(source.get("artifactVersionId") instanceof String sourceVersionId)
+                || !MediaDevRequestLedger.matchesArtifactVersion(root, sourceVersionId)
                 || !root.sha256().equals(source.get("sha256"))) {
             throw untrusted("TRACK_SOURCE_MISMATCH", "the track was not computed on this lineage's original video");
         }
@@ -750,7 +751,10 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         if (tags.colorPrimaries() != null) encode.addAll(List.of("-color_primaries", tags.colorPrimaries()));
         if (tags.colorTransfer() != null) encode.addAll(List.of("-color_trc", tags.colorTransfer()));
         if (tags.colorRange() != null) encode.addAll(List.of("-color_range", tags.colorRange()));
-        encode.addAll(List.of("-fflags", "+bitexact", "-flags:v", "+bitexact", "-map_metadata", "-1",
+        // Raw input defaults to 25 fps (time base 1/25); the filter restores source PTS in its exact 1/N
+        // timeline. Pin the encoder time base to that filter time base so fractional 25-fps ticks do not round.
+        encode.addAll(List.of("-enc_time_base:v", "1/" + timeline.timeBaseDen(),
+                "-fflags", "+bitexact", "-flags:v", "+bitexact", "-map_metadata", "-1",
                 "-metadata", "comment=media.dev.region-edit request=" + request.requestId() + " mask=" + maskSha,
                 "-video_track_timescale", Long.toString(timeline.timeBaseDen()), "-fps_mode", "passthrough",
                 "-use_editlist", "0", "-movflags", "+faststart", "-an", "-y", output.toString()));
@@ -1126,8 +1130,8 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         detail.put("insideChangedSamples", verification.insideChanged());
         detail.put("encoder", encoder);
         detail.put("rightsDecision", rightsView(decision));
-        Proposal proposal = new Proposal(Kind.EDIT, request.requestId(), video.artifactId(), video.version().value(),
-                video.sha256(), video.sizeBytes(), manifestArtifact.artifactId(), manifestArtifact.version().value(), null,
+        Proposal proposal = new Proposal(Kind.EDIT, request.requestId(), video.artifactId(), video.versionId(),
+                video.sha256(), video.sizeBytes(), manifestArtifact.artifactId(), manifestArtifact.versionId(), null,
                 json(detail));
         // The compare-and-set: of concurrent editors of this head exactly one appends; the loser's rendered artifacts stay
         // registered but unreferenced by the lineage.

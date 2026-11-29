@@ -52,6 +52,18 @@ class MediaResourceProfileHarnessTest {
             assertThat(report.resources().get(MediaResourceProfileHarness.Resource.THREAD_PEAK).state())
                     .isEqualTo(MediaResourceProfileHarness.State.MEASURED);
             for (MediaResourceProfileHarness.Resource resource : EnumSet.of(
+                    MediaResourceProfileHarness.Resource.PROCESS_OPEN_FILE_DESCRIPTORS_PEAK,
+                    MediaResourceProfileHarness.Resource.PROCESS_FILE_DESCRIPTOR_LIMIT)) {
+                MediaResourceProfileHarness.Reading reading = report.resources().get(resource);
+                if (reading.state() == MediaResourceProfileHarness.State.NOT_MEASURED) {
+                    assertThat(reading.reason()).as("unavailable process descriptor value has a reason").isNotBlank();
+                    assertThat(report.toTsv()).contains("NOT_MEASURED:" + reading.reason());
+                } else {
+                    assertThat(reading.value()).as("observed process descriptor value is nonnegative")
+                            .isGreaterThanOrEqualTo(0.0);
+                }
+            }
+            for (MediaResourceProfileHarness.Resource resource : EnumSet.of(
                     MediaResourceProfileHarness.Resource.GPU_MEMORY_BYTES,
                     MediaResourceProfileHarness.Resource.NATIVE_MEMORY_BYTES,
                     MediaResourceProfileHarness.Resource.CONNECTION_POOL_SIZE,
@@ -82,7 +94,9 @@ class MediaResourceProfileHarnessTest {
         }
 
         assertThat(MediaResourceProfileHarness.Report.tsvHeader())
-                .contains("heap_sampled_peak_bytes", "process_rss_sampled_peak_bytes", "thread_sampled_peak")
+                .contains("heap_sampled_peak_bytes", "process_rss_sampled_peak_bytes",
+                        "process_open_file_descriptors_sampled_peak", "process_file_descriptor_limit",
+                        "thread_sampled_peak")
                 .doesNotContain("heap_peak_bytes", "process_rss_bytes", "thread_peak");
 
         String artifactPath = System.getenv("MEDIA_RESOURCE_PROFILE_OUTPUT");
@@ -104,7 +118,42 @@ class MediaResourceProfileHarnessTest {
 
         assertThat(columns[16]).isEqualTo("heap_sampled_peak_bytes");
         assertThat(columns[17]).isEqualTo("process_rss_sampled_peak_bytes");
-        assertThat(columns[18]).isEqualTo("thread_sampled_peak");
+        assertThat(columns[18]).isEqualTo("process_open_file_descriptors_sampled_peak");
+        assertThat(columns[19]).isEqualTo("process_file_descriptor_limit");
+        assertThat(columns[20]).isEqualTo("thread_sampled_peak");
+    }
+
+    @Test
+    void descriptorReadingsPreserveUnavailableAndInvalidValues() {
+        MediaResourceProfileHarness.Reading openDescriptorPeak =
+                MediaResourceProfileHarness.summarizeOpenFileDescriptorPeak(4, 11, 7);
+        assertThat(openDescriptorPeak.state()).isEqualTo(MediaResourceProfileHarness.State.MEASURED);
+        assertThat(openDescriptorPeak.value()).isEqualTo(11.0);
+        assertThat(openDescriptorPeak.unit()).isEqualTo("descriptors");
+
+        MediaResourceProfileHarness.Reading unknownOpenDescriptorSample =
+                MediaResourceProfileHarness.summarizeOpenFileDescriptorPeak(4, -1, 7);
+        assertThat(unknownOpenDescriptorSample.state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(unknownOpenDescriptorSample.reason()).isNotBlank();
+        assertThat(unknownOpenDescriptorSample.value()).isNaN();
+
+        MediaResourceProfileHarness.Reading noOpenDescriptorSamples =
+                MediaResourceProfileHarness.summarizeOpenFileDescriptorPeak();
+        assertThat(noOpenDescriptorSamples.state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(noOpenDescriptorSamples.reason()).isNotBlank();
+
+        MediaResourceProfileHarness.Reading descriptorLimit =
+                MediaResourceProfileHarness.summarizeProcessFileDescriptorLimit(4_096);
+        assertThat(descriptorLimit.state()).isEqualTo(MediaResourceProfileHarness.State.MEASURED);
+        assertThat(descriptorLimit.value()).isEqualTo(4_096.0);
+        assertThat(MediaResourceProfileHarness.summarizeProcessFileDescriptorLimit(0).state())
+                .isEqualTo(MediaResourceProfileHarness.State.MEASURED);
+
+        MediaResourceProfileHarness.Reading invalidDescriptorLimit =
+                MediaResourceProfileHarness.summarizeProcessFileDescriptorLimit(-1);
+        assertThat(invalidDescriptorLimit.state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(invalidDescriptorLimit.reason()).isNotBlank();
+        assertThat(invalidDescriptorLimit.value()).isNaN();
     }
 
     @Test
@@ -287,13 +336,13 @@ class MediaResourceProfileHarnessTest {
         String[] fields = report.toTsv().split("\\t", -1);
 
         assertThat(fields).hasSize(MediaResourceProfileHarness.Report.tsvHeader().split("\\t", -1).length);
-        assertThat(fields[30]).isEqualTo("Vendor forged");
-        assertThat(fields[31]).isEqualTo("runtime forged");
-        assertThat(fields[32]).isEqualTo("macOS forged row");
-        assertThat(fields[33]).isEqualTo("version forged");
-        assertThat(fields[34]).isEqualTo("arm64 forged");
-        assertThat(fields[36]).isEqualTo("NOT_CONFIGURED injected");
-        assertThat(fields[37]).isEqualTo("NOT_CONFIGURED second-row");
+        assertThat(fields[32]).isEqualTo("Vendor forged");
+        assertThat(fields[33]).isEqualTo("runtime forged");
+        assertThat(fields[34]).isEqualTo("macOS forged row");
+        assertThat(fields[35]).isEqualTo("version forged");
+        assertThat(fields[36]).isEqualTo("arm64 forged");
+        assertThat(fields[38]).isEqualTo("NOT_CONFIGURED injected");
+        assertThat(fields[39]).isEqualTo("NOT_CONFIGURED second-row");
         assertThat(report.toTsv()).doesNotContain("\n", "\r");
     }
 

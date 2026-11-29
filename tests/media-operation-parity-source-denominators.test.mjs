@@ -80,8 +80,16 @@ test("HTTP and gRPC proposal/unresolved crosswalks partition exact current sourc
   const httpSource = httpSourceIds(openApi);
   const boundedHttpIds = [...http.matchAll(/^        (\w+): media\.operation-slice\.[^\n]+$/gmu)].map(([, identity]) => identity);
   const httpTransportOnlyIds = [...http.matchAll(/^        - (\w+)$/gmu)].map(([, identity]) => identity);
-  const httpCrosswalk = [...candidateIds(http), ...boundedHttpIds, ...inlineList(http, "unresolved"), ...httpTransportOnlyIds];
-  assert.equal(httpSource.length, 30);
+  const httpSourceBoundNotAdmitted = inlineList(http, "sourceBoundNotAdmitted");
+  assert.deepEqual(httpSourceBoundNotAdmitted.sort(), [
+    "getMediaJobByLifecycleRef",
+    "getMediaLifecycleCheckpoint",
+    "listMediaLifecycleEvents",
+    "acknowledgeMediaLifecycleEvents",
+  ].sort(), "the four PXD-268 lifecycle HTTP operations remain source-bound but not admitted");
+  assert.match(http, /sourceBoundNotAdmittedBindings:[\s\S]*?decisionRef: \.product-experience\/decision-log\.md#PXD-268[\s\S]*?runtimeAdmission: NOT_ADMITTED/u);
+  const httpCrosswalk = [...candidateIds(http), ...boundedHttpIds, ...inlineList(http, "unresolved"), ...httpTransportOnlyIds, ...httpSourceBoundNotAdmitted];
+  assert.equal(httpSource.length, 34, "30 existing HTTP operations plus four PXD-268 lifecycle routes are source-defined");
   assertExactPartition(httpSource, httpCrosswalk, "HTTP");
 
   const grpc = surface("gRPC", "CLI fixture commands");

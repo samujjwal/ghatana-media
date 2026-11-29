@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" tests="18" skipped="0" failures="0" errors="0" timestamp="2026-11-29T06:07:09.552Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="25.234">
+  <properties/>
+  <testcase name="providerSuccessWithDeliveryRegistrationFailureCommitsTruthfulFailedJobAndNativeFailure()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="9.64"/>
+  <testcase name="persistsExactTypedInlineDetectV1EmptyManifestAndAttemptIdAtomically()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.659"/>
+  <testcase name="missingManifestForMappedTranscodeFailsBeforePersistingTerminalFinality()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.626"/>
+  <testcase name="missingManifestForExactMappedVisionOrMultimodalBindingRejectsBeforePersistingFinality()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.742"/>
+  <testcase name="h2VendorLineageCreatesTheSameOutputManifestSchema()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="2.354"/>
+  <testcase name="emptyTypedInlineVisionManifestRequiresTheOperationBindingPersistedOnTheJobRow()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.342"/>
+  <testcase name="reconcilesConfirmedNoDispatchCancellationFromPersistedIntentWithoutAttempt()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.313"/>
+  <testcase name="mappedOperationRegistryMatchesP1TerminalOutputMappings()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.007"/>
+  <testcase name="persistsAndReadsBackAttemptBoundExplicitNoPackageWithRecordedEmptyManifest()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.33"/>
+  <testcase name="omitsAttemptIdForFailedJobOnlyAfterPersistedNoAttemptQuery()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.367"/>
+  <testcase name="rejectsWrongTenantPrincipalVersionDuplicateAndInvalidManifestsAtomically()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.931"/>
+  <testcase name="rejectsTypedInlineVisionV1CompletionThatWouldPersistTypedInlineResultValues()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.483"/>
+  <testcase name="rejectsEmptyManifestForWrongVisionRefOrVersionBeforePersistingFinality()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.417"/>
+  <testcase name="refusesNoAttemptIdentityWhenLegacyV011AttemptHistoryExists()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.212"/>
+  <testcase name="persistsExactTypedInlineClassifyV1EmptyManifestAndAttemptIdAtomically()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.265"/>
+  <testcase name="successfulUnmappedVisionCompletionCommitsCoreStateWithoutInventingAnEmptyManifestOrNativeEvent()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.267"/>
+  <testcase name="commitsConfirmedCancellationWithPersistedAttemptAndOriginIdentity()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.205"/>
+  <testcase name="persistsExactAttemptOutputRefsAndRejectsUnmappedEmptyTranscodeManifest()" classname="com.ghatana.media.provider.aws.PostgresqlMediaTerminalOutputManifestTest" time="0.37"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

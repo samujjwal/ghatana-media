@@ -113,7 +113,9 @@ test('script permission allowlist exactly matches canonical and DEV_ONLY route p
   assert.ok(requiredPermission, 'manifest permission method should remain statically inspectable');
   assert.ok(devPermission, 'development-only route permissions should remain statically inspectable');
   const scripted = [...allowlist.matchAll(/'((?:media:)[a-z:-]+)'/gu)].map((match) => match[1]).sort();
-  const manifested = [...requiredPermission.matchAll(/return "((?:media:)[a-z:-]+)"/gu)].map((match) => match[1]);
+  const manifested = [...new Set(
+    [...requiredPermission.matchAll(/return "((?:media:)[a-z:-]+)"/gu)].map((match) => match[1]),
+  )];
   const devPermissions = [...devPermission.matchAll(/"((?:media:)[a-z:-]+)"/gu)].map((match) => match[1]);
   assert.deepEqual(scripted, [...manifested, ...devPermissions].sort());
 });

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" tests="38" skipped="0" failures="0" errors="0" timestamp="2026-11-29T02:34:09.684Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="1.14">
+  <properties/>
+  <testcase name="blockedSourceReadStopsAtOperationDeadlineAndCannotContinueToSubmit()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.295"/>
+  <testcase name="completedInlineUploadReplayReadsBackSameArtifactWithoutAppendingChunks()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.051"/>
+  <testcase name="canonicalCrossModalDimensionsAreValidatedBeforeAnyArtifactReadOrUpload()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.027"/>
+  <testcase name="shaDerivedCompatibilityVersionCannotStandInForOwnerIssuedSourceVersionId()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.002"/>
+  <testcase name="inlineChildBytesIngestThroughCanonicalUploadBeforeSubmit()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.004"/>
+  <testcase name="blockedSubmitTimesOutUnknownAndLateJobReturnCannotFuseSuccess()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.104"/>
+  <testcase name="targetOperationIdentityMustMatchBeforeAnySourceReadOrSubmission()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.003"/>
+  <testcase name="cancelledQueuedReadIsRemovedImmediatelyAndReturnsCancelledWithoutDispatch()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.007"/>
+  <testcase name="malformedArtifactClockMetadataFailsClosed()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.003"/>
+  <testcase name="mixedInlineAndReferencedChildrenPreserveDeclaredOrder()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.014"/>
+  <testcase name="canonicalCrossModalRequestPresenceAndCriteriaBindSameRequestIdFingerprint()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.023"/>
+  <testcase name="explicitNullClockMetadataIsRejectedByArtifactContractBeforeExecutorCanReadIt()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.002"/>
+  <testcase name="postSubmitReadbackFailureThrowsUnknownCarryingJobId()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.003"/>
+  <testcase name="partialArtifactClockMetadataFailsClosedBeforeInlineUpload()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.003"/>
+  <testcase name="outcomeUnknownParentThrowsUnknownCarryingJobId()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.007"/>
+  <testcase name="finalizingInlineUploadReplayRemainsUnknownWithoutAppendingChunks()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.005"/>
+  <testcase name="failedParentReachesFusionAsTypedFailedOutcome()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.004"/>
+  <testcase name="missingSourceArtifactFailsValidationBeforeSubmit()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.002"/>
+  <testcase name="invalidGovernancePurposeFailsBeforeInlineChildUpload()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.002"/>
+  <testcase name="parentAdmissionRejectionAfterInlineUploadIsUnknownAndMustNotBeBlindlyRetried()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.005"/>
+  <testcase name="malformedPresentClockMetadataFailsBeforeChildResolutionOrEffects()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.003"/>
+  <testcase name="boundedPortQueueRejectsExcessCallersAsResourceExhausted()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.003"/>
+  <testcase name="canonicalCrossModalRequestRoundTripsExactPdp1CriteriaAndOptions()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.01"/>
+  <testcase name="admissionRefusalAndSubmitAmbiguityKeepDistinctFinality()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.003"/>
+  <testcase name="deadlineBeforeInlineUploadDispatchDoesNotMarkEffectStartedOrCallPort()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.182"/>
+  <testcase name="parentStillRunningAtDeadlineThrowsUnknownCarryingJobId()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.042"/>
+  <testcase name="startedInlineUploadTimeoutIsUnknownAndDoesNotContinueWithLateSession()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.102"/>
+  <testcase name="timeoutWinningDispatchGatePreventsLatePortAction()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.001"/>
+  <testcase name="callerDeadlineAfterSubmitReturnsUnknownWithJobIdInsteadOfLateSuccess()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.153"/>
+  <testcase name="ambiguousInlineUploadFailureIsUnknownAndMustNotBeBlindlyRetried()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.002"/>
+  <testcase name="referencedChildReadbackMustMatchAuthenticatedOwnerBeforeParentSubmit()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.002"/>
+  <testcase name="cancelledParentRemainsCancelledThroughFusion()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.003"/>
+  <testcase name="expiredCallerDeadlineRejectsBeforeSourceReadOrSubmit()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.002"/>
+  <testcase name="sourceArtifactReadbackMustMatchAuthenticatedOwnerAndRequestedIdentity()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.002"/>
+  <testcase name="completedParentFusesAndSpecBindsArtifactDeclaredSourceClock()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.01"/>
+  <testcase name="missingLaterReferencedChildFailsBeforeEarlierInlineUpload()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.002"/>
+  <testcase name="contextCancellationInterruptsStartedSubmitAndReturnsUnknown()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.003"/>
+  <testcase name="mismatchedParentSourceVersionFailsBeforeInlineChildUpload()" classname="com.ghatana.audio.video.multimodal.grpc.MediaCanonicalOperationExecutorTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

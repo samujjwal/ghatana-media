@@ -1,7 +1,23 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaConsentAdministration;
+import com.ghatana.media.runtime.MediaCaptionContracts.MediaCaptionStore;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.AuthorizationDecision;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.AuthorizationStatus;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Checkpoint;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.CheckpointAck;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.FeedRecord;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.FeedPage;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.JobReadback;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Policy;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Store;
+import com.ghatana.media.runtime.MediaLifecycleEventType;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedRecord;
+import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
@@ -20,6 +36,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -42,6 +59,176 @@ class MediaHttpDeclaredRouteParityTest {
     private static final String PRINCIPAL = "route-principal";
     private static final String JWT_SECRET = "0123456789abcdef0123456789abcdef";
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-11-05T20:00:00Z"), ZoneOffset.UTC);
+
+    @Test
+    void nativeLifecycleEndpointsFailClosedWhenNoAuthoritativePolicyProviderIsInstalled() throws Exception {
+        var root = Files.createTempDirectory("media-native-lifecycle-policy-unavailable-");
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(), new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(new AtomicInteger())),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        try {
+            MediaHttpHandler handler = new MediaHttpHandler(runtime);
+            ExchangeResult feed = request(handler, "GET", "/api/v1/lifecycle-events", true);
+            ExchangeResult checkpoint = request(handler, "GET", "/api/v1/lifecycle-events/checkpoint", true);
+            assertThat(feed.status()).isEqualTo(503);
+            assertThat(feed.body()).contains("UNAVAILABLE");
+            assertThat(checkpoint.status()).isEqualTo(503);
+            assertThat(checkpoint.body()).contains("UNAVAILABLE");
+            assertThat(MediaRouteManifest.requiredPermission("GET", "/api/v1/lifecycle-events"))
+                    .isEqualTo("media:event:read");
+            assertThat(MediaRouteManifest.requiredPermission("PUT", "/api/v1/lifecycle-events/checkpoint"))
+                    .isEqualTo("media:event:checkpoint");
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void nativeLifecycleSuccessRoutesUseVerifiedHostIdentityAndExactPolicyTargets() throws Exception {
+        NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
+        try {
+            HttpHandler handler = new MediaSecurityFilter(
+                    new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
+            String token = signedJwt(nativeLifecyclePermissions());
+            int readyCallsBeforeRequests = fixture.store().readyCalls();
+            Map<String, String> forgedIdentityHeaders = Map.of(
+                    "X-Tenant-Id", TENANT,
+                    "X-Principal-Id", "forged-principal");
+
+            ExchangeResult feed = request(handler, "GET", "/api/v1/lifecycle-events?limit=7",
+                    false, token, "", forgedIdentityHeaders);
+            ExchangeResult checkpoint = request(handler, "GET", "/api/v1/lifecycle-events/checkpoint",
+                    false, token, "", forgedIdentityHeaders);
+            ExchangeResult ack = request(handler, "PUT", "/api/v1/lifecycle-events/checkpoint",
+                    false, token, "{\"expectedVersion\":0,\"deliveryReceipt\":\"page-receipt\"}",
+                    Map.of("Content-Type", "application/json", "X-Tenant-Id", TENANT,
+                            "X-Principal-Id", "forged-principal"));
+            ExchangeResult terminal = request(handler, "GET",
+                    "/api/v1/jobs/by-lifecycle-ref/" + NativeLifecycleFixture.AGGREGATE_ALIAS,
+                    false, token, "", forgedIdentityHeaders);
+
+            assertThat(feed.status()).isEqualTo(200);
+            assertThat(feed.body())
+                    .contains("\"authorityRef\":\"decision-feed_read\"")
+                    .contains("\"recordVersion\":1")
+                    .contains("\"eventType\":\"media.stream.opened\"")
+                    .contains("\"aggregateType\":\"stream\"")
+                    .contains("\"aggregateRef\":\"" + NativeLifecycleFixture.AGGREGATE_ALIAS + "\"")
+                    .contains("\"streamSessionId\":\"" + NativeLifecycleFixture.AGGREGATE_ALIAS + "\"")
+                    .contains("\"streamKind\":\"VIDEO\"")
+                    .contains("\"streamState\":\"OPEN\"");
+            assertThat(checkpoint.status()).isEqualTo(200);
+            assertThat(checkpoint.body()).contains("\"authorityRef\":\"decision-checkpoint_read\"");
+            assertThat(ack.status()).isEqualTo(200);
+            assertThat(ack.body()).contains("\"authorityRef\":\"decision-checkpoint_ack\"");
+            assertThat(terminal.status()).isEqualTo(200);
+            assertThat(terminal.body())
+                    .contains("\"authorityRef\":\"decision-terminal_job_readback\"")
+                    .contains("\"aggregateRef\":\"" + NativeLifecycleFixture.AGGREGATE_ALIAS + "\"")
+                    .contains("\"jobState\":\"COMPLETED\"")
+                    .contains("\"aggregateVersion\":7")
+                    .contains("\"terminal\":true")
+                    .doesNotContain(NativeLifecycleFixture.CANONICAL_JOB_ID);
+
+            assertThat(fixture.policy().observations()).containsExactly(
+                    new AuthorizationObservation(Operation.FEED_READ, TENANT, PRINCIPAL, "media.lifecycle.v1"),
+                    new AuthorizationObservation(Operation.CHECKPOINT_READ, TENANT, PRINCIPAL, "media.lifecycle.v1"),
+                    new AuthorizationObservation(Operation.CHECKPOINT_ACK, TENANT, PRINCIPAL, "media.lifecycle.v1"),
+                    new AuthorizationObservation(Operation.TERMINAL_JOB_READBACK, TENANT, PRINCIPAL,
+                            NativeLifecycleFixture.AGGREGATE_ALIAS));
+            assertThat(fixture.store().scopes()).allSatisfy(scope -> {
+                assertThat(scope.tenantId()).isEqualTo(TENANT);
+                assertThat(scope.principalId()).isEqualTo(PRINCIPAL);
+            });
+            assertThat(fixture.store().pulledLimit()).isEqualTo(7);
+            assertThat(fixture.store().acknowledged()).isEqualTo(
+                    new CheckpointAck(0, "page-receipt"));
+            assertThat(fixture.store().readyCalls()).isEqualTo(readyCallsBeforeRequests + 7);
+            assertThat(fixture.store().resolvedAlias()).isEqualTo(NativeLifecycleFixture.AGGREGATE_ALIAS);
+            assertThat(fixture.store().readbackJobId()).isEqualTo(NativeLifecycleFixture.CANONICAL_JOB_ID);
+            assertThat(fixture.trace().indexOf("policy.FEED_READ:media.lifecycle.v1:ALLOW"))
+                    .isLessThan(fixture.trace().indexOf("store.pull"));
+            assertThat(fixture.trace()).containsSubsequence(
+                    "policy.FEED_READ:media.lifecycle.v1:ALLOW", "store.pull",
+                    "policy.CHECKPOINT_READ:media.lifecycle.v1:ALLOW", "store.readCheckpoint",
+                    "policy.CHECKPOINT_ACK:media.lifecycle.v1:ALLOW", "store.acknowledge",
+                    "policy.TERMINAL_JOB_READBACK:" + NativeLifecycleFixture.AGGREGATE_ALIAS + ":ALLOW",
+                    "store.ready", "store.resolve", "store.readTerminalJob");
+        } finally {
+            fixture.runtime().close();
+        }
+    }
+
+    @Test
+    void nativeLifecycleDenyAndUnavailablePolicyNeverReadOrAdvanceFeedState() throws Exception {
+        for (AuthorizationStatus status : List.of(AuthorizationStatus.DENY, AuthorizationStatus.UNAVAILABLE)) {
+            NativeLifecycleFixture fixture = nativeLifecycleFixture(status);
+            try {
+                HttpHandler handler = new MediaSecurityFilter(
+                        new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
+                String token = signedJwt(nativeLifecyclePermissions());
+                Map<String, String> forgedIdentityHeaders = Map.of(
+                        "X-Tenant-Id", TENANT,
+                        "X-Principal-Id", "forged-principal");
+                int expectedStatus = status == AuthorizationStatus.DENY ? 403 : 503;
+
+                int readyCallsBeforeTerminal = fixture.store().readyCalls();
+                assertThat(request(handler, "GET",
+                        "/api/v1/jobs/by-lifecycle-ref/" + NativeLifecycleFixture.AGGREGATE_ALIAS,
+                        false, token, "", forgedIdentityHeaders).status()).isEqualTo(expectedStatus);
+                assertThat(fixture.store().readyCalls()).isEqualTo(readyCallsBeforeTerminal);
+                assertThat(fixture.store().operations()).isEmpty();
+                assertThat(fixture.store().resolvedAlias()).isNull();
+                assertThat(fixture.store().readTerminalJobCalls()).isZero();
+
+                assertThat(request(handler, "GET", "/api/v1/lifecycle-events", false,
+                        token, "", forgedIdentityHeaders).status()).isEqualTo(expectedStatus);
+                assertThat(request(handler, "GET", "/api/v1/lifecycle-events/checkpoint", false,
+                        token, "", forgedIdentityHeaders).status()).isEqualTo(expectedStatus);
+                assertThat(request(handler, "PUT", "/api/v1/lifecycle-events/checkpoint", false, token,
+                        "{\"expectedVersion\":0,\"deliveryReceipt\":\"page-receipt\"}",
+                        Map.of("Content-Type", "application/json", "X-Tenant-Id", TENANT,
+                                "X-Principal-Id", "forged-principal"))
+                        .status()).isEqualTo(expectedStatus);
+
+                assertThat(fixture.policy().observations()).containsExactly(
+                        new AuthorizationObservation(Operation.TERMINAL_JOB_READBACK, TENANT, PRINCIPAL,
+                                NativeLifecycleFixture.AGGREGATE_ALIAS),
+                        new AuthorizationObservation(Operation.FEED_READ, TENANT, PRINCIPAL, "media.lifecycle.v1"),
+                        new AuthorizationObservation(Operation.CHECKPOINT_READ, TENANT, PRINCIPAL, "media.lifecycle.v1"),
+                        new AuthorizationObservation(Operation.CHECKPOINT_ACK, TENANT, PRINCIPAL, "media.lifecycle.v1"));
+                assertThat(fixture.store().operations()).isEmpty();
+                assertThat(fixture.store().readTerminalJobCalls()).isZero();
+                assertThat(fixture.store().acknowledgeCalls()).isZero();
+                assertThat(fixture.store().pullCalls()).isZero();
+                assertThat(fixture.store().readCheckpointCalls()).isZero();
+                assertThat(fixture.store().resolvedAlias()).isNull();
+                assertThat(fixture.store().scopes()).isEmpty();
+            } finally {
+                fixture.runtime().close();
+            }
+        }
+
+        NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
+        try {
+            HttpHandler handler = new MediaSecurityFilter(
+                    new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
+            ExchangeResult mismatchedTenantHint = request(handler, "GET", "/api/v1/lifecycle-events", false,
+                    signedJwt(nativeLifecyclePermissions()), "", Map.of(
+                            "X-Tenant-Id", "forged-tenant", "X-Principal-Id", "forged-principal"));
+
+            assertThat(mismatchedTenantHint.status()).isEqualTo(401);
+            assertThat(mismatchedTenantHint.body()).contains("UNAUTHENTICATED");
+            assertThat(fixture.policy().observations()).isEmpty();
+            assertThat(fixture.store().operations()).isEmpty();
+        } finally {
+            fixture.runtime().close();
+        }
+    }
 
     @Test
     void malformedUtf8PathIdentityIsRejectedBeforeResourceLookup() throws Exception {
@@ -90,12 +277,71 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
-    void artifactReadParsesBoundedOpaqueIdentityBeforeTenantScopedLookup() throws Exception {
-        var root = Files.createTempDirectory("media-http-artifact-opaque-id-");
+    void jobCancellationRejectsUndeclaredQueryBeforeRuntimeLookup() throws Exception {
+        var root = Files.createTempDirectory("media-http-cancel-query-");
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
                 new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(new AtomicInteger())),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        try {
+            String requestId = "cancel-query-bound";
+            ExchangeResult result = request(
+                    new MediaHttpHandler(runtime), "POST", "/api/v1/jobs/missing-job/cancel?cursor=x", true, null,
+                    "{\"requestId\":\"" + requestId + "\",\"expectedJobVersion\":1}",
+                    Map.of("Idempotency-Key", requestId));
+
+            assertThat(result.status()).isEqualTo(400);
+            assertThat(result.body()).contains("INVALID_REQUEST").doesNotContain("JOB_NOT_FOUND", "INTERNAL_ERROR");
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void captionVersionRegistrationRejectsUndeclaredQueryBeforeRuntimeReadiness() throws Exception {
+        var root = Files.createTempDirectory("media-http-caption-registration-query-");
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(new AtomicInteger())),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        MediaCaptionStore captionStore = mock(MediaCaptionStore.class);
+        MediaSourceRightsAdministration rightsAdministration = mock(MediaSourceRightsAdministration.class);
+        MediaCaptionRuntime captions = new MediaCaptionRuntime(captionStore, rightsAdministration, null, CLOCK);
+        try {
+            MediaHttpHandler handler = new MediaHttpHandler(runtime, null, captions);
+            ExchangeResult result = request(handler, "POST", "/api/v1/caption-versions?cursor=x", true, null,
+                    "{}", Map.of("Idempotency-Key", "caption-query-bound"));
+
+            assertThat(result.status()).as(result.body()).isEqualTo(400);
+            assertThat(result.body()).contains("INVALID_REQUEST");
+            org.mockito.Mockito.verify(captionStore, org.mockito.Mockito.never()).ready();
+            org.mockito.Mockito.verify(rightsAdministration, org.mockito.Mockito.never()).ready();
+            org.mockito.Mockito.verify(captionStore, org.mockito.Mockito.never())
+                    .register(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                            org.mockito.ArgumentMatchers.any());
+        } finally {
+            captions.close();
+            runtime.close();
+        }
+    }
+
+    @Test
+    void artifactReadParsesBoundedOpaqueIdentityBeforeTenantScopedLookup() throws Exception {
+        var root = Files.createTempDirectory("media-http-artifact-opaque-id-");
+        var artifactStore = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.FileArtifactStore(root));
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                artifactStore,
                 new LocalMediaRuntimeSupport.JobStore(),
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 List.of(new InertProvider(new AtomicInteger())),
@@ -126,6 +372,14 @@ class MediaHttpDeclaredRouteParityTest {
                 assertThat(malformed.get(index).body()).contains("INVALID_REQUEST")
                         .doesNotContain("INTERNAL_ERROR");
             }
+
+            org.mockito.Mockito.clearInvocations(artifactStore);
+            ExchangeResult unsupportedQuery = request(
+                    handler, "GET", "/api/v1/artifacts/valid-artifact?cursor=x", true);
+            assertThat(unsupportedQuery.status()).as(unsupportedQuery.body()).isEqualTo(400);
+            assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
+            org.mockito.Mockito.verify(artifactStore, org.mockito.Mockito.never()).artifact(
+                    org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
         } finally {
             runtime.close();
         }
@@ -152,10 +406,16 @@ class MediaHttpDeclaredRouteParityTest {
                 MediaConsentAdministration.GrantRequest.class));
         try {
             MediaHttpHandler handler = new MediaHttpHandler(runtime, administration);
+            String grantBody = "{\"purposes\":[\"transcription\"],\"allowedRegions\":[],"
+                    + "\"externalProcessingAllowed\":false,\"biometricProcessingAllowed\":false}";
+            ExchangeResult unsupportedQuery = request(handler, "POST", "/api/v1/consents?cursor=x", true, null,
+                    grantBody, Map.of("X-Principal-Id", "forged-principal"));
+            assertThat(unsupportedQuery.status()).as(unsupportedQuery.body()).isEqualTo(400);
+            assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
+            org.mockito.Mockito.verifyNoInteractions(administration);
+
             ExchangeResult result = request(handler, "POST", "/api/v1/consents", true, null,
-                    "{\"purposes\":[\"transcription\"],\"allowedRegions\":[],"
-                            + "\"externalProcessingAllowed\":false,\"biometricProcessingAllowed\":false}",
-                    Map.of("X-Principal-Id", "forged-principal"));
+                    grantBody, Map.of("X-Principal-Id", "forged-principal"));
 
             assertThat(result.status()).as(result.body()).isEqualTo(201);
             assertThat(captured.get()).isNotNull();
@@ -197,6 +457,52 @@ class MediaHttpDeclaredRouteParityTest {
             org.mockito.Mockito.verify(administration).list(TENANT, PRINCIPAL, 100);
             org.mockito.Mockito.verify(administration).find(TENANT, PRINCIPAL, "consent-a");
             org.mockito.Mockito.verify(administration).revoke(TENANT, PRINCIPAL, "consent-a", "correlation-a");
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void consentListRejectsUnsupportedQueryBeforeAdministrationRead() throws Exception {
+        var root = Files.createTempDirectory("media-http-consent-query-bound-");
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(new AtomicInteger())),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        MediaConsentAdministration administration = mock(MediaConsentAdministration.class);
+        when(administration.ready()).thenReturn(true);
+        when(administration.list(TENANT, PRINCIPAL, 25)).thenReturn(List.of());
+        try {
+            MediaHttpHandler handler = new MediaHttpHandler(runtime, administration);
+            ExchangeResult unsupported = request(handler, "GET", "/api/v1/consents?limit=25&cursor=ignored",
+                    true, null, "", Map.of());
+
+            assertThat(unsupported.status()).as(unsupported.body()).isEqualTo(400);
+            assertThat(unsupported.body()).contains("INVALID_REQUEST");
+
+            ExchangeResult invalidLimit = request(handler, "GET", "/api/v1/consents?limit=0",
+                    true, null, "", Map.of());
+            assertThat(invalidLimit.status()).as(invalidLimit.body()).isEqualTo(400);
+            assertThat(invalidLimit.body()).contains("INVALID_REQUEST");
+
+            ExchangeResult duplicateLimit = request(handler, "GET", "/api/v1/consents?limit=25&limit=50",
+                    true, null, "", Map.of());
+            assertThat(duplicateLimit.status()).as(duplicateLimit.body()).isEqualTo(400);
+            assertThat(duplicateLimit.body()).contains("INVALID_REQUEST");
+
+            org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).list(
+                    org.mockito.ArgumentMatchers.anyString(),
+                    org.mockito.ArgumentMatchers.anyString(),
+                    org.mockito.ArgumentMatchers.anyInt());
+
+            ExchangeResult supported = request(handler, "GET", "/api/v1/consents?limit=25",
+                    true, null, "", Map.of());
+            assertThat(supported.status()).as(supported.body()).isEqualTo(200);
+            org.mockito.Mockito.verify(administration).list(TENANT, PRINCIPAL, 25);
         } finally {
             runtime.close();
         }
@@ -274,6 +580,32 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
+    void consentRevokeRejectsUndeclaredQueryBeforeAdministrationCall() throws Exception {
+        var root = Files.createTempDirectory("media-http-consent-revoke-query-");
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(new AtomicInteger())),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        MediaConsentAdministration administration = mock(MediaConsentAdministration.class);
+        try {
+            MediaHttpHandler handler = new MediaHttpHandler(runtime, administration);
+            ExchangeResult unsupportedQuery = request(handler, "DELETE",
+                    "/api/v1/consents/consent-a?cursor=x", true, null, "",
+                    Map.of("X-Correlation-Id", "correlation-a"));
+
+            assertThat(unsupportedQuery.status()).as(unsupportedQuery.body()).isEqualTo(400);
+            assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
+            org.mockito.Mockito.verifyNoInteractions(administration);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void consentPathIdEnforcesDeclaredLengthBeforeLookup() throws Exception {
         var root = Files.createTempDirectory("media-http-consent-id-bound-");
         var runtime = new MediaRuntime(
@@ -299,6 +631,16 @@ class MediaHttpDeclaredRouteParityTest {
             assertThat(oversized.body()).contains("INVALID_REQUEST").doesNotContain("INTERNAL_ERROR");
             org.mockito.Mockito.verify(administration, org.mockito.Mockito.times(1))
                     .find(TENANT, PRINCIPAL, "c".repeat(255));
+
+            org.mockito.Mockito.clearInvocations(administration);
+            ExchangeResult unsupportedQuery = request(handler, "GET",
+                    "/api/v1/consents/" + "c".repeat(255) + "?cursor=x", true);
+            assertThat(unsupportedQuery.status()).as(unsupportedQuery.body()).isEqualTo(400);
+            assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
+            org.mockito.Mockito.verify(administration, org.mockito.Mockito.never()).ready();
+            org.mockito.Mockito.verify(administration, org.mockito.Mockito.never())
+                    .find(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                            org.mockito.ArgumentMatchers.anyString());
         } finally {
             runtime.close();
         }
@@ -488,6 +830,35 @@ class MediaHttpDeclaredRouteParityTest {
                     "\"metadataIntegration\":\"data-cloud-capability\"",
                     "\"genericModelIntegration\":\"ai-inference-capability\"");
             assertThat(readinessChecks).hasValue(0);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void providersRouteRejectsUndeclaredQueryBeforeReadingProviderReadiness() throws Exception {
+        var root = Files.createTempDirectory("media-http-providers-query-");
+        AtomicInteger readinessChecks = new AtomicInteger();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new ReadinessCountingProvider(readinessChecks, true)),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        try {
+            MediaHttpHandler handler = new MediaHttpHandler(runtime);
+            ExchangeResult baseline = request(handler, "GET", "/api/v1/unmatched", true);
+            assertThat(baseline.status()).isEqualTo(404);
+            int readinessChecksForDispatch = readinessChecks.get();
+
+            readinessChecks.set(0);
+            ExchangeResult result = request(handler, "GET", "/api/v1/providers?cursor=x", true);
+
+            assertThat(result.status()).isEqualTo(400);
+            assertThat(result.body()).contains("INVALID_REQUEST");
+            assertThat(readinessChecks).hasValue(readinessChecksForDispatch);
         } finally {
             runtime.close();
         }
@@ -717,6 +1088,47 @@ class MediaHttpDeclaredRouteParityTest {
         }
     }
 
+    private static NativeLifecycleFixture nativeLifecycleFixture(AuthorizationStatus policyStatus) throws Exception {
+        var root = Files.createTempDirectory("media-native-lifecycle-authorized-route-");
+        List<String> trace = new ArrayList<>();
+        var store = new RecordingNativeLifecycleStore(trace);
+        var policy = new RecordingNativeLifecyclePolicy(policyStatus, trace);
+        var nativeFeed = new MediaNativeLifecycleFeedService(store, policy);
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(new AtomicInteger())),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()),
+                nativeFeed);
+        return new NativeLifecycleFixture(runtime, store, policy, trace);
+    }
+
+    private static MediaNativeLifecycleFeedRecord streamOpenedFeedRecord() {
+        String aggregateRef = NativeLifecycleFixture.AGGREGATE_ALIAS;
+        MediaPublicLifecycleEvent event = new MediaPublicLifecycleEvent(
+                MediaPublicLifecycleEvent.SCHEMA_VERSION,
+                "r1_" + "b".repeat(64),
+                MediaLifecycleEventType.STREAM_OPENED,
+                "r1_" + "c".repeat(64),
+                "r1_" + "d".repeat(64),
+                "r1_" + "e".repeat(64),
+                "",
+                "stream",
+                aggregateRef,
+                1,
+                "INTERNAL",
+                Instant.parse("2026-11-05T19:59:00Z"),
+                MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND,
+                false);
+        return new MediaNativeLifecycleFeedRecord(
+                MediaNativeLifecycleFeedRecord.RECORD_VERSION,
+                event,
+                Map.of("streamSessionId", aggregateRef, "streamKind", "VIDEO", "streamState", "OPEN"));
+    }
+
     private static ExchangeResult request(
             HttpHandler handler, String method, String path, boolean authenticated) throws Exception {
         return request(handler, method, path, authenticated, null);
@@ -779,6 +1191,16 @@ class MediaHttpDeclaredRouteParityTest {
                 "JWT_SECRET", JWT_SECRET);
     }
 
+    private static Set<String> nativeLifecyclePermissions() {
+        return java.util.stream.Stream.of(
+                MediaRouteManifest.requiredPermission("GET", "/api/v1/lifecycle-events"),
+                MediaRouteManifest.requiredPermission("GET", "/api/v1/lifecycle-events/checkpoint"),
+                MediaRouteManifest.requiredPermission("PUT", "/api/v1/lifecycle-events/checkpoint"),
+                MediaRouteManifest.requiredPermission(
+                        "GET", "/api/v1/jobs/by-lifecycle-ref/" + NativeLifecycleFixture.AGGREGATE_ALIAS))
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
     private static String signedJwt(Set<String> permissions) throws Exception {
         String header = Base64.getUrlEncoder().withoutPadding().encodeToString(
                 "{\"alg\":\"HS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
@@ -800,6 +1222,121 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     private record ExchangeResult(Integer status, String body, Headers responseHeaders) { }
+
+    private record NativeLifecycleFixture(
+            MediaRuntime runtime,
+            RecordingNativeLifecycleStore store,
+            RecordingNativeLifecyclePolicy policy,
+            List<String> trace) {
+        private static final String AGGREGATE_ALIAS = "r1_" + "a".repeat(64);
+        private static final String CANONICAL_JOB_ID = "job-canonical-17";
+    }
+
+    private record AuthorizationObservation(Operation operation, String tenantId, String principalId, String target) { }
+
+    private static final class RecordingNativeLifecycleStore implements Store {
+        private final List<String> trace;
+        private final List<String> operations = new ArrayList<>();
+        private final List<Scope> scopes = new ArrayList<>();
+        private int pulledLimit;
+        private CheckpointAck acknowledged;
+        private String resolvedAlias;
+        private String readbackJobId;
+        private int readyCalls;
+        private int pullCalls;
+        private int readCheckpointCalls;
+        private int acknowledgeCalls;
+        private int readTerminalJobCalls;
+
+        private RecordingNativeLifecycleStore(List<String> trace) { this.trace = trace; }
+
+        @Override
+        public FeedPage pull(Scope scope, int limit, String cursor) {
+            record("pull", scope);
+            pullCalls++;
+            pulledLimit = limit;
+            return new FeedPage(List.of(new FeedRecord(1, streamOpenedFeedRecord())), 0, "next-cursor", "page-receipt");
+        }
+
+        @Override
+        public Checkpoint readCheckpoint(Scope scope) {
+            record("readCheckpoint", scope);
+            readCheckpointCalls++;
+            return new Checkpoint("media.lifecycle.v1", 0, 0, "");
+        }
+
+        @Override
+        public Checkpoint acknowledge(Scope scope, CheckpointAck ack) {
+            record("acknowledge", scope);
+            acknowledgeCalls++;
+            acknowledged = ack;
+            return new Checkpoint("media.lifecycle.v1", 1, 1, "cursor-1");
+        }
+
+        @Override
+        public String resolveTerminalJobPolicyTarget(Scope scope, String aggregateRef) {
+            record("resolve", scope);
+            resolvedAlias = aggregateRef;
+            return NativeLifecycleFixture.CANONICAL_JOB_ID;
+        }
+
+        @Override
+        public JobReadback readTerminalJob(Scope scope, String aggregateRef, String canonicalJobId) {
+            record("readTerminalJob", scope);
+            readTerminalJobCalls++;
+            readbackJobId = canonicalJobId;
+            return new JobReadback(aggregateRef, "COMPLETED", 7, true);
+        }
+
+        @Override public boolean ready() {
+            readyCalls++;
+            trace.add("store.ready");
+            return true;
+        }
+
+        private void record(String operation, Scope scope) {
+            operations.add(operation);
+            scopes.add(scope);
+            trace.add("store." + operation);
+        }
+
+        List<String> operations() { return List.copyOf(operations); }
+        List<Scope> scopes() { return List.copyOf(scopes); }
+        int pulledLimit() { return pulledLimit; }
+        CheckpointAck acknowledged() { return acknowledged; }
+        String resolvedAlias() { return resolvedAlias; }
+        String readbackJobId() { return readbackJobId; }
+        int readyCalls() { return readyCalls; }
+        int pullCalls() { return pullCalls; }
+        int readCheckpointCalls() { return readCheckpointCalls; }
+        int acknowledgeCalls() { return acknowledgeCalls; }
+        int readTerminalJobCalls() { return readTerminalJobCalls; }
+    }
+
+    private static final class RecordingNativeLifecyclePolicy implements Policy {
+        private final AuthorizationStatus status;
+        private final List<String> trace;
+        private final List<AuthorizationObservation> observations = new ArrayList<>();
+
+        private RecordingNativeLifecyclePolicy(AuthorizationStatus status, List<String> trace) {
+            this.status = status;
+            this.trace = trace;
+        }
+
+        @Override
+        public AuthorizationDecision authorize(Operation operation, Scope scope, String targetScope) {
+            observations.add(new AuthorizationObservation(
+                    operation, scope.tenantId(), scope.principalId(), targetScope));
+            trace.add("policy." + operation.name() + ":" + targetScope + ":" + status.name());
+            String decisionId = status == AuthorizationStatus.ALLOW
+                    ? "decision-" + operation.name().toLowerCase(java.util.Locale.ROOT) : "";
+            return new AuthorizationDecision(status, decisionId);
+        }
+
+        @Override public boolean ready() { return true; }
+
+        List<AuthorizationObservation> observations() { return List.copyOf(observations); }
+    }
 
     private record InertProvider(AtomicInteger calls) implements MediaProcessingProvider {
         @Override public String providerId() { return "route-matrix-inert"; }

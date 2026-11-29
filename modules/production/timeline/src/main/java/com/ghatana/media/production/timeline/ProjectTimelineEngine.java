@@ -41,9 +41,34 @@ public final class ProjectTimelineEngine {
     public Created createProject(Actor actor, String workspaceId, String title, String requestId) {
         Objects.requireNonNull(actor, "actor");
         requireCreateProjectRequestId(requestId);
-        requireSelectedWorkspaceId(workspaceId);
-        requiredProjectTitle(title);
-        return store.create(actor, workspaceId, title, requestId, nextId(), nextId());
+        String selectedWorkspaceId = requireSelectedWorkspaceId(workspaceId);
+        String selectedTitle = requiredProjectTitle(title);
+        String requestedProjectId = nextId();
+        String requestedInitialRevisionId = nextId();
+        Created created = store.create(actor, selectedWorkspaceId, selectedTitle, requestId,
+                requestedProjectId, requestedInitialRevisionId);
+        if (created == null || created.project() == null) {
+            throw new IllegalStateException(PROJECT_SCOPE_MISMATCH);
+        }
+        Project project = created.project();
+        if (!Objects.equals(actor.tenantId(), project.tenantId())
+                || !Objects.equals(selectedWorkspaceId, project.workspaceId())
+                || !Objects.equals(actor.principalId(), project.ownerPrincipalId())
+                || !Objects.equals(selectedTitle, project.title())
+                || (created.createdNow() && !Objects.equals(requestedProjectId, project.projectId()))) {
+            throw new IllegalStateException(PROJECT_SCOPE_MISMATCH);
+        }
+        Revision initial = created.initialRevision();
+        if (initial == null
+                || !Objects.equals(actor.tenantId(), initial.tenantId())
+                || !Objects.equals(project.projectId(), initial.projectId())
+                || (created.createdNow() && !Objects.equals(requestedInitialRevisionId, initial.revisionId()))
+                || !Objects.equals(project.headRevisionId(), initial.revisionId())
+                || initial.parentRevisionId() != null
+                || !initial.timelines().isEmpty()) {
+            throw new IllegalStateException(REVISION_SCOPE_MISMATCH);
+        }
+        return created;
     }
 
     public Project project(Actor actor, String projectId) {

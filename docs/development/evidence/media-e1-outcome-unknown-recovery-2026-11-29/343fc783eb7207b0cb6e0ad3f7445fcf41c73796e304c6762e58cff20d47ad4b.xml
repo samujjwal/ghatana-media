@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-11-29T12:35:47.302Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="0.345">
+  <properties/>
+  <testcase name="readinessTelemetryAlertsRequireReachableTargetAndKeepUnknownDistinctFromUnavailable()" classname="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" time="0.219"/>
+  <testcase name="modalityLatencyAlertsAreExplicitlyProvisionalWholeRpcHandlingHeuristics()" classname="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" time="0.009"/>
+  <testcase name="qualityAndSourceFreshnessRulesAreFixtureScopedAndRedacted()" classname="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" time="0.007"/>
+  <testcase name="checkedInPrometheusFixtureCoversReadinessFiringAndFalseAlarmCases()" classname="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" time="0.006"/>
+  <testcase name="modalityProviderAlertsHaveFixedLabelsAndDoNotFireForMissingOrNanSeries()" classname="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" time="0.003"/>
+  <testcase name="providerReadinessRuleFixturesOnlyFireForObservedZeroAndExposeNoIdentityLabels()" classname="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" time="0.004"/>
+  <testcase name="durableBacklogAlertsRequireACompleteStoreSnapshotAndUnavailableIsExplicit()" classname="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" time="0.004"/>
+  <testcase name="providerReadinessAlertsAreModalitySpecificAndQualityRemainsFixtureOnly()" classname="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" time="0.008"/>
+  <testcase name="definesAlertsForDurableWorkflowFailureSignalsWithoutIdentityLabels()" classname="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" time="0.006"/>
+  <testcase name="alertLabelsRemainFixedAndCannotContainRequestOrProviderIdentity()" classname="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" time="0.038"/>
+  <testcase name="perServiceRateAlertsRetainTheServiceLabelUsedByTheirAnnotations()" classname="com.ghatana.audiovideo.observability.MediaWorkflowAlertRulesTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

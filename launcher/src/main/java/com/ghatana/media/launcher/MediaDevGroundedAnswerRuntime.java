@@ -242,14 +242,14 @@ public final class MediaDevGroundedAnswerRuntime {
                 outputs -> {
                     OutputRef ref = outputs.getFirst();
                     return reopen(tenantId, principalId, ref.artifactId())
-                            .filter(found -> found.artifact().version().value().equals(ref.versionId()))
+                            .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                             .map(found -> new GroundedResult(found.artifact(), found.lineage(), found.document(), true,
                                     admission))
                             .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
                 },
                 () -> produceAnswer(tenantId, principalId, request, artifact, admission),
                 result -> List.of(new OutputRef("answer", result.artifact().artifactId(),
-                        result.artifact().version().value())),
+                        result.artifact().versionId())),
                 () -> new GroundedRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
     }
 

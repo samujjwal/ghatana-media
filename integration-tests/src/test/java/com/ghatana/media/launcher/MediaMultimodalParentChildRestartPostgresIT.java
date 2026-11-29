@@ -401,6 +401,83 @@ class MediaMultimodalParentChildRestartPostgresIT {
         }
     }
 
+    @Test
+    void parentCancellationCommitsCausalChildRequestOnceAcrossPostgresRestart() throws Exception {
+        String runId = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-mm-parent-cancel-" + runId;
+        try (S3Client s3 = s3()) {
+            s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+        }
+        var installed = TestAwsStateInstall.install(environment(bucket));
+        var lifecycleKeeper = new PostgresqlMediaJobStore();
+        var root = Files.createTempDirectory("media-mm-parent-cancel-");
+        AtomicInteger childEffects = new AtomicInteger();
+        String tenant = "tenant-" + runId;
+        String principal = "principal-" + runId;
+        String parentRequestId = "request-parent-cancel-" + runId;
+        String parentCancellationRequestId = "cancel-parent-" + runId;
+        ProcessingJob parent;
+        String childJobId;
+        try {
+            var mm = new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider();
+            var stt = sttLikeProvider("stt-parent-cancel", childEffects, false);
+            try (MediaRuntime runtime = runtimeWithS3Artifacts(root, List.of(mm, stt))) {
+                MediaArtifact source = upload(runtime, tenant, principal, "parent-cancel-source-" + runId);
+                MediaArtifact childArtifact = uploadWav(runtime, tenant, principal,
+                        "parent-cancel-child-" + runId);
+                MultimodalOperationSpec operationSpec = spec(source, List.of(
+                        child("stt", JobType.SPEECH_TO_TEXT, childArtifact, sttParameters())));
+                parent = runtime.submit(mmRequest(parentRequestId, tenant, principal, source, operationSpec),
+                        authenticated(tenant, principal));
+                awaitJobState(tenant, parentRequestId + ":stt", "RUNNING");
+                childJobId = readJobId(tenant, parentRequestId + ":stt");
+                ProcessingJob beforeCancellation = runtime.job(tenant, principal, parent.jobId()).orElseThrow();
+
+                var cancellation = runtime.requestJobCancellation(tenant, principal, parent.jobId(),
+                        parentCancellationRequestId, beforeCancellation.version(), "USER_REQUEST");
+                assertThat(cancellation.state()).isEqualTo(MediaRuntime.JobCancellationState.CANCEL_REQUESTED);
+                awaitLifecycleEvent(tenant, parent.jobId(), "media.job.cancel_requested", 1);
+                awaitLifecycleEvent(tenant, childJobId, "media.job.cancel_requested", 1);
+
+                var parentEvent = lifecycleRows(tenant, parent.jobId(), "media.job.cancel_requested").getFirst();
+                var childEvent = lifecycleRows(tenant, childJobId, "media.job.cancel_requested").getFirst();
+                ProcessingJob childAfterRequest = runtime.job(tenant, principal, childJobId).orElseThrow();
+                @SuppressWarnings("unchecked")
+                Map<String, Object> childCancellation = (Map<String, Object>)
+                        childAfterRequest.result().get("cancellationRequest");
+                String childCancellationRequestId = (String) childCancellation.get("requestId");
+                assertThat(childCancellationRequestId).matches("media-child-cancel-v1-[0-9a-f]{64}");
+                assertThat(childEvent.eventId()).isNotBlank();
+                assertThat(childEvent.payloadJson()).contains("\"causationId\":\"" + parentEvent.eventId() + "\"")
+                        .contains("\"cancellationRequestId\":\"" + childCancellationRequestId + "\"");
+                assertThat(childAfterRequest.status()).isEqualTo(JobStatus.RUNNING);
+                Map<?, ?> parentCause = (Map<?, ?>) childCancellation.get("parentCancellationCause");
+                assertThat(parentCause.get("parentJobId")).isEqualTo(parent.jobId());
+                assertThat(parentCause.get("parentCancellationRequestId")).isEqualTo(parentCancellationRequestId);
+                assertThat(parentCause.get("parentCancellationEventId")).isEqualTo(parentEvent.eventId());
+
+                var replay = runtime.requestJobCancellation(tenant, principal, parent.jobId(),
+                        parentCancellationRequestId, beforeCancellation.version(), "USER_REQUEST");
+                assertThat(replay.replayed()).isTrue();
+                assertThat(lifecycleRows(tenant, childJobId, "media.job.cancel_requested")).hasSize(1);
+            }
+
+            try (MediaRuntime restarted = runtimeWithS3Artifacts(root, List.of(
+                    new com.ghatana.audio.video.multimodal.engine.DelegatingMultimodalProvider(),
+                    sttLikeProvider("stt-parent-cancel", childEffects, false)))) {
+                ProcessingJob parentAfterRestart = restarted.job(tenant, principal, parent.jobId()).orElseThrow();
+                ProcessingJob childAfterRestart = restarted.job(tenant, principal, childJobId).orElseThrow();
+                assertThat(parentAfterRestart.result().get("cancellationRequest")).isNotNull();
+                assertThat(childAfterRestart.result().get("cancellationRequest")).isNotNull();
+                assertThat(lifecycleRows(tenant, childJobId, "media.job.cancel_requested")).hasSize(1);
+                assertThat(childEffects).hasValue(1);
+            }
+        } finally {
+            lifecycleKeeper.close();
+            installed.close();
+        }
+    }
+
     // ── Wiring ──────────────────────────────────────────────────────────────
 
     private static Map<String, String> environment(String bucket) {
@@ -733,15 +810,25 @@ class MediaMultimodalParentChildRestartPostgresIT {
 
     private static MediaArtifact upload(
             MediaRuntime runtime, String tenant, String principal, String name) throws Exception {
-        byte[] bytes = name.getBytes(StandardCharsets.UTF_8);
-        return uploadBytes(runtime, tenant, principal, name, bytes, "application/octet-stream");
+        return uploadBytes(runtime, tenant, principal, name, validPng(0xff00ff00), "image/png", "png");
+    }
+
+    private static MediaArtifact uploadWav(
+            MediaRuntime runtime, String tenant, String principal, String name) throws Exception {
+        var wav = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        wav.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36);
+        wav.put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16);
+        wav.putShort((short) 1).putShort((short) 1).putInt(16_000).putInt(32_000);
+        wav.putShort((short) 2).putShort((short) 16);
+        wav.put("data".getBytes(StandardCharsets.US_ASCII)).putInt(0);
+        return uploadBytes(runtime, tenant, principal, name, wav.array(), "audio/wav", "wav");
     }
 
     private static MediaArtifact uploadBytes(
             MediaRuntime runtime, String tenant, String principal, String name,
-            byte[] bytes, String contentType) throws Exception {
+            byte[] bytes, String contentType, String extension) throws Exception {
         String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        var session = runtime.beginUpload(new UploadRequest(tenant, principal, name + ".bin",
+        var session = runtime.beginUpload(new UploadRequest(tenant, principal, name + "." + extension,
                 contentType, bytes.length, sha, "CONFIDENTIAL",
                 Duration.ofHours(1), sourceClockMetadata()), "upload-" + name);
         runtime.appendChunk(tenant, principal, session.uploadId(), 0, bytes);
@@ -842,6 +929,37 @@ class MediaMultimodalParentChildRestartPostgresIT {
                 + "; last state=" + last + " allJobs=" + dumpJobs(tenant)
                 + " attempts=" + dumpAttempts(tenant));
     }
+
+    private static void awaitLifecycleEvent(
+            String tenant, String aggregateId, String eventType, int expectedCount) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (System.nanoTime() < deadline) {
+            if (lifecycleRows(tenant, aggregateId, eventType).size() == expectedCount) return;
+            Thread.sleep(25);
+        }
+        throw new AssertionError("lifecycle event count did not reach " + expectedCount
+                + " for " + eventType + " aggregate " + aggregateId);
+    }
+
+    private static List<LifecycleEventRow> lifecycleRows(String tenant, String aggregateId, String eventType)
+            throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT event_id,payload_json FROM media_processing_lifecycle_outbox "
+                             + "WHERE tenant_id=? AND aggregate_id=? AND event_type=? ORDER BY aggregate_version")) {
+            statement.setString(1, tenant);
+            statement.setString(2, aggregateId);
+            statement.setString(3, eventType);
+            try (var rows = statement.executeQuery()) {
+                java.util.ArrayList<LifecycleEventRow> result = new java.util.ArrayList<>();
+                while (rows.next()) result.add(new LifecycleEventRow(rows.getString(1), rows.getString(2)));
+                return List.copyOf(result);
+            }
+        }
+    }
+
+    private record LifecycleEventRow(String eventId, String payloadJson) { }
 
     private static String dumpAttempts(String tenant) throws Exception {
         try (var connection = java.sql.DriverManager.getConnection(
