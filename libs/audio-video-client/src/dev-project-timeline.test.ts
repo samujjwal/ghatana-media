@@ -41,7 +41,7 @@ const clip = {
   clipId: "clip-main",
   sceneId: "scene-main",
   trackId: "video-main",
-  source: { artifactId: "artifact-main", artifactVersionId: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  source: { artifactId: "artifact-main", artifactVersionId: "av1_source_asset_1" },
   sourceIn: { ticks: "9007199254740993", rateNumerator: "30000", rateDenominator: "1001", clock: "SOURCE_PRESENTATION" as const },
   sourceOut: { ticks: "9007199254743993", rateNumerator: "30000", rateDenominator: "1001", clock: "SOURCE_PRESENTATION" as const },
   storyStart: { ticks: "0", rateNumerator: "24", rateDenominator: "1", clock: "STORY" as const },
@@ -95,25 +95,94 @@ describe("Media DEV_ONLY project timeline client", () => {
     expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ method: "GET", credentials: "omit", redirect: "error", cache: "no-store" });
   });
 
-  it("reads an exact principal-owned artifact and derives its immutable sha256 version", async () => {
+  it("reads an exact principal-owned artifact and preserves its opaque version separately from SHA-256", async () => {
     const digest = "a".repeat(64);
+    const artifactVersionId = "owner-issued:source-version-7";
     const readableContext = { ...context, capabilities: { artifactUpload: false, artifactRead: true } };
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse(readableContext))
       .mockResolvedValueOnce(jsonResponse({
         tenantId: context.tenantId, principalId: context.principalId, artifactId: "artifact-main",
-        fileName: "source.mov", contentType: "video/quicktime", sha256: digest,
+        fileName: "source.mov", contentType: "video/quicktime", artifactVersionId, sha256: digest,
       }));
     const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
 
     await expect(client.getOwnedArtifact("artifact-main")).resolves.toMatchObject({
       tenantId: context.tenantId, principalId: context.principalId, artifactId: "artifact-main",
-      artifactVersionId: `sha256:${digest}`,
+      artifactVersionId,
+      sha256: digest,
     });
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
       "http://127.0.0.1:8093/dev/v1/context",
       "http://127.0.0.1:8093/api/v1/artifacts/artifact-main",
     ]);
+  });
+
+  it("preserves different owner-issued versions that have the same content digest", async () => {
+    const digest = "b".repeat(64);
+    const versionIds = ["owner-issued:source-version-8", "owner-issued:source-version-9"] as const;
+    const readableContext = { ...context, capabilities: { artifactUpload: false, artifactRead: true } };
+    const artifactResponse = (artifactVersionId: string) => jsonResponse({
+      tenantId: context.tenantId, principalId: context.principalId, artifactId: "artifact-main",
+      fileName: "source.mov", contentType: "video/quicktime", artifactVersionId, sha256: digest,
+    });
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(readableContext))
+      .mockResolvedValueOnce(artifactResponse(versionIds[0]))
+      .mockResolvedValueOnce(jsonResponse(readableContext))
+      .mockResolvedValueOnce(artifactResponse(versionIds[1]));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+
+    const first = await client.getOwnedArtifact("artifact-main");
+    const second = await client.getOwnedArtifact("artifact-main");
+
+    expect(first.sha256).toBe(digest);
+    expect(second.sha256).toBe(digest);
+    expect(first.artifactVersionId).toBe(versionIds[0]);
+    expect(second.artifactVersionId).toBe(versionIds[1]);
+    expect(first.artifactVersionId).not.toBe(second.artifactVersionId);
+  });
+
+  it("reads project-scoped source metadata with opaque version identity separate from SHA-256", async () => {
+    const digest = "d".repeat(64);
+    const projectId = "project-main:1";
+    const artifactVersionId = "owner-issued:source-version-11";
+    const readableContext = { ...context, capabilities: { artifactUpload: false, artifactRead: true } };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(readableContext))
+      .mockResolvedValueOnce(jsonResponse({
+        projectId, artifactId: "artifact-main", artifactVersionId,
+        fileName: "source.mov", contentType: "video/quicktime", sizeBytes: 4096,
+        sha256: digest, observedAt: "2026-11-29T19:00:00Z", scope: "DEV_ONLY",
+      }));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+
+    await expect(client.getProjectSourceArtifact(projectId, "artifact-main")).resolves.toMatchObject({
+      tenantId: context.tenantId, principalId: context.principalId, projectId,
+      artifactId: "artifact-main", artifactVersionId, sha256: digest,
+      sizeBytes: 4096, observedAt: "2026-11-29T19:00:00Z", scope: "DEV_ONLY",
+    });
+    expect(artifactVersionId).not.toBe(`sha256:${digest}`);
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ["http://127.0.0.1:8093/dev/v1/context", "GET"],
+      ["http://127.0.0.1:8093/dev/v1/projects/project-main%3A1/source-artifacts/artifact-main/metadata", "GET"],
+    ]);
+  });
+
+  it("rejects project source metadata that substitutes a digest for the opaque version ID", async () => {
+    const digest = "e".repeat(64);
+    const readableContext = { ...context, capabilities: { artifactUpload: false, artifactRead: true } };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(readableContext))
+      .mockResolvedValueOnce(jsonResponse({
+        projectId: "project-1", artifactId: "artifact-main", artifactVersionId: `sha256:${digest}`,
+        fileName: "source.mov", contentType: "video/quicktime", sizeBytes: 4096,
+        sha256: digest, observedAt: "2026-11-29T19:00:00Z", scope: "DEV_ONLY",
+      }));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+
+    await expect(client.getProjectSourceArtifact("project-1", "artifact-main"))
+      .rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
 
   it("does not inspect an artifact when the host denies DEV_ONLY artifact read capability", async () => {
@@ -468,6 +537,8 @@ describe("Media DEV_ONLY project timeline client", () => {
     { edits: [{ type: "addScene", sceneId: "scene-1", order: 0, arbitrary: true }] },
     { edits: [{ type: "removeTrack", trackId: "track-1", arbitrary: true }] },
     { edits: [{ type: "putClip", clip: { ...clip, extra: true } }] },
+    { edits: [{ type: "putClip", clip: { ...clip, source: { ...clip.source, artifactVersionId: `sha256:${"a".repeat(64)}` } } }] },
+    { edits: [{ type: "putClip", clip: { ...clip, source: { ...clip.source, artifactVersionId: "a".repeat(64) } } }] },
     { edits: [{ type: "putClip", clip: { ...clip, sourceIn: { ...clip.sourceIn, clock: "STORY" } } }] },
     { edits: [{ type: "removeClip", clipId: "clip-1", arbitrary: true }] },
   ])("rejects malformed timeline edits before dispatch (%j)", async (override) => {
@@ -487,7 +558,7 @@ describe("Media DEV_ONLY project timeline client", () => {
       parentRevisionId: "revision-head", timelines: [{ semanticVersionId: "timeline-version-clip", graph: {
         timelineId: "timeline-main", scenes: [{ sceneId: "scene-main", order: 0 }],
         tracks: [{ trackId: "video-main", sceneId: "scene-main", kind: "VIDEO", order: 0 }],
-        clips: [{ ...clip, source: { ...clip.source, artifactVersionId: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } }],
+        clips: [{ ...clip, source: { ...clip.source, artifactVersionId: "av1_source_asset_2" } }],
       } }],
     } }, 201));
     const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });

@@ -100,9 +100,9 @@ class MediaDevReferenceSceneIT {
             String heroId = upload(port, tenant, principal, token, run + "-hero", "hero.png", "image/png", heroBytes);
             String logoId = upload(port, tenant, principal, token, run + "-logo", "logo.png", "image/png", logoBytes);
             String strangerId = upload(port, tenant, principal, token, run + "-stranger", "stranger.png", "image/png", strangerBytes);
-            String heroVersion = "sha256:" + sha256(heroBytes);
-            String logoVersion = "sha256:" + sha256(logoBytes);
-            String strangerVersion = "sha256:" + sha256(strangerBytes);
+            String heroVersion = storedArtifact(POSTGRES, tenant, principal, heroId).versionId();
+            String logoVersion = storedArtifact(POSTGRES, tenant, principal, logoId).versionId();
+            String strangerVersion = storedArtifact(POSTGRES, tenant, principal, strangerId).versionId();
 
             // ---- MODEL mode: typed unavailability, zero artifacts, no template fallback ----
             Map<String, Object> modelBody = new LinkedHashMap<>();

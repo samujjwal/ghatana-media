@@ -7,8 +7,9 @@ title: Simulation/procedural passes with protected semantic validation
 status: pdp0-grounded-proposal;
   pdp3-action-state-scenario-channel-and-owner-bindings-pending; not-accepted
 scope: PDP-0 outcome and ordered view intents mapped to the PDP-3 screen
-  registry; exact action/state transitions, per-channel behavior, scenarios,
-  wire bindings, and runtime commitments remain unresolved.
+  registry. PXD-273 source-binds one DEV_ONLY run action to the exact PXD-244
+  hosted example; PXD-274 supplies its evidence-class label. Remaining step
+  mappings, full channel equivalence, and runtime commitments remain unresolved.
 outcomes:
   - media.goal.explain-or-demonstrate
   - media.goal.improve-with-disclosure
@@ -23,6 +24,206 @@ preconditions:
   - Domain truth and protected semantic properties are identified before any
     generative refinement.
 steps:
+  - view: media.view.explore-simulation
+    legacyViewRef: M-SIMULATION
+    screenContractRef: screen-contracts/explore-simulation.yaml
+    viewIntent: Run the exact PXD-244 source-free hosted spring example and observe its exact DEV_ONLY result.
+    actionRef: media.action.run-dev-only-simulation
+    actionBindingState: PXD-273 source-defined action binding; independent review and runtime admission remain open
+    stateRefs: []
+    stateBindingState: NONE; the synchronous DEV_ONLY simulation output creates no canonical project or job state transition
+    candidateActionRefs: []
+    surfaceRefs:
+      - media.surface.web
+    objectRefs:
+      - media.domain.artifact
+      - media.domain.artifact-version
+    supportingOperationRef: media.operation-slice.run-dev-only-simulation
+    canonicalOperationRef: null
+    channelOperationRefs: UNBOUND
+    authorityRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation/authority
+    decisionRef: .product-experience/decision-log.md#PXD-273
+    transitionRef: null
+    handoffRef: null
+    success:
+      status: SOURCE_BOUND_IMMEDIATE_RESULT
+      scope: operation-result-only; not J-15 journey completion or acceptance
+      sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation/resultSchema
+      outcomeValues: [COMPLETED, ABSTAINED]
+      boundary: Observe only the exact DEV_ONLY result artifact and any optional exact-version plot sibling; no project/job finality is implied.
+    failure:
+      status: SOURCE_BOUND_TYPED_FAILURE
+      sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation/errors
+      typedErrors: [ARTIFACT_PERMISSION_REQUIRED, SIMULATION_SCENARIO_INVALID, SIMULATION_UNIT_MISMATCH, SIMULATION_NON_FINITE_INPUT, SIMULATION_BUDGET_EXCEEDED, RENDER_CAPACITY_EXHAUSTED, SIMULATION_REQUEST_ID_REUSED, SIMULATION_OUTPUT_REGISTRATION_FAILED, SIMULATION_OUTCOME_UNKNOWN]
+      boundary: Denial, invalid input, constraint abstention, registration failure, and unknown outcome remain distinct; none is promoted to journey success.
+    degradedBehavior: OUTCOME_UNKNOWN; reconcile only with the same trusted tenant/principal, requestId, and unchanged canonical scenario.
+    recovery:
+      status: SOURCE_DEFINED_SAME_IDENTITY_RECONCILIATION
+      sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation/idempotency
+      requestIdentity: authenticated tenant and principal plus the same requestId and unchanged canonical scenario
+      proposal: Reconcile or resume the original request under that exact identity; do not mint a new requestId, blindly retry, or infer success.
+    postconditions: []
+    requirementRefs:
+      - MEDIA-REQ-CAP-SIMULATION
+    verification:
+      status: not-run
+      requiredChecks:
+        - duplicate-key-safe YAML parse
+        - focused PDP3-005 ten-contract structural/reference check
+      actualEvidence: []
+    contextPreservation:
+      status: SOURCE_DEFINED_EXACT_REQUEST_CONTEXT
+      scope: operation request and returned DEV_ONLY artifact identities only
+      sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation
+      fields:
+        - trusted tenant and principal
+        - requestId and unchanged canonical scenario
+        - exact result artifact identity/version/digest and optional plot sibling identities
+    developmentOnlyExample:
+      sourceCase: primaryHosted
+      sourceScenarioId: media.declarative.p3.scenario.j15-hosted-simulation-output.v1
+      sourceScenarioRef: .product-experience/pdp-3-product-experience/declarative-production-experience.yaml#sourceBoundScenarios/@id=media.declarative.p3.scenario.j15-hosted-simulation-output.v1
+      scenarioRole: source-scenario-reference-only; not a rich simulation seed
+      inputAndAnalyticOracleRef: .product-experience/decision-log.md#PXD-244
+      analyticOracle:
+        method: PXD-244 undamped-oscillator closed form for omega, position, and velocity; compare the exact stored final values under PXD-244's declared solver tolerances
+        conservedSpringEnergy: 1.0225 J
+        sourceOfExactInputsAndOracle: .product-experience/decision-log.md#PXD-244
+      resultReadbackOperationRef: media.operation.action.inspect-simulation-result
+      evidenceClassDecisionRef: .product-experience/decision-log.md#PXD-274
+      evidenceClass: DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
+      productionEligible: false
+      scope: DEV_ONLY
+      runtimeAdmission: NOT_ADMITTED
+      independentReview: OPEN
+      acceptanceBoundary: Source example and analytic oracle only; no result, journey acceptance, measurement, scientific qualification, or production claim.
+    bindingStatus:
+      surfaceRefs: SOURCE_BOUND_WEB_VIEW; independent review open
+      objectRefs: exact DEV_ONLY artifact output only
+      stateRefs: NONE; no canonical project/job transition
+      supportingOperationRef: P1 supporting operation source-bound
+      canonicalOperationRef: NOT_ESTABLISHED
+      channelOperationRefs: UNBOUND
+      authorityRef: P1 permission definition source-bound; runtime admission NOT_ADMITTED
+      decisionRef: PXD-273 source-defined; independent PDP review open
+      transitionRef: NONE
+      handoffRef: NONE
+      success: exact operation result only; no journey terminal success
+      failure: typed P1 operation failures and PXD-244 constraint abstention
+      degradedBehavior: unknown outcome remains unknown
+      recovery: same trusted identity and unchanged payload only
+      postconditions: none
+      requirementRefs: P0 requirement source-bound from the action capability; independent review remains open
+      verification: not-run; no proof or acceptance receipt recorded
+      contextPreservation: exact request and result identities only
+    stepDefinitionSemantics:
+      schemaVersion: media.pdp-3-step-definition.v1
+      sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+      journeyRef: J-15
+      ordinal: 1
+      viewRef: media.view.explore-simulation
+      ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-273
+      bindingStatus: SOURCE_DEFINED_ACTION_AND_EXAMPLE; INDEPENDENT_REVIEW_AND_RUNTIME_OPEN
+      action:
+        actionRef: media.action.run-dev-only-simulation
+        semanticRole: DOMAIN_OPERATION
+        actorRefs:
+          - media.creator
+          - media.editor
+        guards:
+          - exact-PXD-244-undamped-spring-scenario
+          - authenticated-DEV_ONLY-host-tenant-and-principal
+          - current-media-project-dev-write-and-artifact-read-create-permissions
+          - bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario
+        effect: Run the exact bounded scenario once and register its immutable DEV_ONLY result artifact and any optional exact-version media siblings.
+        reversibilityDisposition: NOT_REVERSIBLE
+        finality: Stored DEV_ONLY model output only; no project, processing-job, provider, or scientific finality is implied.
+        failureRecovery: deny missing authority or invalid scenario before solver/artifact effects; preserve typed refusal, abstention, registration failure, and unknown outcome.
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation-slice.run-dev-only-simulation
+        runtimeAdmission: NOT_ADMITTED
+        actionDefinitionDecisionRef: .product-experience/decision-log.md#PXD-273
+        selectionBasis: PXD-273 binds this source-free action to the exact PXD-244 example
+        transitionDisposition: NOT_APPLICABLE_WITH_REASON
+        noMutationReason: The DEV_ONLY solver registers output artifacts but does not create or finalize a canonical project, processing job, or simulation-world run.
+      stepSourceFacts:
+        intent: Run the exact PXD-244 source-free hosted spring example and observe its exact DEV_ONLY result.
+        success:
+          status: SOURCE_BOUND_IMMEDIATE_RESULT
+          scope: operation-result-only; not J-15 journey completion or acceptance
+          sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation/resultSchema
+          outcomeValues: [COMPLETED, ABSTAINED]
+          boundary: Observe only the exact DEV_ONLY result artifact and any optional exact-version plot sibling; no project/job finality is implied.
+        failure:
+          status: SOURCE_BOUND_TYPED_FAILURE
+          sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation/errors
+          typedErrors: [ARTIFACT_PERMISSION_REQUIRED, SIMULATION_SCENARIO_INVALID, SIMULATION_UNIT_MISMATCH, SIMULATION_NON_FINITE_INPUT, SIMULATION_BUDGET_EXCEEDED, RENDER_CAPACITY_EXHAUSTED, SIMULATION_REQUEST_ID_REUSED, SIMULATION_OUTPUT_REGISTRATION_FAILED, SIMULATION_OUTCOME_UNKNOWN]
+          boundary: Denial, invalid input, constraint abstention, registration failure, and unknown outcome remain distinct; none is promoted to journey success.
+        recovery:
+          status: SOURCE_DEFINED_SAME_IDENTITY_RECONCILIATION
+          sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation/idempotency
+          requestIdentity: authenticated tenant and principal plus the same requestId and unchanged canonical scenario
+          proposal: Reconcile or resume the original request under that exact identity; do not mint a new requestId, blindly retry, or infer success.
+        result: P1-defined DEV_ONLY operation result with requestId, scenarioSha256, simulationId/resultArtifact, evidenceClass, productionEligible, and optional exact-version plot siblings; this is not project/job finality or journey completion.
+        resultSourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation/resultSchema
+        resultDisposition: SOURCE_BOUND_IMMEDIATE_RESULT
+        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+      canonicalBindings:
+        surfaceRefs:
+          - media.surface.web
+        objectRefs:
+          - media.domain.artifact
+          - media.domain.artifact-version
+        stateRefs: []
+        canonicalOperationRef: null
+        supportingOperationRefs:
+          - media.operation-slice.run-dev-only-simulation
+        channelOperationRefs: UNBOUND
+        authorityRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation/authority
+        transitionRef: null
+        requirementRefs:
+          - MEDIA-REQ-CAP-SIMULATION
+        scenarioRefs: []
+      acceptanceBoundary: PXD-273/PXD-244 source definition only, with the output label from PXD-274. Independent review, canonical equivalence, channel binding, runtime admission, and J-15 journey acceptance remain open.
+      fixtureOracle:
+        status: SOURCE_SCENARIO_BOUND_DEFINITION_ONLY
+        sourceRef: .product-experience/pdp-3-product-experience/declarative-production-experience.yaml#sourceBoundScenarios/@id=media.declarative.p3.scenario.j15-hosted-simulation-output.v1
+        journeyRef: J-15
+        scenarioRefs: []
+        scenarios:
+          - case: primaryHosted
+            sourceScenarioRef: .product-experience/pdp-3-product-experience/declarative-production-experience.yaml#sourceBoundScenarios/@id=media.declarative.p3.scenario.j15-hosted-simulation-output.v1
+            inputAndAnalyticOracleRef: .product-experience/decision-log.md#PXD-244
+            role: source scenario reference only; not a rich simulation seed
+        positiveBranch:
+          status: SOURCE_BOUND_OPERATION_RESULT_ONLY
+          sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation/resultSchema
+          evidenceClass: DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
+          evidenceClassSourceRef: .product-experience/decision-log.md#PXD-274
+          completionClaim: none; the oracle defines no runtime result or journey acceptance
+        nonhappyBranch:
+          status: SOURCE_DEFINED_NEGATIVE_CASES
+          sourceRef: .product-experience/decision-log.md#PXD-244
+          cases:
+            - PXD-244 0.01m maximum-amplitude constraint abstains as CONSTRAINT_VIOLATED with no trace or plot
+            - invalid, stale, failed, or ambiguous inputs do not become successful simulation artifacts
+        recoveryBranch:
+          status: SOURCE_DEFINED_SAME_IDENTITY_RECONCILIATION
+          sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation/idempotency
+          requestIdentity: same trusted tenant/principal, requestId, and unchanged canonical scenario
+          action: reconcile or resume only with that identity; never mint a new requestId or blindly retry
+        executable: false
+        ownerOracleAcceptance: pending-independent-review
+        runtimeAdmission: NOT_ADMITTED
+      operationContractBinding:
+        sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation
+        operationRef: media.operation-slice.run-dev-only-simulation
+        operationKind: COMMAND
+        canonicalOperationRef: null
+        canonicalOperationEquivalence: NOT_ESTABLISHED; canonical media.operation.action.submit-simulation remains the distinct versioned world/plan async command
+        channelOperationRef: UNBOUND
+        runtimeAdmission: NOT_ADMITTED
   - view: media.view.explore-simulation
     legacyViewRef: M-SIMULATION
     screenContractRef: screen-contracts/explore-simulation.yaml
@@ -106,9 +307,9 @@ steps:
       contextPreservation: candidate-proposal-only; journey-level context not allocated to this step
     stepDefinitionSemantics:
       schemaVersion: media.pdp-3-step-definition.v1
-      sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+      sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
       journeyRef: J-15
-      ordinal: 1
+      ordinal: 2
       viewRef: media.view.explore-simulation
       ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-075
       bindingStatus: SOURCE_DEFINED_ACTION_SEMANTICS; REVIEW_AND_RUNTIME_OPEN
@@ -176,7 +377,7 @@ steps:
           proposal:
             - Preserve model/scene versions, protected properties, validation
               results, and candidate lineage.
-        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
       canonicalBindings:
         surfaceRefs:
           - media.surface.web
@@ -291,7 +492,7 @@ steps:
         sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.inspect-simulation-result
         runtimeAdmission: NOT_ADMITTED
       canonicalBindingDisposition:
-        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
         fields:
           surfaceRefs: SOURCE_STEP_SURFACE_REFS_PRESENT
           objectRefs: OWNER_OPERATION_ALLOWED_OBJECT_SET
@@ -327,7 +528,7 @@ steps:
       intentBinding:
         status: STEP_INTENT_SOURCE
         intent: Initial conditions, domain fidelity, time control and instruments
-        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
         screenContractRef: .product-experience/pdp-3-product-experience/screen-contracts/explore-simulation.yaml
       screenActorScope:
         status: SCREEN_ACTOR_SET_SOURCE; ACTION_AUTHORITY_SEPARATE
@@ -342,7 +543,7 @@ steps:
           - media.editor
       stepKindDisposition:
         kind: EXACT_SOURCE_ACTION
-        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
         screenPurposeSourceRef: .product-experience/pdp-3-product-experience/screen-contracts/explore-simulation.yaml#purpose
         actionRef: media.action.inspect-simulation-result
         candidateActionRefs: []
@@ -443,9 +644,9 @@ steps:
       contextPreservation: candidate-proposal-only; journey-level context not allocated to this step
     stepDefinitionSemantics:
       schemaVersion: media.pdp-3-step-definition.v1
-      sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+      sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
       journeyRef: J-15
-      ordinal: 2
+      ordinal: 3
       viewRef: media.view.review-creation-plan
       ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-075
       bindingStatus: SOURCE_DEFINED_ACTION_SEMANTICS; REVIEW_AND_RUNTIME_OPEN
@@ -512,7 +713,7 @@ steps:
           proposal:
             - Preserve model/scene versions, protected properties, validation
               results, and candidate lineage.
-        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
       canonicalBindings:
         surfaceRefs:
           - media.surface.web
@@ -620,7 +821,7 @@ steps:
         sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.review-processing-parameters
         runtimeAdmission: NOT_ADMITTED
       canonicalBindingDisposition:
-        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
         fields:
           surfaceRefs: SOURCE_STEP_SURFACE_REFS_PRESENT
           objectRefs: OWNER_OPERATION_ALLOWED_OBJECT_SET
@@ -653,7 +854,7 @@ steps:
       intentBinding:
         status: STEP_INTENT_SOURCE
         intent: Proposed graph, estimates, material decisions and validation
-        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
         screenContractRef: .product-experience/pdp-3-product-experience/screen-contracts/review-creation-plan.yaml
       screenActorScope:
         status: SCREEN_ACTOR_SET_SOURCE; ACTION_AUTHORITY_SEPARATE
@@ -666,7 +867,7 @@ steps:
           - media.editor
       stepKindDisposition:
         kind: EXACT_SOURCE_ACTION
-        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
         screenPurposeSourceRef: .product-experience/pdp-3-product-experience/screen-contracts/review-creation-plan.yaml#purpose
         actionRef: media.action.review-processing-parameters
         candidateActionRefs: []
@@ -766,9 +967,9 @@ steps:
       contextPreservation: candidate-proposal-only; journey-level context not allocated to this step
     stepDefinitionSemantics:
       schemaVersion: media.pdp-3-step-definition.v1
-      sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+      sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
       journeyRef: J-15
-      ordinal: 3
+      ordinal: 4
       viewRef: media.view.review-quality
       ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-075
       bindingStatus: SOURCE_DEFINED_ACTION_SEMANTICS; REVIEW_AND_RUNTIME_OPEN
@@ -833,7 +1034,7 @@ steps:
           proposal:
             - Preserve model/scene versions, protected properties, validation
               results, and candidate lineage.
-        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
       canonicalBindings:
         surfaceRefs:
           - media.surface.web
@@ -925,7 +1126,7 @@ steps:
         sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.inspect-quality-evidence
         runtimeAdmission: NOT_ADMITTED
       canonicalBindingDisposition:
-        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
         fields:
           surfaceRefs: SOURCE_STEP_SURFACE_REFS_PRESENT
           objectRefs: OWNER_OPERATION_ALLOWED_OBJECT_SET
@@ -975,7 +1176,7 @@ steps:
       intentBinding:
         status: STEP_INTENT_SOURCE
         intent: Applicable dimensions, abstentions, defects and repair plan
-        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
         screenContractRef: .product-experience/pdp-3-product-experience/screen-contracts/review-quality.yaml
       screenActorScope:
         status: SCREEN_ACTOR_SET_SOURCE; ACTION_AUTHORITY_SEPARATE
@@ -988,7 +1189,7 @@ steps:
           - media.editor
       stepKindDisposition:
         kind: EXACT_SOURCE_ACTION
-        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
         screenPurposeSourceRef: .product-experience/pdp-3-product-experience/screen-contracts/review-quality.yaml#purpose
         actionRef: media.action.inspect-quality-evidence
         candidateActionRefs: []
@@ -1091,9 +1292,9 @@ steps:
       contextPreservation: candidate-proposal-only; journey-level context not allocated to this step
     stepDefinitionSemantics:
       schemaVersion: media.pdp-3-step-definition.v1
-      sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+      sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
       journeyRef: J-15
-      ordinal: 4
+      ordinal: 5
       viewRef: media.view.compare-results
       ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-075
       bindingStatus: SOURCE_DEFINED_ACTION_SEMANTICS; REVIEW_AND_RUNTIME_OPEN
@@ -1159,7 +1360,7 @@ steps:
           proposal:
             - Preserve model/scene versions, protected properties, validation
               results, and candidate lineage.
-        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
       canonicalBindings:
         surfaceRefs:
           - media.surface.web
@@ -1265,7 +1466,7 @@ steps:
         sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.compare-candidate-on-metric
         runtimeAdmission: NOT_ADMITTED
       canonicalBindingDisposition:
-        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
         fields:
           surfaceRefs: SOURCE_STEP_SURFACE_REFS_PRESENT
           objectRefs: OWNER_OPERATION_ALLOWED_OBJECT_SET
@@ -1297,7 +1498,7 @@ steps:
       intentBinding:
         status: STEP_INTENT_SOURCE
         intent: Before/after, candidate ranking and applicable measurements
-        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+        intentSourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
         screenContractRef: .product-experience/pdp-3-product-experience/screen-contracts/compare-results.yaml
       screenActorScope:
         status: SCREEN_ACTOR_SET_SOURCE; ACTION_AUTHORITY_SEPARATE
@@ -1310,7 +1511,7 @@ steps:
           - media.editor
       stepKindDisposition:
         kind: EXACT_SOURCE_ACTION
-        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+        sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
         screenPurposeSourceRef: .product-experience/pdp-3-product-experience/screen-contracts/compare-results.yaml#purpose
         actionRef: media.action.compare-candidate-on-metric
         candidateActionRefs: []

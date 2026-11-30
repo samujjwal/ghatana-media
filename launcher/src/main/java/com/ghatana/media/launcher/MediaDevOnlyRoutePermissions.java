@@ -13,14 +13,20 @@ final class MediaDevOnlyRoutePermissions {
 
     static String requiredPermission(String method, String path) {
         if ("GET".equals(method) && "/dev/v1/context".equals(path)) return PROJECT_READ;
+        if ("GET".equals(method) && path.matches("^/api/v2/streams/[^/]+$")) return PROJECT_READ;
         if ("GET".equals(method) && "/dev/v1/artifact-upload-policy".equals(path)) return "media:artifact:create";
         if ("GET".equals(method) && path.matches("^/dev/v1/artifacts/[^/]+/content$")) return PROJECT_READ;
+        if ("GET".equals(method) && path.matches("^/dev/v1/artifacts/[^/]+/metadata$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/jobs/[^/]+/cancel$")) return JOB_CANCEL;
         if ("POST".equals(method) && "/dev/v1/projects".equals(path)) return PROJECT_CREATE;
         if ("GET".equals(method) && "/dev/v1/projects".equals(path)) return PROJECT_READ;
         if ("GET".equals(method) && path.matches("^/dev/v1/projects/[^/]+$")) return PROJECT_READ;
+        if ("GET".equals(method)
+                && path.matches("^/dev/v1/projects/[^/]+/source-artifacts/[^/]+/metadata$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/projects/[^/]+/timelines$")) return PROJECT_WRITE;
         if ("POST".equals(method) && path.matches("^/dev/v1/projects/[^/]+/timelines/[^/]+/edits$")) return PROJECT_WRITE;
+        if ("POST".equals(method)
+                && path.matches("^/dev/v1/projects/[^/]+/storyboard-scene-graphs/resolve$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/projects/[^/]+/restore$")) return PROJECT_WRITE;
         if ("GET".equals(method) && path.matches("^/dev/v1/projects/[^/]+/revisions/[^/]+$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/projects/[^/]+/renders$")) return PROJECT_WRITE;

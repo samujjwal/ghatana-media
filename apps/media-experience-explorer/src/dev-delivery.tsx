@@ -68,7 +68,7 @@ function DeliveryPanel({ client }: { client: DevDeliveryClient }): React.ReactEl
         <input id="export-request" type="text" value={requestId} onChange={(event) => setRequestId(event.target.value)} autoComplete="off" required />
         <label htmlFor="export-artifact">Artifact id</label>
         <input id="export-artifact" type="text" value={artifactId} onChange={(event) => setArtifactId(event.target.value)} autoComplete="off" required />
-        <label htmlFor="export-version">Exact artifact version (for example sha256:…)</label>
+        <label htmlFor="export-version">Exact artifact version ID (opaque; for example av1_output_01)</label>
         <input id="export-version" type="text" value={versionId} onChange={(event) => setVersionId(event.target.value)} autoComplete="off" required />
         <label htmlFor="export-destination">Registered destination</label>
         <select id="export-destination" value={destination} onChange={(event) => setDestination(event.target.value)}>

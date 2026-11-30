@@ -376,4 +376,4 @@ developmentOnlyMethods:
       testSelector: libs/audio-video-client/src/dev-creative-output.test.ts
       explorerConsumerRefs: [apps/media-experience-explorer/src/dev-creative-outputs-client.ts, apps/media-experience-explorer/test/dev-creative-outputs-live-browser.mjs]
       implementationStatus: source-observed; verification-not-claimed
-  relatedSdkHelpersExcludedFromSeven: [readRenderContent, readPlotContent, readContent]
+  relatedSdkHelpersExcludedFromSeven: [readRenderContent, readPlotContent, readContent, getProjectSourceArtifact]

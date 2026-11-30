@@ -842,7 +842,7 @@ also in the stored bytes: `STEP_BUDGET_EXHAUSTED`, `NON_CONVERGENCE` (the tolera
 sound with a drag law), `ERROR_ESTIMATE_EXCEEDS_TOLERANCE` (fixed step), `ENERGY_NOT_CONSERVED`, `ENERGY_INCREASED` and
 `CONSTRAINT_VIOLATED` (whose `details` carry the declared limit and the observed value; constraints are evaluated at the
 accepted solver samples). The result is registered as an `application/json` artifact (`media.dev.simulation-result.v1`) with
-lineage (`scenarioSha256`, solver id/version/mode, `evidenceClass` `SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE`,
+lineage (`scenarioSha256`, solver id/version/mode, `evidenceClass` `DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE`,
 `productionEligible:false`, siblings); a `COMPLETED` pass also registers a 800x400 `image/png` plot (two panels, no text;
 the plot description gives each panel's pixel rectangle and data range) and, with `render.video`, a verified 48-frame 24 fps
 H.264 `video/mp4` animation (ffprobe checks codec, pixel format, geometry, frame count and rate before registration). The

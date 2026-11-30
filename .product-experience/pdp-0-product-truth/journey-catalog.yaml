@@ -164,6 +164,35 @@ journeys:
     the intended action.
   recovery: Preserve the empty project/context; explain re-authentication, access request, or an admitted alternate intent.
   contextAndReturn: Return to the selected workspace and project; do not lose intent when authentication redirects.
+  developmentOnlyExample:
+    decisionRef: PXD-275
+    status: DEV_ONLY_OPTIONAL_PROJECT_SOURCE_METADATA_SELECTOR
+    scope: Optional read-only source metadata observation after opening an existing J-01 project; project creation still commits an empty initial revision.
+    capabilityRef: media.artifact.inspect
+    actionRef: media.action.select-project-source-version
+    operationRef: media.operation-slice.inspect-project-source-metadata
+    screenRef: media.view.work-in-project
+    request:
+      method: GET
+      path: /dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata
+      clientSource: libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient.getProjectSourceArtifact
+      identity: tenant and principal come only from the verified DEV_ONLY host.
+      projectId: exact project selected and opened under current J-01 workspace authority
+      artifactId: exact owner artifact selected for metadata review
+    currentAuthorization:
+      project: current media:project:dev:read at the route guard; resolve the exact project and workspace under the authenticated owner scope.
+      artifact: current media:artifact:read for the exact owner artifact on every call; project membership is insufficient.
+    response:
+      fields: [projectId, artifactId, artifactVersionId, fileName, contentType, sizeBytes, sha256, observedAt, scope]
+      identity: opaque artifactVersionId and SHA-256 are separate values from the same persisted artifact record.
+      scope: DEV_ONLY
+      omitted: [objectReference, rawMetadata, contentBytes, sourceUseRightsDecision, availabilityClaim]
+    selection: Preserve the exact observed version/digest tuple; a later read is a new observation and requires explicit reselection.
+    refusal: Foreign project returns 403; absent or foreign owner artifact returns 404; stale authority or incomplete metadata remains unavailable.
+    boundary: The query does not mutate the project, populate its empty initial revision, attach the artifact, or authorize source use.
+    canonicalApi: unchanged; no route or response field is added to /api/v1.
+    runtimeAdmission: NOT_ADMITTED
+    journeyAcceptance: OPEN
   accessibility: media.a11y.baseline
   intentRefs:
   - media.intent.restore-project
@@ -389,14 +418,14 @@ journeys:
       output: local launcher returns a stored MP4 and per-frame manifest whose digests are checked against stored bytes
       persistence: PostgreSQL and S3 Testcontainers only
     previewReadbackActionBinding:
-      decisionRef: PXD-265
+      decisionRef: PXD-271
       actionRef: media.action.inspect-output-preview-and-version
       operationRef: media.operation.action.inspect-output-preview-and-version
       channelRef: media.channel.web
       transportSource: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/@path=/dev/v1/artifacts/{artifactId}/content/ownerDefinedConsumerBindings/@id=media.dev.http-support.j12-animation-preview.v1
       method: GET
       path: /dev/v1/artifacts/{artifactId}/content
-      exactVersionBinding: Registered artifactVersionId is sent as If-Match; no latest-version substitution
+      exactVersionBinding: Send the exact opaque artifactVersionId as the versionId query parameter and the registered content digest as If-Match sha256:<hex>; no latest-version substitution
       userAction: Load the video (verify bytes first)
       readEffect: Return bytes for the exact stored video version; create the playback object URL only after local SHA-256, size, and content-type verification
       identity: Authenticated per-run synthetic TEST tenant/principal; no owner or external rights authority
@@ -407,6 +436,7 @@ journeys:
       - integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAnimationIT.java
       - integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerAnimationLiveIT.java
       - .product-experience/decision-log.md#PXD-265
+      - .product-experience/decision-log.md#PXD-271
       - modules/production/animation/src/test/java/com/ghatana/media/production/animation/AnimationJ12LocalPreviewSliceTest.java
       - modules/integration-tests/src/test/java/com/ghatana/audio/video/integration/AnimationJ12ScenarioIntegrationTest.java
     exclusions: [real-source-rights, owner-approved-scenario, canonical-project-job-authority, durable-production-lineage, external-delivery-receipt, production-renderer-qualification, full-journey-acceptance]
@@ -440,7 +470,7 @@ journeys:
       sourceProjectRevisionRef: project:j13:revision-7
       outputDigest: SHA-256 over the exact local GLB candidate bytes; integrity only, not an authoritative artifact receipt.
     verifiedDownloadReadbackBinding:
-      decisionRef: PXD-267
+      decisionRef: PXD-271
       purpose: EXACT_PXD_253_LOCAL_GLB_OUTPUT_BYTES
       actionRef: media.action.inspect-output-preview-and-version
       operationRef: media.operation.action.inspect-output-preview-and-version
@@ -449,7 +479,7 @@ journeys:
       metadataRoute: GET /dev/v1/creative-outputs/{outputId}
       contentRoute: GET /dev/v1/artifacts/{artifactId}/content
       selector: outputId returned by the same PXD-253 local GLB export; reopened artifactId must equal that outputId
-      exactVersion: If-Match uses the immutable sha256 artifactVersionId returned by the reopened output metadata
+      exactVersion: Send the exact opaque artifactVersionId returned by the reopened output metadata as versionId and its registered content digest as If-Match sha256:<hex>
       consumer: Verified GLB download/readback after checking registered byte count, Content-Type, and SHA-256
       hostScope: authenticated DEV_ONLY host tenant and principal
       p1MachineState: NONE; read-only query
@@ -457,6 +487,7 @@ journeys:
       runtimeAdmission: NOT_ADMITTED
       journeyAcceptance: OPEN
     evidenceRefs:
+      - .product-experience/decision-log.md#PXD-271
       - modules/production/spatial/src/main/java/com/ghatana/media/production/spatial/SpatialRigEngine.java
       - modules/production/spatial/src/test/java/com/ghatana/media/production/spatial/AnimationJ13LocalScenarioSliceTest.java
       - integration-tests/src/test/java/com/ghatana/media/integration/MediaDevRigRenderIT.java
@@ -538,7 +569,7 @@ journeys:
       negativeFixture: maximumAmplitude<=0.01m -> ABSTAINED/CONSTRAINT_VIOLATED with no trace or plot.
       testCurrentness: Per-run synthetic tenant/principal and DEV_ONLY test token; no owner or external rights currentness is established.
       storedOutput: PostgreSQL/S3 Testcontainers result bytes with exact artifact digest, requestId, scenarioSha256, and trace verified after launcher restart and idempotent replay.
-      evidenceClass: SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
+      evidenceClass: DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
       productionEligible: false
       readbackActionBinding:
         decisionRef: PXD-264
@@ -558,6 +589,7 @@ journeys:
       evidenceRefs:
         - .product-experience/decision-log.md#PXD-244
         - .product-experience/decision-log.md#PXD-264
+        - .product-experience/decision-log.md#PXD-274
         - integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSimulationIT.java
       exclusions: [real-source-authority, external-rights-currentness, empirical-measurement, independent-scientific-qualification, production-admission]
     validatorOnlySecondary:
@@ -630,6 +662,54 @@ journeys:
   handoffCondition: Marketing applies only when using its approved brand/campaign references; Action Plane only for external
     publication.
   preconditions: Exact assets/fonts/brand claims, timeline mapping, color profile, and output destination are authorized.
+  developmentOnlyExample:
+    decisionRef: PXD-272
+    status: DEV_ONLY_PROJECT_SOURCE_METADATA_SELECTOR
+    scope: Existing J-18 timeline source selector only; supporting metadata observation, not source-use authorization.
+    capabilityRef: media.artifact.inspect
+    actionRef: media.action.select-project-source-version
+    operationRef: media.operation-slice.inspect-project-source-metadata
+    request:
+      method: GET
+      path: /dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata
+      clientSource: libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient.getProjectSourceArtifact
+      identity: tenant and principal come from the verified DEV_ONLY host; caller identity fields are rejected.
+    currentAuthorization:
+      project: current media:project:dev:read at the route guard; resolve the exact owned project and workspace.
+      artifact: current media:artifact:read for the exact owner artifact on each call; project membership is insufficient.
+    response:
+      fields: [projectId, artifactId, artifactVersionId, fileName, contentType, sizeBytes, sha256, observedAt, scope]
+      identity: opaque artifactVersionId and SHA-256 are separate values from the same persisted artifact record.
+      scope: DEV_ONLY
+      omitted: [objectReference, rawMetadata, contentBytes, sourceUseRightsDecision, availabilityClaim]
+    selection: Retain the exact observed version/digest tuple; a later metadata read is a new observation and requires explicit reselection.
+    refusal: Foreign project returns 403; absent or foreign owner artifact returns 404; missing authority or incomplete metadata remains unavailable.
+    boundary: Metadata, project ownership, and artifact-read permission authorize no source bytes, rights, consent, processing, rendering, or delivery.
+    canonicalApi: unchanged; no route or response field is added to /api/v1.
+    runtimeAdmission: NOT_ADMITTED
+    journeyAcceptance: OPEN
+  developmentOnlyRestoreBranch:
+    decisionRef: PXD-280
+    status: DEV_ONLY_OPTIONAL_SAME_SESSION_PROJECT_REVISION_RESTORE
+    scope: Optional recovery branch after output inspection; the existing finished-asset completion remains unchanged.
+    actionRef: media.action.restore-observed-project-revision
+    operationRef: media.operation.capability.media-project-restore
+    targetEligibility: Only an exact immutable revision previously returned by the server and retained in the same active workspace session; no history enumeration, latest alias, or substitute target.
+    readBeforeRestore:
+      method: GET
+      path: /dev/v1/projects/{projectId}/revisions/{revisionId}
+      scope: Reread only the exact projectId and revisionId and recheck current caller scope; require current project-read authority for this read.
+      noEnumeration: This exact-ID observation does not enumerate revision history or establish global absence.
+    restoreCommand:
+      method: POST
+      path: /dev/v1/projects/{projectId}/restore
+      request: [targetRevisionId, expectedHeadRevisionId, requestId]
+      scope: Require current project-read and project-write authority for the complete pre-read, command, and readback sequence; request identity is stable for the exact project, target, and expected head.
+    finality: Bind the DEV owner revision response to the exact same request inputs, then read back current head and verify same project, exact new revision, parentRevisionId equals expectedHeadRevisionId, new revision differs from target and prior head, and immutable content matches the selected snapshot. HTTP 201 alone is not success; the DEV {revision,scope} response is not the P1 restoreReceipt.
+    boundary: Creates one immutable successor by compare-and-set and preserves all prior revisions; does not reverse render, export, review, rights, or delivery effects, or restore historical membership, policy, or rights.
+    canonicalApi: unchanged; supporting routes remain DEV_ONLY and outside production OpenAPI, route manifest, and PXD-232 route/SDK counts.
+    runtimeAdmission: NOT_ADMITTED
+    journeyAcceptance: OPEN
   completion: Versioned composition renders with deterministic exact graphics and declared audiovisual/color profile.
   criticalNonhappy: Stale asset/version, unsupported font/codec, color/alpha interpretation unknown, or rights approval expired.
   recovery: Preserve composition and source versions; replace/review only affected assets and regenerate approval where material

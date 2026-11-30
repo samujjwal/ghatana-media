@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { isAllowedDevProjectProxyRequest } from "../artifact-proxy-guard.mjs";
 
 const appRoot = new URL("../", import.meta.url);
 const read = (path) => readFile(new URL(path, appRoot), "utf8");
@@ -80,6 +81,23 @@ test("DEV_ONLY browser transport is fixed to loopback Vite proxy and never persi
   assert.match(source, /baseUrl:\s*origin/u);
 });
 
+test("project source metadata selector is allow-listed only as a project-scoped DEV_ONLY read", async () => {
+  const client = await read("../../libs/audio-video-client/src/dev-project-timeline.ts");
+  const workspace = await read("../../libs/audio-video-ui/src/screens/DevProjectTimelineWorkspaceScreen.tsx");
+  const allowed = "/dev/v1/projects/local-project-1/source-artifacts/00000000-0000-4000-8000-000000000001/metadata";
+  assert.equal(isAllowedDevProjectProxyRequest("GET", allowed), true);
+  for (const [method, path] of [
+    ["POST", allowed],
+    ["DELETE", allowed],
+    ["GET", `${allowed}?latest=true`],
+    ["GET", `${allowed}/`],
+    ["GET", "/dev/v1/projects/local-project-1/source-artifacts/foreign%2fowner/metadata"],
+  ]) assert.equal(isAllowedDevProjectProxyRequest(method, path), false, `${method} ${path}`);
+  assert.match(client, /getProjectSourceArtifact\(projectId: string, artifactId: string/u);
+  assert.match(client, /\/dev\/v1\/projects\/\$\{encodeURIComponent\(project\)\}\/source-artifacts/u);
+  assert.match(workspace, /client\.getProjectSourceArtifact\(project\.projectId, id\)/u);
+});
+
 test("DEV_ONLY page wires exact render and review routes through a loopback, memory-only adapter", async () => {
   const source = await read("src/dev-project-timeline.ts");
   const reactMount = await read("src/dev-project-timeline-react.tsx");
@@ -122,7 +140,8 @@ test("DEV_ONLY page exports a render only through the receipt-gated export lane 
   assert.match(panel, /id="export-status" role="status" aria-live="polite"/u);
   assert.match(html, /id="open-project-form"/u);
   assert.ok(html.includes("Open existing project"));
-  assert.match(source, /openExistingProject\(client, context, openProjectIdInput\.value\)/u);
+  assert.match(source, /openProjectFromOwnerScope\(openProjectIdInput\.value\)/u);
+  assert.match(source, /openExistingProject\(client, context, projectId\)/u);
   assert.match(opener, /\.getProject\(projectId\)/u);
   assert.match(opener, /read\.project\.tenantId !== context\.tenantId/u);
 });

@@ -232,7 +232,7 @@ final class MediaDevVideoRoutes {
         view.put("outputId", artifact.artifactId());
         view.put("artifact", Map.of(
                 "artifactId", artifact.artifactId(),
-                "artifactVersionId", artifact.version().value(),
+                "artifactVersionId", artifact.versionId(),
                 "contentType", artifact.contentType(),
                 "sizeBytes", artifact.sizeBytes(),
                 "sha256", artifact.sha256(),

@@ -34,13 +34,13 @@ test("J-12 binds only exact-version DEV_ONLY animation preview readback", () => 
   const action = actions.actions.find((record) => record.id === binding.actionRef);
   const operation = p1.ownerDefinedOperationContracts.records.find((record) => record.id === binding.operationRef);
 
-  assert.equal(binding.decisionRef, "PXD-265");
+  assert.equal(binding.decisionRef, "PXD-271");
   assert.equal(binding.actionRef, "media.action.inspect-output-preview-and-version");
   assert.equal(binding.operationRef, "media.operation.action.inspect-output-preview-and-version");
   assert.equal(binding.channelRef, "media.channel.web");
   assert.equal(binding.method, "GET");
   assert.equal(binding.path, "/dev/v1/artifacts/{artifactId}/content");
-  assert.match(binding.exactVersionBinding, /If-Match/u);
+  assert.match(binding.exactVersionBinding, /opaque artifactVersionId.*versionId.*If-Match sha256/u);
   assert.equal(binding.runtimeAdmission, "NOT_ADMITTED");
   assert.equal(binding.journeyAcceptance, "OPEN");
 
@@ -50,7 +50,8 @@ test("J-12 binds only exact-version DEV_ONLY animation preview readback", () => 
   assert.equal(routeBinding.path, binding.path);
   assert.equal(routeBinding.actionRef, binding.actionRef);
   assert.equal(routeBinding.operationRef, binding.operationRef);
-  assert.equal(routeBinding.request.ifMatch, "exact sha256 artifactVersionId returned by the same render");
+  assert.equal(routeBinding.request.query.versionId, "exact opaque artifactVersionId returned by the same render");
+  assert.equal(routeBinding.request.ifMatch, "strong sha256:<registered content digest> for that exact version");
   assert.match(routeBinding.response.consumerVerification, /SHA-256/u);
   assert.equal(routeBinding.runtimeAdmission, "NOT_ADMITTED");
   assert.equal(operation.operationKind, "QUERY");
@@ -62,7 +63,7 @@ test("J-12 binds only exact-version DEV_ONLY animation preview readback", () => 
   assert.equal(experienceBinding.actionRef, binding.actionRef);
   assert.equal(experienceBinding.operationRef, binding.operationRef);
   assert.equal(experienceBinding.p2TransportSource, binding.transportSource);
-  assert.equal(experienceBinding.exactVersion, "If-Match=registered video artifactVersionId from the same render response");
+  assert.match(experienceBinding.exactVersion, /Opaque artifactVersionId .* versionId query.*content SHA-256.*If-Match sha256/u);
   assert.match(experienceBinding.explorerAction, /Load the video/u);
   assert.equal(experienceBinding.runtimeAdmission, "NOT_ADMITTED");
   assert.equal(experienceBinding.journeyAcceptance, "OPEN");
@@ -71,17 +72,18 @@ test("J-12 binds only exact-version DEV_ONLY animation preview readback", () => 
 
   assert.match(explorerClient, /readArtifactContent: createDevArtifactContentClient\(options\)/u);
   assert.match(contentClient, /\/dev\/v1\/artifacts\/\$\{encodeURIComponent\(artifactId\)\}\/content/u);
-  assert.match(contentClient, /"If-Match": artifactVersionId/u);
+  assert.match(contentClient, /content\?versionId=\$\{encodeURIComponent\(artifactVersionId\)\}/u);
+  assert.match(contentClient, /"If-Match": `sha256:\$\{sha256\}`/u);
   assert.match(panel, /Load the video \(verify bytes first\)/u);
   assert.match(panel, /readVerifiedContent\(\{ readArtifactContent: reader \}, video\)/u);
   assert.match(panel, /URL\.createObjectURL/u);
   assert.match(serverRoute, /hasDevOnlyPermission\(exchange, "media:artifact:read"\)/u);
-  assert.match(serverRoute, /An explicit expected version/u);
-  assert.match(serverRoute, /The artifact's immutable version does not match/u);
+  assert.match(serverRoute, /An explicit opaque artifact version ID is required/u);
+  assert.match(serverRoute, /The artifact's opaque version ID does not match the expected version/u);
   assert.match(serverRoute, /no bytes were released/u);
   assert.match(browserTest, /Load the video/u);
   assert.match(browserTest, /Bytes verified against the registered version/u);
   assert.match(liveTest, /MediaDevExplorerAnimationLiveIT/u);
-  assert.match(decisionLog, /### PXD-265 — Bind the DEV_ONLY J-12 exact-version animation preview read/u);
+  assert.match(decisionLog, /### PXD-271 — Separate opaque version identity from content digest in DEV_ONLY J-12\/J-13 reads/u);
   assert.match(decisionLog, /outside PXD-232's seven selected route\/SDK operation pairs/u);
 });

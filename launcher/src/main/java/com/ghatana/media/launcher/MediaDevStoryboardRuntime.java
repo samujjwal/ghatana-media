@@ -291,7 +291,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
             MediaArtifact artifact = output.artifact();
             try {
                 Version registered = versions.register(tenantId, principalId, lineage, artifact.artifactId(),
-                        artifact.version().value(), artifact.sha256(), artifact.sizeBytes(), "{}").version();
+                        artifact.versionId(), artifact.sha256(), artifact.sizeBytes(), "{}").version();
                 if (registered.versionNumber() != number) throw new IllegalStateException("storyboard version ledger skew");
             } catch (LineageOwnershipException concealed) {
                 throw notFound();
@@ -365,7 +365,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                 anchor = new Blocker(rightsCode("AUTHORED_RIGHTS", refused), "$", null, null,
                         "the authored animation content needs a current ADMITTED PROCESSING rights statement for this exact "
                                 + "storyboard version", merge(refused.details(), Map.of("artifactId",
-                                version.artifact().artifactId(), "artifactVersionId", version.artifact().version().value())));
+                                version.artifact().artifactId(), "artifactVersionId", version.artifact().versionId())));
             }
         }
         for (MediaDevStoryboardSpec.Scene scene : sb.scenes()) {
@@ -534,7 +534,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
             into.add(new Blocker(rightsCode(prefix, refused), path, sceneId, shotId,
                     "source rights and consent do not admit PROCESSING of this exact version",
                     merge(refused.details(), Map.of("artifactId", artifact.artifactId(), "artifactVersionId",
-                            artifact.version().value()))));
+                            artifact.versionId()))));
         } catch (MediaDevProjectRenderRuntime.SourceVersionUnavailableException chain) {
             into.add(new Blocker("ASSET_UNAVAILABLE", path, sceneId, shotId,
                     "a source in the derivation chain of this version is not available", Map.of()));
@@ -588,7 +588,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                     rights ? "source rights do not admit this render; nothing was rendered"
                             : "the storyboard has shots that cannot render; nothing was rendered", details);
         }
-        String fingerprint = hash("render", id, number, head.artifact().version().value());
+        String fingerprint = hash("render", id, number, head.artifact().versionId());
         return ledger.run(tenantId, principalId, LANE_RENDER, requestId, fingerprint,
                 outputs -> replayRender(tenantId, principalId, head, outputs),
                 () -> produce(tenantId, principalId, head, readiness),
@@ -677,7 +677,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
 
     private static Clip clip(String clipId, String sceneId, String trackId, MediaArtifact source, long inMs, long startMs,
                              long durationMs) {
-        return new Clip(clipId, sceneId, trackId, new SourceVersion(source.artifactId(), source.version().value()),
+        return new Clip(clipId, sceneId, trackId, new SourceVersion(source.artifactId(), source.versionId()),
                 ms(inMs, Clock.SOURCE_PRESENTATION), ms(inMs + durationMs, Clock.SOURCE_PRESENTATION),
                 ms(startMs, Clock.STORY), ms(durationMs, Clock.STORY));
     }
@@ -725,7 +725,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         out.put("storyboardId", version.storyboardId());
         out.put("storyboardVersion", version.versionNumber());
         out.put("storyboardArtifactId", version.artifact().artifactId());
-        out.put("storyboardArtifactVersionId", version.artifact().version().value());
+        out.put("storyboardArtifactVersionId", version.artifact().versionId());
         out.put("totalMs", sb.totalMs());
         List<Object> shots = new ArrayList<>();
         for (MediaDevStoryboardSpec.Scene scene : sb.scenes()) {
@@ -741,7 +741,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                 view.put("frames", shot.durationMs() * sb.fps() / 1000);
                 MediaArtifact source = shotVideo.get(shot.shotId());
                 view.put("artifactId", source.artifactId());
-                view.put("artifactVersionId", source.version().value());
+                view.put("artifactVersionId", source.versionId());
                 if (animationRenders.containsKey(shot.shotId())) view.put("animationRenderId", animationRenders.get(shot.shotId()));
                 shots.add(view);
             }
@@ -755,7 +755,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
             view.put("sceneId", scene.sceneId());
             view.put("clipId", "nar-" + scene.sceneId());
             view.put("artifactId", audio.artifactId());
-            view.put("artifactVersionId", audio.version().value());
+            view.put("artifactVersionId", audio.versionId());
             view.put("startMs", scene.startMs());
             view.put("durationMs", narrationMs.get(scene.sceneId()));
             narrations.add(view);
@@ -764,7 +764,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         if (captions != null) {
             Map<String, Object> captionView = new LinkedHashMap<>();
             captionView.put("artifactId", captions.artifactId());
-            captionView.put("artifactVersionId", captions.version().value());
+            captionView.put("artifactVersionId", captions.versionId());
             captionView.put("clipId", "caption-clip");
             out.put("captions", captionView);
         }
@@ -795,9 +795,9 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                 "RENDER_NOT_FOUND", "this storyboard version has no render to review", Map.of()));
         try {
             var opened = reviews.open(tenantId, principalId, SubjectKind.ARTIFACT_VERSION, render.artifact().artifactId(),
-                    render.artifact().version().value());
+                    render.artifact().versionId());
             return new Handoff(opened.reviewCase().reviewCaseId(), opened.created(), render.artifact().artifactId(),
-                    render.artifact().version().value());
+                    render.artifact().versionId());
         } catch (MediaDevReviewRuntime.SubjectSupersededException superseded) {
             throw new SpeechRefusedException(409, "STORYBOARD_VERSION_STALE",
                     "the storyboard has a later version; this render can no longer be opened for review",
@@ -810,7 +810,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
     Optional<MediaDevReviewRuntime.SubjectReviewStatus> reviewStatus(String tenantId, String principalId, String id, int number) {
         if (reviews == null) return Optional.empty();
         return renderOf(tenantId, principalId, id, number).map(render -> reviews.artifactReviewStatus(tenantId, principalId,
-                render.artifact().artifactId(), render.artifact().version().value()));
+                render.artifact().artifactId(), render.artifact().versionId()));
     }
 
     /** Review hook: a render whose storyboard has a later version is superseded by that head. */
@@ -843,7 +843,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         view.put("headVersion", version.headVersion());
         view.put("head", version.head());
         MediaArtifact artifact = version.artifact();
-        view.put("artifact", Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.version().value(),
+        view.put("artifact", Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
                 "contentType", artifact.contentType(), "sizeBytes", artifact.sizeBytes(), "sha256", artifact.sha256(),
                 "artifactPath", "/api/v1/artifacts/" + artifact.artifactId()));
         view.putAll(sb.authored());
@@ -869,7 +869,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         view.put("storyboardId", id);
         view.put("storyboardVersion", number);
         view.put("renderId", artifact.artifactId());
-        view.put("artifact", Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.version().value(),
+        view.put("artifact", Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
                 "contentType", artifact.contentType(), "sizeBytes", artifact.sizeBytes(), "sha256", artifact.sha256(),
                 "artifactPath", "/api/v1/artifacts/" + artifact.artifactId()));
         view.put("lineage", lineage);

@@ -33,9 +33,11 @@ operationRefs:
   - media.operation.action.validate-simulation-plan
   - media.operation.action.submit-simulation
   - media.operation.action.inspect-simulation-result
-requirementRefs: []
-requirementBindingStatus: no-direct-action-capability-requirement-crosswalk
-operationBindingStatus: Exact action registry and journey-step operation refs; runtime NOT_ADMITTED
+  - media.operation-slice.run-dev-only-simulation
+requirementRefs:
+  - MEDIA-REQ-CAP-SIMULATION
+requirementBindingStatus: exact-PDP-0-requirement-crosswalk-from-action-capability-refs
+operationBindingStatus: Exact action registry, journey-step, and PXD-273 DEV_ONLY supporting operation refs; runtime NOT_ADMITTED
 stateRefs: []
 stateBindingStatus: pending-PDP-1-state-binding; local-UI-state-labels-not-promoted
 entry:
@@ -76,6 +78,11 @@ entry:
     .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@\
     id=media.action.submit-simulation/actionDefinitionSemantics/typedDefinition;
     runtime NOT_ADMITTED."
+  - "Before media.action.run-dev-only-simulation, require the exact PXD-244
+    scenario, authenticated DEV_ONLY host tenant/principal, and current
+    media:project:dev:write plus media:artifact:read and media:artifact:create
+    permissions. Request only {requestId, scenario}; never accept caller identity.
+    Source: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation; runtime NOT_ADMITTED."
   - "Before media.action.inspect-simulation-result, require exact guards
     [resolve-the-current-workspace-and-exact-target-before-access-or-change,
     confirm-current-actor-authority-and-owner-approved-capability-before-govern\
@@ -126,6 +133,13 @@ exit:
     .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@\
     id=media.action.submit-simulation/actionDefinitionSemantics/typedDefinition;
     runtime NOT_ADMITTED."
+  - "media.action.run-dev-only-simulation: Run only the exact PXD-244
+    DEV_ONLY spring scenario; return COMPLETED or ABSTAINED model output with
+    opaque artifactVersionId separate from SHA-256; do not imply source rights,
+    Shared membership, project/job finality, measurement, qualification, or
+    production eligibility.; finality=stored DEV_ONLY output only;
+    recovery=reconcile only with the same scoped requestId and unchanged scenario.
+    Source: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation; runtime NOT_ADMITTED."
   - "media.action.inspect-simulation-result: Read the result and declared
     measurements for the exact simulation run; distinguish missing, partial, and
     unavailable evidence.; finality=read-only; no-write-finality;
@@ -246,6 +260,31 @@ actionConsequences:
       - media.domain-reviewer
       - media.editor
     runtimeAdmission: NOT_ADMITTED
+  - actionId: media.action.run-dev-only-simulation
+    capabilityRefs:
+      - media.simulation.scientific-demo
+    requirementRefs:
+      - MEDIA-REQ-CAP-SIMULATION
+    referenceBindingStatus: EXACT_ACTION_REGISTRY_TYPED_DEFINITION; PROPOSAL_AND_REVIEW_STATUS_PRESERVED
+    operationRef: media.operation-slice.run-dev-only-simulation
+    effectRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.run-dev-only-simulation/actionDefinitionSemantics/typedDefinition
+    consequence: Run only the exact PXD-244 undamped-spring scenario through the existing DEV_ONLY supporting operation; return only DEV_ONLY deterministic-model output bound to its exact artifact versions.
+    bindingStatus: source-definition-exact; screen-admission-pending; runtime-NOT_ADMITTED
+    operationRefs:
+      - media.operation-slice.run-dev-only-simulation
+    finality: stored-DEV_ONLY-model-output-only; no project, processing-job, provider, or scientific finality
+    reversibilityDisposition: NOT_REVERSIBLE
+    confirmationDisposition: NOT_REQUIRED
+    guardRefs:
+      - exact-PXD-244-undamped-spring-scenario
+      - authenticated-DEV_ONLY-host-tenant-and-principal
+      - current-media-project-dev-write-and-artifact-read-create-permissions
+      - bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario
+    failureRecovery: preserve-the-same-trusted-scope-requestId-and-canonical-scenario-for-reconciliation; never-create-a-new-identity-after-an-ambiguous-outcome
+    actorRefs:
+      - media.creator
+      - media.editor
+    runtimeAdmission: NOT_ADMITTED
   - actionId: media.action.inspect-simulation-result
     capabilityRefs: []
     requirementRefs: []
@@ -316,7 +355,7 @@ fieldBindingStatus:
   domainObjectRefs: Exact P1 owner-action/operation and linked journey-step object
     refs; runtime NOT_ADMITTED
   operationRefs: Exact action registry and journey-step operation refs; runtime NOT_ADMITTED
-  requirementRefs: no-direct-action-capability-requirement-crosswalk
+  requirementRefs: action-capability-crosswalk-recorded; semantic-review-pending
   stateRefs: pending-local-labels-not-canonical
   entry: Exact action-registry guards; runtime NOT_ADMITTED
   exit: Exact action-registry effects/finality/recovery; runtime NOT_ADMITTED
@@ -376,6 +415,7 @@ actions:
   - media.action.inspect-simulation-domain-and-fidelity
   - media.action.validate-simulation-plan
   - media.action.submit-simulation
+  - media.action.run-dev-only-simulation
   - media.action.inspect-simulation-result
 actionBindingState: proposed-intent-action-refs;
   owner-capability-effect-finality-and-interaction-review-pending
@@ -384,6 +424,7 @@ actionIntents:
   - inspect the domain and fidelity basis
   - validate a simulation plan
   - submit a simulation and inspect its result
+  - run the DEV_ONLY spring simulation
 channelDispositions:
   - channelRef: media.channel.web
     disposition: baseline-view-contract-proposal

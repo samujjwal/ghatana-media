@@ -21,8 +21,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * PostgreSQL administration over the canonical Media source-rights records.
  *
- * <p>Registration writes exactly one immutable source-version record from authenticated producer
- * identity; revocation advances the revocation epoch and revokes every live processing decision
+ * <p>Registration writes exactly one immutable opaque source-version ID and separate content digest
+ * from authenticated producer identity; revocation advances the revocation epoch and revokes every live processing decision
  * for that source so previously issued evidence fails closed. Registration, version, epoch and
  * timestamps are authority-owned; no caller flag can mark a source "rights verified".
  *

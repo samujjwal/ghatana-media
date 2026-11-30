@@ -14,8 +14,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class GrpcVideoSourceCaptureTest {
+    private static final String SOURCE_REF = "capture://camera-7/stream@v4";
+    private static final long SEQUENCE_START = 0;
+    private static final String CLOCK_DOMAIN_REF = "camera-clock-v3";
     private static final GrpcVideoSourceCapture.Request REQUEST = new GrpcVideoSourceCapture.Request(
-            "tenant-1", "stream-1", "principal-1", "purpose-1", "video@v3");
+            "tenant-1", "stream-1", "principal-1", "purpose-1", "video@v3",
+            SOURCE_REF, SEQUENCE_START, CLOCK_DOMAIN_REF);
 
     @Test
     void requestRejectsUnicodeEdgeSpaceAroundExactSourceVersion() {
@@ -43,6 +47,68 @@ class GrpcVideoSourceCaptureTest {
                 "tenant-1", "stream-1", "principal-1", "purpose-1", "v".repeat(385)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("sourceVersion must not exceed 384 characters");
+    }
+
+    @Test
+    void requestRejectsInvalidSourceIdentitySequenceAndClockBindings() {
+        assertThatThrownBy(() -> new GrpcVideoSourceCapture.Request(
+                "tenant-1", "stream-1", "principal-1", "purpose-1", "video@v3",
+                " capture://camera-7/stream@v4", 0, CLOCK_DOMAIN_REF))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("source identity");
+        assertThatThrownBy(() -> new GrpcVideoSourceCapture.Request(
+                "tenant-1", "stream-1", "principal-1", "purpose-1", "video@v3", null, 1, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("sequence start");
+        assertThatThrownBy(() -> new GrpcVideoSourceCapture.Request(
+                "tenant-1", "stream-1", "principal-1", "purpose-1", "video@v3", SOURCE_REF, 0, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("clock binding");
+        assertThatThrownBy(() -> new GrpcVideoSourceCapture.Request(
+                "tenant-1", "stream-1", "principal-1", "purpose-1", "video@v3",
+                SOURCE_REF, 0, "bad clock"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("clock binding");
+    }
+
+    @Test
+    void exactSourceTupleIsPassedToReadbackAndSupportsPersistedNonzeroSequenceStart() {
+        FakePort port = new FakePort();
+        port.sequenceStart = 7;
+        port.lastAck = 6;
+        GrpcVideoSourceCapture.Request request = new GrpcVideoSourceCapture.Request(
+                "tenant-1", "stream-1", "principal-1", "purpose-1", "video@v3",
+                SOURCE_REF, 7, CLOCK_DOMAIN_REF);
+        FakeSource source = new FakeSource(new GrpcVideoSourceCapture.Batch(
+                List.of(frame(10, 7, "video@v3", 20)), false));
+
+        var result = new GrpcVideoSourceCapture(port, source).capture(request);
+
+        assertThat(result.disposition()).isEqualTo(GrpcVideoSourceCapture.Disposition.ACCEPTED);
+        assertThat(port.offeredSequences).containsExactly(7);
+        assertThat(source.lastRequest).isSameAs(request);
+        assertThat(source.lastRequest.sourceVersion()).isEqualTo("video@v3");
+        assertThat(source.lastRequest.sourceRef()).isEqualTo(SOURCE_REF);
+        assertThat(source.lastRequest.sequenceStart()).isEqualTo(7);
+        assertThat(source.lastRequest.clockDomainRef()).isEqualTo(CLOCK_DOMAIN_REF);
+    }
+
+    @Test
+    void mismatchedSourceTupleIsRejectedBeforeReadbackBatchOrFrameOffer() {
+        List<GrpcVideoSourceCapture.Request> mismatches = List.of(
+                new GrpcVideoSourceCapture.Request("tenant-1", "stream-1", "principal-1", "purpose-1",
+                        "video@v3", "capture://other-camera/stream@v4", SEQUENCE_START, CLOCK_DOMAIN_REF),
+                new GrpcVideoSourceCapture.Request("tenant-1", "stream-1", "principal-1", "purpose-1",
+                        "video@v3", SOURCE_REF, 1, CLOCK_DOMAIN_REF),
+                new GrpcVideoSourceCapture.Request("tenant-1", "stream-1", "principal-1", "purpose-1",
+                        "video@v3", SOURCE_REF, SEQUENCE_START, "other-camera-clock"));
+
+        for (GrpcVideoSourceCapture.Request request : mismatches) {
+            FakePort port = new FakePort();
+            FakeSource source = new FakeSource(new GrpcVideoSourceCapture.Batch(
+                    List.of(frame(10, 0, "video@v3", 20)), false));
+            var result = new GrpcVideoSourceCapture(port, source).capture(request);
+            assertThat(result.disposition()).isEqualTo(GrpcVideoSourceCapture.Disposition.NOT_ADMITTED);
+            assertThat(source.readbackCalls).isZero();
+            assertThat(source.batchReads).isZero();
+            assertThat(port.offeredSequences).isEmpty();
+        }
     }
 
     @Test
@@ -652,6 +718,7 @@ class GrpcVideoSourceCaptureTest {
         private int denyReadbackCall = -1;
         private int readbackCalls;
         private int batchReads;
+        private GrpcVideoSourceCapture.Request lastRequest;
         private final List<Long> requestedSourceCursors = new ArrayList<>();
         private RuntimeException batchFailure;
 
@@ -660,6 +727,7 @@ class GrpcVideoSourceCaptureTest {
         @Override public GrpcVideoSourceCapture.Readback readback(
                 GrpcVideoSourceCapture.Request request, long cursor, long mediaSequence) {
             readbackCalls++;
+            lastRequest = request;
             requestedSourceCursors.add(cursor);
             var status = readbackCalls == denyReadbackCall ? GrpcVideoSourceCapture.Authorization.REVOKED : authorization;
             return new GrpcVideoSourceCapture.Readback(status,
@@ -684,6 +752,7 @@ class GrpcVideoSourceCaptureTest {
         private long lastAck = -1;
         private String sourceVersion;
         private Long sourceCursor;
+        private long sequenceStart = SEQUENCE_START;
         private int offerCalls;
         private int eosCalls;
         private int bindingCalls;
@@ -703,7 +772,8 @@ class GrpcVideoSourceCaptureTest {
             Instant leaseExpiry = bindingCalls == expireLeaseOnBindingCall
                     ? Instant.EPOCH : Instant.now().plusSeconds(30);
             return Optional.of(new Binding(streamId, tenantId, principalId, "purpose-1", generation, 1, acknowledged,
-                    leaseExpiry, sourceVersion, sourceCursor));
+                    leaseExpiry, sourceVersion, sourceCursor, null,
+                    SOURCE_REF, sequenceStart, CLOCK_DOMAIN_REF));
         }
 
         @Override public Result offer(Binding expected, VideoStreamSession.DecodedFrame frame) {

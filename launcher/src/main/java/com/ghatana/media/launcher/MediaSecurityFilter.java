@@ -170,7 +170,7 @@ public final class MediaSecurityFilter implements HttpHandler {
                 }
                 String required = requiredPermission(exchange.getRequestMethod(), exchange.getRequestURI().getPath(), true);
                 if (required == null || !identity.hasPermission(required)) {
-                    SecurityFilterSupport.sendError(exchange, 403, "FORBIDDEN", "Access denied");
+                    sendDevOnlyPermissionDenied(exchange);
                     return;
                 }
                 exchange.setAttribute(DEV_ONLY_AUTHENTICATED_ATTRIBUTE, Boolean.TRUE);
@@ -297,7 +297,8 @@ public final class MediaSecurityFilter implements HttpHandler {
         VerifiedIdentity identity = result.identity();
         String required = requiredPermission(exchange.getRequestMethod(), exchange.getRequestURI().getPath(), devRoutes);
         if (required == null || !result.permissions().contains(required)) {
-            SecurityFilterSupport.sendError(exchange, 403, "FORBIDDEN", "Access denied");
+            if (devRoutes) sendDevOnlyPermissionDenied(exchange);
+            else SecurityFilterSupport.sendError(exchange, 403, "FORBIDDEN", "Access denied");
             return;
         }
         if (devRoutes) {
@@ -323,6 +324,16 @@ public final class MediaSecurityFilter implements HttpHandler {
     static boolean hasDevOnlyPermission(HttpExchange exchange, String permission) {
         Object value = exchange.getAttribute(DEV_ONLY_PERMISSIONS_ATTRIBUTE);
         return value instanceof Set<?> permissions && permissions.contains(permission);
+    }
+
+    private static void sendDevOnlyPermissionDenied(HttpExchange exchange) throws IOException {
+        String path = exchange.getRequestURI().getPath();
+        boolean streamInspection = "GET".equals(exchange.getRequestMethod())
+                && path.matches("^/api/v2/streams/[^/]+$");
+        boolean storyboardSceneGraphRead = "POST".equals(exchange.getRequestMethod())
+                && path.matches("^/dev/v1/projects/[^/]+/storyboard-scene-graphs/resolve$");
+        String code = streamInspection || storyboardSceneGraphRead ? "ACCESS_DENIED" : "FORBIDDEN";
+        SecurityFilterSupport.sendError(exchange, 403, code, "Access denied");
     }
 
     private static String requiredPermission(String method, String path, boolean devOnlyIdentity) {

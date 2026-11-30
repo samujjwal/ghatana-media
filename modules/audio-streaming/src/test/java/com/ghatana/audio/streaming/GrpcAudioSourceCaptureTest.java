@@ -13,8 +13,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class GrpcAudioSourceCaptureTest {
+    private static final String SOURCE_REF = "capture://camera-7/stream@v4";
+    private static final long SEQUENCE_START = 0;
+    private static final String CLOCK_DOMAIN_REF = "camera-clock-v3";
     private static final GrpcAudioSourceCapture.Request REQUEST = new GrpcAudioSourceCapture.Request(
-            "tenant-1", "stream-1", "principal-1", "purpose-1", "source@v7");
+            "tenant-1", "stream-1", "principal-1", "purpose-1", "source@v7",
+            SOURCE_REF, SEQUENCE_START, CLOCK_DOMAIN_REF);
 
     @Test
     void requestRejectsUnicodeEdgeSpaceAroundExactSourceVersion() {
@@ -43,6 +47,68 @@ class GrpcAudioSourceCaptureTest {
         assertThatThrownBy(() -> new GrpcAudioSourceCapture.Request(
                 "tenant-1", "stream-1", "principal-1", "purpose-1", "v".repeat(385)))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("sourceVersion");
+    }
+
+    @Test
+    void requestRejectsInvalidSourceIdentitySequenceAndClockBindings() {
+        assertThatThrownBy(() -> new GrpcAudioSourceCapture.Request(
+                "tenant-1", "stream-1", "principal-1", "purpose-1", "source@v7",
+                " capture://camera-7/stream@v4", 0, CLOCK_DOMAIN_REF))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("source identity");
+        assertThatThrownBy(() -> new GrpcAudioSourceCapture.Request(
+                "tenant-1", "stream-1", "principal-1", "purpose-1", "source@v7", null, 1, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("sequence start");
+        assertThatThrownBy(() -> new GrpcAudioSourceCapture.Request(
+                "tenant-1", "stream-1", "principal-1", "purpose-1", "source@v7", SOURCE_REF, 0, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("clock binding");
+        assertThatThrownBy(() -> new GrpcAudioSourceCapture.Request(
+                "tenant-1", "stream-1", "principal-1", "purpose-1", "source@v7",
+                SOURCE_REF, 0, "bad clock"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("clock binding");
+    }
+
+    @Test
+    void exactSourceTupleIsPassedToReadbackAndSupportsPersistedNonzeroSequenceStart() {
+        FakePort port = new FakePort();
+        port.sequenceStart = 7;
+        port.lastAck = 6;
+        GrpcAudioSourceCapture.Request request = new GrpcAudioSourceCapture.Request(
+                "tenant-1", "stream-1", "principal-1", "purpose-1", "source@v7",
+                SOURCE_REF, 7, CLOCK_DOMAIN_REF);
+        FakeSource source = new FakeSource(new GrpcAudioSourceCapture.Batch(
+                List.of(frame(10, 7, "source@v7")), false));
+
+        var result = new GrpcAudioSourceCapture(port, source).capture(request);
+
+        assertThat(result.disposition()).isEqualTo(GrpcAudioSourceCapture.Disposition.ACCEPTED);
+        assertThat(port.offeredSequences).containsExactly(7);
+        assertThat(source.lastRequest).isSameAs(request);
+        assertThat(source.lastRequest.sourceVersion()).isEqualTo("source@v7");
+        assertThat(source.lastRequest.sourceRef()).isEqualTo(SOURCE_REF);
+        assertThat(source.lastRequest.sequenceStart()).isEqualTo(7);
+        assertThat(source.lastRequest.clockDomainRef()).isEqualTo(CLOCK_DOMAIN_REF);
+    }
+
+    @Test
+    void mismatchedSourceTupleIsRejectedBeforeReadbackBatchOrFrameOffer() {
+        List<GrpcAudioSourceCapture.Request> mismatches = List.of(
+                new GrpcAudioSourceCapture.Request("tenant-1", "stream-1", "principal-1", "purpose-1",
+                        "source@v7", "capture://other-camera/stream@v4", SEQUENCE_START, CLOCK_DOMAIN_REF),
+                new GrpcAudioSourceCapture.Request("tenant-1", "stream-1", "principal-1", "purpose-1",
+                        "source@v7", SOURCE_REF, 1, CLOCK_DOMAIN_REF),
+                new GrpcAudioSourceCapture.Request("tenant-1", "stream-1", "principal-1", "purpose-1",
+                        "source@v7", SOURCE_REF, SEQUENCE_START, "other-camera-clock"));
+
+        for (GrpcAudioSourceCapture.Request request : mismatches) {
+            FakePort port = new FakePort();
+            FakeSource source = new FakeSource(new GrpcAudioSourceCapture.Batch(
+                    List.of(frame(10, 0, "source@v7")), false));
+            var result = new GrpcAudioSourceCapture(port, source).capture(request);
+            assertThat(result.disposition()).isEqualTo(GrpcAudioSourceCapture.Disposition.NOT_ADMITTED);
+            assertThat(source.readbackCalls).isZero();
+            assertThat(source.batchReads).isZero();
+            assertThat(port.offeredSequences).isEmpty();
+        }
     }
 
     @Test
@@ -513,6 +579,7 @@ class GrpcAudioSourceCaptureTest {
         private boolean throwBatchRead;
         private int readbackCalls;
         private int batchReads;
+        private GrpcAudioSourceCapture.Request lastRequest;
         private final List<Long> requestedSourceCursors = new ArrayList<>();
 
         private FakeSource(GrpcAudioSourceCapture.Batch batch) { this.batch = batch; }
@@ -520,6 +587,7 @@ class GrpcAudioSourceCaptureTest {
         @Override public GrpcAudioSourceCapture.Readback readback(
                 GrpcAudioSourceCapture.Request request, long cursor, long mediaSequence) {
             readbackCalls++;
+            lastRequest = request;
             requestedSourceCursors.add(cursor);
             if (readbackCalls == throwReadbackCall) throw new IllegalStateException("readback unavailable");
             var status = readbackCalls == denyReadbackCall ? GrpcAudioSourceCapture.Authorization.REVOKED : authorization;
@@ -546,6 +614,7 @@ class GrpcAudioSourceCaptureTest {
         private long lastAck = -1;
         private String sourceVersion;
         private Long sourceCursor;
+        private long sequenceStart = SEQUENCE_START;
         private int offerCalls;
         private int eosCalls;
         private int bindingCalls;
@@ -565,7 +634,8 @@ class GrpcAudioSourceCaptureTest {
             Instant leaseExpiry = bindingCalls == expireLeaseOnBindingCall
                     ? Instant.EPOCH : Instant.now().plusSeconds(30);
             return Optional.of(new Binding(streamId, tenantId, principalId, "purpose-1", generation, 1,
-                    acknowledgedSequence, leaseExpiry, sourceVersion, sourceCursor));
+                    acknowledgedSequence, leaseExpiry, sourceVersion, sourceCursor,
+                    SOURCE_REF, sequenceStart, CLOCK_DOMAIN_REF));
         }
 
         @Override public Result offer(Binding expected, AudioStreamSession.DecodedFrame frame) {

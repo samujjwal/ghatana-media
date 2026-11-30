@@ -139,7 +139,7 @@ try {
   const fill = async (requestId, artifact = artifactId, version = versionId) => {
     await page.getByLabel(/^Request id/u).fill(requestId);
     await page.getByLabel("Artifact id").fill(artifact);
-    await page.getByLabel(/^Exact artifact version/u).fill(version);
+    await page.getByLabel(/^Exact artifact version ID/u).fill(version);
     await page.getByLabel("Registered destination").selectOption("dev-http-receiver");
   };
   const ack = async () => (await page.locator("#ack-state").textContent()).trim();

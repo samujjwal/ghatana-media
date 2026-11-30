@@ -261,6 +261,7 @@ public final class MediaSpeechToTextAdmission {
                     || !evidence.principalId().equals(artifact.principalId())
                     || !evidence.artifactId().equals(artifact.artifactId())
                     || !evidence.sourceVersion().equals(artifact.version())
+                    || !evidence.sourceVersionId().equals(artifact.versionId())
                     || !evidence.sourceSha256().equals(artifact.sha256())) {
                 reasons.add(Reason.RIGHTS_DECISION_MISMATCH);
             }

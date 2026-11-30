@@ -112,13 +112,12 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
   const loadVideo = (): Promise<void> => guard(async () => {
     if (!kase) return;
     setPlayback("Loading the exact version…");
-    const { bytes, contentType } = await client.readContent(kase.reviewCaseId);
+    const { bytes, contentType, sha256 } = await client.readContent(kase.reviewCaseId);
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-    const expected = String(kase.subject.artifactVersionId).replace(/^sha256:/u, "");
-    if (hex !== expected) { setPlayback(`Refused: the bytes do not match the version (${hex}).`); return; }
+    if (hex !== sha256) { setPlayback(`Refused: the bytes do not match the content SHA-256 ETag (${hex}).`); return; }
     setVideoUrl(URL.createObjectURL(new Blob([bytes], { type: contentType })));
-    setPlayback(`Bytes verified against the registered version sha256:${hex}`);
+    setPlayback(`Bytes verified against the content SHA-256 ETag sha256:${sha256}`);
   });
 
   const addComment = async (event: React.FormEvent): Promise<void> => {

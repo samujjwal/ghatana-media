@@ -15,6 +15,11 @@ const OBSERVABLES = ["POSITION_X", "POSITION_Y", "VELOCITY_X", "VELOCITY_Y", "SP
 const OBSERVABLE_UNIT: Readonly<Record<string, string>> = {
   POSITION_X: "m", POSITION_Y: "m", VELOCITY_X: "m/s", VELOCITY_Y: "m/s", SPEED: "m/s", TOTAL_ENERGY: "J", TIME: "s",
 };
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const SHA256 = /^[0-9a-f]{64}$/u;
+
+const isOpaqueArtifactVersionId = (value: string): boolean => OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
 
 interface Quantity { value: string; unit: string }
 const qty = (value: string, unit: string): Quantity => ({ value, unit });
@@ -59,7 +64,8 @@ interface Artifact extends RegisteredArtifact { readonly artifactPath: string }
 const parseArtifact = (value: unknown): Artifact | null => {
   if (!isRecord(value)) return null;
   const { artifactId, artifactVersionId, contentType, sizeBytes, sha256 } = value;
-  if (typeof artifactId !== "string" || typeof artifactVersionId !== "string" || typeof contentType !== "string" || typeof sha256 !== "string") return null;
+  if (typeof artifactId !== "string" || typeof artifactVersionId !== "string" || !isOpaqueArtifactVersionId(artifactVersionId)
+    || typeof contentType !== "string" || typeof sha256 !== "string" || !SHA256.test(sha256)) return null;
   return { artifactId, artifactVersionId, contentType, sizeBytes: typeof sizeBytes === "number" ? sizeBytes : null, sha256, artifactPath: String(value.artifactPath ?? "") };
 };
 

@@ -112,8 +112,8 @@ class MediaDevAnimationIT {
             byte[] stickerB = sticker(0xFFFF00FF, 0xFF00FFFF);
             String assetA = upload(port, tenant, principal, token, run + "-a", "sticker-a.png", "image/png", stickerA);
             String assetB = upload(port, tenant, principal, token, run + "-b", "sticker-b.png", "image/png", stickerB);
-            String versionA = "sha256:" + sha256(stickerA);
-            String versionB = "sha256:" + sha256(stickerB);
+            String versionA = storedArtifact(POSTGRES, tenant, principal, assetA).versionId();
+            String versionB = storedArtifact(POSTGRES, tenant, principal, assetB).versionId();
             int videosAtStart = rows(tenant, principal, "video/mp4");
             assertThat(videosAtStart).isZero();
 

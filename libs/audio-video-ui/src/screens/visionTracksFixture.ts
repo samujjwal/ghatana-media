@@ -6,7 +6,7 @@ export function sampleDocument(): Record<string, unknown> {
     ({ frameIndex, pts, ptsMicros: Math.floor(pts * 1_000_000 / 10240), box: { x, y, width, height } });
   return {
     schema: "media.dev.vision-tracks.v1", scope: "DEV_ONLY", kind: "LOCAL_VISION_TRACKS", requestId: "req-1",
-    source: { artifactId: "src-1", artifactVersionId: `sha256:${"a".repeat(64)}`, sha256: "a".repeat(64), contentType: "video/mp4" },
+    source: { artifactId: "src-1", artifactVersionId: "av1-vision-source-fixture", sha256: "a".repeat(64), contentType: "video/mp4" },
     video: { width: 640, height: 360, timeBase: { num: 1, den: 10240 }, frameCount: 30, variableFrameRate: false },
     tracking: { algorithm: "GREEDY_IOU_LABEL_V1", minIou: 0.3, maxMissedFrames: 1 },
     model: { id: "florence-community/Florence-2-large", revision: "r1", spdxLicense: "MIT" },

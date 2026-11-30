@@ -72,7 +72,17 @@ export function resolveExperienceDefinitionSemantics(actions, recoveryContracts,
         && typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-077';
       const pendingFallbackSelectionDefinition = action.id === 'media.action.confirm-selected-fallback'
         && typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-163';
-      if ((typed.ownerDefinitionDecisionRef !== '.product-experience/decision-log.md#PXD-075' && !pendingReconnectDefinition && !pendingFallbackSelectionDefinition)
+      const pendingProjectSourceVersionSelectionDefinition = action.id === 'media.action.select-project-source-version'
+        && typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-272';
+      const pendingDevOnlySimulationDefinition = action.id === 'media.action.run-dev-only-simulation'
+        && typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-273';
+      const pendingObservedProjectRevisionRestoreDefinition = action.id === 'media.action.restore-observed-project-revision'
+        && typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-280'
+        && typed.exactOperationRefs?.length === 1
+        && typed.exactOperationRefs[0] === 'media.operation.capability.media-project-restore';
+      if ((typed.ownerDefinitionDecisionRef !== '.product-experience/decision-log.md#PXD-075'
+        && !pendingReconnectDefinition && !pendingFallbackSelectionDefinition && !pendingProjectSourceVersionSelectionDefinition
+        && !pendingDevOnlySimulationDefinition && !pendingObservedProjectRevisionRestoreDefinition)
         || definition.actionRef !== action.id
         || !envelope
         || role !== typed.semanticRole
@@ -83,7 +93,9 @@ export function resolveExperienceDefinitionSemantics(actions, recoveryContracts,
         || typed.effect !== action.effect
         || typed.sourceReversibleValue !== action.reversible
         || typed.finality !== action.finality
-        || typed.failureRecovery !== action.failure
+        || (pendingObservedProjectRevisionRestoreDefinition
+          ? typed.failureRecovery !== action.recovery
+          : typed.failureRecovery !== action.failure)
         || typed.domainOperationDisposition !== envelope.domainOperationDisposition
         || typed.domainOperationDisposition !== envelope.domainOperationDisposition
         || typed.exactOperationRefs?.join('\0') !== envelope.exactOperationRefs?.join('\0')

@@ -155,7 +155,7 @@ canonicalIdentityTypes:
       - tenantId
       - projectId
       - timelineId
-      - semanticVersion
+      - semanticVersionId
     schemaRef: "#/$defs/canonicalReferences/media_domain_timeline"
   - objectRef: media.domain.composition-config
     identityContractRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.composition-config
@@ -919,7 +919,7 @@ $defs:
             - tenantId
             - projectId
             - timelineId
-            - semanticVersion
+            - semanticVersionId
           properties:
             tenantId:
               type: string
@@ -936,7 +936,7 @@ $defs:
               pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
               minLength: 1
               maxLength: 128
-            semanticVersion:
+            semanticVersionId:
               type: string
               pattern: ^[A-Za-z0-9][A-Za-z0-9.+:-]*$
               minLength: 1

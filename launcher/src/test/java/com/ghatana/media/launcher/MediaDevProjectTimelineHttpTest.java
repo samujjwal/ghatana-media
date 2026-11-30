@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.production.timeline.InMemoryProjectTimelineStore;
+import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Created;
@@ -126,6 +127,181 @@ class MediaDevProjectTimelineHttpTest {
             assertThat(read(foreignTenant.body())).containsExactlyInAnyOrderEntriesOf(Map.of(
                     "operationRef", "media.operation-slice.list-projects",
                     "outcome", "UNKNOWN_OBSERVATION", "reason", "AUTHORITY_UNAVAILABLE"));
+        } finally {
+            server.stop(0);
+            projectRuntime.close();
+            mediaRuntime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test
+    void projectSourceArtifactMetadataRequiresProjectAndArtifactReadAndReturnsBoundedExactVersion() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-project-source-metadata-http-");
+        MediaRuntime mediaRuntime = runtime(root);
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        HttpServer server = server(mediaRuntime, projectRuntime);
+        try {
+            String base = base(server);
+            String projectId = createProject(base, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, "Source metadata project");
+            String foreignProjectId = createProject(base, "principal-other", TENANT, PROJECT_PERMISSIONS,
+                    "Foreign source metadata project");
+
+            byte[] sourceBytes = "source-content-not-to-be-returned".getBytes(StandardCharsets.UTF_8);
+            Map<String, Object> uploaded = createArtifact(base, PRINCIPAL, TENANT,
+                    Set.of("media:artifact:create"), sourceBytes, "project-source-metadata-own");
+            String artifactId = (String) uploaded.get("artifactId");
+            var expectedArtifact = mediaRuntime.artifact(TENANT, PRINCIPAL, artifactId).orElseThrow();
+
+            Set<String> projectAndArtifactRead = Set.of(
+                    "media:project:dev:create", "media:project:dev:read", "media:project:dev:write",
+                    "media:artifact:read");
+            String path = "/dev/v1/projects/" + projectId + "/source-artifacts/" + artifactId + "/metadata";
+            HttpResponse<String> observed = send(base, "GET", path, null,
+                    PRINCIPAL, TENANT, projectAndArtifactRead, true);
+            assertThat(observed.statusCode()).as(observed.body()).isEqualTo(200);
+            Map<String, Object> response = read(observed.body());
+            assertThat(response.keySet()).containsExactlyInAnyOrder(
+                    "projectId", "artifactId", "artifactVersionId", "fileName", "contentType",
+                    "sizeBytes", "sha256", "observedAt", "scope");
+            assertThat(response).containsEntry("projectId", projectId)
+                    .containsEntry("artifactId", artifactId)
+                    .containsEntry("artifactVersionId", expectedArtifact.versionId())
+                    .containsEntry("fileName", expectedArtifact.fileName())
+                    .containsEntry("contentType", expectedArtifact.contentType())
+                    .containsEntry("sha256", expectedArtifact.sha256())
+                    .containsEntry("scope", "DEV_ONLY");
+            assertThat(((Number) response.get("sizeBytes")).longValue()).isEqualTo(expectedArtifact.sizeBytes());
+            assertThat(java.time.Instant.parse((String) response.get("observedAt"))).isNotNull();
+            assertThat(response.get("artifactVersionId")).isNotEqualTo("sha256:" + response.get("sha256"));
+            assertThat(observed.body()).doesNotContain(
+                    "tenantId", "principalId", "objectReference", "metadata", "rights", "consent",
+                    "source-content-not-to-be-returned");
+
+            HttpResponse<String> missingArtifactRead = send(base, "GET", path, null,
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(missingArtifactRead.statusCode()).isEqualTo(403);
+            assertThat(missingArtifactRead.body()).contains("ARTIFACT_READ_PERMISSION_REQUIRED");
+
+            HttpResponse<String> missingProjectRead = send(base, "GET", path, null,
+                    PRINCIPAL, TENANT, Set.of("media:artifact:read"), true);
+            assertThat(missingProjectRead.statusCode()).isEqualTo(403);
+
+            HttpResponse<String> foreignProject = send(base, "GET",
+                    "/dev/v1/projects/" + foreignProjectId + "/source-artifacts/" + artifactId + "/metadata",
+                    null, PRINCIPAL, TENANT, projectAndArtifactRead, true);
+            assertThat(foreignProject.statusCode()).isEqualTo(403);
+            assertThat(foreignProject.body()).doesNotContain(foreignProjectId, artifactId);
+
+            Map<String, Object> foreignArtifact = createArtifact(base, "principal-other", TENANT,
+                    Set.of("media:artifact:create"), sourceBytes, "project-source-metadata-foreign");
+            HttpResponse<String> foreignArtifactResponse = send(base, "GET",
+                    "/dev/v1/projects/" + projectId + "/source-artifacts/"
+                            + foreignArtifact.get("artifactId") + "/metadata",
+                    null, PRINCIPAL, TENANT, projectAndArtifactRead, true);
+            assertThat(foreignArtifactResponse.statusCode()).isEqualTo(404);
+            assertThat(foreignArtifactResponse.body()).doesNotContain((String) foreignArtifact.get("artifactId"));
+        } finally {
+            server.stop(0);
+            mediaRuntime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test
+    void storyboardSceneGraphReadEnforcesExactRequestPermissionsAndArtifactMetadataCurrentness() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-storyboard-scene-graph-http-");
+        MediaRuntime mediaRuntime = runtime(root);
+        InMemoryManagedStore store = new InMemoryManagedStore();
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(store);
+        HttpServer server = server(mediaRuntime, projectRuntime);
+        try {
+            String base = base(server);
+            Set<String> projectPermissions = Set.of(
+                    "media:project:dev:create", "media:project:dev:read", "media:project:dev:write");
+            String projectId = createProject(base, PRINCIPAL, TENANT, projectPermissions,
+                    "SceneGraph metadata project");
+            Map<String, Object> projectView = read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
+                    PRINCIPAL, TENANT, projectPermissions, true).body());
+            String initialRevisionId = (String) object(projectView.get("currentRevision")).get("revisionId");
+            HttpResponse<String> timelineCreated = send(base, "POST", "/dev/v1/projects/" + projectId + "/timelines",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", initialRevisionId,
+                            "timelineId", "timeline-scenegraph", "requestId", "scenegraph-timeline-create")),
+                    PRINCIPAL, TENANT, projectPermissions, true);
+            assertThat(timelineCreated.statusCode()).as(timelineCreated.body()).isEqualTo(201);
+            Map<String, Object> revision = object(read(timelineCreated.body()).get("revision"));
+            String revisionId = (String) revision.get("revisionId");
+            Map<String, Object> timeline = object(((List<?>) revision.get("timelines")).getFirst());
+            String timelineId = (String) object(timeline.get("graph")).get("timelineId");
+            String timelineVersion = (String) timeline.get("semanticVersionId");
+
+            String route = "/dev/v1/projects/" + projectId + "/storyboard-scene-graphs/resolve";
+            Map<String, Object> request = Map.of(
+                    "scenePlanRef", Map.of("projectId", projectId, "scenePlanId", "plan-scenegraph", "semanticVersion", "v1"),
+                    "projectRevisionRef", Map.of("projectId", projectId, "revisionId", revisionId),
+                    "timelineRef", Map.of("projectId", projectId, "timelineId", timelineId,
+                            "semanticVersionId", timelineVersion),
+                    "sceneRefs", List.of(Map.of("projectId", projectId, "sceneGraphId", "graph-scene-1",
+                            "semanticVersion", "graph-v1")));
+            String body = JSON.writeValueAsString(request);
+
+            HttpResponse<String> missingArtifactRead = send(base, "POST", route, body,
+                    PRINCIPAL, TENANT, projectPermissions, true);
+            assertThat(missingArtifactRead.statusCode()).isEqualTo(403);
+            assertThat(missingArtifactRead.body()).contains("ACCESS_DENIED");
+            HttpResponse<String> missingProjectRead = send(base, "POST", route, body, PRINCIPAL, TENANT,
+                    Set.of("media:artifact:read"), true);
+            assertThat(missingProjectRead.statusCode()).isEqualTo(403);
+            assertThat(missingProjectRead.body()).contains("ACCESS_DENIED");
+            assertThat(store.sceneGraphResolveCalls()).as("project-read gate must run before the SceneGraph query")
+                    .isZero();
+
+            HttpResponse<String> unsupportedQuery = send(base, "POST", route + "?includeContent=true", body,
+                    PRINCIPAL, TENANT, Set.of("media:project:dev:read", "media:artifact:read"), true);
+            assertThat(unsupportedQuery.statusCode()).isEqualTo(400);
+            assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
+            assertThat(store.sceneGraphResolveCalls()).as("query strings must not reach the SceneGraph query")
+                    .isZero();
+
+            Map<String, Object> extraField = new java.util.LinkedHashMap<>(request);
+            extraField.put("tenantId", "attacker-tenant");
+            HttpResponse<String> invalidRequest = send(base, "POST", route, JSON.writeValueAsString(extraField),
+                    PRINCIPAL, TENANT, Set.of("media:project:dev:read", "media:artifact:read"), true);
+            assertThat(invalidRequest.statusCode()).isEqualTo(400);
+            assertThat(invalidRequest.body()).contains("INVALID_REQUEST").doesNotContain("attacker-tenant");
+
+            byte[] sourceBytes = "exact-artifact-metadata-only".getBytes(StandardCharsets.UTF_8);
+            Map<String, Object> uploaded = createArtifact(base, PRINCIPAL, TENANT,
+                    Set.of("media:artifact:create", "media:artifact:write"), sourceBytes,
+                    "scenegraph-artifact-upload");
+            String artifactId = (String) uploaded.get("artifactId");
+            String artifactVersionId = mediaRuntime.artifact(TENANT, PRINCIPAL, artifactId).orElseThrow().versionId();
+            store.setSceneGraphArtifact(artifactId, artifactVersionId);
+
+            Set<String> readPermissions = Set.of("media:project:dev:read", "media:artifact:read");
+            HttpResponse<String> resolved = send(base, "POST", route, body, PRINCIPAL, TENANT, readPermissions, true);
+            assertThat(resolved.statusCode()).as(resolved.body()).isEqualTo(200);
+            Map<String, Object> result = read(resolved.body());
+            assertThat(result).containsEntry("resolution", "RESOLVED_EXACT")
+                    .containsEntry("sourceRightsDisposition", "UNKNOWN")
+                    .containsEntry("reviewDisposition", "UNKNOWN")
+                    .containsEntry("contentBytesReturned", false)
+                    .containsEntry("renderAdmission", "NOT_ADMITTED");
+            assertThat(object(((List<?>) result.get("sceneGraphs")).getFirst()))
+                    .containsKey("contentDigest");
+            assertThat(resolved.body()).doesNotContain("objectReference", "exact-artifact-metadata-only");
+
+            store.setSceneGraphArtifact(artifactId, "missing-exact-version");
+            HttpResponse<String> staleArtifactVersion = send(base, "POST", route, body,
+                    PRINCIPAL, TENANT, readPermissions, true);
+            assertThat(staleArtifactVersion.statusCode()).isEqualTo(200);
+            assertThat(read(staleArtifactVersion.body())).containsEntry(
+                    "resolution", "NOT_FOUND_IN_CALLER_SCOPE").containsEntry("sceneGraphs", List.of());
+            assertThat(store.sceneGraphResolveCalls()).isEqualTo(2);
         } finally {
             server.stop(0);
             projectRuntime.close();
@@ -686,6 +862,12 @@ class MediaDevProjectTimelineHttpTest {
             assertThat(response.statusCode()).isEqualTo(404);
             assertThat(response.body()).contains("NOT_FOUND");
 
+            HttpResponse<String> unavailableSceneGraphRoute = send(base(server), "POST",
+                    "/dev/v1/projects/project-disabled/storyboard-scene-graphs/resolve", "{}",
+                    PRINCIPAL, TENANT, Set.of("media:project:dev:read", "media:artifact:read"), true);
+            assertThat(unavailableSceneGraphRoute.statusCode()).isEqualTo(404);
+            assertThat(unavailableSceneGraphRoute.body()).contains("NOT_FOUND");
+
             HttpResponse<String> policy = send(base(server), "GET", "/dev/v1/artifact-upload-policy",
                     null, PRINCIPAL, TENANT, ARTIFACT_CREATE_PERMISSION, true);
             assertThat(policy.statusCode()).isEqualTo(200);
@@ -720,6 +902,12 @@ class MediaDevProjectTimelineHttpTest {
         assertThat(MediaRouteManifest.isKnownPath("/dev/v1/projects/p/restore")).isFalse();
         assertThat(MediaRouteManifest.requiredPermission("GET", "/dev/v1/artifact-upload-policy")).isNull();
         assertThat(MediaRouteManifest.isKnownPath("/dev/v1/artifact-upload-policy")).isFalse();
+        assertThat(MediaRouteManifest.requiredPermission("GET",
+                "/dev/v1/projects/p/source-artifacts/a/metadata")).isNull();
+        assertThat(MediaRouteManifest.isKnownPath("/dev/v1/projects/p/source-artifacts/a/metadata")).isFalse();
+        assertThat(MediaDevOnlyRoutePermissions.requiredPermission("GET",
+                "/dev/v1/projects/p/source-artifacts/a/metadata"))
+                .isEqualTo(MediaDevOnlyRoutePermissions.PROJECT_READ);
     }
 
     private static MediaRuntime runtime(Path root) {
@@ -781,6 +969,18 @@ class MediaDevProjectTimelineHttpTest {
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
+    private static String createProject(String base, String principal, String tenant,
+            Set<String> permissions, String title) throws Exception {
+        Map<String, Object> context = read(send(base, "GET", "/dev/v1/context", null,
+                principal, tenant, permissions, true).body());
+        HttpResponse<String> created = send(base, "POST", "/dev/v1/projects", JSON.writeValueAsString(Map.of(
+                "selectedAuthorizedWorkspaceId", context.get("selectedAuthorizedWorkspaceId"),
+                "title", title,
+                "requestId", "source-metadata-project-" + principal)), principal, tenant, permissions, true);
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        return (String) object(read(created.body()).get("project")).get("projectId");
+    }
+
     private static Map<String, Object> createArtifact(String base, String principal, String tenant,
             Set<String> permissions, byte[] sourceBytes, String idempotencyKey) throws Exception {
         String digest = java.util.HexFormat.of().formatHex(
@@ -832,8 +1032,47 @@ class MediaDevProjectTimelineHttpTest {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> object(Object value) { return (Map<String, Object>) value; }
 
-    private static final class InMemoryManagedStore implements ManagedProjectTimelineStore {
+    private static final class InMemoryManagedStore
+            implements ManagedProjectTimelineStore, StoryboardSceneGraphResolver.Authority {
         private final ProjectTimelineStore delegate = new InMemoryProjectTimelineStore();
+        private volatile String sceneGraphArtifactId;
+        private volatile String sceneGraphArtifactVersionId;
+        private final AtomicInteger sceneGraphResolveCalls = new AtomicInteger();
+
+        int sceneGraphResolveCalls() { return sceneGraphResolveCalls.get(); }
+
+        void setSceneGraphArtifact(String artifactId, String versionId) {
+            this.sceneGraphArtifactId = artifactId;
+            this.sceneGraphArtifactVersionId = versionId;
+        }
+
+        @Override public StoryboardSceneGraphResolver.Result resolve(Actor actor,
+                StoryboardSceneGraphResolver.Request request) {
+            sceneGraphResolveCalls.incrementAndGet();
+            if (sceneGraphArtifactId == null || sceneGraphArtifactVersionId == null) {
+                return StoryboardSceneGraphResolver.negative(
+                        StoryboardSceneGraphResolver.Resolution.UNKNOWN, Instant.now());
+            }
+            List<StoryboardSceneGraphResolver.SceneGraphSnapshot> graphs = request.sceneRefs().stream()
+                    .map(ref -> new StoryboardSceneGraphResolver.SceneGraphSnapshot(
+                            new StoryboardSceneGraphResolver.SceneGraphRef(actor.tenantId(), request.projectId(),
+                                    ref.sceneGraphId(), ref.semanticVersion()),
+                            "sha256:" + "0".repeat(64),
+                            List.of(new StoryboardSceneGraphResolver.AssetVersionRef(
+                                    new StoryboardSceneGraphResolver.MediaAssetRef(actor.tenantId(),
+                                            request.projectId(), "asset-scene-graph"),
+                                    new StoryboardSceneGraphResolver.ArtifactVersionRef(actor.tenantId(),
+                                            sceneGraphArtifactId, sceneGraphArtifactVersionId)))))
+                    .toList();
+            return StoryboardSceneGraphResolver.resolved(Instant.now(),
+                    new StoryboardSceneGraphResolver.ScenePlanRef(actor.tenantId(), request.projectId(),
+                            request.scenePlanRef().scenePlanId(), request.scenePlanRef().semanticVersion()),
+                    new StoryboardSceneGraphResolver.ProjectRevisionRef(actor.tenantId(), request.projectId(),
+                            request.projectRevisionRef().revisionId()),
+                    new StoryboardSceneGraphResolver.TimelineRef(actor.tenantId(), request.projectId(),
+                            request.timelineRef().timelineId(), request.timelineRef().semanticVersionId()), graphs);
+        }
+
         @Override public Created create(Actor actor, String workspaceId, String title, String requestId,
                                         String projectId, String initialRevisionId) {
             return delegate.create(actor, workspaceId, title, requestId, projectId, initialRevisionId);

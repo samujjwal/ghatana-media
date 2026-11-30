@@ -187,9 +187,9 @@ final class MediaDevInteractiveDemoRuntime {
                 request.startNodeId(), request.truthKind(), String.valueOf(request.curationNote())));
         for (int i = 0; i < request.nodes().size(); i++) {
             NodeSpec node = request.nodes().get(i);
-            parts.add(node.id() + "|" + node.label() + "|" + resolved.get(i).video().version().value() + "|"
+            parts.add(node.id() + "|" + node.label() + "|" + resolved.get(i).video().versionId() + "|"
                     + resolved.get(i).video().sha256() + "|"
-                    + (resolved.get(i).captions() == null ? "-" : resolved.get(i).captions().version().value() + "|"
+                    + (resolved.get(i).captions() == null ? "-" : resolved.get(i).captions().versionId() + "|"
                     + resolved.get(i).captions().sha256() + "|" + node.captionLanguage()));
             for (MediaDevDemoGraph.Choice choice : node.choices()) parts.add("  " + choice.id() + "|" + choice.label() + "|" + choice.to());
         }
@@ -231,13 +231,13 @@ final class MediaDevInteractiveDemoRuntime {
     static void requireCaptionBinding(MediaArtifact caption, MediaArtifact scene, String path) {
         if (caption.metadata().get("source") instanceof Map<?, ?> source && source.get("artifactId") instanceof String id) {
             Object version = source.get("artifactVersionId");
-            if (!id.equals(scene.artifactId()) || (version instanceof String v && !v.equals(scene.version().value()))) {
+            if (!id.equals(scene.artifactId()) || (version instanceof String v && !v.equals(scene.versionId()))) {
                 throw refused(422, "CAPTION_VERSION_MISMATCH",
                         "the captions were written for a different video version than the one used by this scene",
                         Map.of("path", path, "captionSource", Map.of("artifactId", id,
                                 "artifactVersionId", String.valueOf(version)),
                                 "sceneVideo", Map.of("artifactId", scene.artifactId(),
-                                        "artifactVersionId", scene.version().value())));
+                                        "artifactVersionId", scene.versionId())));
             }
         }
     }
@@ -274,7 +274,7 @@ final class MediaDevInteractiveDemoRuntime {
             for (int i = 0; i < request.nodes().size(); i++) {
                 NodeSpec spec = request.nodes().get(i);
                 Resolved item = resolved.get(i);
-                String key = item.video().artifactId() + "@" + item.video().version().value();
+                String key = item.video().artifactId() + "@" + item.video().versionId();
                 Path staged = dir.resolve("v" + (counter++) + ".bin");
                 video.stage(tenantId, principalId, item.video(), staged);
                 byte[] videoBytes = Files.readAllBytes(staged);
@@ -303,7 +303,7 @@ final class MediaDevInteractiveDemoRuntime {
                 videoView.put("contentType", item.video().contentType());
                 videoView.put("sizeBytes", videoBytes.length);
                 videoView.put("artifactId", item.video().artifactId());
-                videoView.put("artifactVersionId", item.video().version().value());
+                videoView.put("artifactVersionId", item.video().versionId());
                 node.put("video", videoView);
                 sources.add(sourceView("nodes[" + i + "].video", item.video()));
                 if (item.captions() != null) {
@@ -337,7 +337,7 @@ final class MediaDevInteractiveDemoRuntime {
                     captionView.put("language", spec.captionLanguage());
                     captionView.put("forVideoSha256", videoSha);
                     captionView.put("artifactId", item.captions().artifactId());
-                    captionView.put("artifactVersionId", item.captions().version().value());
+                    captionView.put("artifactVersionId", item.captions().versionId());
                     captionView.put("binding", item.captions().metadata().get("source") instanceof Map
                             ? "LINEAGE_VERIFIED" : "AUTHOR_DECLARED");
                     node.put("captions", captionView);

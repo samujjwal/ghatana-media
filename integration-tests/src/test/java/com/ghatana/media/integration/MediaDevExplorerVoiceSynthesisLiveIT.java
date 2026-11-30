@@ -33,8 +33,8 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
  * Real Chromium drives the Explorer "Voice synthesis" panel against a real launcher process (PostgreSQL + S3) with the
  * REAL Kokoro-82M model: voices and locales come from the host, two clips are synthesized (mouse, then keyboard only),
  * played back after SHA-256 verification and added to a project timeline. The Java side then decodes each registered
- * clip with FFmpeg, proves the timeline holds the exact versions, and renders the UI-built timeline to MP4 whose AUDIO
- * stream is probed. The synthetic principal and statements are TEST identities.
+ * clip with FFmpeg, proves the timeline holds the exact versions, and verifies that project render fails closed
+ * without workspace-scoped source authority. The synthetic principal and statements are TEST identities.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
@@ -47,7 +47,8 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
     @Test
-    void explorerSynthesizesPlaysAndAddsToTheTimelineThenTheUiBuiltTimelineRendersToMp4WithAudio() throws Exception {
+    void explorerSynthesizesAndPlaysStockVoiceWhileProjectRenderFailsClosedWithoutWorkspaceSourceAuthority()
+            throws Exception {
         Map<String, String> speech = kokoroEnvironment(modelRoot());
         assumeTrue(LocalKokoroTtsProvider.fromEnvironment(speech).ready(),
                 "the verified local Kokoro-82M install is required");
@@ -151,6 +152,7 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
             String pngId = upload(port, tenant, principal, token, "j04-ui-still", "still.png", "image/png", png);
             long ticks = ticksFor(clips.get(0).path("durationMillis").asLong());
             String revisionId = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
+                    "requestId", "j04-ui-timeline-edit-" + run,
                     "expectedHeadRevisionId", head, "edits", List.of(
                             Map.of("type", "removeClip", "clipId", secondClipId),
                             Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-voice", "trackKind", "VIDEO", "order", 1),
@@ -159,20 +161,15 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
                                     "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(1, "SOURCE_PRESENTATION"),
                                     "storyStart", time(0, "STORY"), "storyDuration", time(ticks, "STORY"))))), 201)
                     .path("revision").path("revisionId").asString();
-            JsonNode render = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/renders", Map.of(
-                    "requestId", "j04-ui-render-" + run, "revisionId", revisionId, "timelineId", "timeline-main",
-                    "width", 32, "height", 24, "framesPerSecond", 10, "format", "mp4"), 201);
-            byte[] mp4 = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, render.path("renderId").asString()));
-            assertThat(sha256(mp4)).isEqualTo(render.path("artifact").path("sha256").asString());
-            JsonNode mp4Probe = probe(mp4, "mp4");
-            JsonNode mp4Audio = stream(mp4Probe, "audio");
-            assertThat(mp4Audio).as("the rendered MP4 has an audio stream").isNotNull();
-            double audioSeconds = Double.parseDouble(mp4Audio.path("duration").asString("0"));
-            System.out.println("J04_UI_MP4 audio_codec=" + mp4Audio.path("codec_name").asString()
-                    + " audio_sample_rate=" + mp4Audio.path("sample_rate").asString() + " audio_duration=" + audioSeconds + "s");
-            assertThat(mp4Audio.path("codec_name").asString()).isEqualTo("aac");
-            assertThat(audioSeconds).isBetween(ticks / 24.0 - 0.25, ticks / 24.0 + 0.25);
-            assertThat(decode(mp4, "mp4").rms()).as("the synthesized voice is audible in the render").isGreaterThan(100.0);
+            int videoCountBeforeRender = countArtifacts(POSTGRES, tenant, principal, "video/mp4");
+            var renderBlocked = send(port, tenant, token, "POST", "/dev/v1/projects/" + projectId + "/renders",
+                    JSON.writeValueAsString(Map.of("requestId", "j04-ui-render-" + run, "revisionId", revisionId,
+                            "timelineId", "timeline-main", "width", 32, "height", 24,
+                            "framesPerSecond", 10, "format", "mp4")));
+            assertThat(renderBlocked.statusCode()).as(renderBlocked.body()).isEqualTo(503);
+            assertThat(renderBlocked.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE", "UNAVAILABLE");
+            assertThat(countArtifacts(POSTGRES, tenant, principal, "video/mp4"))
+                    .as("blocked project render registered no MP4").isEqualTo(videoCountBeforeRender);
             browser = null;
             passed = true;
         } finally {

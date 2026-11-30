@@ -229,7 +229,8 @@ class MediaDevMasterIT {
             }
             String masterWavId = master.path("wav").path("artifactId").asString();
             String masterWavVersion = master.path("wav").path("artifactVersionId").asString();
-            assertThat(masterWavVersion).isEqualTo("sha256:" + sha256(wav));
+            assertThat(masterWavVersion).isEqualTo(storedArtifact(POSTGRES, tenant, principal, masterWavId).versionId());
+            assertThat(sha256(wav)).isEqualTo(master.path("wav").path("sha256").asString());
             long masterFrames = report.path("format").path("frames").asLong();
             assertThat(masterFrames).isPositive();
 
@@ -325,7 +326,7 @@ class MediaDevMasterIT {
             // ---- fault: silence-only input is a typed abstention; over-wide, wrong-rate, huge and long inputs are refused ----
             byte[] silent = wavBytes(48_000, 1, new short[48_000]);
             String silentId = upload(port, tenant, principal, token, run + "-silent", "silent.wav", "audio/wav", silent);
-            String silentVersion = "sha256:" + sha256(silent);
+            String silentVersion = storedArtifact(POSTGRES, tenant, principal, silentId).versionId();
             attest(port, tenant, token, silentId, silentVersion, "silent");
             HttpResponse<String> abstained = send(port, tenant, token, "POST", MASTERS, masterJson("silent-" + run,
                     List.of(placementRef(silentId, silentVersion, 0, 0.0, 0, 0, 0)), null, -16.0, -1.0));
@@ -337,26 +338,30 @@ class MediaDevMasterIT {
 
             byte[] surround = sixChannel();
             String surroundId = upload(port, tenant, principal, token, run + "-six", "six.wav", "audio/wav", surround);
-            attest(port, tenant, token, surroundId, "sha256:" + sha256(surround), "six-channel");
-            expectRefusal(port, tenant, token, "six-" + run, surroundId, "sha256:" + sha256(surround), "STEM_FORMAT_NOT_SUPPORTED", "$.stems[0].artifactId");
+            String surroundVersion = storedArtifact(POSTGRES, tenant, principal, surroundId).versionId();
+            attest(port, tenant, token, surroundId, surroundVersion, "six-channel");
+            expectRefusal(port, tenant, token, "six-" + run, surroundId, surroundVersion, "STEM_FORMAT_NOT_SUPPORTED", "$.stems[0].artifactId");
             byte[] cd = wavBytes(44_100, 1, tonePcm(44_100, 440, 44_100));
             String cdId = upload(port, tenant, principal, token, run + "-cd", "cd.wav", "audio/wav", cd);
-            attest(port, tenant, token, cdId, "sha256:" + sha256(cd), "44.1 kHz");
-            expectRefusal(port, tenant, token, "cd-" + run, cdId, "sha256:" + sha256(cd), "STEM_FORMAT_NOT_SUPPORTED", "$.stems[0].artifactId");
+            String cdVersion = storedArtifact(POSTGRES, tenant, principal, cdId).versionId();
+            attest(port, tenant, token, cdId, cdVersion, "44.1 kHz");
+            expectRefusal(port, tenant, token, "cd-" + run, cdId, cdVersion, "STEM_FORMAT_NOT_SUPPORTED", "$.stems[0].artifactId");
             byte[] fat = wavBytes(48_000, 2, stereoTone(2_200_000));
             String fatId = upload(port, tenant, principal, token, run + "-fat", "fat.wav", "audio/wav", fat);
-            attest(port, tenant, token, fatId, "sha256:" + sha256(fat), "oversized");
-            expectRefusal(port, tenant, token, "fat-" + run, fatId, "sha256:" + sha256(fat), "MASTER_BUDGET_EXCEEDED", "$.stems[0].artifactId");
+            String fatVersion = storedArtifact(POSTGRES, tenant, principal, fatId).versionId();
+            attest(port, tenant, token, fatId, fatVersion, "oversized");
+            expectRefusal(port, tenant, token, "fat-" + run, fatId, fatVersion, "MASTER_BUDGET_EXCEEDED", "$.stems[0].artifactId");
             byte[] longMono = wavBytes(48_000, 1, tonePcm(48_000, 220, 61 * 48_000));
             String longId = upload(port, tenant, principal, token, run + "-long", "long.wav", "audio/wav", longMono);
-            attest(port, tenant, token, longId, "sha256:" + sha256(longMono), "long");
-            expectRefusal(port, tenant, token, "long-" + run, longId, "sha256:" + sha256(longMono), "MASTER_BUDGET_EXCEEDED", "$.stems[0].artifactId");
+            String longVersion = storedArtifact(POSTGRES, tenant, principal, longId).versionId();
+            attest(port, tenant, token, longId, longVersion, "long");
+            expectRefusal(port, tenant, token, "long-" + run, longId, longVersion, "MASTER_BUDGET_EXCEEDED", "$.stems[0].artifactId");
             assertThat(rows(tenant, principal, "audio/flac")).as("no refusal registered a master").isEqualTo(flacBefore);
 
             // ---- fault: rights. An uploaded stem without a statement is a 403; with one it mixes; revoked it is refused again ----
             byte[] guitar = wavBytes(48_000, 1, tonePcm(48_000, 196, 72_000));
             String guitarId = upload(port, tenant, principal, token, run + "-guitar", "guitar.wav", "audio/wav", guitar);
-            String guitarVersion = "sha256:" + sha256(guitar);
+            String guitarVersion = storedArtifact(POSTGRES, tenant, principal, guitarId).versionId();
             List<Map<String, Object>> withUpload = List.of(placementRef(guitarId, guitarVersion, -3.0, 0.0, 0, 0, 0), placement(kick, 0, 0.0, 24_000, 0, 0));
             HttpResponse<String> denied = send(port, tenant, token, "POST", MASTERS, masterJson("guitar-" + run, withUpload, null, -16.0, -1.0));
             assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);

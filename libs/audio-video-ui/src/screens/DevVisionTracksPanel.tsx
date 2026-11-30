@@ -27,6 +27,10 @@ interface Loaded {
   readonly videoUrl: string;
   readonly via: "created" | "replayed" | "reopened";
 }
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const SHA256 = /^[0-9a-f]{64}$/u;
+const isOpaqueVersionId = (value: string): boolean => OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
 
 let counter = 0;
 const defaultRequestId = (): string => {
@@ -42,8 +46,10 @@ function parseOutputView(body: unknown): OutputView {
   const lineage = view.lineage as Record<string, unknown> | undefined;
   const source = lineage?.source as Record<string, unknown> | undefined;
   if (view.scope !== "DEV_ONLY" || typeof view.outputId !== "string" || !artifact || !source
-    || typeof artifact.artifactVersionId !== "string" || typeof artifact.sha256 !== "string" || typeof artifact.sizeBytes !== "number"
-    || artifact.contentType !== "application/json" || typeof source.sha256 !== "string" || lineage?.kind !== "LOCAL_VISION_TRACKS") return fail();
+    || typeof artifact.artifactVersionId !== "string" || !isOpaqueVersionId(artifact.artifactVersionId)
+    || typeof artifact.sha256 !== "string" || !SHA256.test(artifact.sha256) || typeof artifact.sizeBytes !== "number"
+    || artifact.contentType !== "application/json" || typeof source.sha256 !== "string" || !SHA256.test(source.sha256)
+    || lineage?.kind !== "LOCAL_VISION_TRACKS") return fail();
   return {
     outputId: view.outputId, replayed: view.replayed === true,
     artifact: { artifactVersionId: artifact.artifactVersionId, sha256: artifact.sha256, sizeBytes: artifact.sizeBytes, contentType: artifact.contentType },
@@ -104,8 +110,8 @@ export function DevVisionTracksPanel({ vision, locked = false, newRequestId = de
   async function submitTrack(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     const maxFrames = Number(form.maxFrames);
-    if (!form.artifactId.trim() || !/^sha256:[0-9a-f]{64}$/u.test(form.artifactVersionId.trim()) || !Number.isInteger(maxFrames) || maxFrames < 1 || maxFrames > 64) {
-      setLane("track", { kind: "failed", tone: "refused", code: "INVALID_REQUEST", text: "INVALID_REQUEST: enter the source artifact id, its exact version (sha256:…) and 1 to 64 frames. Nothing was sent." });
+    if (!form.artifactId.trim() || !isOpaqueVersionId(form.artifactVersionId.trim()) || !Number.isInteger(maxFrames) || maxFrames < 1 || maxFrames > 64) {
+      setLane("track", { kind: "failed", tone: "refused", code: "INVALID_REQUEST", text: "INVALID_REQUEST: enter the source artifact id, its bounded opaque version ID, and 1 to 64 frames. Nothing was sent." });
       return;
     }
     const fingerprint = `${form.artifactId.trim()}\u0000${form.artifactVersionId.trim()}\u0000${maxFrames}`;
@@ -156,7 +162,7 @@ export function DevVisionTracksPanel({ vision, locked = false, newRequestId = de
       <form onSubmit={(event) => void submitTrack(event)}>
         <label htmlFor="vision-artifact-id">Source artifact ID</label>
         <input id="vision-artifact-id" type="text" value={form.artifactId} disabled={disabled} onChange={(event) => setForm({ ...form, artifactId: event.currentTarget.value })} />
-        <label htmlFor="vision-artifact-version">Exact source artifact version</label>
+        <label htmlFor="vision-artifact-version">Opaque source artifact version ID</label>
         <input id="vision-artifact-version" type="text" value={form.artifactVersionId} disabled={disabled} onChange={(event) => setForm({ ...form, artifactVersionId: event.currentTarget.value })} />
         <label htmlFor="vision-max-frames">Frames to sample (1 to 64)</label>
         <input id="vision-max-frames" type="text" inputMode="numeric" value={form.maxFrames} disabled={disabled} onChange={(event) => setForm({ ...form, maxFrames: event.currentTarget.value })} />

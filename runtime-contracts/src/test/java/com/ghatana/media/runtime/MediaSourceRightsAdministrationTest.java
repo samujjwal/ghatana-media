@@ -6,10 +6,12 @@ import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.Set;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaSourceRightsAdministrationTest {
     private static final String DIGEST = "a".repeat(64);
+    private static final String VERSION_ID = "av1_source_rights_test_version";
 
     @Test
     void registrationDoesNotNormalizeIdentityOrAuthorityReferences() {
@@ -33,13 +35,31 @@ class MediaSourceRightsAdministrationTest {
                 .hasMessageContaining("consentDecisionId");
     }
 
+    @Test
+    void registrationRequiresOpaqueVersionIdAndKeepsContentDigestSeparate() {
+        var request = request("tenant-a", "principal-a", "owner-a",
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", "provenance://source/1");
+        assertThat(request.sourceVersion()).isEqualTo(VERSION_ID);
+        assertThat(request.sourceSha256()).isEqualTo(DIGEST);
+        assertThatThrownBy(() -> new MediaSourceRightsAdministration.RegisterRequest(
+                "tenant-a", "principal-a", "artifact-a", "sha256:" + DIGEST, DIGEST, "owner-a",
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", Set.of("speech_to_text"), Set.of("transcription"), Set.of("local"),
+                Set.of(ProviderDataRetention.NONE), "clock-evidence", "provenance://source/1",
+                Instant.now().plusSeconds(300), "correlation-a"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     private static MediaSourceRightsAdministration.RegisterRequest request(
             String tenant, String principal, String owner,
             MediaSourceAuthorizationContracts.SourceKind kind,
             MediaSourceAuthorizationContracts.HumanConsentDisposition consentDisposition,
             String consentId, String provenanceRef) {
         return new MediaSourceRightsAdministration.RegisterRequest(
-                tenant, principal, "artifact-a", "sha256:" + DIGEST, DIGEST, owner, kind,
+                tenant, principal, "artifact-a", VERSION_ID, DIGEST, owner, kind,
                 consentDisposition, consentId, Set.of("speech_to_text"), Set.of("transcription"),
                 Set.of("local"), Set.of(ProviderDataRetention.NONE), "clock-evidence", provenanceRef,
                 Instant.now().plusSeconds(300), "correlation-a");

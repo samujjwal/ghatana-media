@@ -2338,6 +2338,23 @@ public final class MediaRuntimeContracts {
 
     public enum StreamFinality { NONE, FINAL_ACKNOWLEDGED, UNKNOWN }
 
+    /** P1 receipt tuple emitted by the PostgreSQL stream-session state authority for one exact row read. */
+    public record StreamSessionReadSnapshot(String sessionId, String storedState, long version, Instant observedAt) {
+        private static final String AUTHORITY_REF = "media.authority.stream-session-store.postgresql.v1";
+        private static final String READ_VERSION_PREFIX = "postgresql-stream-session-row-v1:";
+        private static final String EVIDENCE_REF_PREFIX = "media.evidence.stream-session-row.v1:";
+
+        public StreamSessionReadSnapshot {
+            sessionId = required(sessionId, "sessionId");
+            if (version < 1) throw new IllegalArgumentException("version must be positive");
+            observedAt = java.util.Objects.requireNonNull(observedAt, "observedAt");
+        }
+
+        public String readVersion() { return READ_VERSION_PREFIX + version; }
+        public String stateAuthorityRef() { return AUTHORITY_REF; }
+        public String stateEvidenceRef() { return EVIDENCE_REF_PREFIX + readVersion(); }
+    }
+
     public record StreamSessionRegistration(StreamSession session, String connectionToken) {
         public StreamSessionRegistration {
             session = java.util.Objects.requireNonNull(session, "session");
@@ -2855,6 +2872,14 @@ public final class MediaRuntimeContracts {
     public interface MediaStreamSessionStore extends AutoCloseable {
         String storeId();
         StreamSession create(StreamSession session, String connectionTokenHash);
+        /**
+         * Reads one exact, principal-scoped point-in-time state snapshot when the backing store can issue it.
+         * Stores without the P1 receipt binding must fail closed rather than fall back to find-then-filter.
+         */
+        default Optional<StreamSessionReadSnapshot> readStateSnapshot(
+                String tenantId, String principalId, String sessionId) {
+            throw new UnsupportedOperationException("Exact stream-session state observations are not supported");
+        }
         /**
          * Creates an OPEN stream session and its lifecycle event in one durable transaction.
          * Stores without this atomic binding fail closed when an event is supplied.

@@ -375,15 +375,29 @@ ownerDefinedCanonicalCommandContracts:
     typedSchemaBindingStatus: EXACT_CANONICAL_OWNER_WIRE_REQUEST_AND_RESULT_SCHEMAS
     canonicalSourceContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-artifact-version]
     canonicalActionRef: null
-    actionBindingStatus: MACHINE_ONLY_NO_EXACT_UI_ACTION
-    actionApplicability: MACHINE_ONLY_NO_EXACT_UI_ACTION
-    actionBindingBasis: No exact source-defined UI action and operation triple exists for this command; retain it as a machine-only CLI intent and do not infer a UI action from labels.
+    actionRef: media.action.inspect-source
+    actionBindingStatus: PXD-276_BINDS_EXISTING_J02_ACTION_FOR_DEV_ONLY_CLI
+    actionApplicability: EXISTING_J02_STEP_5_ACTION; CLI_SUBSET_ONLY
+    actionBindingBasis: PXD-276 binds this exact-version local-development command to the already-defined J-02 step 5 action and operation; this does not add CLI to the J-02 journey channel list or admit production execution.
     argumentSemantics: Pass literal, closed-schema request values to the exact owner operation; option applicability, requiredness, types, bounds, and defaults come only from requestSchemaRef. Reject any undeclared argument before dispatch.
     resultSemantics: Project only the exact owner resultSchemaRef; preserve request/job/artifact identity and owner finality, including UNKNOWN_OUTCOME. Do not infer remote success from process exit or local observation.
     idempotencySemantics: Use only the exact owner operation idempotency and effect contract; never infer retry safety from command shape or transport.
     hostContextSemantics: Host supplies authenticated tenant, principal, authorization decisions, and operation identity; request-schema-permitted purpose/workspace/profile/destination/source selections remain caller inputs and are resolved and authorized under that host context before effect. Selection is not authority.
     admissionState: NOT_ADMITTED
     runtimeState: NOT_EVALUATED
+    devOnlyTransportBinding:
+      decisionRef: .product-experience/decision-log.md#PXD-276
+      method: GET
+      path: /dev/v1/artifacts/{artifactId}/metadata
+      query: versionId=<opaque artifactVersionId>
+      endpointConstraint: HTTP-or-HTTPS-loopback-only
+      hostIdentity: signed DEV_ONLY identity; tenant and principal come only from verified host claims
+      currentPermissions: [media:project:dev:read, media:artifact:read]
+      operationRef: media.operation-slice.inspect-artifact-version
+      actionRef: media.action.inspect-source
+      effect: exact-version-metadata-read-only; no-content-bytes
+      typedDenials: [INVALID_REQUEST, ACCESS_DENIED, NOT_FOUND_IN_CALLER_SCOPE, UNAVAILABLE]
+      productionAdmission: NOT_ADMITTED
     argumentContract:
       encoding: ONE_CLOSED_JSON_REQUEST_OBJECT
       option: --request-json

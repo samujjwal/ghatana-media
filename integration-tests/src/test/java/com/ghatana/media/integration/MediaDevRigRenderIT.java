@@ -125,8 +125,8 @@ class MediaDevRigRenderIT {
             byte[] textureB = texture(0xFF7FA58A, 0xFF4F7A5C);
             String assetA = upload(port, tenant, principal, token, run + "-a", "floor-a.png", "image/png", textureA);
             String assetB = upload(port, tenant, principal, token, run + "-b", "floor-b.png", "image/png", textureB);
-            String versionA = "sha256:" + sha256(textureA);
-            String versionB = "sha256:" + sha256(textureB);
+            String versionA = storedArtifact(POSTGRES, tenant, principal, assetA).versionId();
+            String versionB = storedArtifact(POSTGRES, tenant, principal, assetB).versionId();
             assertThat(rows(tenant, principal, "video/mp4")).isZero();
 
             // ---- fault: typed 422 with JSON paths (joint limit, coordinates, structure, budgets); nothing registered ----

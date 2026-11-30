@@ -56,6 +56,8 @@ export interface DevCaptionVersion {
 }
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const VERSION_DIGEST = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const SHA256 = /^[0-9a-f]{64}$/u;
 export const MAX_CUES = 5_000;
 export const MAX_CUE_TEXT_CHARS = 4_096;
 export const MAX_MILLIS = 24 * 3_600_000;
@@ -77,10 +79,19 @@ const wholeMillis = (value: unknown, what: string): number => {
 const ref = (value: unknown, what: string): { readonly artifactId: string; readonly artifactVersionId: string } | null => {
   if (value === undefined || value === null) return null;
   const parsed = record(value, what);
-  return { artifactId: text(parsed.artifactId, `${what}.artifactId`), artifactVersionId: text(parsed.artifactVersionId, `${what}.artifactVersionId`) };
+  const artifactId = text(parsed.artifactId, `${what}.artifactId`);
+  const artifactVersionId = text(parsed.artifactVersionId, `${what}.artifactVersionId`);
+  if (!isOpaqueId(artifactId)) throw invalid(`${what}.artifactId`);
+  if (!isOpaqueArtifactVersionId(artifactVersionId)) throw invalid(`${what}.artifactVersionId`);
+  return { artifactId, artifactVersionId };
 };
 
 export function isOpaqueId(value: string): boolean { return OPAQUE_ID.test(value); }
+
+/** Artifact version coordinates are opaque owner IDs, independent of the content SHA-256. */
+export function isOpaqueArtifactVersionId(value: string): boolean {
+  return OPAQUE_ID.test(value) && !VERSION_DIGEST.test(value);
+}
 
 /** Strictly validates the host's caption view; never trusts shape. */
 export function parseCaptionVersion(body: unknown): DevCaptionVersion {
@@ -90,7 +101,9 @@ export function parseCaptionVersion(body: unknown): DevCaptionVersion {
   const captionId = text(view.captionId, "captionId");
   if (text(artifact.artifactId, "artifact.artifactId") !== captionId) throw invalid("artifact id mismatch");
   const artifactVersionId = text(artifact.artifactVersionId, "artifact.artifactVersionId");
-  if (!/^sha256:[0-9a-f]{64}$/u.test(artifactVersionId)) throw invalid("artifactVersionId");
+  if (!isOpaqueArtifactVersionId(artifactVersionId)) throw invalid("artifactVersionId");
+  const sha256 = text(artifact.sha256, "artifact.sha256");
+  if (!SHA256.test(sha256)) throw invalid("artifact.sha256");
   const kind = view.kind;
   if (kind !== "LOCAL_STT_WEBVTT_UNREVIEWED" && kind !== "LOCAL_CAPTION_USER_CORRECTED") throw invalid("kind");
   if (!Array.isArray(view.cues) || view.cues.length > MAX_CUES) throw invalid("cues");
@@ -108,7 +121,7 @@ export function parseCaptionVersion(body: unknown): DevCaptionVersion {
   const num = (value: unknown): number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
   const source = lineage.source === undefined ? null : record(lineage.source, "lineage.source");
   return {
-    captionId, artifactVersionId, sha256: text(artifact.sha256, "artifact.sha256"), kind, cues,
+    captionId, artifactVersionId, sha256, kind, cues,
     parent: ref(lineage.parent, "lineage.parent"),
     machineVersion: ref(lineage.machineVersion, "lineage.machineVersion"),
     correctedByPrincipalId: typeof lineage.correctedByPrincipalId === "string" ? lineage.correctedByPrincipalId : null,

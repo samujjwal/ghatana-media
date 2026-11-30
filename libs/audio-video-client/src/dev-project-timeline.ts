@@ -58,6 +58,14 @@ export interface DevOwnedArtifact {
   readonly sha256: string;
 }
 
+/** Project-scoped DEV_ONLY source metadata observation; it carries no source-use authority. */
+export interface DevProjectSourceArtifact extends DevOwnedArtifact {
+  readonly projectId: string;
+  readonly sizeBytes: number;
+  readonly observedAt: string;
+  readonly scope: "DEV_ONLY";
+}
+
 /** Runtime transfer bound projected from the authenticated DEV_ONLY Media host. */
 export interface DevArtifactUploadPolicy {
   readonly schemaVersion: "media.dev.artifact-upload-policy.v1";
@@ -205,6 +213,7 @@ type JsonRecord = Record<string, unknown>;
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const OPAQUE_ARTIFACT_VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$/u;
 
 /** A small explicit client for the loopback-only, noncanonical DEV_ONLY endpoints. */
@@ -262,19 +271,67 @@ export class MediaDevProjectTimelineClient {
     }
     const value = await this.request("GET", `/api/v1/artifacts/${id}`, undefined, signal, false);
     const artifact = record(value, "owned artifact response");
+    const artifactVersionId = artifact.artifactVersionId;
+    const sha256 = artifact.sha256;
     if (artifact.tenantId !== context.tenantId || artifact.principalId !== context.principalId
       || artifact.artifactId !== artifactId || !isNonEmpty(artifact.fileName) || !isNonEmpty(artifact.contentType)
-      || typeof artifact.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(artifact.sha256)) {
+      || !isOpaqueArtifactVersionId(artifactVersionId)
+      || typeof sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(sha256)) {
       throw invalidResponse("Artifact response does not match the authenticated DEV_ONLY owner identity.");
     }
     return {
       tenantId: context.tenantId,
       principalId: context.principalId,
       artifactId,
-      artifactVersionId: `sha256:${artifact.sha256}`,
+      artifactVersionId,
       fileName: artifact.fileName,
       contentType: artifact.contentType,
-      sha256: artifact.sha256,
+      sha256,
+    };
+  }
+
+  async getProjectSourceArtifact(projectId: string, artifactId: string, signal?: AbortSignal): Promise<DevProjectSourceArtifact> {
+    const project = validateOpaqueId(projectId, "projectId");
+    const id = validateOpaqueId(artifactId, "artifactId");
+    const context = await this.getContext(signal);
+    if (!context.capabilities.artifactRead) {
+      throw new MediaDevProjectTimelineError(
+        "ARTIFACT_READ_PERMISSION_REQUIRED", 403,
+        "The verified DEV_ONLY identity does not have permission to inspect source artifacts.",
+      );
+    }
+    const value = await this.request("GET",
+      `/dev/v1/projects/${encodeURIComponent(project)}/source-artifacts/${encodeURIComponent(id)}/metadata`,
+      undefined, signal, false);
+    const artifact = record(value, "project source artifact metadata response");
+    if (!exactKeys(artifact, ["projectId", "artifactId", "artifactVersionId", "fileName", "contentType",
+      "sizeBytes", "sha256", "observedAt", "scope"])) {
+      throw invalidResponse("Project source artifact metadata does not match its declared DEV_ONLY shape.");
+    }
+    const artifactVersionId = artifact.artifactVersionId;
+    const sha256 = artifact.sha256;
+    const observedAt = artifact.observedAt;
+    if (artifact.projectId !== project || artifact.artifactId !== id
+      || !isOpaqueArtifactVersionId(artifactVersionId)
+      || !isNonEmpty(artifact.fileName) || !isNonEmpty(artifact.contentType)
+      || !Number.isSafeInteger(artifact.sizeBytes) || (artifact.sizeBytes as number) < 1
+      || typeof sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(sha256)
+      || !isNonEmpty(observedAt) || !/^\d{4}-\d{2}-\d{2}T[^\s]+Z$/u.test(observedAt)
+      || !Number.isFinite(Date.parse(observedAt)) || artifact.scope !== "DEV_ONLY") {
+      throw invalidResponse("Project source metadata does not match the requested owner scope or exact artifact version.");
+    }
+    return {
+      tenantId: context.tenantId,
+      principalId: context.principalId,
+      projectId: project,
+      artifactId: id,
+      artifactVersionId,
+      fileName: artifact.fileName,
+      contentType: artifact.contentType,
+      sizeBytes: artifact.sizeBytes as number,
+      sha256,
+      observedAt,
+      scope: "DEV_ONLY",
     };
   }
 
@@ -726,8 +783,7 @@ function validateClip(clip: DevTimelineClip): void {
     throw invalidEditFields();
   }
   validateOpaqueId(clip.source.artifactId, "artifactId");
-  if (typeof clip.source.artifactVersionId !== "string"
-    || !/^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u.test(clip.source.artifactVersionId)) {
+  if (!isOpaqueArtifactVersionId(clip.source.artifactVersionId)) {
     throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "artifactVersionId must be a 1-128 character opaque version identity.");
   }
   for (const [name, time, clock] of [
@@ -836,6 +892,11 @@ function record(value: unknown, label: string): JsonRecord {
 }
 
 function isNonEmpty(value: unknown): value is string { return typeof value === "string" && value.length > 0; }
+
+function isOpaqueArtifactVersionId(value: unknown): value is string {
+  return typeof value === "string" && OPAQUE_ARTIFACT_VERSION_ID.test(value)
+    && !/^sha256:[0-9a-f]{64}$/u.test(value) && !/^[0-9a-f]{64}$/u.test(value);
+}
 
 function invalidResponse(message: string): MediaDevProjectTimelineError {
   return new MediaDevProjectTimelineError("INVALID_RESPONSE", 0, message);

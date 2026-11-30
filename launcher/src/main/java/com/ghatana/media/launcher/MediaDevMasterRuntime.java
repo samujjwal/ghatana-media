@@ -333,7 +333,7 @@ final class MediaDevMasterRuntime {
             String path = "$.stems[" + i + "]";
             if (out.containsKey(key(p))) continue;
             MediaArtifact artifact = runtime.artifact(tenantId, principalId, p.artifactId())
-                    .filter(found -> found.version().value().equals(p.artifactVersionId()))
+                    .filter(found -> found.versionId().equals(p.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
             if (!WAV_TYPES.contains(artifact.contentType().toLowerCase(Locale.ROOT))) {
                 throw new MasterRefusedException(422, "STEM_FORMAT_NOT_SUPPORTED",
@@ -377,7 +377,7 @@ final class MediaDevMasterRuntime {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
-                    artifact.version().value(), artifact.sha256(), Scope.PROCESSING));
+                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }
@@ -474,7 +474,7 @@ final class MediaDevMasterRuntime {
         Map<String, Boolean> seen = new LinkedHashMap<>();
         Map<String, Object> parent = null;
         for (Loaded stem : loaded.values()) {
-            if (seen.put(stem.resolved().artifact().artifactId() + "@" + stem.resolved().artifact().version().value(), true) != null) continue;
+            if (seen.put(stem.resolved().artifact().artifactId() + "@" + stem.resolved().artifact().versionId(), true) != null) continue;
             Map<String, Object> ref = MediaDevDubSupport.ref(stem.resolved().artifact());
             ref.put("origin", stem.resolved().generated() ? "ORIGINAL_PROCEDURAL_SYNTHESIS" : "UPLOADED_WITH_PROCESSING_RIGHTS");
             sources.add(ref);
@@ -560,9 +560,9 @@ final class MediaDevMasterRuntime {
         document.put("target", target);
         document.put("measurement", measurement);
         document.put("outputs", Map.of(
-                "wav", Map.of("artifactId", wavArtifact.artifactId(), "artifactVersionId", wavArtifact.version().value(),
+                "wav", Map.of("artifactId", wavArtifact.artifactId(), "artifactVersionId", wavArtifact.versionId(),
                         "sha256", wavSha, "bytes", wav.length, "contentType", "audio/wav"),
-                "flac", Map.of("artifactId", flacArtifact.artifactId(), "artifactVersionId", flacArtifact.version().value(),
+                "flac", Map.of("artifactId", flacArtifact.artifactId(), "artifactVersionId", flacArtifact.versionId(),
                         "sha256", flacSha, "bytes", flac.length, "contentType", "audio/flac",
                         "verification", "decoded by FFmpeg and compared sample for sample with the WAV: identical")));
         document.put("rightsDecision", rightsDecision);
@@ -601,7 +601,7 @@ final class MediaDevMasterRuntime {
         if (!(ref instanceof Map<?, ?> map) || !(map.get("artifactId") instanceof String id)
                 || !(map.get("artifactVersionId") instanceof String version)) return Optional.empty();
         return runtime.artifact(tenantId, principalId, id)
-                .filter(artifact -> artifact.version().value().equals(version) && kind.equals(artifact.metadata().get("kind")));
+                .filter(artifact -> artifact.versionId().equals(version) && kind.equals(artifact.metadata().get("kind")));
     }
 
     private Map<String, Object> readDocument(String tenantId, String principalId, MediaArtifact report) {

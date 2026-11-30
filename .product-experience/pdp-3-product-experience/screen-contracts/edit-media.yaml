@@ -20,6 +20,7 @@ tokenBindingStatus: "NO_APPLICABLE_SCREEN_LOCAL_TOKEN_DEPENDENCY; PDP-2
   component contracts own internal styling and this screen adds no token
   override; negative: do not invent aliases or redefine Shared values"
 domainObjectRefs:
+  - media.domain.project
   - media.domain.artifact-version
   - media.domain.project-revision
   - media.domain.timeline
@@ -33,6 +34,7 @@ domainObjectBindingStatus: Exact P1 owner-action/operation and linked
 operationRefs:
   - media.operation.action.apply-admitted-edit
   - media.operation.action.save-new-revision
+  - media.operation.capability.media-project-restore
 requirementRefs: []
 requirementBindingStatus: no-direct-action-capability-requirement-crosswalk
 operationBindingStatus: Exact action registry and journey-step operation refs; runtime NOT_ADMITTED
@@ -75,6 +77,15 @@ entry:
     .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@\
     id=media.action.undo-or-redo-versioned-change/actionDefinitionSemantics/typ\
     edDefinition; runtime NOT_ADMITTED."
+  - "Before media.action.restore-observed-project-revision, require the exact
+    immutable target to have been server-observed in this active workspace
+    session; reread only that projectId and revisionId under current caller
+    scope; require current project read and write rights for the full sequence;
+    and confirm the exact current head as expectedHeadRevisionId. Absent, stale, or unknown evidence leaves the
+    action unavailable. Supporting read:
+    .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/path=/dev/v1/projects/{projectId}/revisions/{revisionId}; action:
+    .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition;
+    runtime NOT_ADMITTED."
   - "Before media.action.save-new-revision, require exact guards
     [resolve-the-current-workspace-and-exact-target-before-access-or-change,
     confirm-current-actor-authority-and-owner-approved-capability-before-govern\
@@ -127,6 +138,20 @@ exit:
     .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@\
     id=media.action.undo-or-redo-versioned-change/actionDefinitionSemantics/typ\
     edDefinition; runtime NOT_ADMITTED."
+  - "media.action.restore-observed-project-revision: Create one immutable
+    successor containing the exact previously observed target snapshot, with
+    parentRevisionId equal to the confirmed expectedHeadRevisionId and head
+    advancement by compare-and-set; preserve all prior revisions and do not
+    reverse render, export, review, rights, or delivery effects. Finality
+    requires joining the exact DEV owner revision response with the same
+    projectId, targetRevisionId, expectedHeadRevisionId, and requestId, plus current-head
+    readback proving the same project, new head, parent equal to expectedHeadRevisionId,
+    new revision distinct from target and prior head, and content equal to the selected
+    snapshot. The DEV {revision,scope} response is not the P1 restoreReceipt and is not
+    sufficient alone. On UNKNOWN, reconcile the same requestId and
+    exact inputs before any retry. Source:
+    .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition;
+    runtime NOT_ADMITTED."
   - "media.action.save-new-revision: Append a new version or review record to
     the exact identified target; preserve prior versions and require an
     authoritative receipt.; finality=append-only-record;
@@ -244,6 +269,41 @@ actionConsequences:
       - media.creator
       - media.editor
     runtimeAdmission: NOT_ADMITTED
+  - actionId: media.action.restore-observed-project-revision
+    capabilityRefs:
+      - media.project.restore
+    requirementRefs: []
+    referenceBindingStatus: PXD-280_EXACT_P1_CAPABILITY_OPERATION_AND_ACTION_DEFINITION; RUNTIME_NOT_ADMITTED
+    operationRef: media.operation.capability.media-project-restore
+    effectRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition
+    consequence: Create one immutable successor containing the exact previously observed target
+      snapshot, with parentRevisionId equal to the confirmed expectedHeadRevisionId and head
+      advancement by compare-and-set; preserve all prior revisions and do not reverse render,
+      export, review, rights, or delivery effects.
+    bindingStatus: source-definition-exact; screen-admission-pending; runtime-NOT_ADMITTED
+    operationRefs:
+      - media.operation.capability.media-project-restore
+    finality: Join the DEV owner revision response with the same projectId, targetRevisionId,
+      expectedHeadRevisionId, and requestId plus current-head readback proving the same project, new
+      head, parent equal to expectedHeadRevisionId, new revision distinct from target and prior
+      head, and content equal to the selected snapshot; DEV {revision,scope} is not the P1
+      restoreReceipt and is not sufficient alone.
+    reversibilityDisposition: NOT_REVERSIBLE
+    confirmationDisposition: REQUIRED
+    guardRefs:
+      - retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session
+      - reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore
+      - require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence
+      - confirm-current-project-restore-capability-at-effect-time
+      - read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set
+      - map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId
+      - map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision
+    failureRecovery: On UNKNOWN, hold further writes and reconcile the same requestId, target revision,
+      and expected head; never issue a new request identity or substitute a revision.
+    actorRefs:
+      - media.creator
+      - media.editor
+    runtimeAdmission: NOT_ADMITTED
   - actionId: media.action.save-new-revision
     capabilityRefs: []
     requirementRefs: []
@@ -342,8 +402,8 @@ contextGoalNowNext:
     records a new revision.
   now: Show the selected target, edit range, constraints, version state, and
     operations that will change the output.
-  next: Apply an admitted edit, review the candidate, undo a versioned change, or
-    save a new revision.
+  next: Apply an admitted edit, review the candidate, undo a versioned change,
+    restore an exact observed project revision, or save a new revision.
 anatomy:
   - source-and-composition-version
   - track-and-region-list
@@ -371,6 +431,7 @@ actions:
   - media.action.enter-exact-edit-constraints
   - media.action.apply-admitted-edit
   - media.action.undo-or-redo-versioned-change
+  - media.action.restore-observed-project-revision
   - media.action.save-new-revision
 actionBindingState: proposed-intent-action-refs;
   owner-capability-effect-finality-and-interaction-review-pending
@@ -379,6 +440,7 @@ actionIntents:
   - enter exact edit constraints
   - apply an admitted edit
   - undo or redo a versioned change
+  - restore an observed project revision
   - save a new revision
 channelDispositions:
   - channelRef: media.channel.web

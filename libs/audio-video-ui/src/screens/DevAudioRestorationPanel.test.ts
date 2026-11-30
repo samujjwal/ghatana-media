@@ -13,9 +13,9 @@ afterEach(cleanup);
 const SRC_SHA = "a".repeat(64);
 const OUT_SHA = "b".repeat(64);
 const REF_SHA = "c".repeat(64);
-const SRC_VERSION = `sha256:${SRC_SHA}`;
-const OUT_VERSION = `sha256:${OUT_SHA}`;
-const REF_VERSION = `sha256:${REF_SHA}`;
+const SRC_VERSION = "av1_source_asset_01";
+const OUT_VERSION = "av1_restored_asset_01";
+const REF_VERSION = "av1_reference_asset_01";
 
 const statusBody = (over: Record<string, unknown> = {}): unknown => ({
   scope: "DEV_ONLY",
@@ -62,7 +62,7 @@ async function mounted(port: FakePort, locked = false, digest?: (bytes: Uint8Arr
   await waitFor(() => expect(document.querySelector("[data-audio-engine-status]")!.textContent).toContain("ready"));
 }
 const set = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-const fillSource = () => { set("Source artifact id", "src-1"); set("Source exact version", SRC_VERSION); };
+const fillSource = () => { set("Source artifact id", "src-1"); set("Source opaque version ID", SRC_VERSION); };
 const submit = () => fireEvent.click(screen.getByRole("button", { name: /Restore and measure|Restoring|Measuring/u }));
 
 describe("DevAudioRestorationPanel", () => {
@@ -89,7 +89,12 @@ describe("DevAudioRestorationPanel", () => {
     submit();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("source artifact id");
-    expect(alert.textContent).toContain("exact source version");
+    expect(alert.textContent).toContain("opaque source version ID");
+    set("Source artifact id", "src-1");
+    set("Source opaque version ID", `sha256:${SRC_SHA}`);
+    submit();
+    expect((await screen.findByRole("alert")).textContent).toContain("opaque source version ID");
+    expect(port.restore).not.toHaveBeenCalled();
     fillSource();
     set("Noise reduction in dB (1 to 40)", "99");
     set("Declip threshold (1 to 100)", "10.5");
@@ -110,7 +115,7 @@ describe("DevAudioRestorationPanel", () => {
     await mounted(port);
     fillSource();
     set("Reference artifact id", "ref-1");
-    set("Reference exact version", REF_VERSION);
+    set("Reference opaque version ID", REF_VERSION);
     set("Remove mains hum", "50");
     submit();
     await waitFor(() => expect(document.querySelector("[data-audio-result]")).toBeTruthy());
@@ -293,11 +298,20 @@ describe("DevAudioRestorationPanel", () => {
 describe("audio parsers", () => {
   it("accepts the host views and rejects malformed or unlabelled ones", () => {
     expect(parseAudioHostStatus({ status: 200, body: statusBody() }).engineReady).toBe(true);
-    expect(parseAudioRestorationView({ status: 201, body: restorationBody() }).artifact.artifactVersionId).toBe(OUT_VERSION);
+    expect(parseAudioRestorationView({ status: 201, body: restorationBody() })).toMatchObject({ artifact: { artifactVersionId: OUT_VERSION, sha256: OUT_SHA }, sourceSha256: SRC_SHA });
     expect(parseAudioComparisonView({ status: 201, body: comparisonBody() }).delta.snrDb).toBeCloseTo(1.53);
     const bad = restorationBody() as { artifact: { sha256: string } };
-    bad.artifact.sha256 = "f".repeat(64); // version no longer equals sha256:<sha>
+    bad.artifact.sha256 = "not-a-sha256";
     expect(() => parseAudioRestorationView({ status: 201, body: bad })).toThrow(DevAudioHostError);
+    const digestVersion = restorationBody() as { artifact: { artifactVersionId: string } };
+    digestVersion.artifact.artifactVersionId = `sha256:${OUT_SHA}`;
+    expect(() => parseAudioRestorationView({ status: 201, body: digestVersion })).toThrow(DevAudioHostError);
+    const digestSourceVersion = restorationBody() as { lineage: { source: { artifactVersionId: string } } };
+    digestSourceVersion.lineage.source.artifactVersionId = SRC_SHA;
+    expect(() => parseAudioRestorationView({ status: 201, body: digestSourceVersion })).toThrow(DevAudioHostError);
+    const badSourceSha = restorationBody() as { lineage: { source: { sha256: string } } };
+    badSourceSha.lineage.source.sha256 = "not-a-sha256";
+    expect(() => parseAudioRestorationView({ status: 201, body: badSourceSha })).toThrow(DevAudioHostError);
     expect(() => parseAudioRestorationView({ status: 201, body: { ...(restorationBody() as object), scope: "PRODUCTION" } })).toThrow(DevAudioHostError);
     expect(() => parseAudioComparisonView({ status: 201, body: { scope: "DEV_ONLY", kind: "COMPARISON" } })).toThrow(DevAudioHostError);
     expect(() => parseAudioHostStatus({ status: 200, body: {} })).toThrow(DevAudioHostError);

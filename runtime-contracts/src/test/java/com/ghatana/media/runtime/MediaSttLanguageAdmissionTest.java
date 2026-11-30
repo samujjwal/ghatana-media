@@ -43,7 +43,8 @@ class MediaSttLanguageAdmissionTest {
     }
 
     private static MediaArtifact artifact() {
-        return new MediaArtifact("tenant-a", "principal-a", "artifact-a", "source.wav", "audio/wav", 1,
+        return new MediaArtifact("tenant-a", "principal-a", "artifact-a", "av1_stt_language_source",
+                "source.wav", "audio/wav", 1,
                 "a".repeat(64), "local://source", "CONFIDENTIAL", Instant.now(), Instant.now().plusSeconds(60),
                 Map.of("sourceClockId", "clock", "sourceClockMappingEvidenceRef", "ref",
                         "sourceClockTicksPerSecond", 1, "sourceDurationTicks", 1));
@@ -52,7 +53,8 @@ class MediaSttLanguageAdmissionTest {
     private static MediaSourceAuthorizationContracts.Request authRequest(MediaArtifact a) {
         return new MediaSourceAuthorizationContracts.Request(a.tenantId(), a.principalId(), a.artifactId(),
                 a.version(), a.sha256(), "SPEECH_TO_TEXT", "speech-transcription", PROFILE.providerId(),
-                PROFILE.providerVersion(), ProcessingBoundary.LOCAL, "us", ProviderDataRetention.NONE);
+                PROFILE.providerVersion(), ProcessingBoundary.LOCAL, "us", ProviderDataRetention.NONE,
+                a.versionId());
     }
 
     private static MediaSourceAuthorizationContracts.Decision allowed(MediaArtifact a) {
@@ -64,7 +66,7 @@ class MediaSttLanguageAdmissionTest {
                         Set.of("speech_to_text"), Set.of("us"), Set.of(ProviderDataRetention.NONE), "rights-1",
                         "policy-1", "policy-v1", MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                         MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                        "", "clock-evidence", 0, NOW.minusSeconds(1), NOW.plusSeconds(30)));
+                        "", "clock-evidence", 0, NOW.minusSeconds(1), NOW.plusSeconds(30), a.versionId()));
     }
 
     private static MediaSpeechToTextAdmission.Decision evaluate(

@@ -55,7 +55,9 @@ class MediaDevVideoHttpTest {
     private static byte[] referenceBytes;
     private static byte[] degradedBytes;
 
-    private final Set<String> admitted = ConcurrentHashMap.newKeySet();
+    private record RightsBinding(String versionId, String sha256) { }
+
+    private final Map<String, RightsBinding> admitted = new ConcurrentHashMap<>();
     private final AtomicBoolean revoked = new AtomicBoolean();
     private final AtomicBoolean unavailable = new AtomicBoolean();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
@@ -63,13 +65,19 @@ class MediaDevVideoHttpTest {
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
             if (unavailable.get()) return Resolution.unavailable(resolverId());
-            if (!admitted.contains(request.artifactId())) {
+            RightsBinding binding = admitted.get(request.artifactId());
+            if (binding == null || !binding.versionId().equals(request.artifactVersion())
+                    || !binding.sha256().equals(request.contentSha256())) {
                 return new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), resolverId());
             }
             if (revoked.get()) return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
             return new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-" + request.artifactId()), resolverId());
         }
     };
+
+    private void admit(MediaArtifact artifact) {
+        admitted.put(artifact.artifactId(), new RightsBinding(artifact.versionId(), artifact.sha256()));
+    }
 
     @BeforeAll
     static void generate() throws Exception {
@@ -97,8 +105,8 @@ class MediaDevVideoHttpTest {
             String base = base(server);
             MediaArtifact reference = upload(runtime, "reference.mp4", "video/mp4", referenceBytes);
             MediaArtifact degraded = upload(runtime, "degraded.mp4", "video/mp4", degradedBytes);
-            admitted.add(reference.artifactId());
-            admitted.add(degraded.artifactId());
+            admit(reference);
+            admit(degraded);
 
             String graph = "nlmeans=s=4:p=5:pc=5:r=7:rc=7,deblock=filter=strong:block=8:alpha=0.1:beta=0.05:gamma=0.05:delta=0.05,"
                     + "unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount=0.3:chroma_msize_x=3:chroma_msize_y=3:chroma_amount=0";
@@ -114,7 +122,7 @@ class MediaDevVideoHttpTest {
             assertThat(lineage).containsEntry("kind", MediaDevVideoRuntime.KIND_ENHANCEMENT)
                     .containsEntry("filterGraph", graph);
             assertThat(object(lineage.get("source"))).containsEntry("artifactId", degraded.artifactId())
-                    .containsEntry("artifactVersionId", degraded.version().value())
+                    .containsEntry("artifactVersionId", degraded.versionId())
                     .containsEntry("sha256", degraded.sha256());
             assertThat(object(lineage.get("encoder"))).containsEntry("videoCodec", "libx264").containsEntry("crf", 18)
                     .containsEntry("audio", "COPY");
@@ -127,7 +135,7 @@ class MediaDevVideoHttpTest {
                     reference, List.of(subject("enhanced", enhancedArtifact))), OWNER, PERMISSIONS);
             assertThat(unadmitted.statusCode()).as(unadmitted.body()).isEqualTo(403);
             assertThat(unadmitted.body()).contains("RIGHTS_DENIED").contains(enhancedId);
-            admitted.add(enhancedId);
+            admit(enhancedArtifact);
             assertThat(enhancedId).isNotEqualTo(degraded.artifactId());
             assertThat(enhancedArtifact.contentType()).isEqualTo("video/mp4");
             assertThat(content(runtime, degraded.artifactId())).isEqualTo(degradedBytes);
@@ -202,7 +210,7 @@ class MediaDevVideoHttpTest {
                             "saturation", 1.0, "gamma", 1.0)), 18), OWNER, PERMISSIONS);
             assertThat(harmful.statusCode()).as(harmful.body()).isEqualTo(201);
             MediaArtifact harmfulArtifact = runtime.artifact(TENANT, OWNER, (String) read(harmful.body()).get("outputId")).orElseThrow();
-            admitted.add(harmfulArtifact.artifactId());
+            admit(harmfulArtifact);
             Map<String, Object> harmfulDelta = object(((List<?>) object(object(read(send(base, "POST",
                     "/dev/v1/video/comparisons", comparisonBody("cmp-3", reference, List.of(subject("degraded", degraded),
                             subject("brightened", harmfulArtifact))), OWNER, PERMISSIONS).body()).get("lineage"))
@@ -270,7 +278,7 @@ class MediaDevVideoHttpTest {
             MediaArtifact text = upload(runtime, "note.txt", "text/plain", "hello".getBytes());
             int baseline = artifactCount(runtime);
             String id = degraded.artifactId();
-            String version = degraded.version().value();
+            String version = degraded.versionId();
             List<Map<String, Object>> sharpen = List.of(Map.of("type", "sharpen", "amount", 0.5));
 
             // Out-of-range and malformed parameters are refused before any lookup, rights call or process.
@@ -302,10 +310,10 @@ class MediaDevVideoHttpTest {
                     enhancementBody("r-1", degraded, sharpen, 18), OWNER, PERMISSIONS);
             assertThat(noRights.statusCode()).as(noRights.body()).isEqualTo(403);
             assertThat(noRights.body()).contains("RIGHTS_DENIED");
-            admitted.add(id);
-            admitted.add(garbage.artifactId());
-            admitted.add(cut.artifactId());
-            admitted.add(text.artifactId());
+            admit(degraded);
+            admit(garbage);
+            admit(cut);
+            admit(text);
             revoked.set(true);
             HttpResponse<String> revokedResponse = send(base, "POST", "/dev/v1/video/enhancements",
                     enhancementBody("r-2", degraded, sharpen, 18), OWNER, PERMISSIONS);
@@ -376,7 +384,7 @@ class MediaDevVideoHttpTest {
         try {
             String base = base(server);
             MediaArtifact degraded = upload(runtime, "degraded.mp4", "video/mp4", degradedBytes);
-            admitted.add(degraded.artifactId());
+            admit(degraded);
             int baseline = artifactCount(runtime);
             String body = enhancementBody("kill-1", degraded, List.of(Map.of("type", "sharpen", "amount", 0.5)), 20);
             HttpResponse<String> unknown = send(base, "POST", "/dev/v1/video/enhancements", body, OWNER, PERMISSIONS);
@@ -460,7 +468,7 @@ class MediaDevVideoHttpTest {
 
     private static String enhancementBody(String requestId, MediaArtifact source, List<Map<String, Object>> operations,
                                           int crf) throws Exception {
-        return enhancementBody(requestId, source.artifactId(), source.version().value(), operations, crf);
+        return enhancementBody(requestId, source.artifactId(), source.versionId(), operations, crf);
     }
 
     private static String enhancementBody(String requestId, String artifactId, String version,
@@ -475,7 +483,7 @@ class MediaDevVideoHttpTest {
     }
 
     private static Map<String, Object> subject(String label, MediaArtifact source) {
-        return Map.of("label", label, "artifactId", source.artifactId(), "artifactVersionId", source.version().value());
+        return Map.of("label", label, "artifactId", source.artifactId(), "artifactVersionId", source.versionId());
     }
 
     private static String comparisonBody(String requestId, MediaArtifact reference, List<Map<String, Object>> subjects)
@@ -484,7 +492,7 @@ class MediaDevVideoHttpTest {
         body.put("requestId", requestId);
         if (reference != null) {
             body.put("reference", Map.of("artifactId", reference.artifactId(), "artifactVersionId",
-                    reference.version().value()));
+                    reference.versionId()));
         }
         body.put("subjects", subjects);
         return JSON.writeValueAsString(body);

@@ -114,6 +114,30 @@ class MediaNativeLifecycleFeedRecordTest {
     }
 
     @Test
+    void projectsCancellationRequestAsNonfinalWithPurposeRedactedRequestIdentity() {
+        HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(KEY);
+        String cancellationRequestId = "cancel-request-1";
+        MediaLifecycleEvent source = new MediaLifecycleEvent(
+                "event-cancel-request-1", "media.job.cancel_requested", "tenant-1", "principal-1",
+                "corr-1", "request-origin-1", "processing-job", "job-1", 7, "INTERNAL",
+                Instant.parse("2026-01-01T00:00:00Z"),
+                Map.of("jobId", "job-1", "cancellationRequestId", cancellationRequestId,
+                        "cancellationDisposition", "REQUESTED_NOT_FINAL"));
+
+        MediaNativeLifecycleFeedRecord record = MediaNativeLifecycleFeedRecord.fromInternal(source, redactor);
+
+        assertThat(record.event().appendFinality()).isEqualTo(MediaPublicLifecycleEvent.AppendFinality.NON_FINAL_APPEND);
+        assertThat(record.event().terminalReadbackRequired()).isFalse();
+        assertThat(record.event().aggregateRef()).isEqualTo(redactor.redact("aggregate", "job-1"));
+        assertThat(record.data()).containsExactlyInAnyOrderEntriesOf(Map.of(
+                "jobId", record.event().aggregateRef(),
+                "cancellationRequestId", redactor.redact("cancellation-request", cancellationRequestId),
+                "cancellationDisposition", "REQUESTED_NOT_FINAL"));
+        assertThat(record.data()).doesNotContainValue(cancellationRequestId).doesNotContainKey("attemptId");
+        assertThat(record.event().causationRef()).isEqualTo(redactor.redact("causation", "request-origin-1"));
+    }
+
+    @Test
     void terminalFailedAndCancelledRecordsAllowOmittedAttemptOnlyForNoAttemptSourceCase() {
         HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(KEY);
         MediaLifecycleEvent cancelledBeforeDispatch = new MediaLifecycleEvent(

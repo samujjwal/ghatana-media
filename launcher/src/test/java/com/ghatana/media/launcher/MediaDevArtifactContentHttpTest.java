@@ -16,6 +16,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -53,7 +54,7 @@ class MediaDevArtifactContentHttpTest {
             byte[] bytes = new byte[300];
             for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) (i * 7);
             MediaArtifact png = upload(runtime, "pic.png", "image/png", bytes);
-            String path = "/dev/v1/artifacts/" + png.artifactId() + "/content?version=" + png.version().value();
+            String path = pinnedPath(png);
 
             HttpResponse<byte[]> full = get(server, path, PRINCIPAL, ALL, Map.of());
             assertThat(full.statusCode()).isEqualTo(200);
@@ -96,12 +97,23 @@ class MediaDevArtifactContentHttpTest {
                 assertThat(code(unsatisfiable)).isEqualTo("RANGE_NOT_SATISFIABLE");
             }
 
-            // If-Match alone (quoted ETag) is an explicit version; agreement with the query is allowed.
-            String bare = "/dev/v1/artifacts/" + png.artifactId() + "/content";
-            assertThat(get(server, bare, PRINCIPAL, ALL, Map.of("If-Match", "\"" + png.version().value() + "\""))
-                    .body()).isEqualTo(bytes);
+            // The opaque version ID selects the exact object; If-Match remains the SHA-256 integrity condition.
+            String idOnly = "/dev/v1/artifacts/" + png.artifactId() + "/content?versionId="
+                    + query(png.versionId());
+            assertThat(get(server, idOnly, PRINCIPAL, ALL,
+                    Map.of("If-Match", "\"" + png.version().value() + "\"")).body()).isEqualTo(bytes);
             assertThat(get(server, path, PRINCIPAL, ALL, Map.of("If-Match", png.version().value())).statusCode())
                     .isEqualTo(200);
+            HttpResponse<byte[]> opaqueIfMatch = get(server, barePath(png), PRINCIPAL, ALL,
+                    Map.of("If-Match", png.versionId()));
+            assertThat(opaqueIfMatch.statusCode()).isEqualTo(200);
+            assertThat(opaqueIfMatch.body()).isEqualTo(bytes);
+            assertThat(opaqueIfMatch.headers().firstValue("ETag"))
+                    .contains("\"" + png.version().value() + "\"");
+            HttpResponse<byte[]> legacyOpaqueVersion = get(server, barePath(png) + "?version=" + query(png.versionId()),
+                    PRINCIPAL, ALL, Map.of());
+            assertThat(legacyOpaqueVersion.statusCode()).isEqualTo(200);
+            assertThat(legacyOpaqueVersion.body()).isEqualTo(bytes);
         } finally {
             server.stop(0);
         }
@@ -115,19 +127,63 @@ class MediaDevArtifactContentHttpTest {
         try {
             MediaArtifact art = upload(runtime, "a.bin", "application/octet-stream", "hello world".getBytes(StandardCharsets.UTF_8));
             String bare = "/dev/v1/artifacts/" + art.artifactId() + "/content";
-            String version = "?version=" + art.version().value();
+            String version = "?versionId=" + query(art.versionId()) + "&version=" + art.version().value();
 
             HttpResponse<byte[]> missing = get(server, bare, PRINCIPAL, ALL, Map.of());
             assertThat(missing.statusCode()).isEqualTo(400);
-            assertThat(code(missing)).isEqualTo("ARTIFACT_VERSION_REQUIRED");
+            assertThat(code(missing)).isEqualTo("ARTIFACT_VERSION_ID_REQUIRED");
 
-            HttpResponse<byte[]> malformed = get(server, bare + "?version=nope", PRINCIPAL, ALL, Map.of());
+            HttpResponse<byte[]> missingDigest = get(server, bare + "?versionId=" + query(art.versionId()),
+                    PRINCIPAL, ALL, Map.of());
+            assertThat(missingDigest.statusCode()).isEqualTo(400);
+            assertThat(code(missingDigest)).isEqualTo("ARTIFACT_VERSION_REQUIRED");
+
+            HttpResponse<byte[]> digestOnlyQuery = get(server, bare + "?version=" + art.version().value(),
+                    PRINCIPAL, ALL, Map.of());
+            assertThat(digestOnlyQuery.statusCode()).isEqualTo(400);
+            assertThat(code(digestOnlyQuery)).isEqualTo("ARTIFACT_VERSION_ID_REQUIRED");
+            HttpResponse<byte[]> digestOnlyHeader = get(server, bare, PRINCIPAL, ALL,
+                    Map.of("If-Match", art.version().value()));
+            assertThat(digestOnlyHeader.statusCode()).isEqualTo(400);
+            assertThat(code(digestOnlyHeader)).isEqualTo("ARTIFACT_VERSION_ID_REQUIRED");
+
+            HttpResponse<byte[]> malformed = get(server, bare + "?versionId=", PRINCIPAL, ALL, Map.of());
             assertThat(malformed.statusCode()).isEqualTo(400);
-            assertThat(code(malformed)).isEqualTo("ARTIFACT_VERSION_INVALID");
+            assertThat(code(malformed)).isEqualTo("ARTIFACT_VERSION_ID_INVALID");
 
-            HttpResponse<byte[]> stale = get(server, bare + "?version=sha256:" + "0".repeat(64), PRINCIPAL, ALL, Map.of());
+            HttpResponse<byte[]> stale = get(server, bare + "?versionId=" + query(art.versionId())
+                    + "&version=sha256:" + "0".repeat(64), PRINCIPAL, ALL, Map.of());
             assertThat(stale.statusCode()).isEqualTo(412);
             assertThat(code(stale)).isEqualTo("ARTIFACT_VERSION_MISMATCH");
+
+            // A different valid opaque ID cannot alias the same digest, even when the bytes would hash identically.
+            HttpResponse<byte[]> wrongIdSameDigest = get(server, bare + "?versionId=other-owner-version&version="
+                            + art.version().value(), PRINCIPAL, ALL, Map.of());
+            assertThat(wrongIdSameDigest.statusCode()).isEqualTo(412);
+            assertThat(code(wrongIdSameDigest)).isEqualTo("ARTIFACT_VERSION_ID_MISMATCH");
+            assertThat(new String(wrongIdSameDigest.body(), StandardCharsets.UTF_8)).doesNotContain("hello world");
+
+            HttpResponse<byte[]> conflictingIds = get(server, bare + "?versionId=" + query(art.versionId())
+                    + "&version=other-owner-version", PRINCIPAL, ALL, Map.of());
+            assertThat(conflictingIds.statusCode()).isEqualTo(412);
+            assertThat(code(conflictingIds)).isEqualTo("ARTIFACT_VERSION_ID_MISMATCH");
+            HttpResponse<byte[]> conflictingHeaderId = get(server, bare + "?versionId=" + query(art.versionId()),
+                    PRINCIPAL, ALL, Map.of("If-Match", "other-owner-version"));
+            assertThat(conflictingHeaderId.statusCode()).isEqualTo(412);
+            assertThat(code(conflictingHeaderId)).isEqualTo("ARTIFACT_VERSION_ID_MISMATCH");
+
+            for (String invalidIfMatch : List.of("*", "W/\"" + art.versionId() + "\"",
+                    "\"first-version\", \"second-version\"")) {
+                HttpResponse<byte[]> invalidConditional = get(server, bare, PRINCIPAL, ALL,
+                        Map.of("If-Match", invalidIfMatch));
+                assertThat(invalidConditional.statusCode()).as(invalidIfMatch).isEqualTo(400);
+                assertThat(code(invalidConditional)).isEqualTo("ARTIFACT_VERSION_INVALID");
+            }
+
+            HttpResponse<byte[]> malformedId = get(server, bare + "?versionId=sha256%3A" + "0".repeat(64)
+                    + "&version=" + art.version().value(), PRINCIPAL, ALL, Map.of());
+            assertThat(malformedId.statusCode()).isEqualTo(400);
+            assertThat(code(malformedId)).isEqualTo("ARTIFACT_VERSION_ID_INVALID");
 
             HttpResponse<byte[]> disagree = get(server, bare + version, PRINCIPAL, ALL,
                     Map.of("If-Match", "sha256:" + "1".repeat(64)));
@@ -162,7 +218,7 @@ class MediaDevArtifactContentHttpTest {
             byte[] big = new byte[200];
             Arrays.fill(big, (byte) 'x');
             MediaArtifact html = upload(runtime, "evil\"name.html", "text/html", big);
-            String path = "/dev/v1/artifacts/" + html.artifactId() + "/content?version=" + html.version().value();
+            String path = pinnedPath(html);
 
             HttpResponse<byte[]> over = get(server, path, PRINCIPAL, ALL, Map.of());
             assertThat(over.statusCode()).isEqualTo(413);
@@ -212,7 +268,7 @@ class MediaDevArtifactContentHttpTest {
         try {
             byte[] bytes = "0123456789".repeat(10).getBytes(StandardCharsets.UTF_8);
             MediaArtifact art = upload(runtime, "c.bin", "application/octet-stream", bytes);
-            String path = "/dev/v1/artifacts/" + art.artifactId() + "/content?version=" + art.version().value();
+            String path = pinnedPath(art);
             assertThat(get(server, path, PRINCIPAL, ALL, Map.of()).statusCode()).isEqualTo(200);
             // Corrupt every stored object file in place (same length, different bytes).
             try (var files = Files.walk(root.resolve("artifacts"))) {
@@ -237,12 +293,90 @@ class MediaDevArtifactContentHttpTest {
         }
     }
 
+    @Test
+    void inspectsExactArtifactVersionMetadataWithUnknownDispositionAndScopedDenials() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-version-metadata-");
+        MediaRuntime runtime = runtime(root);
+        HttpServer server = server(runtime, 1024);
+        try {
+            byte[] bytes = "opaque fixture bytes".getBytes(StandardCharsets.UTF_8);
+            MediaArtifact artifact = upload(runtime, "inspection.wav", "audio/wav", bytes);
+            String base = "/dev/v1/artifacts/" + artifact.artifactId() + "/metadata?versionId="
+                    + query(artifact.versionId());
+
+            HttpResponse<byte[]> success = get(server, base, PRINCIPAL, ALL, Map.of());
+            assertThat(success.statusCode()).isEqualTo(200);
+            assertThat(success.headers().firstValue("Cache-Control")).contains("no-store");
+            Map<String, Object> result = JSON.readValue(success.body(), new TypeReference<Map<String, Object>>() { });
+            assertThat(result.keySet()).containsExactlyInAnyOrder("operationRef", "outcome", "observedAt", "outputs");
+            assertThat(result).containsEntry("operationRef", "media.operation-slice.inspect-artifact-version")
+                    .containsEntry("outcome", "SUCCEEDED");
+            assertThat(Instant.parse((String) result.get("observedAt"))).isNotNull();
+            @SuppressWarnings("unchecked") List<Map<String, Object>> outputs = (List<Map<String, Object>>) result.get("outputs");
+            assertThat(outputs).hasSize(2);
+            assertThat(outputs.get(0)).containsEntry("artifactType", "authorized-artifact-version-summary");
+            @SuppressWarnings("unchecked") Map<String, Object> summary = (Map<String, Object>) outputs.get(0).get("payload");
+            assertThat(summary).containsEntry("artifactId", artifact.artifactId())
+                    .containsEntry("versionId", artifact.versionId())
+                    .containsEntry("declaredMediaType", "audio/wav")
+                    .containsEntry("declaredByteLength", bytes.length)
+                    .doesNotContainKeys("sha256", "objectReference", "metadata", "fileName");
+            assertThat(outputs.get(1)).containsEntry("artifactType", "integrity-and-lifecycle-disposition");
+            @SuppressWarnings("unchecked") Map<String, Object> dispositionPayload =
+                    (Map<String, Object>) outputs.get(1).get("payload");
+            @SuppressWarnings("unchecked") Map<String, Object> disposition =
+                    (Map<String, Object>) dispositionPayload.get("value");
+            assertThat(disposition).containsEntry("integrityDisposition", "UNKNOWN")
+                    .containsEntry("lifecycleDisposition", "UNKNOWN");
+            String responseText = new String(success.body(), StandardCharsets.UTF_8);
+            assertThat(responseText).doesNotContain(new String(bytes, StandardCharsets.UTF_8), artifact.sha256(),
+                    artifact.objectReference());
+
+            HttpResponse<byte[]> stale = get(server, "/dev/v1/artifacts/" + artifact.artifactId()
+                    + "/metadata?versionId=av1_stale", PRINCIPAL, ALL, Map.of());
+            HttpResponse<byte[]> foreign = get(server, base, OTHER, ALL, Map.of());
+            assertThat(stale.statusCode()).isEqualTo(404);
+            assertThat(foreign.statusCode()).isEqualTo(404);
+            assertThat(code(stale)).isEqualTo("NOT_FOUND_IN_CALLER_SCOPE");
+            assertThat(code(foreign)).isEqualTo("NOT_FOUND_IN_CALLER_SCOPE");
+            assertThat(errorMessage(stale)).isEqualTo(errorMessage(foreign));
+
+            HttpResponse<byte[]> malformed = get(server, base + "&tenantId=caller", PRINCIPAL, ALL, Map.of());
+            assertThat(malformed.statusCode()).isEqualTo(400);
+            assertThat(code(malformed)).isEqualTo("INVALID_REQUEST");
+            HttpResponse<byte[]> denied = get(server, base, PRINCIPAL, Set.of("media:project:dev:read"), Map.of());
+            assertThat(denied.statusCode()).isEqualTo(403);
+            assertThat(code(denied)).isEqualTo("ACCESS_DENIED");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     // ---------- helpers ----------
 
     private static String code(HttpResponse<byte[]> response) throws Exception {
         Map<String, Object> body = JSON.readValue(response.body(), new TypeReference<Map<String, Object>>() { });
         @SuppressWarnings("unchecked") Map<String, Object> error = (Map<String, Object>) body.get("error");
         return (String) error.get("code");
+    }
+
+    private static String errorMessage(HttpResponse<byte[]> response) throws Exception {
+        Map<String, Object> body = JSON.readValue(response.body(), new TypeReference<Map<String, Object>>() { });
+        @SuppressWarnings("unchecked") Map<String, Object> error = (Map<String, Object>) body.get("error");
+        return (String) error.get("message");
+    }
+
+    private static String pinnedPath(MediaArtifact artifact) {
+        return "/dev/v1/artifacts/" + artifact.artifactId() + "/content?versionId=" + query(artifact.versionId())
+                + "&version=" + artifact.version().value();
+    }
+
+    private static String barePath(MediaArtifact artifact) {
+        return "/dev/v1/artifacts/" + artifact.artifactId() + "/content";
+    }
+
+    private static String query(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes)

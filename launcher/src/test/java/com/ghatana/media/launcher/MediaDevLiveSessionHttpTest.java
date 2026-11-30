@@ -56,6 +56,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * PostgreSQL/S3 path, a real launcher kill and the browser are covered by {@code MediaDevLiveSessionIT}.
  */
 class MediaDevLiveSessionHttpTest {
+    private record RegistrationSuccess(String idempotencyKey, String artifactId, boolean replayed) { }
+
     private static final String OWNER = "test-principal-owner";
     private static final String OTHER = "test-principal-other";
     private static final Set<String> PERMISSIONS = Set.of("media:project:dev:create", "media:project:dev:read",
@@ -421,6 +423,53 @@ class MediaDevLiveSessionHttpTest {
         assertThat(artifactCount(again.runtime) - before).isEqualTo(4);
     }
 
+    @Test
+    void indexRegistrationFailureLeavesFinalizingAndRetryReusesWavRegistrationOnce() throws Exception {
+        Rig rig = rig(Duration.ofMillis(100), 16L << 20);
+        String id = (String) rig.open("index-fail-1", rig.consent(), 8, 30, 0).get("sessionId");
+        assertThat(rig.frames(id, OWNER, List.of(0, 1, 2, 3), 0, 0).statusCode()).isEqualTo(200);
+        int before = artifactCount(rig.runtime);
+        String wavKey = "dev-live:" + id + ":wav";
+        String indexKey = "dev-live:" + id + ":index";
+
+        // The per-output failure hook makes the WAV registration durable before the index attempt fails.
+        rig.failIndexRegistration.set(true);
+        HttpResponse<String> failed = rig.post(id + "/eos", OWNER, "{\"finalSequence\":3}");
+        assertThat(failed.statusCode()).isEqualTo(502);
+        assertThat(failed.body()).contains("LIVE_OUTPUT_REGISTRATION_FAILED");
+        assertThat(read(rig.get(id, OWNER).body())).containsEntry("state", "FINALIZING");
+        assertThat(rig.registrationAttempts).containsExactly(wavKey, indexKey);
+        assertThat(rig.registrationSuccesses).hasSize(1);
+        RegistrationSuccess firstWav = rig.registrationSuccesses.get(0);
+        assertThat(firstWav.idempotencyKey()).isEqualTo(wavKey);
+        assertThat(firstWav.replayed()).isFalse();
+        String registeredWavId = firstWav.artifactId();
+        assertThat(artifactCount(rig.runtime) - before)
+                .as("the WAV is already registered when the later index attempt fails")
+                .isEqualTo(2);
+
+        HttpResponse<String> retry = rig.post(id + "/eos", OWNER, "{\"finalSequence\":3}");
+        assertThat(retry.statusCode()).as(retry.body()).isEqualTo(201);
+        Map<String, Object> completed = read(retry.body());
+        assertThat(completed).containsEntry("state", "COMPLETED");
+        Map<String, Object> outputs = object(completed.get("outputs"));
+        assertThat(object(outputs.get("wav")).get("artifactId")).isEqualTo(registeredWavId);
+        String registeredIndexId = rig.registrationSuccesses.get(2).artifactId();
+        assertThat(object(outputs.get("ptsIndex")).get("artifactId")).isEqualTo(registeredIndexId);
+        assertThat(rig.registrationAttempts).containsExactly(wavKey, indexKey, wavKey, indexKey);
+        assertThat(rig.registrationSuccesses).containsExactly(
+                new RegistrationSuccess(wavKey, registeredWavId, false),
+                new RegistrationSuccess(wavKey, registeredWavId, true),
+                new RegistrationSuccess(indexKey, registeredIndexId, false));
+        assertThat(artifactCount(rig.runtime) - before).isEqualTo(4);
+
+        // This covers per-output retry and session finalization only; it asserts no atomic-pair or revocation guarantee.
+        assertThat(rig.post(id + "/eos", OWNER, "{\"finalSequence\":3}").statusCode()).isEqualTo(200);
+        assertThat(rig.registrationAttempts).hasSize(4);
+        assertThat(rig.registrationSuccesses).hasSize(3);
+        assertThat(artifactCount(rig.runtime) - before).isEqualTo(4);
+    }
+
     // ---------------------------------------------------------------------------------------------- concurrency
 
     @Test
@@ -503,10 +552,19 @@ class MediaDevLiveSessionHttpTest {
         Path store = existing == null ? Files.createTempDirectory(root, "store-") : null;
         MediaRuntime runtime = existing != null ? existing : MediaDevProjectRenderHttpTest.runtime(store, 4, 4);
         AtomicBoolean failRegistrations = new AtomicBoolean();
+        AtomicBoolean failIndexRegistration = new AtomicBoolean();
+        List<String> registrationAttempts = Collections.synchronizedList(new ArrayList<>());
+        List<RegistrationSuccess> registrationSuccesses = Collections.synchronizedList(new ArrayList<>());
         var delegate = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
         MediaDevProjectRenderRuntime.OutputRegistrar registrar = (tenant, principal, request, key, bytes) -> {
+            registrationAttempts.add(key);
             if (failRegistrations.get() && key.startsWith("dev-live:")) throw new IllegalStateException("injected registration failure");
-            return delegate.register(tenant, principal, request, key, bytes);
+            if (key.endsWith(":index") && failIndexRegistration.compareAndSet(true, false)) {
+                throw new IllegalStateException("injected index registration failure");
+            }
+            MediaDevProjectRenderRuntime.Registered registered = delegate.register(tenant, principal, request, key, bytes);
+            registrationSuccesses.add(new RegistrationSuccess(key, registered.artifact().artifactId(), registered.replayed()));
+            return registered;
         };
         MediaDevLiveSessionRuntime live = new MediaDevLiveSessionRuntime(runtime, resolver, registrar,
                 new MediaDevLiveSessionRuntime.Config(dir, budget, poll.toMillis(), 256, 16L << 20), Clock.systemUTC());
@@ -517,7 +575,8 @@ class MediaDevLiveSessionHttpTest {
         server.createContext("/", new MediaSecurityFilter(handler, "dev", Map.of("MEDIA_DEV_IDENTITY_ENABLED", "true",
                 "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-project-secret-at-least-32-bytes"),
                 Clock.fixed(java.time.Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC)));
-        Rig rig = new Rig(runtime, live, server, dir, failRegistrations);
+        Rig rig = new Rig(runtime, live, server, dir, failRegistrations, failIndexRegistration,
+                registrationAttempts, registrationSuccesses);
         closers.add(rig::stop);
         return rig;
     }
@@ -535,10 +594,17 @@ class MediaDevLiveSessionHttpTest {
         final String base;
         final Path dir;
         final AtomicBoolean failRegistrations;
+        final AtomicBoolean failIndexRegistration;
+        final List<String> registrationAttempts;
+        final List<RegistrationSuccess> registrationSuccesses;
         private boolean stopped;
 
-        Rig(MediaRuntime runtime, MediaDevLiveSessionRuntime live, HttpServer server, Path dir, AtomicBoolean fail) {
-            this.runtime = runtime; this.live = live; this.server = server; this.base = base(server); this.dir = dir; this.failRegistrations = fail;
+        Rig(MediaRuntime runtime, MediaDevLiveSessionRuntime live, HttpServer server, Path dir, AtomicBoolean fail,
+            AtomicBoolean failIndexRegistration, List<String> registrationAttempts,
+            List<RegistrationSuccess> registrationSuccesses) {
+            this.runtime = runtime; this.live = live; this.server = server; this.base = base(server); this.dir = dir;
+            this.failRegistrations = fail; this.failIndexRegistration = failIndexRegistration;
+            this.registrationAttempts = registrationAttempts; this.registrationSuccesses = registrationSuccesses;
         }
 
         void stop() {
@@ -569,7 +635,7 @@ class MediaDevLiveSessionHttpTest {
 
         String openBody(String requestId, MediaArtifact consent, int window, int lease, long startPts) throws Exception {
             return JSON.writeValueAsString(Map.of("requestId", requestId, "consent", Map.of("artifactId", consent.artifactId(),
-                    "artifactVersionId", consent.version().value(), "scope", "PROCESSING"),
+                    "artifactVersionId", consent.versionId(), "scope", "PROCESSING"),
                     "format", Map.of("sampleRate", 48_000, "channels", 1, "samplesPerFrame", SAMPLES),
                     "startPtsSamples", startPts, "reorderWindowFrames", window, "leaseSeconds", lease));
         }

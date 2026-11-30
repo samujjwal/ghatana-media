@@ -187,7 +187,7 @@ class MediaRuntimeRightsConsentGateTest {
         com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationRecord attest(
                 MediaArtifact source, StatementKind kind, Set<Scope> scopes) {
             return administration.attest(who(UPLOADER, AssuranceSource.UNSPECIFIED), new AttestRequest(
-                    source.artifactId(), source.version().value(), source.sha256(), kind, scopes,
+                    source.artifactId(), source.versionId(), source.sha256(), kind, scopes,
                     "TEST basis for a synthetic fixture", null, null, null));
         }
 
@@ -213,7 +213,8 @@ class MediaRuntimeRightsConsentGateTest {
                         "rights-1", "policy-1", "policy-v1",
                         MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                         MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                        "", "fixture-clock", 0, now.minusSeconds(1), now.plusSeconds(300));
+                        "", "fixture-clock", 0, now.minusSeconds(1), now.plusSeconds(300),
+                        request.sourceVersionId());
                 return new MediaSourceAuthorizationContracts.Decision(
                         MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
             }

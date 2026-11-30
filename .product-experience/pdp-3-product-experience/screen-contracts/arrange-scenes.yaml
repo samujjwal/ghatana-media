@@ -23,7 +23,23 @@ domainObjectRefs:
   - media.domain.project-revision
   - media.domain.artifact-version
 operationRefs:
+  - media.operation-slice.inspect-storyboard-scene-graphs
   - media.operation.action.save-storyboard-revision
+ownerDefinedReadBindings:
+  - id: media.view.arrange-scenes.scene-graph-version-read.v1
+    decisionRef: .product-experience/decision-log.md#PXD-277
+    operationRef: media.operation-slice.inspect-storyboard-scene-graphs
+    transportBindingRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#excludedSupportingRoutes/@path=/dev/v1/projects/{projectId}/storyboard-scene-graphs/resolve
+    trigger: screen-entry-or-explicit-refresh-only-when-exact-ScenePlan-ProjectRevision-Timeline-and-ordered-sceneRefs-are-known
+    request: exact-P1-operation-request; projectId-must-match-screen-context; tenant-and-principal-come-from-current-verified-host-context
+    display:
+      RESOLVED_EXACT: preserve-request-scene-order-and-exact-version-refs; digest-is-integrity-only; show-source-rights-and-review-as-UNKNOWN
+      NOT_FOUND_IN_CALLER_SCOPE: show-reference-unavailable-without-global-existence-detail
+      STALE: show-version-conflict; preserve-current-local-draft; require-explicit-reselection
+      UNKNOWN: show-read-only-or-unavailable-state; preserve-current-local-draft; never-display-partial-sceneGraphs
+    actionBoundary: read-only-query; source-rights-and-review-UNKNOWN-disable-generation-render-and-admission
+    contentBoundary: exact-version-metadata-and-reference-envelope-only; no-content-bytes-objectReference-or-engine-private-payload
+    runtimeAdmission: NOT_ADMITTED
 requirementRefs: []
 requirementBindingStatus: no-direct-action-capability-requirement-crosswalk
 stateRefs: []
@@ -428,7 +444,10 @@ channelDispositions:
   - channelRef: media.channel.api
     disposition: PXD-236 binds the existing PDP-1 wire contract to the DEV_ONLY
       candidate POST /dev/v1/projects/{projectId}/storyboard-plans route; this is
-      not a production route or runtime admission.
+      not a production route or runtime admission. PXD-277 also binds the supporting
+      read-only exact SceneGraph metadata query to POST
+      /dev/v1/projects/{projectId}/storyboard-scene-graphs/resolve; it remains
+      outside canonical /api/v1 and runtime admission.
   - channelRef: media.channel.embedded
     disposition: host-rendering-and-focus-contract-not-bound
 surfaceContract:
@@ -460,7 +479,7 @@ sourceRefs:
   - .product-experience/pdp-0-product-truth
 journeyRefs:
   - J-09
-operationBindingStatus: Exact action registry and journey-step operation refs; runtime NOT_ADMITTED
+operationBindingStatus: Exact PXD-277 SceneGraph supporting query and PXD-236 save action refs; runtime NOT_ADMITTED
 domainObjectBindingStatus: Exact P1 owner-action/operation and linked
   journey-step object refs; runtime NOT_ADMITTED
 entryBindingStatus: Exact action-registry guard refs; unknown evidence blocks

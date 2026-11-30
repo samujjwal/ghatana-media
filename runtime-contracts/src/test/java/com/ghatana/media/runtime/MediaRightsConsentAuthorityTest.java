@@ -30,7 +30,8 @@ class MediaRightsConsentAuthorityTest {
     private static final String REVIEWER = "test-principal-reviewer";
     private static final String ARTIFACT = "artifact-test-1";
     private static final String DIGEST = "a".repeat(64);
-    private static final String VERSION = "sha256:" + DIGEST;
+    private static final String VERSION = "av1_test_version_a";
+    private static final String OTHER_VERSION = "av1_test_version_b";
     private static final String OTHER_DIGEST = "b".repeat(64);
     private static final Instant T0 = Instant.parse("2026-11-14T10:00:00Z");
 
@@ -155,20 +156,23 @@ class MediaRightsConsentAuthorityTest {
     }
 
     @Test
-    void aNewVersionNeverInheritsAndADigestMismatchIsReported() {
+    void attestationForVersionAAndDigestDDoesNotAuthorizeVersionBWithTheSameDigest() {
         authority.attest(who(UPLOADER), request(StatementKind.MEDIA_RIGHTS, Set.of(Scope.PROCESSING), null, null));
-        Resolution newer = authority.resolve(new ResolutionRequest(TENANT, ARTIFACT, "sha256:" + OTHER_DIGEST,
-                OTHER_DIGEST, Scope.PROCESSING));
+        assertThat(authority.resolve(ask(Scope.PROCESSING)).verdict()).isEqualTo(Verdict.ADMITTED);
+        Resolution newer = authority.resolve(new ResolutionRequest(TENANT, ARTIFACT, OTHER_VERSION,
+                DIGEST, Scope.PROCESSING));
         assertThat(newer.verdict()).isEqualTo(Verdict.STALE);
         assertThat(newer.reasons()).containsExactly(Reason.OTHER_VERSION_ONLY);
         Resolution mismatch = authority.resolve(new ResolutionRequest(TENANT, ARTIFACT, VERSION, OTHER_DIGEST,
                 Scope.PROCESSING));
         assertThat(mismatch.verdict()).isEqualTo(Verdict.MISMATCH);
-        assertThat(authority.listForVersion(TENANT, ARTIFACT, "sha256:" + OTHER_DIGEST)).isEmpty();
+        assertThat(authority.listForVersion(TENANT, ARTIFACT, OTHER_VERSION)).isEmpty();
         assertThat(authority.listForVersion(TENANT, ARTIFACT, VERSION)).hasSize(1);
-        assertThatThrownBy(() -> authority.attest(who(UPLOADER), new AttestRequest(ARTIFACT, VERSION, OTHER_DIGEST,
+        assertThatThrownBy(() -> authority.attest(who(UPLOADER), new AttestRequest(ARTIFACT, "sha256:" + DIGEST, DIGEST,
                 StatementKind.MEDIA_RIGHTS, Set.of(Scope.PROCESSING), "TEST basis", null, null, null)))
                 .satisfies(e -> assertCode(e, Code.INVALID));
+        assertThatThrownBy(() -> new ResolutionRequest(TENANT, ARTIFACT, "sha256:" + DIGEST, DIGEST,
+                Scope.PROCESSING)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -195,11 +199,11 @@ class MediaRightsConsentAuthorityTest {
     }
 
     @Test
-    void sourceAuthorizationGateRequiresBothThePolicyDelegateAndAdmittedAttestation() {
+    void sourceAuthorizationGateRequiresExactOpaqueVersionIdentityAndSeparateDigest() {
         MediaSourceAuthorizationContracts.Request request = new MediaSourceAuthorizationContracts.Request(
-                TENANT, UPLOADER, ARTIFACT, new MediaRuntimeContracts.ArtifactVersion(VERSION), DIGEST,
+                TENANT, UPLOADER, ARTIFACT, new MediaRuntimeContracts.ArtifactVersion("sha256:" + DIGEST), DIGEST,
                 "export", "delivery", "provider-test", "1", MediaRuntimeContracts.ProcessingBoundary.LOCAL, "local",
-                MediaRuntimeContracts.ProviderDataRetention.NONE);
+                MediaRuntimeContracts.ProviderDataRetention.NONE, VERSION);
         assertThat(MediaRightsConsentAuthority.defaultScopeFor(request)).isEqualTo(Scope.EXTERNAL_DELIVERY);
         MediaSourceAuthorizationContracts.Authority denyingDelegate = delegate(
                 new MediaSourceAuthorizationContracts.Decision(MediaSourceAuthorizationContracts.Status.DENIED, null));
@@ -214,6 +218,12 @@ class MediaRightsConsentAuthorityTest {
         assertThat(gated.resolve(request, who(UPLOADER)).status()).isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
         authority.confirm(who(REVIEWER), attested.attestation().attestationId(), null);
         assertThat(gated.resolve(request, who(UPLOADER)).status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+        var sameDigestDifferentVersion = new MediaSourceAuthorizationContracts.Request(
+                TENANT, UPLOADER, ARTIFACT, new MediaRuntimeContracts.ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                "export", "delivery", "provider-test", "1", MediaRuntimeContracts.ProcessingBoundary.LOCAL,
+                "local", MediaRuntimeContracts.ProviderDataRetention.NONE, OTHER_VERSION);
+        assertThat(gated.resolve(sameDigestDifferentVersion, who(UPLOADER)).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.STALE);
         authority.revoke(who(UPLOADER), attested.attestation().attestationId(), "TEST revoke");
         assertThat(gated.revalidate(request, allowed.evidence(), who(UPLOADER)).status())
                 .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
@@ -229,7 +239,7 @@ class MediaRightsConsentAuthorityTest {
                 Set.of(MediaRuntimeContracts.ProviderDataRetention.NONE), "rights-1", "policy-1", "policy-v1",
                 MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT, "",
-                "clock-ref", 0, T0, T0.plus(Duration.ofMinutes(5)));
+                "clock-ref", 0, T0, T0.plus(Duration.ofMinutes(5)), request.sourceVersionId());
     }
 
     private static MediaSourceAuthorizationContracts.Authority delegate(MediaSourceAuthorizationContracts.Decision decision) {

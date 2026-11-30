@@ -2,7 +2,7 @@ schemaVersion: media.pdp3-step-purpose-bindings.v1
 status: SOURCE_DEFINITION_ONLY; runtime and independent acceptance remain separate
 sourceAuthority: .product-experience/pdp-0-product-truth/journey-catalog.yaml; .product-experience/pdp-3-product-experience/step-definition-oracles.yaml;
   action-registry.yaml
-recordCount: 130
+recordCount: 132
 records:
 - id: media.pdp3.step-purpose-binding.j05-step-01.v1
   journeyRef: J-05
@@ -1788,6 +1788,63 @@ records:
   acceptanceEffect: none
   allowedOperationRefs:
   - media.operation.action.inspect-output-preview-and-version
+- id: media.pdp3.step-purpose-binding.j18-step-07.v1
+  journeyRef: J-18
+  journeySourceRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-18
+  outcomeRefs:
+  - media.goal.finished-asset
+  - media.goal.preserve-source
+  - media.goal.review-trustworthy-output
+  - media.goal.deliver-approved-output
+  journeyPreconditionsRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-18/preconditions
+  journeyCompletionRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-18/completion
+  journeyRecoveryRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-18/recovery
+  stepRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+  ordinal: 7
+  viewRef: media.view.edit-media
+  stepIntent: Optional restore of one exact previously server-observed project revision after output inspection.
+  purposeClass: PDP1_OPERATION_BOUND_STEP
+  capabilityPurposeClass: null
+  bindingKind: EXACT_SINGLE_OPERATION
+  actionRef: media.action.restore-observed-project-revision
+  semanticRole: DOMAIN_OPERATION
+  actionSourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+  actionExactOperationRefs:
+  - media.operation.capability.media-project-restore
+  operationRefs:
+  - media.operation.capability.media-project-restore
+  supportingOperationRefs: []
+  operationKinds:
+  - COMMAND
+  capabilityRefs: []
+  capabilityOptions: []
+  ownerOperationBindingId: media.pdp1.journey-operation-binding.compose-and-render-reviewed-media.index-6
+  ownerOperationBindingRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedJourneyOperationBindings/records/@id=media.pdp1.journey-operation-binding.compose-and-render-reviewed-media.index-6
+  localEffectContractId: null
+  localEffectContractRef: null
+  domainObjectRefs:
+  - media.domain.project
+  - media.domain.project-revision
+  stateRefs: []
+  authorityRefs:
+  - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+  - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+  requirementRefs: []
+  effect: Restore only the exact previously server-observed immutable target revision by creating one new immutable ProjectRevision containing the selected target content; compare-and-set the project head to that new successor with the exact prior head as parent. Preserve prior revisions and do not reverse render, export, review, rights, or delivery effects.
+  finality: The DEV {revision,scope} response is bound to the same projectId, targetRevisionId, expectedHeadRevisionId, and requestId; success requires an exact current-head/snapshot readback. This is not the P1 result envelope or restoreReceipt, and HTTP 201 alone is not success.
+  recovery: Preserve the exact target, expected head, and request identity. A stale head or inaccessible target fails without head mutation or global-existence disclosure; unknown owner response or readback remains UNKNOWN and must be reconciled using the same requestId and inputs.
+  sourceRefs:
+  - .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+  - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition
+  - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+  - .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/path=/dev/v1/projects/{projectId}/revisions/{revisionId}
+  - .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/path=/dev/v1/projects/{projectId}/restore
+  - .product-experience/decision-log.md#PXD-280
+  mappingBasis: The optional J-18 branch binds one separately defined committed restore action; PXD-075 undo/redo remains local-draft eligibility only. Dispatch requires same-session exact target observation, current read and write authority, explicit confirmation, exact-head compare-and-set, and same-request current-head/snapshot readback.
+  runtimeAdmission: NOT_ADMITTED
+  acceptanceEffect: none
+  allowedOperationRefs:
+  - media.operation.capability.media-project-restore
 - id: media.pdp3.step-purpose-binding.j27-step-01.v1
   journeyRef: J-27
   journeySourceRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-27
@@ -4451,7 +4508,14 @@ records:
     UNKNOWN and requires same-identity owner observation
   sourceRefs:
   - .product-experience/pdp-3-product-experience/journey-contracts/live-session-loss-consent-change-and-bounded-recovery.yaml#/steps/0
-  mappingBasis: none; this step records local selection, supplied observation, or fail-closed eligibility only
+  - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.stream-session.inspect.v1
+  - .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#/records/@id=media.http.adapter.inspect-stream.v2
+  - .product-experience/decision-log.md#PXD-278
+  mappingBasis: >-
+    Passive DEV_ONLY GET /api/v2/streams/{sessionId} supplies only the exact
+    P1 stream-state observation through a principal-scoped row snapshot.
+    Keep the existing no-dispatch binding; the response does not establish
+    current lease, consent, frame finality, or permission for a later effect.
   runtimeAdmission: NOT_ADMITTED
   acceptanceEffect: none
   allowedOperationRefs: []
@@ -5230,7 +5294,7 @@ records:
   acceptanceEffect: none
   allowedOperationRefs:
   - media.operation.action.inspect-output-preview-and-version
-- id: media.pdp3.step-purpose-binding.j15-step-01.v1
+- id: media.pdp3.step-purpose-binding.j15-run-dev-only-simulation.v1
   journeyRef: J-15
   journeySourceRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15
   outcomeRefs:
@@ -5241,6 +5305,68 @@ records:
   journeyRecoveryRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/recovery
   stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
   ordinal: 1
+  viewRef: media.view.explore-simulation
+  stepIntent: Run the exact PXD-244 source-free undamped-spring scenario in the DEV_ONLY host
+  purposeClass: EXACT_ACTION_OPERATION
+  capabilityPurposeClass: null
+  bindingKind: EXACT_SINGLE_OPERATION
+  actionRef: media.action.run-dev-only-simulation
+  semanticRole: DOMAIN_OPERATION
+  actionSourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.run-dev-only-simulation
+  actionExactOperationRefs:
+  - media.operation-slice.run-dev-only-simulation
+  operationRefs:
+  - media.operation-slice.run-dev-only-simulation
+  supportingOperationRefs: []
+  operationKinds:
+  - COMMAND
+  capabilityRefs:
+  - media.simulation.scientific-demo
+  capabilityOptions: []
+  ownerOperationBindingId: null
+  ownerOperationBindingRef: null
+  localEffectContractId: null
+  localEffectContractRef: null
+  domainObjectRefs:
+  - media.domain.artifact
+  - media.domain.artifact-version
+  stateRefs: []
+  authorityRefs:
+  - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+  - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+  - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/authority/permissions/requiredCurrent
+  requirementRefs:
+  - MEDIA-REQ-CAP-SIMULATION
+  effect: Run the exact PXD-244 scenario once and register its immutable DEV_ONLY result artifact and any optional exact-version PNG or MP4 siblings.
+  finality: Stored DEV_ONLY model output only; no project, processing-job, provider, or scientific finality is implied.
+  recovery: Reconcile or resume only with the same trusted tenant/principal, requestId, and unchanged canonical scenario; do not create a new identity after an unconfirmed outcome.
+  sourceRefs:
+  - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+  - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.run-dev-only-simulation
+  - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation
+  - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/requestSchema
+  - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/resultSchema
+  - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/authority/permissions/requiredCurrent
+  - .product-experience/decision-log.md#PXD-244
+  - .product-experience/decision-log.md#PXD-273
+  - .product-experience/decision-log.md#PXD-274
+  - .product-experience/pdp-3-product-experience/scenario-fixture-registry.yaml
+  mappingBasis: PXD-273 binds this exact PXD-244 DEV_ONLY action and P1 operation; PXD-274 fixes only the primary example evidence label. This fixture-oracle ID is media.definition-step-oracle.j-15.j-15.run-dev-only-simulation.
+  runtimeAdmission: NOT_ADMITTED
+  acceptanceEffect: none
+  allowedOperationRefs:
+  - media.operation-slice.run-dev-only-simulation
+- id: media.pdp3.step-purpose-binding.j15-step-01.v1
+  journeyRef: J-15
+  journeySourceRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15
+  outcomeRefs:
+  - media.goal.explain-or-demonstrate
+  - media.goal.improve-with-disclosure
+  journeyPreconditionsRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/preconditions
+  journeyCompletionRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/completion
+  journeyRecoveryRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/recovery
+  stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+  ordinal: 2
   viewRef: media.view.explore-simulation
   stepIntent: Initial conditions, domain fidelity, time control and instruments
   purposeClass: EXACT_ACTION_OPERATION
@@ -5279,7 +5405,7 @@ records:
   finality: read-only; no-write-finality
   recovery: preserve-the-exact-target-and-current-draft; explain-denial-or-incomplete-evidence; never-claim-success-from-local-state
   sourceRefs:
-  - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+  - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
   - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.inspect-simulation-result
   - .product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.inspect-simulation-result
   mappingBasis: Read the result and declared measurements for the exact simulation run; distinguish missing, partial,
@@ -5297,8 +5423,8 @@ records:
   journeyPreconditionsRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/preconditions
   journeyCompletionRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/completion
   journeyRecoveryRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/recovery
-  stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
-  ordinal: 2
+  stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+  ordinal: 3
   viewRef: media.view.review-creation-plan
   stepIntent: Proposed graph, estimates, material decisions and validation
   purposeClass: EXACT_ACTION_OPERATION
@@ -5334,7 +5460,7 @@ records:
   finality: read-only; no-write-finality
   recovery: preserve-the-source-and-current-draft; report-denial-unavailable-or-incomplete-evidence-without-claiming-success
   sourceRefs:
-  - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+  - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
   - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.review-processing-parameters
   - .product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.review-processing-parameters
   mappingBasis: Read the exact artifact, measurement, or declared parameter context; preserve source versions and
@@ -5352,8 +5478,8 @@ records:
   journeyPreconditionsRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/preconditions
   journeyCompletionRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/completion
   journeyRecoveryRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/recovery
-  stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
-  ordinal: 3
+  stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+  ordinal: 4
   viewRef: media.view.review-quality
   stepIntent: Applicable dimensions, abstentions, defects and repair plan
   purposeClass: EXACT_ACTION_OPERATION
@@ -5389,7 +5515,7 @@ records:
   finality: read-only-or-navigation; no-write-finality
   recovery: preserve-the-exact-target-and-current-draft; explain-denial-or-incomplete-evidence; never-claim-success-from-local-state
   sourceRefs:
-  - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+  - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
   - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.inspect-quality-evidence
   - .product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.inspect-quality-evidence
   mappingBasis: Read or navigate using the exact selected context; do not mutate a source object or infer permission
@@ -5407,8 +5533,8 @@ records:
   journeyPreconditionsRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/preconditions
   journeyCompletionRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/completion
   journeyRecoveryRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/recovery
-  stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
-  ordinal: 4
+  stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
+  ordinal: 5
   viewRef: media.view.compare-results
   stepIntent: Before/after, candidate ranking and applicable measurements
   purposeClass: EXACT_ACTION_OPERATION
@@ -5442,7 +5568,7 @@ records:
   finality: read-only-or-navigation; no-write-finality
   recovery: preserve-the-exact-target-and-current-draft; explain-denial-or-incomplete-evidence; never-claim-success-from-local-state
   sourceRefs:
-  - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+  - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
   - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.compare-candidate-on-metric
   - .product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.compare-candidate-on-metric
   mappingBasis: Read or navigate using the exact selected context; do not mutate a source object or infer permission

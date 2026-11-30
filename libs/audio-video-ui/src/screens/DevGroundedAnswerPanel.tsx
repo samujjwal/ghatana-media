@@ -20,6 +20,9 @@ const defaultRequestId = (): string => {
   const random = typeof globalThis.crypto?.randomUUID === "function" ? globalThis.crypto.randomUUID() : `${Date.now().toString(36)}-${(counter++).toString(36)}`;
   return `ui-${random}`;
 };
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const isOpaqueVersionId = (value: string): boolean => OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
 const asHost = (error: unknown): DevGroundedHostError => error instanceof DevGroundedHostError ? error
   : new DevGroundedHostError("INVALID_RESPONSE", 200, error instanceof Error ? error.message : "Invalid response.");
 const KIND_LABEL: Readonly<Record<GroundedEvidence["kind"], string>> = {
@@ -82,8 +85,8 @@ export function DevGroundedAnswerPanel({ answers, locked = false, newRequestId =
     event.preventDefault();
     if (disabled) return;
     const fingerprint = JSON.stringify([form.artifactId, form.artifactVersionId, form.question.trim()]);
-    if (!form.artifactId.trim() || !/^sha256:[0-9a-f]{64}$/u.test(form.artifactVersionId.trim()) || !form.question.trim() || form.question.length > 200) {
-      setMessage("Enter the source artifact id, its exact sha256: version and a question of at most 200 characters. Nothing was sent.");
+    if (!form.artifactId.trim() || !isOpaqueVersionId(form.artifactVersionId.trim()) || !form.question.trim() || form.question.length > 200) {
+      setMessage("Enter the source artifact id, its bounded opaque version ID, and a question of at most 200 characters. Nothing was sent.");
       return;
     }
     if (!attempt.current || attempt.current.fingerprint !== fingerprint) attempt.current = { fingerprint, requestId: newRequestId() };
@@ -151,7 +154,7 @@ export function DevGroundedAnswerPanel({ answers, locked = false, newRequestId =
     <form onSubmit={ask} aria-label="Ask a question about a video" className="ga-ask">
       <label htmlFor={`${id}-artifact`}>Source video artifact ID</label>
       <input id={`${id}-artifact`} type="text" value={form.artifactId} disabled={disabled} autoComplete="off" onChange={(e) => setForm({ ...form, artifactId: e.currentTarget.value })} />
-      <label htmlFor={`${id}-version`}>Exact source version (sha256:…)</label>
+      <label htmlFor={`${id}-version`}>Opaque source artifact version ID</label>
       <input id={`${id}-version`} type="text" value={form.artifactVersionId} disabled={disabled} autoComplete="off" onChange={(e) => setForm({ ...form, artifactVersionId: e.currentTarget.value })} />
       <label htmlFor={`${id}-question`}>Question about the video (at most 200 characters)</label>
       <input id={`${id}-question`} type="text" maxLength={200} value={form.question} disabled={disabled} autoComplete="off" onChange={(e) => setForm({ ...form, question: e.currentTarget.value })} />

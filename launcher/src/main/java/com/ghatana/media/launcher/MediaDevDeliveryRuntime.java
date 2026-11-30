@@ -303,7 +303,7 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
 
     private ExportRequest exportRequest(String tenantId, String principalId, Export request) {
         MediaArtifact artifact = runtime.artifact(tenantId, principalId, request.artifactId())
-                .filter(found -> found.version().value().equals(request.artifactVersionId()))
+                .filter(found -> found.versionId().equals(request.artifactVersionId()))
                 .orElseThrow(ArtifactVersionUnavailableException::new);
         if (artifact.sizeBytes() < 1 || artifact.sizeBytes() > MediaDeliveryEngine.MAX_ARTIFACT_BYTES) {
             throw new ExportLimitException("artifact size is outside the delivery bounds");
@@ -317,7 +317,7 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
         }
         // The artifact's registered digest is bare hex; the engine uses the prefixed form. The engine
         // additionally recomputes the digest from the bytes and rejects any mismatch.
-        Artifact snapshot = new Artifact(tenantId, artifact.artifactId(), artifact.version().value(),
+        Artifact snapshot = new Artifact(tenantId, artifact.artifactId(), artifact.versionId(),
                 "sha256:" + artifact.sha256(), staged.toByteArray());
         return new ExportRequest(tenantId, principalId, request.requestId(), snapshot, request.destinationId());
     }
@@ -364,14 +364,14 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
         @Override public Boolean isCurrent(TransferAuthorization grant, Instant now) {
             if (!reviewAdmits(grant.tenantId(), grant.principalId(), grant.artifactId(), grant.versionRef())) return false;
             return runtime.artifact(grant.tenantId(), grant.principalId(), grant.artifactId())
-                    .map(found -> found.version().value().equals(grant.versionRef())).orElse(false)
+                    .map(found -> found.versionId().equals(grant.versionRef())).orElse(false)
                     && externalDelivery(rights, grant.tenantId(), grant.artifactId(), grant.versionRef(),
                             grant.artifactDigest()).admitted();
         }
 
         private boolean readable(ExportRequest request) {
             return runtime.artifact(request.tenantId(), request.principalId(), request.artifact().artifactId())
-                    .map(found -> found.version().value().equals(request.artifact().versionRef())).orElse(false);
+                    .map(found -> found.versionId().equals(request.artifact().versionRef())).orElse(false);
         }
     }
 

@@ -125,7 +125,7 @@ class MediaDevAudioRestorationJourneyIT {
                     CLIP_FRACTION, 20261114L);
             byte[] degradedBytes = wav(clean.sampleRate(), degradedSamples);
             String sourceId = upload(port, tenant, owner, token, "j07-degraded-" + run, "degraded.wav", "audio/wav", degradedBytes);
-            String sourceVersion = "sha256:" + sha256(degradedBytes);
+            String sourceVersion = storedArtifact(POSTGRES, tenant, owner, sourceId).versionId();
             double sourceSnrIndependent = snrDb(degradedSamples, clean.samples());
             int sourceClippedIndependent = clippedSamples(degradedSamples);
             System.out.printf("J07_DEGRADED noiseSnrDb=%.1f humAmp=%.0f clipFraction=%.2f -> snrVsClean=%.2f dB clippedSamples=%d%n",
@@ -165,7 +165,7 @@ class MediaDevAudioRestorationJourneyIT {
             assertThat(lineage.path("rightsDecision").asString()).startsWith("rights-attestation:");
             byte[] restoredBytes = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, owner, restoredId));
             assertThat(sha256(restoredBytes)).isEqualTo(restored.path("artifact").path("sha256").asString());
-            assertThat(restoredVersion).isEqualTo("sha256:" + sha256(restoredBytes));
+            assertThat(restoredVersion).isEqualTo(storedArtifact(POSTGRES, tenant, owner, restoredId).versionId());
             assertThat(restoredBytes).isNotEqualTo(degradedBytes);
             Wav restoredWav = decodeWithFfmpeg(restoredBytes);
             assertThat(restoredWav.sampleRate()).isEqualTo(clean.sampleRate());

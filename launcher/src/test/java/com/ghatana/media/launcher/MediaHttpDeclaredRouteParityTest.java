@@ -164,6 +164,27 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
+    void nativeLifecycleFeedRejectsLimitAboveOpenApiMaximumBeforePolicyOrStoreRead() throws Exception {
+        NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
+        try {
+            HttpHandler handler = new MediaSecurityFilter(
+                    new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
+            ExchangeResult result = request(handler, "GET", "/api/v1/lifecycle-events?limit=101", false,
+                    signedJwt(nativeLifecyclePermissions()), "", Map.of(
+                            "X-Tenant-Id", TENANT,
+                            "X-Principal-Id", "forged-principal"));
+
+            assertThat(result.status()).as(result.body()).isEqualTo(400);
+            assertThat(result.body()).contains("INVALID_REQUEST").doesNotContain("INTERNAL_ERROR");
+            assertThat(fixture.policy().observations()).isEmpty();
+            assertThat(fixture.store().pullCalls()).isZero();
+            assertThat(fixture.store().operations()).isEmpty();
+        } finally {
+            fixture.runtime().close();
+        }
+    }
+
+    @Test
     void nativeLifecycleDenyAndUnavailablePolicyNeverReadOrAdvanceFeedState() throws Exception {
         for (AuthorizationStatus status : List.of(AuthorizationStatus.DENY, AuthorizationStatus.UNAVAILABLE)) {
             NativeLifecycleFixture fixture = nativeLifecycleFixture(status);
@@ -992,6 +1013,7 @@ class MediaHttpDeclaredRouteParityTest {
                 .replace("{chunkIndex}", "0")
                 .replace("{artifactId}", "missing-artifact")
                 .replace("{jobId}", "missing-job")
+                .replace("{aggregateRef}", "missing-aggregate")
                 .replace("{sessionId}", "missing-stream")
                 .replace("{sequence}", "0")
                 .replace("{captionVersionId}", "missing-caption");

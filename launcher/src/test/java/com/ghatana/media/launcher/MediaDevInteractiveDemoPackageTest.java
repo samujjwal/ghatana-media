@@ -76,11 +76,11 @@ class MediaDevInteractiveDemoPackageTest {
     void aCaptionWrittenForAnotherVideoVersionIsRefusedAndAnUnboundOneIsNot() {
         MediaArtifact scene = artifact("video-1", "video/webm", "d".repeat(64), Map.of());
         MediaArtifact bound = artifact("cap-1", "text/vtt", "e".repeat(64), Map.of("source",
-                Map.of("artifactId", "video-1", "artifactVersionId", scene.version().value())));
+                Map.of("artifactId", "video-1", "artifactVersionId", scene.versionId())));
         MediaArtifact otherVersion = artifact("cap-2", "text/vtt", "f".repeat(64), Map.of("source",
                 Map.of("artifactId", "video-1", "artifactVersionId", "sha256:" + "0".repeat(64))));
         MediaArtifact otherVideo = artifact("cap-3", "text/vtt", "1".repeat(64), Map.of("source",
-                Map.of("artifactId", "video-9", "artifactVersionId", scene.version().value())));
+                Map.of("artifactId", "video-9", "artifactVersionId", scene.versionId())));
         MediaArtifact unbound = artifact("cap-4", "text/vtt", "2".repeat(64), Map.of());
         MediaDevInteractiveDemoRuntime.requireCaptionBinding(bound, scene, "nodes[0].captions");
         MediaDevInteractiveDemoRuntime.requireCaptionBinding(unbound, scene, "nodes[0].captions");
@@ -90,6 +90,8 @@ class MediaDevInteractiveDemoPackageTest {
                         assertThat(failure.status()).isEqualTo(422);
                         assertThat(failure.code()).isEqualTo("CAPTION_VERSION_MISMATCH");
                         assertThat(failure.details()).containsEntry("path", "nodes[2].captions");
+                        assertThat(failure.details()).containsEntry("sceneVideo",
+                                Map.of("artifactId", scene.artifactId(), "artifactVersionId", scene.versionId()));
                     });
         }
     }

@@ -271,11 +271,11 @@ public final class MediaDevVisionRuntime {
                                  String question) {
         LocalVisionEngine.requireNoOcrTask(tasks);
         MediaArtifact source = runtime.artifact(tenantId, principalId, artifactId)
-                .filter(found -> found.version().value().equals(versionId))
+                .filter(found -> found.versionId().equals(versionId))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
         Resolution resolution;
         try {
-            resolution = rights.resolve(new ResolutionRequest(tenantId, source.artifactId(), source.version().value(),
+            resolution = rights.resolve(new ResolutionRequest(tenantId, source.artifactId(), source.versionId(),
                     source.sha256(), Scope.PROCESSING));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
@@ -294,7 +294,7 @@ public final class MediaDevVisionRuntime {
         String lane = KIND_ANALYSIS.equals(kind) ? LANE_ANALYZE : LANE_ASK;
         final Resolution admitted = resolution;
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.vision." + kind + ".v1", source.artifactId(),
-                source.version().value(), source.sha256(), frameTimeMs,
+                source.versionId(), source.sha256(), frameTimeMs,
                 tasks == null ? "" : String.join(",", new java.util.TreeSet<>(tasks)), question);
         return shared.run(tenantId, principalId, lane, requestId, fingerprint,
                 outputs -> {
@@ -365,7 +365,7 @@ public final class MediaDevVisionRuntime {
 
         Map<String, Object> sourceRef = new LinkedHashMap<>();
         sourceRef.put("artifactId", source.artifactId());
-        sourceRef.put("artifactVersionId", source.version().value());
+        sourceRef.put("artifactVersionId", source.versionId());
         sourceRef.put("sha256", source.sha256());
         sourceRef.put("contentType", source.contentType());
 

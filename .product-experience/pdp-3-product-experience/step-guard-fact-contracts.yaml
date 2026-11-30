@@ -4,7 +4,7 @@ status: Definition of exact guard facts and derivation boundaries;
 sourceAuthority: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml
 decisionRef: .product-experience/decision-log.md#PXD-119
 guardContracts:
-  count: 58
+  count: 65
   records:
     - id: media.pdp3.guard-fact.resolve-the-current-workspace-and-exact-target-before-access-or-change.v1
       guardRef: resolve-the-current-workspace-and-exact-target-before-access-or-change
@@ -51,9 +51,9 @@ guardContracts:
         - .product-experience/pdp-3-product-experience/journey-contracts/inspect-quality-and-optimize-within-bounds.yaml#/steps/3
         - .product-experience/pdp-3-product-experience/journey-contracts/mix-and-master-music-and-effects.yaml#/steps/2
         - .product-experience/pdp-3-product-experience/journey-contracts/mix-and-master-music-and-effects.yaml#/steps/3
-        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
-        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
         - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
         - .product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml#/steps/0
         - .product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml#/steps/2
         - .product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml#/steps/3
@@ -142,8 +142,9 @@ guardContracts:
         - .product-experience/pdp-3-product-experience/journey-contracts/mix-and-master-music-and-effects.yaml#/steps/2
         - .product-experience/pdp-3-product-experience/journey-contracts/mix-and-master-music-and-effects.yaml#/steps/3
         - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
-        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
         - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
         - .product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml#/steps/0
         - .product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml#/steps/2
         - .product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml#/steps/3
@@ -230,9 +231,9 @@ guardContracts:
         - .product-experience/pdp-3-product-experience/journey-contracts/inspect-quality-and-optimize-within-bounds.yaml#/steps/3
         - .product-experience/pdp-3-product-experience/journey-contracts/mix-and-master-music-and-effects.yaml#/steps/2
         - .product-experience/pdp-3-product-experience/journey-contracts/mix-and-master-music-and-effects.yaml#/steps/3
-        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
-        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
         - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
         - .product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml#/steps/0
         - .product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml#/steps/2
         - .product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml#/steps/3
@@ -451,7 +452,7 @@ guardContracts:
         - .product-experience/pdp-3-product-experience/journey-contracts/create-review-and-deliver-from-a-brief.yaml#/steps/1
         - .product-experience/pdp-3-product-experience/journey-contracts/generate-from-references-and-review-continuity.yaml#/steps/0
         - .product-experience/pdp-3-product-experience/journey-contracts/inspect-quality-and-optimize-within-bounds.yaml#/steps/1
-        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
         - .product-experience/pdp-3-product-experience/journey-contracts/return-bounded-results-to-integrating-products.yaml#/steps/0
         - .product-experience/pdp-3-product-experience/journey-contracts/run-cli-batch-and-review-verified-outputs.yaml#/steps/1
       sourceActionRef: media.action.review-processing-parameters
@@ -498,7 +499,7 @@ guardContracts:
         - .product-experience/pdp-3-product-experience/journey-contracts/create-review-and-deliver-from-a-brief.yaml#/steps/1
         - .product-experience/pdp-3-product-experience/journey-contracts/generate-from-references-and-review-continuity.yaml#/steps/0
         - .product-experience/pdp-3-product-experience/journey-contracts/inspect-quality-and-optimize-within-bounds.yaml#/steps/1
-        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
         - .product-experience/pdp-3-product-experience/journey-contracts/return-bounded-results-to-integrating-products.yaml#/steps/0
         - .product-experience/pdp-3-product-experience/journey-contracts/run-cli-batch-and-review-verified-outputs.yaml#/steps/1
       sourceActionRef: media.action.review-processing-parameters
@@ -544,7 +545,7 @@ guardContracts:
         - .product-experience/pdp-3-product-experience/journey-contracts/create-review-and-deliver-from-a-brief.yaml#/steps/1
         - .product-experience/pdp-3-product-experience/journey-contracts/generate-from-references-and-review-continuity.yaml#/steps/0
         - .product-experience/pdp-3-product-experience/journey-contracts/inspect-quality-and-optimize-within-bounds.yaml#/steps/1
-        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
         - .product-experience/pdp-3-product-experience/journey-contracts/return-bounded-results-to-integrating-products.yaml#/steps/0
         - .product-experience/pdp-3-product-experience/journey-contracts/run-cli-batch-and-review-verified-outputs.yaml#/steps/1
       sourceActionRef: media.action.review-processing-parameters
@@ -2439,8 +2440,211 @@ guardContracts:
       fullPredicateEvaluatorStatus: DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
       sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.resume-artifact-upload/actionDefinitionSemantics/typedDefinition/applicabilityGuards
       sourceActionGuardExpected: observed-state-permits-continuation
+    - id: media.pdp3.guard-fact.retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session.v1
+      guardRef: retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session
+      factFamily: EXACT_ACTION_SPECIFIC_FACT
+      semanticRule: The target must be the exact immutable project revision previously returned by the server and retained by this client in the same active workspace session. This local session fact authorizes no history enumeration, global-existence inference, or restore by itself; absent, stale, malformed, mismatched, or non-authoritative fact remains UNKNOWN.
+      stepRefs:
+        - .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+      sourceActionRef: media.action.restore-observed-project-revision
+      sourceOperationRefs:
+        - media.operation.capability.media-project-restore
+      sourceOperationContractRefs:
+        - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      sourceGuardMatchedByCanonicalOperation: false
+      sourceGuardRef: null
+      requiredObservationContractRef: null
+      requiredObservationValidationRef: null
+      typedSourceEvidenceStatus: SAME_SESSION_CLIENT_SELECTION_FACT; NO_P1_HISTORY_QUERY; RUNTIME_ADAPTER_NOT_ADMITTED
+      sourceRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema
+      sourceEffect: Restore only the exact selected target by creating a distinct immutable successor; preserve prior revisions and unrelated effects.
+      sourceRecovery: Preserve the exact target and workspace-session identity; missing or stale selection remains UNKNOWN and must not be replaced or enumerated.
+      truthRules:
+        "true": only when the exact referenced typed fact establishes the exact project/revision identity was returned by the server, retained in this active workspace session, and matches the current selection
+        "false": only when a valid current session record establishes that the selected target differs from the previously observed exact identity
+        unknown: missing, stale, malformed, foreign-scope, unsupported, expired-session, or non-authoritative selection evidence
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceEffect: none
+      sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+      fullPredicateEvaluatorStatus: SOURCE_RULE_ONLY; TYPED_RUNTIME_EVALUATOR_NOT_BOUND
+      sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+      sourceActionGuardExpected: retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session
+    - id: media.pdp3.guard-fact.reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore.v1
+      guardRef: reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore
+      factFamily: EXACT_ACTION_SPECIFIC_FACT
+      semanticRule: Re-read only the exact projectId/revisionId under current caller scope using the PXD-280 DEV_ONLY exact-ID route. The route returns only the requested immutable revision; it does not enumerate history or establish global absence. Missing, stale, mismatched, or unavailable evidence remains UNKNOWN.
+      stepRefs:
+        - .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+      sourceActionRef: media.action.restore-observed-project-revision
+      sourceOperationRefs:
+        - media.operation.capability.media-project-restore
+      sourceOperationContractRefs:
+        - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      sourceGuardMatchedByCanonicalOperation: false
+      sourceGuardRef: null
+      requiredObservationContractRef: null
+      requiredObservationValidationRef: null
+      typedSourceEvidenceStatus: DEV_ONLY_EXACT_ID_READ_DEFINED; NO_P1_ARBITRARY_HISTORY_QUERY; RUNTIME_ADAPTER_NOT_ADMITTED
+      sourceRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema
+      sourceEffect: The supporting exact-ID read is passive and authorizes no restore or source-use effect by itself.
+      sourceRecovery: Preserve the exact projectId/revisionId; unavailable or mismatched owner evidence remains UNKNOWN and does not trigger a substitute lookup.
+      truthRules:
+        "true": only when the exact referenced typed fact establishes the exact projectId/revisionId was observed under current caller scope and matches the selected immutable target
+        "false": only after a valid current scoped response establishes that the exact requested revision is not visible to this caller
+        unknown: missing, stale, malformed, foreign-scope, unsupported, unavailable, or non-authoritative read evidence
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceEffect: none
+      sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+      fullPredicateEvaluatorStatus: SOURCE_RULE_ONLY; TYPED_RUNTIME_EVALUATOR_NOT_BOUND
+      sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+      sourceActionGuardExpected: reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore
+    - id: media.pdp3.guard-fact.require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence.v1
+      guardRef: require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence
+      factFamily: AUTHORITY_OR_ADMISSION
+      semanticRule: Require current host-authenticated project-read authority for the exact pre-read and post-readback and current project-write authority for the restore command. Authority is rechecked on each route; actor labels, membership, historical policy, or DEV_ONLY source definitions do not grant permission.
+      stepRefs:
+        - .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+      sourceActionRef: media.action.restore-observed-project-revision
+      sourceOperationRefs:
+        - media.operation.capability.media-project-restore
+      sourceOperationContractRefs:
+        - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      sourceGuardMatchedByCanonicalOperation: false
+      sourceGuardRef: null
+      requiredObservationContractRef: null
+      requiredObservationValidationRef: null
+      typedSourceEvidenceStatus: CURRENT_HOST_AUTHORITY_CHECKS_DEFINED; RUNTIME_AUTHORITY_EVIDENCE_NOT_ADMITTED
+      sourceRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema
+      sourceEffect: Any missing or stale read/write permission denies before the corresponding disclosure or effect; no caller identity is accepted in the request body.
+      sourceRecovery: Preserve target and request identity; denied authority produces no restore effect, and unknown authority holds without dispatch.
+      truthRules:
+        "true": only when the exact referenced typed fact establishes host-authenticated current project-read and project-write authority for the exact project and operation phases
+        "false": only when a valid current authority decision denies the required project read or write scope
+        unknown: missing, stale, malformed, foreign-scope, unsupported, or non-authoritative authority evidence
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceEffect: none
+      sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+      fullPredicateEvaluatorStatus: SOURCE_RULE_ONLY; TYPED_RUNTIME_EVALUATOR_NOT_BOUND
+      sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+      sourceActionGuardExpected: require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence
+    - id: media.pdp3.guard-fact.confirm-current-project-restore-capability-at-effect-time.v1
+      guardRef: confirm-current-project-restore-capability-at-effect-time
+      factFamily: AUTHORITY_OR_ADMISSION
+      semanticRule: A restore capability decision must be current for this actor, tenant, project, and exact operation at effect time; the P1 operation remains NOT_ADMITTED and no source definition or fixture is a grant.
+      stepRefs:
+        - .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+      sourceActionRef: media.action.restore-observed-project-revision
+      sourceOperationRefs:
+        - media.operation.capability.media-project-restore
+      sourceOperationContractRefs:
+        - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      sourceGuardMatchedByCanonicalOperation: false
+      sourceGuardRef: null
+      requiredObservationContractRef: null
+      requiredObservationValidationRef: null
+      typedSourceEvidenceStatus: RESTORE_CAPABILITY_CHECK_DEFINED; OWNER_AUTHORITY_EVIDENCE_NOT_ADMITTED
+      sourceRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema
+      sourceEffect: Missing, denied, stale, or unknown restore capability means no command dispatch.
+      sourceRecovery: Reconcile current capability evidence for the same actor/project/operation; never infer authority from workspace membership or an earlier decision.
+      truthRules:
+        "true": only when the exact referenced typed fact establishes current owner authority explicitly permits media.project.restore for the exact actor, tenant, project, and operation
+        "false": only when a valid current owner authority decision explicitly denies this restore capability
+        unknown: missing, stale, malformed, foreign-scope, unsupported, not-admitted, or non-authoritative capability evidence
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceEffect: none
+      sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+      fullPredicateEvaluatorStatus: SOURCE_RULE_ONLY; TYPED_RUNTIME_EVALUATOR_NOT_BOUND
+      sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+      sourceActionGuardExpected: confirm-current-project-restore-capability-at-effect-time
+    - id: media.pdp3.guard-fact.read-and-confirm-the-exact-current-head-as-expectedheadrevisionid-before-compare-and-set.v1
+      guardRef: read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set
+      factFamily: EXACT_ACTION_SPECIFIC_FACT
+      semanticRule: Obtain a fresh authorized current-head observation for the exact project immediately before restore, bind that opaque revisionId as expectedHeadRevisionId, and rely on the owner compare-and-set. A stale head never silently rebases.
+      stepRefs:
+        - .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+      sourceActionRef: media.action.restore-observed-project-revision
+      sourceOperationRefs:
+        - media.operation.capability.media-project-restore
+      sourceOperationContractRefs:
+        - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      sourceGuardMatchedByCanonicalOperation: false
+      sourceGuardRef: null
+      requiredObservationContractRef: null
+      requiredObservationValidationRef: null
+      typedSourceEvidenceStatus: EXACT_CURRENT_HEAD_PRECONDITION_DEFINED; RUNTIME_READBACK_NOT_ADMITTED
+      sourceRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema
+      sourceEffect: A stale or mismatched expectedHeadRevisionId rejects without advancing project head.
+      sourceRecovery: Re-read the exact current head under current rights; never substitute or silently rebase the selected precondition.
+      truthRules:
+        "true": only when the exact referenced typed fact establishes a fresh authorized current-head observation for this project exactly equals the request expectedHeadRevisionId
+        "false": only when a valid current read establishes a different project head or the owner rejects the compare-and-set as stale
+        unknown: missing, stale, malformed, foreign-project, unsupported, unavailable, or non-authoritative head evidence
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceEffect: none
+      sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+      fullPredicateEvaluatorStatus: SOURCE_RULE_ONLY; TYPED_RUNTIME_EVALUATOR_NOT_BOUND
+      sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+      sourceActionGuardExpected: read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set
+    - id: media.pdp3.guard-fact.map-projectid-to-input2-payload-artifactid-and-the-exact-targetrevisionid-to-input2-payload-versionid.v1
+      guardRef: map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId
+      factFamily: EXACT_ACTION_SPECIFIC_FACT
+      semanticRule: Bind the DEV path projectId and body targetRevisionId to the exact P1 capability input artifactId and versionId without digest substitution, latest aliases, or cross-project joins; DEV wire projection remains distinct from the P1 request envelope.
+      stepRefs:
+        - .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+      sourceActionRef: media.action.restore-observed-project-revision
+      sourceOperationRefs:
+        - media.operation.capability.media-project-restore
+      sourceOperationContractRefs:
+        - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      sourceGuardMatchedByCanonicalOperation: false
+      sourceGuardRef: null
+      requiredObservationContractRef: null
+      requiredObservationValidationRef: null
+      typedSourceEvidenceStatus: EXACT_P1_IDENTITY_MAPPING_DEFINED; DEV_ONLY_PROJECTION_NOT_P1_WIRE_EQUIVALENCE
+      sourceRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema
+      sourceEffect: Preserve exact project and immutable target revision identities through read, command, and readback.
+      sourceRecovery: Any malformed, mixed, stale, foreign, or mismatched identity is UNKNOWN or scoped denial; no target substitution.
+      truthRules:
+        "true": only when the exact referenced typed fact establishes the same projectId and owner-issued target revisionId map to the P1 request artifactId and versionId for this command
+        "false": only when a valid current request mapping contradicts the exact project or target identity
+        unknown: missing, stale, malformed, digest-derived, latest-alias, foreign-scope, or non-authoritative identity mapping
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceEffect: none
+      sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+      fullPredicateEvaluatorStatus: SOURCE_RULE_ONLY; TYPED_RUNTIME_EVALUATOR_NOT_BOUND
+      sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+      sourceActionGuardExpected: map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId
+    - id: media.pdp3.guard-fact.map-the-confirmed-current-head-to-parameters-expectedheadrevisionid-and-bind-one-stable-requestid-never-substitute-a-revision.v1
+      guardRef: map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision
+      factFamily: EXACT_ACTION_SPECIFIC_FACT
+      semanticRule: Bind the just-confirmed exact current project head to expectedHeadRevisionId and one stable requestId for the same project/target/head tuple. Unknown finality reconciles this same identity; changing any input conflicts.
+      stepRefs:
+        - .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+      sourceActionRef: media.action.restore-observed-project-revision
+      sourceOperationRefs:
+        - media.operation.capability.media-project-restore
+      sourceOperationContractRefs:
+        - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      sourceGuardMatchedByCanonicalOperation: false
+      sourceGuardRef: null
+      requiredObservationContractRef: null
+      requiredObservationValidationRef: null
+      typedSourceEvidenceStatus: EXACT_REQUEST_IDENTITY_MAPPING_DEFINED; RUNTIME_IDEMPOTENCY_ADAPTER_NOT_ADMITTED
+      sourceRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema
+      sourceEffect: Same request identity binds the exact project, target, and expected head; changed inputs under the same identity conflict.
+      sourceRecovery: On UNKNOWN reconcile the same requestId and exact inputs; do not retry with a fresh request identity or substitute a revision.
+      truthRules:
+        "true": only when the exact referenced typed fact establishes the request expected head equals the fresh current-head observation and one stable requestId is bound to the exact project/target/head tuple
+        "false": only when a valid current request record uses changed input under the same idempotency identity or the expected head differs
+        unknown: missing, stale, malformed, reused-with-changed-input, foreign-scope, or non-authoritative request identity evidence
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceEffect: none
+      sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+      fullPredicateEvaluatorStatus: SOURCE_RULE_ONLY; TYPED_RUNTIME_EVALUATOR_NOT_BOUND
+      sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+      sourceActionGuardExpected: map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision
 stepBindings:
-  count: 96
+  count: 98
   records:
     - id: media.pdp3.step-guard-binding.j-05-j-05-step-01.v1
       stepRef: .product-experience/pdp-3-product-experience/journey-contracts/analyze-image-video-geometry-and-tracks.yaml#/steps/0
@@ -3124,8 +3328,18 @@ stepBindings:
       sourceBindingRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/@id=J-17/steps/@id=J-17.step-04
       coverageStatus: TYPED_DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
       runtimeAdmission: NOT_ADMITTED
-    - id: media.pdp3.step-guard-binding.j-15-j-15-step-01.v1
+    - id: media.pdp3.step-guard-binding.j-15-run-dev-only-simulation.v1
       stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+      actionRef: media.action.run-dev-only-simulation
+      operationRefs:
+        - media.operation-slice.run-dev-only-simulation
+      guardFactContractRefs:
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects.v1
+      sourceBindingRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/@id=J-15/steps/@id=J-15.run-dev-only-simulation
+      coverageStatus: TYPED_DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
+      runtimeAdmission: NOT_ADMITTED
+    - id: media.pdp3.step-guard-binding.j-15-j-15-step-01.v1
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
       actionRef: media.action.inspect-simulation-result
       operationRefs:
         - media.operation.action.inspect-simulation-result
@@ -3137,7 +3351,7 @@ stepBindings:
       coverageStatus: TYPED_DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
       runtimeAdmission: NOT_ADMITTED
     - id: media.pdp3.step-guard-binding.j-15-j-15-step-02.v1
-      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
       actionRef: media.action.review-processing-parameters
       operationRefs:
         - media.operation.action.review-processing-parameters
@@ -3149,7 +3363,7 @@ stepBindings:
       coverageStatus: TYPED_DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
       runtimeAdmission: NOT_ADMITTED
     - id: media.pdp3.step-guard-binding.j-15-j-15-step-03.v1
-      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
       actionRef: media.action.inspect-quality-evidence
       operationRefs:
         - media.operation.action.inspect-quality-evidence
@@ -3161,7 +3375,7 @@ stepBindings:
       coverageStatus: TYPED_DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
       runtimeAdmission: NOT_ADMITTED
     - id: media.pdp3.step-guard-binding.j-15-j-15-step-04.v1
-      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
       actionRef: media.action.compare-candidate-on-metric
       operationRefs:
         - media.operation.action.compare-candidate-on-metric
@@ -3567,7 +3781,160 @@ stepBindings:
       sourceBindingRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/@id=J-08/steps/@id=J-08.step-02
       coverageStatus: TYPED_DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
       runtimeAdmission: NOT_ADMITTED
+    - id: media.pdp3.step-guard-binding.j-18-j-18-step-07.v1
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+      actionRef: media.action.restore-observed-project-revision
+      operationRefs:
+        - media.operation.capability.media-project-restore
+      guardFactContractRefs:
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session.v1
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore.v1
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence.v1
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.confirm-current-project-restore-capability-at-effect-time.v1
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.read-and-confirm-the-exact-current-head-as-expectedheadrevisionid-before-compare-and-set.v1
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.map-projectid-to-input2-payload-artifactid-and-the-exact-targetrevisionid-to-input2-payload-versionid.v1
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.map-the-confirmed-current-head-to-parameters-expectedheadrevisionid-and-bind-one-stable-requestid-never-substitute-a-revision.v1
+      sourceBindingRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/@id=J-18/steps/@id=J-18.step-07
+      coverageStatus: TYPED_DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
+      runtimeAdmission: NOT_ADMITTED
 predicateDefinitions:
+  - id: media.pdp3.guard-predicate.retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session.v1
+    guardRef: retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session
+    predicateKind: SAME_SESSION_EXACT_REVISION
+    requiredObservationProperties: [workspaceSessionRef, targetRef, targetVersionRef, priorServerResponseRef]
+    truthDerivation:
+      trueWhen: The exact referenced typed fact establishes the selected revision was returned by the server and retained in this active workspace session.
+      falseWhen: A valid current session fact establishes a different target revision is selected.
+      unknownWhen: Missing, stale, malformed, mismatched, foreign-session, or non-authoritative fact.
+    sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+    sourceOperationContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore]
+    sourceGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+    runtimeAdmission: NOT_ADMITTED
+    acceptanceEffect: none
+    factSchema: &j18_restore_guard_fact_schema
+      type: object
+      properties:
+        factKind: {type: string, minLength: 1}
+        currentness: {type: string, enum: [CURRENT, STALE, UNKNOWN]}
+        evidenceRefs: {type: array, items: {type: string, minLength: 1}}
+        details: {type: object, additionalProperties: true}
+      required: [factKind, currentness, evidenceRefs, details]
+      additionalProperties: false
+    receiptSchema: &j18_restore_guard_receipt_schema
+      type: object
+      properties:
+        stepRef: {type: string, minLength: 1}
+        guardRef: {type: string, minLength: 1}
+        queryId: {type: string, minLength: 1}
+        requestFingerprint: {type: string, pattern: "^[a-f0-9]{64}$"}
+        currentness: {type: string, enum: [CURRENT, STALE, UNKNOWN]}
+        observedAt: {type: string, format: date-time}
+        value: {type: object}
+        tenantScopeRef: {type: string, minLength: 1}
+        principalRef: {type: string, minLength: 1}
+        workspaceRef: {type: string, minLength: 1}
+        actionRef: {type: string, minLength: 1}
+        operationRefs: {type: array, items: {type: string, minLength: 1}}
+        targetRefs: {type: array, items: {type: string, minLength: 1}}
+        targetVersionRefs: {type: array, items: {type: string, minLength: 1}}
+        purposeRef: {type: string, minLength: 1}
+        sourceRef: {type: string, minLength: 1}
+        readAuthorityRef: {type: string, minLength: 1}
+        readVersion: {type: string, minLength: 1}
+        requestId: {type: string, minLength: 1}
+        actionRequestFingerprint: {type: string, pattern: "^[a-f0-9]{64}$"}
+      required: [stepRef, guardRef, queryId, requestFingerprint, currentness, observedAt, value, tenantScopeRef, principalRef, workspaceRef, actionRef, operationRefs, targetRefs, targetVersionRefs, purposeRef, sourceRef, readAuthorityRef, readVersion, requestId, actionRequestFingerprint]
+      additionalProperties: false
+  - id: media.pdp3.guard-predicate.reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore.v1
+    guardRef: reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore
+    predicateKind: EXACT_SCOPED_REVISION_READ
+    requiredObservationProperties: [projectRef, revisionRef, callerScopeRef, currentReadAuthorityRef]
+    truthDerivation:
+      trueWhen: The exact referenced typed fact establishes the requested project and revision were read under current caller scope.
+      falseWhen: A valid current scoped read establishes the exact revision is not visible to this caller.
+      unknownWhen: Missing, stale, malformed, mismatched, foreign-scope, unavailable, or non-authoritative fact.
+    sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+    sourceOperationContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore]
+    sourceGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+    runtimeAdmission: NOT_ADMITTED
+    acceptanceEffect: none
+    factSchema: *j18_restore_guard_fact_schema
+    receiptSchema: *j18_restore_guard_receipt_schema
+  - id: media.pdp3.guard-predicate.require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence.v1
+    guardRef: require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence
+    predicateKind: CURRENT_PROJECT_READ_WRITE_AUTHORITY
+    requiredObservationProperties: [principalRef, projectRef, readAuthorityRef, writeAuthorityRef, authorityVersionRef]
+    truthDerivation:
+      trueWhen: The exact referenced typed fact establishes current host-authenticated project read and write authority for the required phases.
+      falseWhen: A valid current authority decision denies either required project scope.
+      unknownWhen: Missing, stale, malformed, mismatched, foreign-scope, or non-authoritative authority fact.
+    sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+    sourceOperationContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore]
+    sourceGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+    runtimeAdmission: NOT_ADMITTED
+    acceptanceEffect: none
+    factSchema: *j18_restore_guard_fact_schema
+    receiptSchema: *j18_restore_guard_receipt_schema
+  - id: media.pdp3.guard-predicate.confirm-current-project-restore-capability-at-effect-time.v1
+    guardRef: confirm-current-project-restore-capability-at-effect-time
+    predicateKind: CURRENT_RESTORE_CAPABILITY
+    requiredObservationProperties: [principalRef, tenantScopeRef, projectRef, operationRef, capabilityRef, authorityVersionRef]
+    truthDerivation:
+      trueWhen: The exact referenced typed fact establishes the current restore capability decision for this actor and project at effect time.
+      falseWhen: A valid current capability decision denies this restore operation.
+      unknownWhen: Missing, stale, malformed, mismatched, foreign-scope, or non-authoritative capability fact.
+    sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+    sourceOperationContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore]
+    sourceGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+    runtimeAdmission: NOT_ADMITTED
+    acceptanceEffect: none
+    factSchema: *j18_restore_guard_fact_schema
+    receiptSchema: *j18_restore_guard_receipt_schema
+  - id: media.pdp3.guard-predicate.read-and-confirm-the-exact-current-head-as-expectedheadrevisionid-before-compare-and-set.v1
+    guardRef: read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set
+    predicateKind: EXACT_CURRENT_HEAD
+    requiredObservationProperties: [projectRef, currentHeadRevisionRef, expectedHeadRevisionRef, currentReadAuthorityRef]
+    truthDerivation:
+      trueWhen: The exact referenced typed fact establishes the current project head equals the requested expectedHeadRevisionId.
+      falseWhen: A valid current head read establishes the expected head is stale.
+      unknownWhen: Missing, stale, malformed, mismatched, foreign-scope, or non-authoritative head fact.
+    sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+    sourceOperationContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore]
+    sourceGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+    runtimeAdmission: NOT_ADMITTED
+    acceptanceEffect: none
+    factSchema: *j18_restore_guard_fact_schema
+    receiptSchema: *j18_restore_guard_receipt_schema
+  - id: media.pdp3.guard-predicate.map-projectid-to-input2-payload-artifactid-and-the-exact-targetrevisionid-to-input2-payload-versionid.v1
+    guardRef: map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId
+    predicateKind: EXACT_P1_IDENTITY_MAPPING
+    requiredObservationProperties: [projectRef, artifactId, targetRevisionRef, versionId]
+    truthDerivation:
+      trueWhen: The exact referenced typed fact establishes projectId maps to artifactId and the exact target revision maps to versionId.
+      falseWhen: A valid current mapping establishes a different project or target identity.
+      unknownWhen: Missing, stale, malformed, mismatched, digest-derived, latest-alias, or non-authoritative identity fact.
+    sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+    sourceOperationContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore]
+    sourceGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+    runtimeAdmission: NOT_ADMITTED
+    acceptanceEffect: none
+    factSchema: *j18_restore_guard_fact_schema
+    receiptSchema: *j18_restore_guard_receipt_schema
+  - id: media.pdp3.guard-predicate.map-the-confirmed-current-head-to-parameters-expectedheadrevisionid-and-bind-one-stable-requestid-never-substitute-a-revision.v1
+    guardRef: map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision
+    predicateKind: EXACT_REQUEST_IDENTITY_BINDING
+    requiredObservationProperties: [projectRef, targetRevisionRef, expectedHeadRevisionRef, requestId]
+    truthDerivation:
+      trueWhen: The exact referenced typed fact binds one stable requestId to this project, exact target, and freshly confirmed expected head.
+      falseWhen: A valid current request record establishes changed inputs under the same requestId.
+      unknownWhen: Missing, stale, malformed, mismatched, reused-with-changed-input, or non-authoritative request identity fact.
+    sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+    sourceOperationContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore]
+    sourceGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+    runtimeAdmission: NOT_ADMITTED
+    acceptanceEffect: none
+    factSchema: *j18_restore_guard_fact_schema
+    receiptSchema: *j18_restore_guard_receipt_schema
   - id: media.pdp3.guard-predicate.resolve-the-current-workspace-and-exact-target-before-access-or-change.v1
     guardRef: resolve-the-current-workspace-and-exact-target-before-access-or-change
     predicateKind: EXACT_SCOPED_TARGET
@@ -16087,13 +16454,13 @@ predicateDefinitions:
       - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.resume-artifact-upload/actionDefinitionSemantics/typedDefinition/applicabilityGuards
     readAuthorityRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.resume-artifact-upload/actionDefinitionSemantics/typedDefinition/applicabilityGuards
 counts:
-  guardedSteps: 96
-  guardInstances: 260
-  uniqueGuardContracts: 58
+  guardedSteps: 98
+  guardInstances: 267
+  uniqueGuardContracts: 65
   exactTypedQueryBindings: 3
   fullTrustedFactEvaluators: 0
   sourceGuardRulesWithPendingFactEvaluator: 0
-  definitionFixturePredicateEvaluators: 58
-  definitionPredicateInstances: 260
+  definitionFixturePredicateEvaluators: 65
+  definitionPredicateInstances: 267
 runtimeAdmission: NOT_ADMITTED
 acceptanceEffect: none

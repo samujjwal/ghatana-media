@@ -267,7 +267,7 @@ final class MediaDevStoryboardRoutes {
         view.put("storyboardVersion", number);
         Optional<MediaDevCompositeRenderRuntime.Result> render = storyboards.renderOf(tenantId, principalId, id, number);
         view.put("renderId", render.map(found -> found.artifact().artifactId()).orElse(null));
-        view.put("renderArtifactVersionId", render.map(found -> found.artifact().version().value()).orElse(null));
+        view.put("renderArtifactVersionId", render.map(found -> found.artifact().versionId()).orElse(null));
         var status = storyboards.reviewStatus(tenantId, principalId, id, number);
         Map<String, Object> state = new LinkedHashMap<>();
         state.put("caseExists", status.map(MediaDevReviewRuntime.SubjectReviewStatus::caseExists).orElse(false));
@@ -290,7 +290,7 @@ final class MediaDevStoryboardRoutes {
         Map<String, Object> view = storyboards.view(version, false);
         view.put("render", storyboards.renderOf(tenantId, principalId, version.storyboardId(), version.versionNumber())
                 .map(found -> (Object) Map.of("renderId", found.artifact().artifactId(), "artifactVersionId",
-                        found.artifact().version().value(), "sha256", found.artifact().sha256()))
+                        found.artifact().versionId(), "sha256", found.artifact().sha256()))
                 .orElse(null));
         return view;
     }

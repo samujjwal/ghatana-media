@@ -400,7 +400,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
             MediaArtifact artifact = runtime.artifact(tenantId, principalId, subject.objectId())
                     .orElseThrow(SubjectNotFoundException::new);
             ExactVersionRef own = new ExactVersionRef(SubjectKind.ARTIFACT_VERSION, artifact.artifactId(),
-                    artifact.version().value());
+                    artifact.versionId());
             ArtifactSupersession external = supersession;
             if (external != null && own.reference().equals(subject.reference())) {
                 Optional<String> replacement = external.supersededBy(tenantId, principalId, artifact);
@@ -408,7 +408,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
             }
             MediaDevIntakeRuntime lineage = lineages;
             if (lineage != null && own.reference().equals(subject.reference())) {
-                var standing = lineage.standing(tenantId, principalId, artifact.artifactId(), artifact.version().value());
+                var standing = lineage.standing(tenantId, principalId, artifact.artifactId(), artifact.versionId());
                 if (standing.isPresent() && standing.get().superseded()) {
                     var head = standing.get().head();
                     return new ExactVersionRef(SubjectKind.ARTIFACT_VERSION, head.artifactId(),
@@ -580,7 +580,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
         ArtifactSupersession external = supersession;
         if (external != null) {
             Optional<MediaArtifact> own = runtime.artifact(tenantId, ownerPrincipalId, artifactId)
-                    .filter(found -> found.version().value().equals(versionId));
+                    .filter(found -> found.versionId().equals(versionId));
             if (own.isPresent() && external.supersededBy(tenantId, ownerPrincipalId, own.get()).isPresent()) {
                 return new DeliveryAdmission(false, "REVIEW_SUPERSEDED",
                         "The authored source of this version has a later version; the newer render must be reviewed", caseId);

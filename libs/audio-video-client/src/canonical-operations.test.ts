@@ -612,6 +612,7 @@ describe("MediaCanonicalClient artifact inspection", () => {
   it("validates opaque reference metadata bounds and digest shape", async () => {
     const { fetchImpl } = recordedFetch(() => jsonResponse(artifact({ sha256: "short" })));
     await expect(clientWith(fetchImpl).getArtifact("art-1")).rejects.toThrow(/sha256/u);
+
   });
 });
 

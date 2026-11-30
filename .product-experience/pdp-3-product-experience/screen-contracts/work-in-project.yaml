@@ -24,6 +24,7 @@ tokenDependenciesBindingStatus: unresolved-no-exact-canonical-reference-declared
 domainObjectRefs:
   - media.domain.project
   - media.domain.project-revision
+  - media.domain.artifact-version
 domainObjectRefsBindingStatus: unresolved-no-exact-canonical-reference-declared
 operationRefs:
   - media.operation-slice.inspect-project
@@ -170,6 +171,7 @@ states:
   - offline
 actions:
   - media.action.choose-intent
+  - media.action.select-project-source-version
 surfaceContract:
   surfaceRef: media.channel.web
   status: channel-and-host-rendering-owner-review-pending
@@ -188,6 +190,39 @@ validation:
 recovery:
   status: explicit-recovery-proposal-pending-owner-review
   rule: preserve-context-and-unknown-outcomes-before-retry-or-resubmit
+devOnlyTimelineSourceMetadataBinding:
+  status: OWNER_DEFINED_OPTIONAL_SUPPORTING_READ; screen-admission-pending
+  decisionRef: .product-experience/decision-log.md#PXD-275
+  journeyRef: J-01
+  contextStepRef: .product-experience/pdp-3-product-experience/journey-contracts/first-use-and-project-creation.yaml#/steps/3
+  actionRef: media.action.select-project-source-version
+  capabilityRef: media.artifact.inspect
+  operationRef: media.operation-slice.inspect-project-source-metadata
+  p2TransportRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/@path=/dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata/ownerDefinedConsumerBindings/@id=media.dev.http-support.j01-project-source-metadata.v1
+  optional: true
+  method: GET
+  path: /dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata
+  identity:
+    projectId: exact opened J-01 project in the current workspace and owner scope
+    artifactId: exact owner artifact selected by the user
+    tenantAndPrincipal: verified DEV_ONLY host only; caller-supplied identity is rejected
+  currentAuthorization:
+    project: media:project:dev:read at the route guard for the exact project and workspace
+    artifact: media:artifact:read for the exact owner artifact on every request
+  result:
+    fields: [projectId, artifactId, artifactVersionId, fileName, contentType, sizeBytes, sha256, observedAt, scope]
+    identity: opaque artifactVersionId and SHA-256 are separate values from one persisted artifact record
+    scope: DEV_ONLY
+    omitted: [objectReference, rawMetadata, contentBytes, sourceUseRightsDecision, availabilityClaim]
+  refusal:
+    foreignProject: HTTP 403
+    absentOrForeignOwnerArtifact: HTTP 404
+    other: stale permission or incomplete metadata remains unavailable without version substitution
+  selection: retain the exact version/digest tuple; a later read requires explicit reselection
+  effectBoundary: metadata observation only; no project mutation, attachment, source-use right, consent, or effect authority
+  canonicalApi: unchanged; no route or response field is added to /api/v1
+  runtimeAdmission: NOT_ADMITTED
+  journeyAcceptance: OPEN
 accessibility:
   status: accessibility-intent-proposal-pending-owner-review
   rule: preserve-focus-reading-order-names-and-recovery-announcements

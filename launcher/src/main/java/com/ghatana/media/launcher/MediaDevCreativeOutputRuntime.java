@@ -151,7 +151,7 @@ public final class MediaDevCreativeOutputRuntime {
 
     private CreativeResult repairAudioAdmitted(String tenantId, String principalId, AudioRepairRequest request) {
         MediaArtifact source = runtime.artifact(tenantId, principalId, request.artifactId())
-                .filter(found -> found.version().value().equals(request.artifactVersionId()))
+                .filter(found -> found.versionId().equals(request.artifactVersionId()))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
         if (!WAV_TYPES.contains(source.contentType().toLowerCase(Locale.ROOT))) {
             throw new CreativeUnsupportedException("SOURCE_FORMAT_NOT_SUPPORTED",
@@ -193,7 +193,7 @@ public final class MediaDevCreativeOutputRuntime {
         lineage.put("comparisonEngine", AUDIO_COMPARISON_ENGINE);
         Map<String, Object> sourceRef = new LinkedHashMap<>();
         sourceRef.put("artifactId", source.artifactId());
-        sourceRef.put("artifactVersionId", source.version().value());
+        sourceRef.put("artifactVersionId", source.versionId());
         sourceRef.put("sha256", source.sha256());
         sourceRef.put("contentType", source.contentType());
         lineage.put("source", sourceRef);
@@ -509,17 +509,17 @@ public final class MediaDevCreativeOutputRuntime {
         List<SpatialRigEngine.SourceVersionRef> exact = new ArrayList<>();
         for (SpatialSource ref : request.sources()) {
             MediaArtifact source = runtime.artifact(tenantId, principalId, ref.artifactId())
-                    .filter(found -> found.version().value().equals(ref.artifactVersionId()))
+                    .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("tenantId", tenantId);
             view.put("artifactId", source.artifactId());
-            view.put("artifactVersionId", source.version().value());
+            view.put("artifactVersionId", source.versionId());
             view.put("sha256", source.sha256());
             view.put("contentType", source.contentType());
             sourceViews.add(view);
             try {
-                exact.add(new SpatialRigEngine.SourceVersionRef(tenantId, source.artifactId(), source.version().value()));
+                exact.add(new SpatialRigEngine.SourceVersionRef(tenantId, source.artifactId(), source.versionId()));
             } catch (IllegalArgumentException invalid) {
                 throw new CreativeUnsupportedException("SPATIAL_RIG_INVALID", invalid.getMessage());
             }

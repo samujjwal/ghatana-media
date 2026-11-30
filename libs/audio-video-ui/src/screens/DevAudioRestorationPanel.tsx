@@ -1,6 +1,6 @@
 import React from "react";
 import {
-  describeAudioFailure, describeAudioVerdict, parseAudioComparisonView, parseAudioHostStatus, parseAudioRestorationView,
+  describeAudioFailure, describeAudioVerdict, isOpaqueArtifactVersionId, parseAudioComparisonView, parseAudioHostStatus, parseAudioRestorationView,
   type AudioComparisonReport, type AudioFailure, type AudioHostStatus, type AudioRestorationView, type AudioSideMetrics,
   type DevAudioOperations, type DevAudioRestorationPort,
 } from "./devAudioRestoration";
@@ -28,15 +28,14 @@ const defaultRequestId = (): string => {
 };
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-const EXACT_VERSION = /^sha256:[0-9a-f]{64}$/u;
 const TONE_HEADING: Readonly<Record<AudioFailure["tone"], string>> = {
   denied: "Denied", unknown: "Outcome unknown", unavailable: "Unavailable", invalid: "Not registered", stale: "Stale version",
 };
 
 const fmt = (value: number | null, digits = 2): string => value === null ? "not measured" : value.toFixed(digits);
 const signed = (value: number | null, digits = 2): string => value === null ? "not measured" : `${value > 0 ? "+" : ""}${value.toFixed(digits)}`;
-const wavArtifact = (artifactId: string, artifactVersionId: string): RegisteredArtifact =>
-  ({ artifactId, artifactVersionId, contentType: "audio/wav", sizeBytes: null, sha256: artifactVersionId.slice("sha256:".length) });
+const wavArtifact = (artifactId: string, artifactVersionId: string, sha256: string): RegisteredArtifact =>
+  ({ artifactId, artifactVersionId, contentType: "audio/wav", sizeBytes: null, sha256 });
 
 /**
  * DEV_ONLY audio restoration with a measured A/B comparison. The operations are the host's typed, bounded set
@@ -115,11 +114,11 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
     const source = sourceId.trim();
     const version = sourceVersion.trim();
     if (!OPAQUE_ID.test(source)) errors.push("Enter the source artifact id.");
-    if (!EXACT_VERSION.test(version)) errors.push("Enter the exact source version as sha256: followed by 64 hexadecimal characters.");
+    if (!isOpaqueArtifactVersionId(version)) errors.push("Enter the opaque source version ID (1 to 128 letters, digits, dot, underscore, colon or hyphen).");
     const refId = referenceId.trim();
     const refVersion = referenceVersion.trim();
     const hasReference = refId !== "" || refVersion !== "";
-    if (hasReference && (!OPAQUE_ID.test(refId) || !EXACT_VERSION.test(refVersion))) errors.push("A clean reference needs both its artifact id and its exact sha256: version.");
+    if (hasReference && (!OPAQUE_ID.test(refId) || !isOpaqueArtifactVersionId(refVersion))) errors.push("A clean reference needs both its artifact id and its opaque version ID.");
     if (diffTranscript && !hasReference && !referenceText.trim()) errors.push("A transcript diff needs a clean reference version or the known clean text.");
     if (referenceText.length > 2000) errors.push("The known clean text is limited to 2000 characters.");
     const operations = buildOperations(errors);
@@ -180,15 +179,15 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
         <legend>Source</legend>
         <div className="audio-field"><label htmlFor="audio-source-id">Source artifact id</label>
           <input id="audio-source-id" ref={sourceField} type="text" autoComplete="off" spellCheck={false} value={sourceId} onChange={(event) => { setSourceId(event.currentTarget.value); setFormErrors([]); }} /></div>
-        <div className="audio-field"><label htmlFor="audio-source-version">Source exact version</label>
-          <input id="audio-source-version" type="text" autoComplete="off" spellCheck={false} placeholder="sha256:…" value={sourceVersion} onChange={(event) => { setSourceVersion(event.currentTarget.value); setFormErrors([]); }} /></div>
+        <div className="audio-field"><label htmlFor="audio-source-version">Source opaque version ID</label>
+          <input id="audio-source-version" type="text" autoComplete="off" spellCheck={false} placeholder="artifact-version-id" value={sourceVersion} onChange={(event) => { setSourceVersion(event.currentTarget.value); setFormErrors([]); }} /></div>
       </fieldset>
       <fieldset disabled={disabled}>
         <legend>Clean reference (optional)</legend>
         <div className="audio-field"><label htmlFor="audio-reference-id">Reference artifact id</label>
           <input id="audio-reference-id" type="text" autoComplete="off" spellCheck={false} value={referenceId} onChange={(event) => { setReferenceId(event.currentTarget.value); setFormErrors([]); }} /></div>
-        <div className="audio-field"><label htmlFor="audio-reference-version">Reference exact version</label>
-          <input id="audio-reference-version" type="text" autoComplete="off" spellCheck={false} placeholder="sha256:…" value={referenceVersion} onChange={(event) => { setReferenceVersion(event.currentTarget.value); setFormErrors([]); }} /></div>
+        <div className="audio-field"><label htmlFor="audio-reference-version">Reference opaque version ID</label>
+          <input id="audio-reference-version" type="text" autoComplete="off" spellCheck={false} placeholder="artifact-version-id" value={referenceVersion} onChange={(event) => { setReferenceVersion(event.currentTarget.value); setFormErrors([]); }} /></div>
         {check("audio-transcript", `Also diff the Whisper transcript${hostStatus && !hostStatus.transcriptReady ? " (not available on this host)" : ""}`, diffTranscript, (next) => { setDiffTranscript(next); setFormErrors([]); })}
         <div className="audio-field"><label htmlFor="audio-reference-text">Known clean text (optional, replaces the reference transcript)</label>
           <textarea id="audio-reference-text" rows={2} maxLength={2000} value={referenceText} onChange={(event) => setReferenceText(event.currentTarget.value)} /></div>
@@ -238,7 +237,7 @@ export function DevAudioRestorationPanel({ audio, locked = false, newRequestId =
         <h4>Measurement not made</h4><p><code>{run.compareFailure.code}</code> {run.compareFailure.text} The restoration above is registered; press Restore and measure again to retry the measurement.</p></div>}
       {run.report && <MeasuredComparison report={run.report} />}
       <AudioAbPlayer key={run.restoration.artifact.artifactVersionId} reader={audio.readArtifactContent ? { readArtifactContent: audio.readArtifactContent } : undefined}
-        source={wavArtifact(run.source.artifactId, run.source.artifactVersionId)} restored={run.restoration.artifact} locked={locked} digest={digest} />
+        source={wavArtifact(run.source.artifactId, run.source.artifactVersionId, run.restoration.sourceSha256)} restored={run.restoration.artifact} locked={locked} digest={digest} />
     </section>}
   </section>;
 }

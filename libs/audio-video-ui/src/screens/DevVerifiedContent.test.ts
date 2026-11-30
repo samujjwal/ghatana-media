@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 async function art(contentType: string, over: Partial<RegisteredArtifact> = {}): Promise<RegisteredArtifact> {
   const sha = await sha256Hex(bytes);
-  return { artifactId: "art-1", artifactVersionId: `sha256:${sha}`, contentType, sizeBytes: bytes.byteLength, sha256: sha, ...over };
+  return { artifactId: "art-1", artifactVersionId: "av1_verified_content_1", contentType, sizeBytes: bytes.byteLength, sha256: sha, ...over };
 }
 const okReader = (contentType: string): DevArtifactContentReader & { readArtifactContent: ReturnType<typeof vi.fn> } =>
   ({ readArtifactContent: vi.fn(async () => ({ status: 200, contentType, bytes })) });
@@ -26,7 +26,8 @@ const click = (name: RegExp): void => { fireEvent.click(screen.getByRole("button
 describe("DevVerifiedContent", () => {
   it.each([["gif", "image/gif", "img"], ["mp4", "video/mp4", "video"], ["wav", "audio/wav", "audio"]] as const)("previews %s only after the bytes verify", async (kind, type, tag) => {
     const reader = okReader(type);
-    render(React.createElement(DevVerifiedContent, { reader, artifact: await art(type), kind }));
+    const artifact = await art(type);
+    render(React.createElement(DevVerifiedContent, { reader, artifact, kind }));
     expect(document.querySelector(tag)).toBeNull();
     click(/^Preview/u);
     await waitFor(() => expect(document.querySelector(`${tag}[data-verified-preview="${kind}"]`)).not.toBeNull());
@@ -35,7 +36,9 @@ describe("DevVerifiedContent", () => {
     expect(node.getAttribute("src")).toBe("blob:fixture/0");
     if (tag !== "img") expect(node.hasAttribute("controls")).toBe(true);
     expect(node.getAttribute(tag === "img" ? "alt" : "aria-label")).toContain("art-1");
-    const request = reader.readArtifactContent.mock.calls[0]![0] as { artifactVersionId: string };
+    const request = reader.readArtifactContent.mock.calls[0]![0] as { artifactVersionId: string; sha256: string };
+    expect(request.artifactVersionId).toBe("av1_verified_content_1");
+    expect(request.sha256).toBe(artifact.sha256);
     expect(JSON.stringify(request)).not.toMatch(/Bearer|token/iu);
     expect(created).toHaveLength(1);
   });

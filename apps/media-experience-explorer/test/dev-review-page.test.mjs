@@ -56,6 +56,11 @@ test("the review page is DEV_ONLY, memory-token only, same-origin and states it 
   }
   assert.match(source, /window\.location\.origin/u);
   assert.match(source, /crypto\.subtle\.digest\("SHA-256"/u, "the player verifies the exact version bytes before playing");
+  assert.match(adapter, /response\.headers\.get\("ETag"\)/u, "the content client reads the digest ETag separately from the opaque version ID");
+  assert.ok(adapter.includes('sha256:([0-9a-f]{64})'), "the content client accepts only a strong SHA-256 ETag");
+  assert.match(adapter, /if \(!match\) throw new DevReviewHostError\("INVALID_RESPONSE"/u, "missing or malformed ETags fail closed");
+  assert.match(source, /hex !== sha256/u, "the view compares verified bytes with the ETag digest");
+  assert.ok(!source.includes("subject.artifactVersionId).replace(/^sha256:/u), "the view never interprets the opaque ID as a digest");
   assert.match(adapter, /credentials: "omit"/u);
   assert.match(adapter, /redirect: "error"/u);
   assert.match(adapter, /OUTCOME_UNKNOWN/u);

@@ -12,8 +12,9 @@ import {
 afterEach(cleanup);
 
 const SHA = "c".repeat(64);
-const SRC_VERSION = `sha256:${"a".repeat(64)}`;
-const artifact = (id: string, contentType: string) => ({ artifactId: id, artifactVersionId: `sha256:${SHA}`, contentType, sizeBytes: 4321, sha256: SHA });
+const CREATIVE_VERSION = "av1_creative_output_registered";
+const SRC_VERSION = "av1_creative_source_registered";
+const artifact = (id: string, contentType: string) => ({ artifactId: id, artifactVersionId: CREATIVE_VERSION, contentType, sizeBytes: 4321, sha256: SHA });
 const audioBody = (over: { replayed?: boolean; sourceVersion?: string; id?: string } = {}): unknown => ({
   schema: "x", outputId: over.id ?? "out-audio-1", replayed: over.replayed ?? false, scope: "DEV_ONLY", note: "DEV_ONLY engine output",
   artifact: artifact(over.id ?? "out-audio-1", "audio/wav"),
@@ -314,7 +315,7 @@ describe("verified content (readArtifactContent)", () => {
   const withArtifact = async (body: unknown, data: Uint8Array, over: { sha?: string } = {}): Promise<unknown> => {
     const sha = over.sha ?? await sha256Hex(data);
     const b = body as { artifact: Record<string, unknown> };
-    b.artifact = { ...b.artifact, sha256: sha, artifactVersionId: `sha256:${sha}`, sizeBytes: data.byteLength };
+    b.artifact = { ...b.artifact, sha256: sha, artifactVersionId: CREATIVE_VERSION, sizeBytes: data.byteLength };
     return b;
   };
   beforeEach(() => {
@@ -324,6 +325,7 @@ describe("verified content (readArtifactContent)", () => {
 
   it("builds the unit-labelled observation table from verified bytes and keeps the not-a-measurement label", async () => {
     const data = enc.encode(JSON.stringify(simDocument()));
+    const sha = await sha256Hex(data);
     const body = await withArtifact(simBody(), data);
     const readArtifactContent = vi.fn(async () => ({ status: 200, contentType: "application/json", bytes: data }));
     const port = fakePort({ simulate: vi.fn(() => ok(201, body)), readArtifactContent } as never); mount(port);
@@ -332,7 +334,9 @@ describe("verified content (readArtifactContent)", () => {
     expect(screen.getByLabelText("Simulated observation series").textContent).toContain("totalEnergy (JOULE)");
     expect(document.getElementById("creative-result")!.textContent).toContain("SIMULATED_OUTPUT_NOT_MEASUREMENT");
     expect(document.getElementById("creative-result")!.textContent).toContain("Bytes verified against the registered version");
-    expect(readArtifactContent).toHaveBeenCalledWith({ artifactId: "out-sim-1", artifactVersionId: expect.stringMatching(/^sha256:[0-9a-f]{64}$/u), maxBytes: expect.any(Number) });
+    expect(readArtifactContent).toHaveBeenCalledWith({
+      artifactId: "out-sim-1", artifactVersionId: CREATIVE_VERSION, sha256: sha, maxBytes: expect.any(Number),
+    });
   });
 
   it("shows no table when the document bytes do not match the registered digest or the host refuses", async () => {

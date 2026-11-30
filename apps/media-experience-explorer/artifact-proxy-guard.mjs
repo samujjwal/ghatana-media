@@ -2,6 +2,7 @@ const ARTIFACT_NAMESPACE = "/api/v1/artifacts";
 const DEV_PROJECT_NAMESPACE = "/dev/v1";
 const CANONICAL_UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 const OPAQUE_ID = "[A-Za-z0-9][A-Za-z0-9._:-]{0,127}";
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const routes = [
   { method: "POST", path: /^\/api\/v1\/artifacts\/uploads$/u },
   { method: "GET", path: new RegExp(`^/api/v1/artifacts/${CANONICAL_UUID}$`, "u") },
@@ -14,6 +15,7 @@ const devProjectRoutes = [
   { method: "GET", path: /^\/dev\/v1\/artifact-upload-policy$/u },
   { method: "POST", path: /^\/dev\/v1\/projects$/u },
   { method: "GET", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}$`, "u") },
+  { method: "GET", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/source-artifacts/${OPAQUE_ID}/metadata$`, "u") },
   { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/timelines$`, "u") },
   { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/timelines/${OPAQUE_ID}/edits$`, "u") },
   { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/restore$`, "u") },
@@ -183,8 +185,24 @@ export function isAllowedArtifactProxyRequest(method, requestUrl) {
 /** Match only the exact DEV_ONLY context/project/timeline routes and methods. */
 export function isAllowedDevProjectProxyRequest(method, requestUrl) {
   if (method === "GET" && isAllowedProjectListRequest(requestUrl)) return true;
+  if (method === "GET" && isAllowedArtifactContentQueryRequest(requestUrl)) return true;
   if (typeof method !== "string" || typeof requestUrl !== "string" || !isCanonicalPath(requestUrl)) return false;
   return devProjectRoutes.some((route) => route.method === method && route.path.test(requestUrl));
+}
+
+/** Only the exact artifact-content GET may name one bounded opaque version in its query. */
+function isAllowedArtifactContentQueryRequest(requestUrl) {
+  if (typeof requestUrl !== "string" || requestUrl.includes("#") || requestUrl.includes("\\") || requestUrl.includes("//")) return false;
+  const queryIndex = requestUrl.indexOf("?");
+  if (queryIndex < 0 || !new RegExp(`^/dev/v1/artifacts/${OPAQUE_ID}/content$`, "u").test(requestUrl.slice(0, queryIndex))) return false;
+  const rawQuery = requestUrl.slice(queryIndex + 1);
+  if (rawQuery.length === 0 || rawQuery.length > 512) return false;
+  const pairs = rawQuery.split("&");
+  if (pairs.length !== 1) return false;
+  const separator = pairs[0].indexOf("=");
+  if (separator < 1 || pairs[0].slice(0, separator) !== "versionId") return false;
+  const versionId = decodeQueryPart(pairs[0].slice(separator + 1));
+  return versionId !== null && new RegExp(`^${OPAQUE_ID}$`, "u").test(versionId) && !DIGEST_VERSION_ID.test(versionId);
 }
 
 /** Project listing is the only project collection route with query parameters. */

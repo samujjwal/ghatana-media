@@ -65,12 +65,12 @@ class MediaDevCaptionJourneyIT {
     // ---- the whole journey ----
 
     @Test
-    void realAudioBecomesAReviewedHumanCorrectedCaptionThatRendersOnlyAsTheReviewedExactVersion() throws Exception {
+    void realAudioBecomesAnExactReviewedCaptionButRenderStaysBlockedWithoutWorkspaceSourceAuthority() throws Exception {
         try (Live live = Live.start("journey", true)) {
             byte[] audio = Files.readAllBytes(JFK);
             assertThat(sha256(audio)).as("the real input is the pinned jfk.wav").isEqualTo(JFK_SHA256);
             String audioId = live.upload("jfk.wav", "audio/wav", audio);
-            String audioVersion = "sha256:" + JFK_SHA256;
+            String audioVersion = storedArtifact(POSTGRES, live.tenant, live.owner, audioId).versionId();
             Map<String, Object> transcribe = Map.of("requestId", "stt-" + live.run, "artifactId", audioId,
                     "artifactVersionId", audioVersion, "language", "en");
 
@@ -134,8 +134,10 @@ class MediaDevCaptionJourneyIT {
             assertThat(lineage.path("edit").path("textChanged").asInt()).isGreaterThan(0);
             assertThat(created.path("review").path("acceptedByAssignedReviewer").asBoolean()).isFalse();
             assertThat(live.artifactCounts()).containsEntry("text/vtt", 2);
+            StoredArtifact machineRow = storedArtifact(POSTGRES, live.tenant, live.owner, machineId);
+            assertThat(machineRow.versionId()).isEqualTo(machineVersion);
             assertThat(live.ownerGet("/dev/v1/captions/" + machineId, 200).path("artifact").path("sha256").asString())
-                    .as("the machine version is byte-identical").isEqualTo(machineVersion.substring("sha256:".length()));
+                    .as("the machine version digest is read back separately from its opaque ID").isEqualTo(machineRow.sha256());
 
             // Idempotency and no fork: same request replays; another correction of the same parent conflicts.
             JsonNode replay = live.ownerPost("/dev/v1/captions/corrections", correction, 200);
@@ -155,15 +157,16 @@ class MediaDevCaptionJourneyIT {
                     .path("captionId").asString()).isEqualTo(correctedId);
             assertThat(live.artifactCounts()).containsEntry("text/vtt", 2);
 
-            // 6. Timeline with the corrected version, still unreviewed: a render is refused. So is the machine one.
+            // 6. The source authority is checked before rendering or caption review policy; missing workspace scope
+            //    blocks every render attempt and registers no output.
             Timeline timeline = live.timeline(machineId, machineVersion);
             HttpResponse<String> machineRender = live.render(timeline, "render-machine-" + live.run);
-            assertThat(machineRender.statusCode()).as(machineRender.body()).isEqualTo(422);
-            assertThat(machineRender.body()).contains("CAPTION_NOT_REVIEWED");
+            assertThat(machineRender.statusCode()).as(machineRender.body()).isEqualTo(503);
+            assertThat(machineRender.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE", "UNAVAILABLE");
             timeline.useCaption(live, correctedId, correctedVersion);
             HttpResponse<String> unreviewed = live.render(timeline, "render-unreviewed-" + live.run);
-            assertThat(unreviewed.statusCode()).as(unreviewed.body()).isEqualTo(422);
-            assertThat(unreviewed.body()).contains("CAPTION_NOT_REVIEWED");
+            assertThat(unreviewed.statusCode()).as(unreviewed.body()).isEqualTo(503);
+            assertThat(unreviewed.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE", "UNAVAILABLE");
             assertThat(live.artifactCounts()).as("refused renders registered nothing").doesNotContainKey("video/mp4");
 
             // 7. Review: the owner opens a case on the exact corrected version and assigns a different reviewer.
@@ -179,7 +182,9 @@ class MediaDevCaptionJourneyIT {
             assertThat(ownerDecides.statusCode()).as(ownerDecides.body()).isEqualTo(403);
             assertThat(live.send(live.otherToken(), "POST", "/dev/v1/reviews/" + caseId + "/decisions",
                     decision("other-" + live.run, "ACCEPT")).statusCode()).isIn(403, 404);
-            assertThat(live.render(timeline, "render-still-unreviewed-" + live.run).statusCode()).isEqualTo(422);
+            HttpResponse<String> stillUnreviewed = live.render(timeline, "render-still-unreviewed-" + live.run);
+            assertThat(stillUnreviewed.statusCode()).as(stillUnreviewed.body()).isEqualTo(503);
+            assertThat(stillUnreviewed.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE");
             JsonNode accepted = live.post(live.reviewerToken(), "/dev/v1/reviews/" + caseId + "/decisions",
                     decision("accept-" + live.run, "ACCEPT"), 201);
             assertThat(accepted.path("establishesApproval").asBoolean()).isFalse();
@@ -187,29 +192,14 @@ class MediaDevCaptionJourneyIT {
             assertThat(reviewed.path("review").path("acceptedByAssignedReviewer").asBoolean()).isTrue();
             assertThat(reviewed.path("review").path("establishesApproval").asBoolean()).isFalse();
 
-            // 8. Only the reviewed exact version renders; the subtitle stream carries the corrected text.
+            // 8. Reviewer acceptance binds the exact corrected version, but it cannot substitute for source-use authority.
             HttpResponse<String> rendered = live.render(timeline, "render-reviewed-" + live.run);
-            assertThat(rendered.statusCode()).as(rendered.body()).isEqualTo(201);
-            JsonNode render = JSON.readTree(rendered.body());
-            String renderedHead = timeline.head;
-            String renderId = render.path("renderId").asString();
-            assertThat(render.path("artifact").path("contentType").asString()).isEqualTo("video/mp4");
-            JsonNode captionSource = null;
-            for (JsonNode source : render.path("lineage").path("sources")) {
-                if ("CAPTION".equals(source.path("trackKind").asString())) captionSource = source;
-            }
-            assertThat(captionSource).isNotNull();
-            assertThat(captionSource.path("artifactId").asString()).isEqualTo(correctedId);
-            assertThat(captionSource.path("artifactVersionId").asString()).isEqualTo(correctedVersion);
-            String subtitleText = live.subtitleText(renderId);
-            System.out.println("J03_RENDERED_SUBTITLES=" + subtitleText.replace('\n', '|'));
-            for (Map<String, Object> cue : corrected) {
-                assertThat(normalize(subtitleText)).contains(normalize((String) cue.get("text")));
-            }
-            assertThat(live.artifactCounts()).containsEntry("video/mp4", 1);
+            assertThat(rendered.statusCode()).as(rendered.body()).isEqualTo(503);
+            assertThat(rendered.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE", "UNAVAILABLE");
+            assertThat(live.artifactCounts()).as("blocked render registers no MP4").doesNotContainKey("video/mp4");
 
             // 9. A further correction makes a new, unreviewed version: the reviewed version stays accepted and
-            //    usable, the new one is not (review binds the exact version, never "latest").
+            //    accepted, the new one is not (review binds the exact version, never "latest"). Rendering remains blocked.
             JsonNode next = live.ownerPost("/dev/v1/captions/corrections", correction("corr-2-" + live.run, correctedId,
                     correctedVersion, tweak(corrected, " (second pass)")), 201);
             assertThat(next.path("lineage").path("correctionNumber").asInt()).isEqualTo(2);
@@ -218,10 +208,12 @@ class MediaDevCaptionJourneyIT {
             assertThat(live.ownerGet("/dev/v1/captions/" + correctedId, 200).path("review")
                     .path("acceptedByAssignedReviewer").asBoolean()).isTrue();
             timeline.useCaption(live, next.path("captionId").asString(), next.path("artifact").path("artifactVersionId").asString());
-            assertThat(live.render(timeline, "render-second-pass-" + live.run).statusCode()).isEqualTo(422);
+            HttpResponse<String> secondPass = live.render(timeline, "render-second-pass-" + live.run);
+            assertThat(secondPass.statusCode()).as(secondPass.body()).isEqualTo(503);
+            assertThat(secondPass.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE");
             timeline.useCaption(live, correctedId, correctedVersion);
 
-            // 10. Restart again: review, render and lineage read back; the render replay stays one artifact.
+            // 10. Restart again: review reads back; render remains blocked and no output is registered.
             live.restart();
             JsonNode afterRestart = live.ownerGet("/dev/v1/captions/" + correctedId, 200);
             assertThat(afterRestart.path("review").path("acceptedByAssignedReviewer").asBoolean()).isTrue();
@@ -230,27 +222,27 @@ class MediaDevCaptionJourneyIT {
             assertThat(reviewCase.path("reviewState").path("status").asString())
                     .isEqualTo("DEV_ASSIGNED_REVIEWER_ACCEPT_CURRENT");
             assertThat(reviewCase.path("reviewState").path("humanReviewApproval").asBoolean()).isFalse();
-            JsonNode rerender = live.get(live.ownerToken(), "/dev/v1/projects/" + timeline.projectId + "/renders/" + renderId, 200);
-            assertThat(rerender.path("artifact").path("sha256").asString())
-                    .isEqualTo(render.path("artifact").path("sha256").asString());
-            HttpResponse<String> replayRender = live.render(timeline, "render-reviewed-" + live.run, renderedHead);
-            assertThat(replayRender.statusCode()).as(replayRender.body()).isEqualTo(200);
-            assertThat(live.artifactCounts()).containsEntry("video/mp4", 1);
+            HttpResponse<String> afterRestartRender = live.render(timeline, "render-reviewed-restart-" + live.run);
+            assertThat(afterRestartRender.statusCode()).as(afterRestartRender.body()).isEqualTo(503);
+            assertThat(afterRestartRender.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE");
+            assertThat(live.artifactCounts()).doesNotContainKey("video/mp4");
 
-            // 11. Revoking the rights AFTER review withdraws use: a fresh render of the reviewed version is refused,
-            //     a correction is refused, and the withdrawal survives a restart.
+            // 11. Rights revocation blocks correction; render stays unavailable because workspace-scoped authority
+            //     is still not bound, including after restart.
             live.ownerPost("/dev/v1/rights/attestations/" + attestationId + "/revoke", Map.of("reason", "TEST: revoked"), 200);
             HttpResponse<String> revokedUse = live.render(timeline, "render-after-revoke-" + live.run);
-            assertThat(revokedUse.statusCode()).as(revokedUse.body()).isEqualTo(422);
-            assertThat(revokedUse.body()).contains("CAPTION_RIGHTS_NOT_ADMITTED");
+            assertThat(revokedUse.statusCode()).as(revokedUse.body()).isEqualTo(503);
+            assertThat(revokedUse.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE", "UNAVAILABLE");
             HttpResponse<String> revokedCorrection = live.owner("POST", "/dev/v1/captions/corrections", correction(
                     "corr-after-revoke-" + live.run, next.path("captionId").asString(),
                     next.path("artifact").path("artifactVersionId").asString(), tweak(corrected, " (after revoke)")));
             assertThat(revokedCorrection.statusCode()).as(revokedCorrection.body()).isEqualTo(403);
             assertThat(revokedCorrection.body()).contains("RIGHTS_DECISION_REVOKED");
             live.restart();
-            assertThat(live.render(timeline, "render-after-revoke-restart-" + live.run).statusCode()).isEqualTo(422);
-            assertThat(live.artifactCounts()).containsEntry("text/vtt", 3).containsEntry("video/mp4", 1);
+            HttpResponse<String> revokedAfterRestart = live.render(timeline, "render-after-revoke-restart-" + live.run);
+            assertThat(revokedAfterRestart.statusCode()).as(revokedAfterRestart.body()).isEqualTo(503);
+            assertThat(revokedAfterRestart.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE");
+            assertThat(live.artifactCounts()).containsEntry("text/vtt", 3).doesNotContainKey("video/mp4");
         }
     }
 
@@ -261,7 +253,7 @@ class MediaDevCaptionJourneyIT {
         try (Live live = Live.start("revoked-before", false)) {
             byte[] audio = trim(Files.readAllBytes(JFK), 5);
             String audioId = live.upload("jfk-5s.wav", "audio/wav", audio);
-            String version = "sha256:" + sha256(audio);
+            String version = storedArtifact(POSTGRES, live.tenant, live.owner, audioId).versionId();
             String attestationId = live.attest(audioId, version);
             live.ownerPost("/dev/v1/rights/attestations/" + attestationId + "/revoke", Map.of("reason", "TEST: revoked first"), 200);
             Map<String, Object> request = Map.of("requestId", "stt-revoked-" + live.run, "artifactId", audioId,
@@ -284,7 +276,7 @@ class MediaDevCaptionJourneyIT {
         try (Live live = Live.start("revoked-between", false)) {
             byte[] audio = trim(Files.readAllBytes(JFK), 6);
             String audioId = live.upload("jfk-6s.wav", "audio/wav", audio);
-            String version = "sha256:" + sha256(audio);
+            String version = storedArtifact(POSTGRES, live.tenant, live.owner, audioId).versionId();
             String attestationId = live.attest(audioId, version);
             JsonNode stt = live.ownerPost("/dev/v1/speech/transcriptions", Map.of("requestId", "stt-between-" + live.run,
                     "artifactId", audioId, "artifactVersionId", version, "language", "en"), 201);
@@ -312,7 +304,7 @@ class MediaDevCaptionJourneyIT {
         try (Live live = Live.start("unknown", false)) {
             byte[] audio = Files.readAllBytes(JFK);
             String audioId = live.upload("jfk.wav", "audio/wav", audio);
-            String version = "sha256:" + JFK_SHA256;
+            String version = storedArtifact(POSTGRES, live.tenant, live.owner, audioId).versionId();
             live.attest(audioId, version);
             Map<String, Object> request = Map.of("requestId", "stt-unknown-" + live.run, "artifactId", audioId,
                     "artifactVersionId", version, "language", "en");
@@ -369,10 +361,11 @@ class MediaDevCaptionJourneyIT {
             // The same requestId for a different request is a conflict, never a second output.
             byte[] other = trim(audio, 4);
             String otherId = live.upload("jfk-4s.wav", "audio/wav", other);
-            live.attest(otherId, "sha256:" + sha256(other));
+            String otherVersion = storedArtifact(POSTGRES, live.tenant, live.owner, otherId).versionId();
+            live.attest(otherId, otherVersion);
             HttpResponse<String> reused = live.owner("POST", "/dev/v1/speech/transcriptions", Map.of(
                     "requestId", "stt-unknown-" + live.run, "artifactId", otherId,
-                    "artifactVersionId", "sha256:" + sha256(other), "language", "en"));
+                    "artifactVersionId", otherVersion, "language", "en"));
             assertThat(reused.statusCode()).as(reused.body()).isEqualTo(409);
             assertThat(live.artifactCounts()).containsEntry("text/vtt", 1);
         }
@@ -605,19 +598,21 @@ class MediaDevCaptionJourneyIT {
         Timeline timeline(String captionId, String captionVersion) throws Exception {
             byte[] png = solidPng(0xff204080);
             String pngId = upload("still.png", "image/png", png);
+            String pngVersion = storedArtifact(POSTGRES, tenant, owner, pngId).versionId();
             String workspaceId = ownerGet("/dev/v1/context", 200).path("selectedAuthorizedWorkspaceId").asString();
             JsonNode created = ownerPost("/dev/v1/projects", Map.of("selectedAuthorizedWorkspaceId", workspaceId,
                     "title", "J-03 captions " + run, "requestId", "j03-project-" + run), 201);
             String projectId = created.path("project").path("projectId").asString();
             String head = created.path("initialRevision").path("revisionId").asString();
             head = ownerPost("/dev/v1/projects/" + projectId + "/timelines", Map.of("expectedHeadRevisionId", head,
-                    "timelineId", "timeline-main"), 201).path("revision").path("revisionId").asString();
+                    "timelineId", "timeline-main", "requestId", "j03-timeline-create-" + run), 201)
+                    .path("revision").path("revisionId").asString();
             Timeline timeline = new Timeline(projectId, head);
             timeline.edit(this, List.of(
                     Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                     Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main", "trackKind", "VIDEO", "order", 0),
                     Map.of("type", "putClip", "clip", Map.of("clipId", "clip-still", "sceneId", "scene-main",
-                            "trackId", "video-main", "source", Map.of("artifactId", pngId, "artifactVersionId", "sha256:" + sha256(png)),
+                            "trackId", "video-main", "source", Map.of("artifactId", pngId, "artifactVersionId", pngVersion),
                             "sourceIn", Map.of("ticks", "0", "rateNumerator", "24", "rateDenominator", "1", "clock", "SOURCE_PRESENTATION"), "sourceOut", Map.of("ticks", "1", "rateNumerator", "24", "rateDenominator", "1", "clock", "SOURCE_PRESENTATION"), "storyStart", time(0), "storyDuration", time(264))),
                     Map.of("type", "addTrack", "trackId", "caption-main", "sceneId", "scene-main", "trackKind", "CAPTION", "order", 1),
                     captionClip(captionId, captionVersion)));
@@ -681,7 +676,9 @@ class MediaDevCaptionJourneyIT {
 
         void edit(Live live, List<?> edits) throws Exception {
             head = live.ownerPost("/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits",
-                    Map.of("expectedHeadRevisionId", head, "edits", edits), 201).path("revision").path("revisionId").asString();
+                    Map.of("expectedHeadRevisionId", head, "edits", edits,
+                            "requestId", "j03-timeline-edit-" + live.run + "-" + head), 201)
+                    .path("revision").path("revisionId").asString();
         }
 
         void useCaption(Live live, String captionId, String version) throws Exception {

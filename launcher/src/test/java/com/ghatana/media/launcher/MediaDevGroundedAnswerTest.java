@@ -395,7 +395,7 @@ class MediaDevGroundedAnswerTest {
         for (Case scenario : cases) {
             Fixture f = new Fixture(Verdict.ADMITTED);
             try {
-                scenario.setup().accept(f.children, fixtureClock().pin(f.source.version().value(), f.source.sha256()));
+                scenario.setup().accept(f.children, fixtureClock().pin(f.source.versionId(), f.source.sha256()));
                 HttpResponse<byte[]> refused = f.ask("clock-" + scenario.name(), false);
                 assertThat(refused.statusCode()).as(scenario.name() + new String(refused.body())).isEqualTo(409);
                 assertThat(new String(refused.body())).contains(scenario.code());
@@ -528,7 +528,7 @@ class MediaDevGroundedAnswerTest {
         try {
             MediaArtifact image = f.upload("scene.png", "image/png", new byte[] {1, 2, 3, 4});
             HttpResponse<byte[]> format = f.post(Map.of("requestId", "fmt-1", "artifactId", image.artifactId(),
-                    "artifactVersionId", image.version().value(), "question", "What?"), PRINCIPAL);
+                    "artifactVersionId", image.versionId(), "question", "What?"), PRINCIPAL);
             assertThat(format.statusCode()).isEqualTo(422);
             assertThat(new String(format.body())).contains("SOURCE_FORMAT_NOT_SUPPORTED");
             f.probeFailure = new MediaDevGroundedClock.ClockBindingException("SOURCE_CLOCK_UNDETERMINED", "x");
@@ -536,7 +536,7 @@ class MediaDevGroundedAnswerTest {
             assertThat(clock.statusCode()).isEqualTo(422);
             assertThat(new String(clock.body())).contains("SOURCE_CLOCK_UNDETERMINED");
             assertThat(f.post(Map.of("requestId", "x1", "artifactId", f.source.artifactId(),
-                    "artifactVersionId", f.source.version().value(), "question", "q", "extra", 1), PRINCIPAL)
+                    "artifactVersionId", f.source.versionId(), "question", "q", "extra", 1), PRINCIPAL)
                     .statusCode()).isEqualTo(400);
             assertThat(f.post(Map.of("requestId", "x2", "artifactId", f.source.artifactId(),
                     "artifactVersionId", "sha256:" + "00".repeat(32), "question", "q"), PRINCIPAL).statusCode())
@@ -724,7 +724,7 @@ class MediaDevGroundedAnswerTest {
 
         HttpResponse<byte[]> askAs(String principal, String requestId, boolean allowPartial) throws Exception {
             Map<String, Object> body = new java.util.LinkedHashMap<>(Map.of("requestId", requestId,
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(),
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
                     "question", question.get()));
             if (allowPartial) body.put("allowPartial", true);
             return post(body, principal);

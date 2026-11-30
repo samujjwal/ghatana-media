@@ -87,8 +87,8 @@ class MediaDevExplorerRigLiveIT {
             byte[] deniedPng = sticker(0xFFFF00FF, 0xFF00FFFF);
             String okId = upload(port, tenant, principal, token, run + "-ok", "floor-ok.png", "image/png", okPng);
             String deniedId = upload(port, tenant, principal, token, run + "-denied", "floor-denied.png", "image/png", deniedPng);
-            String okVersion = "sha256:" + sha256(okPng);
-            String deniedVersion = "sha256:" + sha256(deniedPng);
+            String okVersion = storedArtifact(POSTGRES, tenant, principal, okId).versionId();
+            String deniedVersion = storedArtifact(POSTGRES, tenant, principal, deniedId).versionId();
             post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", okId, "artifactVersionId", okVersion,
                     "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
                     "basis", "TEST: a synthetic image generated inside an automated test; a statement by a synthetic test principal, "

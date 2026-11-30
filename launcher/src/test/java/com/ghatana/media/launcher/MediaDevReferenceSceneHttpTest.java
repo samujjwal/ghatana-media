@@ -55,7 +55,9 @@ class MediaDevReferenceSceneHttpTest {
 
     private static Path root;
 
-    private final Set<String> admitted = ConcurrentHashMap.newKeySet();
+    private record RightsBinding(String versionId, String sha256) { }
+
+    private final Map<String, RightsBinding> admitted = new ConcurrentHashMap<>();
     private final Set<String> revokedIds = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean unavailable = new AtomicBoolean();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
@@ -66,12 +68,18 @@ class MediaDevReferenceSceneHttpTest {
             if (revokedIds.contains(request.artifactId())) {
                 return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
             }
-            if (!admitted.contains(request.artifactId())) {
+            RightsBinding binding = admitted.get(request.artifactId());
+            if (binding == null || !binding.versionId().equals(request.artifactVersion())
+                    || !binding.sha256().equals(request.contentSha256())) {
                 return new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), resolverId());
             }
             return new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-" + request.artifactId()), resolverId());
         }
     };
+
+    private void admit(MediaArtifact artifact) {
+        admitted.put(artifact.artifactId(), new RightsBinding(artifact.versionId(), artifact.sha256()));
+    }
 
     @BeforeAll
     static void tools() throws Exception {
@@ -95,7 +103,7 @@ class MediaDevReferenceSceneHttpTest {
             assertThat(model).containsEntry("available", false).containsEntry("fallback", "NONE");
 
             MediaArtifact ref = upload(runtime, "ref.png", "image/png", png(48, 64, 0xFFFFD000, 0xFF2060FF));
-            admitted.add(ref.artifactId());
+            admit(ref);
             Map<String, Object> set = createSet(base, "set-model", ref, "hero");
             int before = artifactCount(runtime);
             for (Map<String, Object> body : List.of(
@@ -139,13 +147,15 @@ class MediaDevReferenceSceneHttpTest {
             assertThat(object(error.get("details"))).containsEntry("verdict", "DENIED").containsEntry("path", "$.references[0]");
             assertThat(artifactCount(runtime)).isEqualTo(before);
 
-            admitted.add(ref.artifactId());
+            admit(ref);
             HttpResponse<String> created = send(base, "POST", SETS, body, OWNER, PERMISSIONS);
             assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
             Map<String, Object> view = read(created.body());
             String setId = (String) view.get("referenceSetId");
             Map<String, Object> entry = object(((List<?>) object(view.get("document")).get("references")).getFirst());
-            assertThat(entry).containsEntry("width", 48).containsEntry("height", 64);
+            assertThat(entry).containsEntry("artifactId", ref.artifactId())
+                    .containsEntry("artifactVersionId", ref.versionId())
+                    .containsEntry("width", 48).containsEntry("height", 64);
             assertThat(object(entry.get("rights"))).containsEntry("verdict", "ADMITTED").containsEntry("scope", "PROCESSING");
             assertThat(object(view.get("lineage")).get("parent")).isNotNull();
 
@@ -160,7 +170,7 @@ class MediaDevReferenceSceneHttpTest {
             assertThat(send(base, "POST", SETS, setBody("set-other", ref, "x"), OTHER, PERMISSIONS).statusCode())
                     .as("another owner cannot reference this artifact").isEqualTo(404);
 
-            admitted.add(text.artifactId());
+            admit(text);
             HttpResponse<String> notImage = send(base, "POST", SETS, setBody("set-text", text, "t"), OWNER, PERMISSIONS);
             assertThat(notImage.statusCode()).isEqualTo(422);
             assertThat(object(read(notImage.body()).get("error"))).containsEntry("code", "REFERENCE_NOT_SUPPORTED");
@@ -188,8 +198,8 @@ class MediaDevReferenceSceneHttpTest {
             MediaArtifact hero = upload(runtime, "hero.png", "image/png", png(48, 64, 0xFFFFD000, 0xFF2060FF));
             MediaArtifact logo = upload(runtime, "logo.png", "image/png", gradientPng(64, 64));
             MediaArtifact unlisted = upload(runtime, "unlisted.png", "image/png", png(40, 40, 0xFF00FF00, 0xFF000000));
-            admitted.add(hero.artifactId());
-            admitted.add(logo.artifactId());
+            admit(hero);
+            admit(logo);
             Map<String, Object> set = createSet(base, "set-main", List.of(hero, logo), List.of("hero", "logo"));
             String setId = (String) set.get("referenceSetId");
 
@@ -222,7 +232,7 @@ class MediaDevReferenceSceneHttpTest {
             assertThat(artifactCount(runtime)).as("no refusal registered anything").isEqualTo(before);
 
             // ---- a reference that is not in the set is a typed 422 and nothing is read ----
-            admitted.add(unlisted.artifactId());
+            admit(unlisted);
             HttpResponse<String> outsider = send(base, "POST", RUNS, run("out-1", setId,
                     p -> slot(p, 1).put("referenceId", "stranger"), r -> { }), OWNER, PERMISSIONS);
             assertThat(outsider.statusCode()).isEqualTo(422);
@@ -409,7 +419,7 @@ class MediaDevReferenceSceneHttpTest {
     private static String setBody(String requestId, MediaArtifact artifact, String referenceId) throws Exception {
         return JSON.writeValueAsString(Map.of("requestId", requestId, "name", "set " + referenceId, "references", List.of(
                 Map.of("referenceId", referenceId, "artifactId", artifact.artifactId(),
-                        "artifactVersionId", artifact.version().value()))));
+                        "artifactVersionId", artifact.versionId()))));
     }
 
     private Map<String, Object> createSet(String base, String requestId, MediaArtifact artifact, String referenceId) throws Exception {
@@ -421,7 +431,7 @@ class MediaDevReferenceSceneHttpTest {
         List<Map<String, Object>> references = new ArrayList<>();
         for (int i = 0; i < artifacts.size(); i++) {
             references.add(Map.of("referenceId", ids.get(i), "artifactId", artifacts.get(i).artifactId(),
-                    "artifactVersionId", artifacts.get(i).version().value()));
+                    "artifactVersionId", artifacts.get(i).versionId()));
         }
         HttpResponse<String> response = send(base, "POST", SETS, JSON.writeValueAsString(Map.of("requestId", requestId,
                 "references", references)), OWNER, PERMISSIONS);

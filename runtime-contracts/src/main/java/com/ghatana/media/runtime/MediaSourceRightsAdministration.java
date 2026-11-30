@@ -9,9 +9,9 @@ import java.util.Set;
 /**
  * Trusted source-rights ingress for owner-created Media source records.
  *
- * <p>A registered record binds an immutable artifact version (bytes digest) to its authenticated
- * producer/owner, allowed operations, purposes, processing regions, provider retentions and the
- * consent disposition the source kind requires. Caller-supplied metadata is never treated as
+ * <p>A registered record binds the opaque owner-issued artifact version ID and a separate content
+ * SHA-256 digest to its authenticated producer/owner, allowed operations, purposes, processing
+ * regions, provider retentions and the consent disposition the source kind requires. Caller-supplied metadata is never treated as
  * rights: the registering principal is supplied by the authenticated transport, and the
  * provenance reference must identify an independently created owner/producer record.
  * Revocation advances the record's revocation epoch so authority-issued evidence fails closed.
@@ -29,7 +29,7 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
     boolean productionEligible();
 
     /**
-     * Registers one immutable source version. The {@code authenticated} credential is the
+     * Registers one immutable source version ID and content digest. The {@code authenticated} credential is the
      * transport-verified principal; the request's tenant, principal and source owner must all
      * equal it, so only the actual source holder can create a rights record.
      */
@@ -86,13 +86,9 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             tenantId = required(tenantId, "tenantId");
             principalId = required(principalId, "principalId");
             artifactId = required(artifactId, "artifactId");
-            sourceVersion = required(sourceVersion, "sourceVersion");
-            sourceSha256 = required(sourceSha256, "sourceSha256").toLowerCase(Locale.ROOT);
-            if (!sourceSha256.matches("[0-9a-f]{64}")
-                    || !sourceVersion.equals("sha256:" + sourceSha256)) {
-                throw new IllegalArgumentException(
-                        "source version and digest must identify the same bytes");
-            }
+            sourceVersion = MediaRuntimeContracts.requireOpaqueArtifactVersionId(
+                    required(sourceVersion, "sourceVersion"));
+            sourceSha256 = digest(sourceSha256, "sourceSha256");
             sourceOwnerId = required(sourceOwnerId, "sourceOwnerId");
             Objects.requireNonNull(sourceKind, "sourceKind");
             Objects.requireNonNull(humanConsentDisposition, "humanConsentDisposition");
@@ -154,7 +150,14 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             tenantId = required(tenantId, "tenantId");
             artifactId = required(artifactId, "artifactId");
             sourceVersion = required(sourceVersion, "sourceVersion");
-            sourceSha256 = required(sourceSha256, "sourceSha256");
+            sourceSha256 = digest(sourceSha256, "sourceSha256");
+            if (legacyDigestVersion(sourceVersion)) {
+                if (!sourceVersion.equals("sha256:" + sourceSha256)) {
+                    throw new IllegalArgumentException("legacy source version and digest must match");
+                }
+            } else {
+                sourceVersion = MediaRuntimeContracts.requireOpaqueArtifactVersionId(sourceVersion);
+            }
             principalId = required(principalId, "principalId");
             sourceOwnerId = required(sourceOwnerId, "sourceOwnerId");
             Objects.requireNonNull(sourceKind, "sourceKind");
@@ -176,6 +179,9 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
         }
 
         public boolean revoked() { return revokedAt != null; }
+
+        /** True only for an unmapped historical digest-keyed row; it cannot match a canonical version ID. */
+        public boolean legacyDigestOnly() { return legacyDigestVersion(sourceVersion); }
 
         public boolean expiredAt(Instant instant) {
             return !expiresAt.isAfter(Objects.requireNonNull(instant, "instant"));
@@ -204,6 +210,18 @@ public interface MediaSourceRightsAdministration extends AutoCloseable {
             throw new IllegalArgumentException(field + " must be bounded and have no surrounding whitespace");
         }
         return value;
+    }
+
+    private static String digest(String value, String field) {
+        String normalized = required(value, field).toLowerCase(Locale.ROOT);
+        if (!normalized.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException(field + " must be a SHA-256 digest");
+        }
+        return normalized;
+    }
+
+    private static boolean legacyDigestVersion(String value) {
+        return value != null && value.matches("sha256:[0-9a-f]{64}");
     }
 
     private static String optional(String value, String field) {

@@ -81,9 +81,9 @@ class MediaDevExplorerReferenceSceneLiveIT {
             String heroId = upload(port, tenant, principal, token, run + "-hero", "hero.png", "image/png", heroPng);
             String logoId = upload(port, tenant, principal, token, run + "-logo", "logo.png", "image/png", logoPng);
             String strangerId = upload(port, tenant, principal, token, run + "-stranger", "stranger.png", "image/png", strangerPng);
-            String heroVersion = "sha256:" + sha256(heroPng);
-            String logoVersion = "sha256:" + sha256(logoPng);
-            String strangerVersion = "sha256:" + sha256(strangerPng);
+            String heroVersion = storedArtifact(POSTGRES, tenant, principal, heroId).versionId();
+            String logoVersion = storedArtifact(POSTGRES, tenant, principal, logoId).versionId();
+            String strangerVersion = storedArtifact(POSTGRES, tenant, principal, strangerId).versionId();
             for (String[] attested : new String[][] {{heroId, heroVersion, "hero"}, {logoId, logoVersion, "logo"}}) {
                 post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", attested[0],
                         "artifactVersionId", attested[1], "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),

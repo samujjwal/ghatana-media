@@ -84,7 +84,12 @@ public final class MediaRightsConsentContracts {
     /** Derived lifecycle of one attestation as of a given instant. */
     public enum Status { PENDING_CONFIRMATION, CONFIRMED, NOT_REQUIRED_TO_CONFIRM, REVOKED, EXPIRED }
 
-    /** A statement by {@code attestingPrincipalId} about one exact artifact version. Immutable once appended. */
+    /**
+     * A statement by {@code attestingPrincipalId} about one exact artifact version. Immutable once appended.
+     * New statements use the opaque owner-issued version ID and keep {@code contentSha256} as a separate integrity
+     * binding. The digest-token form is accepted only while reading pre-V055 V036 records; it is never a canonical
+     * identity and the resolver does not treat it as one.
+     */
     public record Attestation(
             String tenantId,
             String attestationId,
@@ -105,8 +110,12 @@ public final class MediaRightsConsentContracts {
             artifactId = required(artifactId, "artifactId");
             artifactVersion = required(artifactVersion, "artifactVersion");
             contentSha256 = digest(contentSha256, "contentSha256");
-            if (!artifactVersion.equals("sha256:" + contentSha256)) {
-                throw new IllegalArgumentException("artifact version and content digest must identify the same bytes");
+            if (legacyDigestVersion(artifactVersion)) {
+                if (!artifactVersion.equals("sha256:" + contentSha256)) {
+                    throw new IllegalArgumentException("legacy artifact version and content digest must match");
+                }
+            } else {
+                artifactVersion = requireCanonicalVersionId(artifactVersion);
             }
             attestingPrincipalId = required(attestingPrincipalId, "attestingPrincipalId");
             Objects.requireNonNull(attestedAt, "attestedAt");
@@ -129,6 +138,13 @@ public final class MediaRightsConsentContracts {
         }
 
         public boolean expiredAt(Instant now) { return expiresAt != null && !expiresAt.isAfter(now); }
+
+        /** True only for a historical V036 digest-only row; it cannot authorize a canonical version ID. */
+        public boolean legacyDigestOnly() { return legacyDigestVersion(artifactVersion); }
+
+        private static boolean legacyDigestVersion(String value) {
+            return value != null && value.matches("sha256:[0-9a-f]{64}");
+        }
     }
 
     /** A different principal's confirmation of one attestation. */
@@ -175,16 +191,20 @@ public final class MediaRightsConsentContracts {
         }
     }
 
-    /** Exact lookup identity. The caller supplies the digest read from the real artifact record. */
+    /** Exact lookup identity. The opaque artifact version ID and digest from its real record are separate. */
     public record ResolutionRequest(
             String tenantId, String artifactId, String artifactVersion, String contentSha256, Scope scope) {
         public ResolutionRequest {
             tenantId = required(tenantId, "tenantId");
             artifactId = required(artifactId, "artifactId");
-            artifactVersion = required(artifactVersion, "artifactVersion");
-            contentSha256 = required(contentSha256, "contentSha256").toLowerCase(Locale.ROOT);
+            artifactVersion = requireCanonicalVersionId(artifactVersion);
+            contentSha256 = digest(contentSha256, "contentSha256");
             Objects.requireNonNull(scope, "scope");
         }
+    }
+
+    static String requireCanonicalVersionId(String value) {
+        return MediaRuntimeContracts.requireOpaqueArtifactVersionId(value);
     }
 
     /**

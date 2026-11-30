@@ -14,6 +14,7 @@ const expectedTenant = requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_TENANT");
 const expectedPrincipal = requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_PRINCIPAL");
 const expectedArtifactId = requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_ARTIFACT_ID");
 const expectedArtifactSha256 = requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_ARTIFACT_SHA256");
+const expectedArtifactVersionId = requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_ARTIFACT_VERSION_ID");
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
 const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
@@ -249,10 +250,12 @@ try {
   await page.getByRole("button", { name: "Read source artifact" }).click();
   const inspectedArtifact = page.getByLabel("Inspected source artifact");
   await inspectedArtifact.getByText(expectedArtifactId, { exact: true }).waitFor();
-  await inspectedArtifact.getByText(`sha256:${expectedArtifactSha256}`, { exact: true }).waitFor();
-  const artifactRead = apiRequests.find(({ method, url }) =>
-    method === "GET" && new URL(url).pathname === `/api/v1/artifacts/${expectedArtifactId}`);
-  assert.ok(artifactRead, "Chromium must inspect the exact owner artifact through the Vite proxy before attaching it");
+  await inspectedArtifact.getByText(expectedArtifactSha256, { exact: true }).waitFor();
+  const artifactRead = apiRequests.find(({ method, url }) => method === "GET"
+    && new URL(url).pathname === `/dev/v1/projects/${projectId}/source-artifacts/${expectedArtifactId}/metadata`);
+  assert.ok(artifactRead, "Chromium must inspect exact source metadata within the selected owner project before attaching it");
+  assert.ok(!apiRequests.some(({ url }) => new URL(url).pathname === `/api/v1/artifacts/${expectedArtifactId}`),
+    "the timeline selector must leave the canonical artifact response unchanged");
   await page.getByRole("note", { name: "Development scope" }).getByText("DEV_ONLY · NOT_ADMITTED").waitFor();
   await page.getByText(/does not verify decoder clock mapping, current rights, or render output/u).waitFor();
   const clipIdPattern = await page.locator("#clip-id").getAttribute("pattern");
@@ -278,7 +281,7 @@ try {
     clipId,
     sceneId,
     trackId,
-    source: { artifactId: expectedArtifactId, artifactVersionId: `sha256:${expectedArtifactSha256}` },
+    source: { artifactId: expectedArtifactId, artifactVersionId: expectedArtifactVersionId },
     sourceIn: {
       ticks: "9007199254740993", rateNumerator: "8000", rateDenominator: "1", clock: "SOURCE_PRESENTATION",
     },
@@ -289,7 +292,7 @@ try {
     storyDuration: { ticks: "24", rateNumerator: "24", rateDenominator: "1", clock: "STORY" },
   };
   assert.deepEqual(clipRevision.timelines[0].graph.clips, [expectedClip],
-    "the committed graph must pin the inspected exact SHA256 version and decimal-string rational times");
+    "the committed graph must pin the inspected opaque source version and decimal-string rational times");
   const clipEditRequest = apiRequests.find(({ method, url, body }) =>
     method === "POST" && url.endsWith(`/dev/v1/projects/${projectId}/timelines/${timelineId}/edits`)
       && body && JSON.parse(body).edits?.some((edit) => edit.type === "putClip"));

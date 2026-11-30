@@ -133,13 +133,14 @@ test("J-15 simulation POST is a DEV_ONLY supporting route without canonical acti
   assert.ok(route, "simulation creation remains outside PXD-232's seven operations");
   const binding = route.ownerDefinedConsumerBindings.find(({ id }) =>
     id === "media.dev.http-support.j15-hosted-simulation-run.v1");
-  assert.ok(binding, "J-15 PXD-244 has a source-bound DEV_ONLY run request");
-  assert.equal(binding.decisionRef, ".product-experience/decision-log.md#PXD-244");
+  assert.ok(binding, "PXD-273 binds the DEV_ONLY run to the PXD-244 scenario");
+  assert.equal(binding.decisionRef, ".product-experience/decision-log.md#PXD-273");
   assert.equal(binding.journeyRef, "J-15");
   assert.equal(binding.method, "POST");
   assert.equal(binding.path, "/dev/v1/simulations");
   assert.deepEqual(binding.request.requiredFields, ["requestId", "scenario"]);
   assert.equal(binding.request.scenario.schema, "media.dev.simulation-scenario.v1");
+  assert.equal(binding.request.scenario.exactExampleRef, ".product-experience/decision-log.md#PXD-244");
   assert.deepEqual(binding.response.outcomeValues, ["COMPLETED", "ABSTAINED"]);
   assert.equal(binding.response.firstRunStatus, 201);
   assert.equal(binding.response.exactReplayStatus, 200);
@@ -188,7 +189,7 @@ test("J-14 PXD-252 Newton run uses the DEV_ONLY supporting route without changin
   assert.deepEqual(binding.response.outcomeValues, ["COMPLETED", "ABSTAINED"]);
   assert.equal(binding.response.firstRunStatus, 201);
   assert.equal(binding.response.exactReplayStatus, 200);
-  assert.equal(binding.response.evidenceClass, "SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE");
+  assert.equal(binding.response.evidenceClass, "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE");
   assert.equal(binding.response.productionEligible, false);
   assert.equal(binding.canonicalActionRef, null);
   assert.equal(binding.canonicalOperationRef, null);
@@ -223,6 +224,84 @@ test("J-14 PXD-252 Newton run uses the DEV_ONLY supporting route without changin
     "the local run route remains outside the production API inventory");
   assert.equal(routeManifest.routes.some(({ path }) => path.startsWith("/dev/v1/")), false);
   assert.equal(Object.keys(publicOpenApi.paths).some((path) => path.startsWith("/dev/v1/")), false);
+});
+
+test("PXD-280 binds exact revision read and restore only as DEV_ONLY supporting routes", () => {
+  const p2 = p2Conventions.ownerDefinedDevelopmentOnlyApiCandidate;
+  const revisionRoute = p2.excludedSupportingRoutes.find(({ path }) =>
+    path === "/dev/v1/projects/{projectId}/revisions/{revisionId}");
+  const restoreRoute = p2.excludedSupportingRoutes.find(({ path }) =>
+    path === "/dev/v1/projects/{projectId}/restore");
+  assert.ok(revisionRoute, "exact revision read remains a supporting route");
+  assert.ok(restoreRoute, "restore remains a supporting route");
+
+  const revisionRead = revisionRoute.ownerDefinedConsumerBindings.find(({ id }) =>
+    id === "media.dev.http-support.j18-observed-project-revision-read.v1");
+  const restore = restoreRoute.ownerDefinedConsumerBindings.find(({ id }) =>
+    id === "media.dev.http-support.j18-observed-project-revision-restore.v1");
+  assert.ok(revisionRead);
+  assert.ok(restore);
+  for (const binding of [revisionRead, restore]) {
+    assert.equal(binding.decisionRef, ".product-experience/decision-log.md#PXD-280");
+    assert.equal(binding.journeyRef, "J-18");
+    assert.equal(binding.actionRef, "media.action.restore-observed-project-revision");
+    assert.equal(binding.runtimeAdmission, "NOT_ADMITTED");
+    assert.equal(binding.journeyAcceptance, "OPEN");
+    assert.equal(binding.canonicalApi, "unchanged; no route or response field is added to /api/v1");
+    assert.equal(binding.productionManifest,
+      "excluded from config/route-manifest.json and contracts/openapi/media.yaml");
+    assert.equal(binding.pairCount, "excluded from PXD-232 route/SDK pair population");
+  }
+
+  assert.equal(revisionRead.method, "GET");
+  assert.equal(revisionRead.path, revisionRoute.path);
+  assert.equal(revisionRead.canonicalOperationRef, null);
+  assert.match(revisionRead.canonicalOperationEquivalence, /^NOT_ESTABLISHED;/u);
+  assert.match(revisionRead.canonicalOperationEquivalence, /no arbitrary historical-revision query/u);
+  assert.match(revisionRead.request.pathOnly, /exact opaque projectId and revisionId/u);
+  assert.match(revisionRead.request.clientEligibility, /same active workspace session/u);
+  assert.match(revisionRead.request.clientEligibility, /does not enumerate revision history/u);
+  assert.deepEqual(revisionRead.request.currentPermissions, ["media:project:dev:read"]);
+  assert.match(revisionRead.request.enforcement, /recheck current project-read authority/u);
+  assert.match(revisionRead.request.serverEnforcement, /does not infer prior client observation/u);
+  assert.deepEqual(revisionRead.response.fields, ["revision", "scope"]);
+  assert.match(revisionRead.response.exactness, /never substitute the current head or another revision/u);
+  assert.equal(revisionRead.response.scope, "DEV_ONLY");
+  assert.match(revisionRead.refusal.NOT_FOUND_IN_CALLER_SCOPE, /without-global-existence-detail/u);
+  assert.match(revisionRead.boundary, /does not enumerate history/u);
+
+  assert.equal(restore.method, "POST");
+  assert.equal(restore.path, restoreRoute.path);
+  assert.equal(restore.operationRef, "media.operation.capability.media-project-restore");
+  assert.ok(operationIds.has(restore.operationRef), "restore semantics reference the exact P1 operation");
+  assert.deepEqual(restore.request.requiredFields, ["expectedHeadRevisionId", "targetRevisionId", "requestId"]);
+  assert.equal(restore.request.additionalProperties, false);
+  assert.match(restore.request.mappingToP1Semantics, /projectId=.*artifactId/u);
+  assert.match(restore.request.mappingToP1Semantics, /targetRevisionId=.*versionId/u);
+  assert.match(restore.request.mappingToP1Semantics, /expectedHeadRevisionId=.*parameters/u);
+  assert.match(restore.request.p1WireProjection, /^NOT_EQUIVALENT;/u);
+  assert.deepEqual(restore.request.currentPermissions, ["media:project:dev:read", "media:project:dev:write"]);
+  assert.match(restore.request.clientPrecondition, /same active workspace session/u);
+  assert.match(restore.request.enforcement, /route rechecks current project-write authority/u);
+  assert.match(restore.request.enforcement, /pre-read and post-readback separately require current project-read authority/u);
+  assert.match(restore.request.enforcement, /atomically compare expectedHeadRevisionId/u);
+  assert.match(restore.request.idempotency, /same request identity reconciles the same restore/u);
+  assert.match(restore.response.status, /201.*not the P1 result envelope or a restoreReceipt/u);
+  assert.match(restore.response.candidateChecks, /re-read current head/u);
+  assert.match(restore.response.candidateChecks, /new revision distinct from target and prior head/u);
+  assert.match(restore.response.finality, /201 alone does not confirm success/u);
+  assert.match(restore.response.uncertainty, /UNKNOWN.*same requestId/u);
+  assert.match(restore.refusal.CONFLICT, /expectedHeadRevisionId-is-stale/u);
+  assert.match(restore.refusal.UNKNOWN, /reconcile-same-requestId/u);
+  assert.match(restore.boundary, /distinct from PXD-075 local-draft Undo\/Redo/u);
+
+  assert.equal(p2.routeSdkBindings.length, 7, "PXD-280 support routes do not change PXD-232's denominator");
+  assert.equal(routeManifest.routes.some(({ path }) =>
+    [revisionRoute.path, restoreRoute.path].includes(path)), false,
+  "PXD-280 routes remain outside the production route manifest");
+  assert.equal([revisionRoute.path, restoreRoute.path]
+    .some((path) => Object.hasOwn(publicOpenApi.paths, path)), false,
+  "PXD-280 routes remain outside production OpenAPI");
 });
 
 test("PXD-268 lifecycle routes cross-reference exact P1/P3 definitions and remain NOT_ADMITTED", () => {

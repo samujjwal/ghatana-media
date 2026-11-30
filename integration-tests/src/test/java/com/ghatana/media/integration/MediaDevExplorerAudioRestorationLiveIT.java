@@ -98,7 +98,7 @@ class MediaDevExplorerAudioRestorationLiveIT {
             Wav clean = decodeWithFfmpeg(cleanBytes);
             byte[] degradedBytes = wav(clean.sampleRate(), degrade(clean.samples(), clean.sampleRate(), 12.0, 330.0, 0.6, 20261114L));
             String sourceId = upload(port, tenant, principal, token, "j07-ui-degraded-" + run, "degraded.wav", "audio/wav", degradedBytes);
-            String sourceVersion = "sha256:" + sha256(degradedBytes);
+            String sourceVersion = storedArtifact(POSTGRES, tenant, principal, sourceId).versionId();
             for (String[] target : new String[][] {{sourceId, sourceVersion}, {cleanId, cleanVersion}}) {
                 post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", target[0], "artifactVersionId", target[1],
                         "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),

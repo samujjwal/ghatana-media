@@ -251,7 +251,7 @@ final class MediaDevReferenceSceneRoutes {
     private static Map<String, Object> artifactView(MediaArtifact artifact) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("artifactId", artifact.artifactId());
-        view.put("artifactVersionId", artifact.version().value());
+        view.put("artifactVersionId", artifact.versionId());
         view.put("contentType", artifact.contentType());
         view.put("sizeBytes", artifact.sizeBytes());
         view.put("sha256", artifact.sha256());

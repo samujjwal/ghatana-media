@@ -92,16 +92,23 @@ class MediaDevProductionJourneyIT {
             String redId = upload(port, tenant, principal, token, run + "-red", "red.png", "image/png", red);
             String blueId = upload(port, tenant, principal, token, run + "-blue", "blue.png", "image/png", blue);
             String greenId = upload(port, tenant, principal, token, run + "-green", "green.png", "image/png", green);
+            String redVersion = storedArtifact(POSTGRES, tenant, principal, redId).versionId();
+            String blueVersion = storedArtifact(POSTGRES, tenant, principal, blueId).versionId();
+            String greenVersion = storedArtifact(POSTGRES, tenant, principal, greenId).versionId();
             byte[] narration = toneWav(48_000, 2);
             String narrationId = mp4
                     ? upload(port, tenant, principal, token, run + "-wav", "narration.wav", "audio/wav", narration)
                     : null;
+            String narrationVersion = mp4
+                    ? storedArtifact(POSTGRES, tenant, principal, narrationId).versionId() : null;
             // text/vtt must pass the durable store's format verification (signature + UTF-8 without NUL).
             byte[] captions = ("WEBVTT\n\n00:00.250 --> 00:00.750\nHello caption\n\n"
                     + "00:01.000 --> 00:01.500\nSecond cue\n").getBytes(StandardCharsets.UTF_8);
             String captionsId = mp4
                     ? upload(port, tenant, principal, token, run + "-vtt", "captions.vtt", "text/vtt", captions)
                     : null;
+            String captionsVersion = mp4
+                    ? storedArtifact(POSTGRES, tenant, principal, captionsId).versionId() : null;
 
             // 2. Project, timeline, scene, tracks, clips.
             String workspaceId = get(port, tenant, token, "/dev/v1/context", 200)
@@ -120,21 +127,21 @@ class MediaDevProductionJourneyIT {
                     Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                     Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main",
                             "trackKind", "VIDEO", "order", 0),
-                    stillClip("clip-red", redId, red, 0),
-                    stillClip("clip-blue", blueId, blue, 24)));
+                    stillClip("clip-red", redId, redVersion, 0),
+                    stillClip("clip-blue", blueId, blueVersion, 24)));
             if (mp4) {
                 edits.add(Map.of("type", "addTrack", "trackId", "audio-main", "sceneId", "scene-main",
                         "trackKind", "AUDIO", "order", 1));
                 edits.add(Map.of("type", "putClip", "clip", Map.of(
                         "clipId", "clip-narration", "sceneId", "scene-main", "trackId", "audio-main",
-                        "source", Map.of("artifactId", narrationId, "artifactVersionId", "sha256:" + sha256(narration)),
+                        "source", Map.of("artifactId", narrationId, "artifactVersionId", narrationVersion),
                         "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(48, "SOURCE_PRESENTATION"),
                         "storyStart", time(0, "STORY"), "storyDuration", time(48, "STORY"))));
                 edits.add(Map.of("type", "addTrack", "trackId", "caption-main", "sceneId", "scene-main",
                         "trackKind", "CAPTION", "order", 2));
                 edits.add(Map.of("type", "putClip", "clip", Map.of(
                         "clipId", "clip-captions", "sceneId", "scene-main", "trackId", "caption-main",
-                        "source", Map.of("artifactId", captionsId, "artifactVersionId", "sha256:" + sha256(captions)),
+                        "source", Map.of("artifactId", captionsId, "artifactVersionId", captionsVersion),
                         "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(48, "SOURCE_PRESENTATION"),
                         "storyStart", time(0, "STORY"), "storyDuration", time(48, "STORY"))));
             }
@@ -162,7 +169,7 @@ class MediaDevProductionJourneyIT {
                 }
                 assertThat(captionSource).as("caption clip lineage").isNotNull();
                 assertThat(captionSource.path("artifactId").asString()).isEqualTo(captionsId);
-                assertThat(captionSource.path("artifactVersionId").asString()).isEqualTo("sha256:" + sha256(captions));
+                assertThat(captionSource.path("artifactVersionId").asString()).isEqualTo(captionsVersion);
                 assertThat(captionSource.path("cueCount").asInt()).isEqualTo(2);
             }
 
@@ -285,7 +292,7 @@ class MediaDevProductionJourneyIT {
 
             // 8. Material edit: the revision review goes STALE; the immutable render and its review stay CURRENT.
             String newHead = post(port, tenant, token, editPath, Map.of("expectedHeadRevisionId", revisionId,
-                    "edits", List.of(stillClip("clip-green", greenId, green, 48)),
+                    "edits", List.of(stillClip("clip-green", greenId, greenVersion, 48)),
                     "requestId", "journey-edit-stale-" + run), 201)
                     .path("revision").path("revisionId").asString();
             assertThat(newHead).isNotEqualTo(revisionId);
@@ -320,11 +327,11 @@ class MediaDevProductionJourneyIT {
         return Map.of("ticks", Long.toString(ticks), "rateNumerator", "24", "rateDenominator", "1", "clock", clock);
     }
 
-    private static Map<String, Object> stillClip(String clipId, String artifactId, byte[] bytes, long startTicks)
-            throws Exception {
+    private static Map<String, Object> stillClip(String clipId, String artifactId, String artifactVersionId,
+                                                  long startTicks) {
         return Map.of("type", "putClip", "clip", Map.of(
                 "clipId", clipId, "sceneId", "scene-main", "trackId", "video-main",
-                "source", Map.of("artifactId", artifactId, "artifactVersionId", "sha256:" + sha256(bytes)),
+                "source", Map.of("artifactId", artifactId, "artifactVersionId", artifactVersionId),
                 "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(1, "SOURCE_PRESENTATION"),
                 "storyStart", time(startTicks, "STORY"), "storyDuration", time(24, "STORY")));
     }

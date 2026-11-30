@@ -140,7 +140,7 @@ final class MediaDevIntakeRuntime implements AutoCloseable {
             // Serialised with review decisions on the same lineage (single launcher process): a decision either commits
             // before the new head exists or is refused as stale, never both.
             Registration registration = withLineageLock(tenantId, principalId, lineageId, () -> ledger.register(
-                    tenantId, principalId, lineageId, artifact.artifactId(), artifact.version().value(),
+                    tenantId, principalId, lineageId, artifact.artifactId(), artifact.versionId(),
                     artifact.sha256(), artifact.sizeBytes(), probeJson));
             return new Registered(registration.version(), registration.deduplicated());
         } catch (LineageOwnershipException concealed) {
@@ -238,7 +238,7 @@ final class MediaDevIntakeRuntime implements AutoCloseable {
             throw new IntakeRefusedException(409, "INTAKE_ARTIFACT_INTEGRITY_FAILED",
                     "The artifact record does not match its immutable version; nothing was registered");
         }
-        if (found.isEmpty() || !found.get().version().value().equals(versionId)) {
+        if (found.isEmpty() || !found.get().versionId().equals(versionId)) {
             throw new IntakeRefusedException(404, "ARTIFACT_VERSION_NOT_FOUND",
                     "The exact artifact version is not available to this DEV_ONLY principal");
         }

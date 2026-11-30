@@ -2,14 +2,20 @@ import { DevContentError } from "@audio-video/ui/screens";
 import type { DevArtifactContentRequest, DevArtifactContentResponse } from "@audio-video/ui/screens";
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-const EXACT_VERSION = /^sha256:[0-9a-f]{64}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const SHA256 = /^[0-9a-f]{64}$/u;
+
+function isOpaqueArtifactVersionId(value: string): boolean {
+  return OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
+}
 
 /**
  * Loopback adapter for the DEV_ONLY exact-version content route (GET /dev/v1/artifacts/{id}/content).
  *
- * The exact version travels in the If-Match header and the bearer token in the Authorization header: neither is ever
- * placed in a URL. The whole body is read with a hard byte cap (refused before buffering when Content-Length is over
- * it, and again while streaming). No Range request is made: a larger artifact is refused with CONTENT_TOO_LARGE.
+ * The opaque version travels in the versionId query parameter, the digest travels as a strong If-Match ETag, and the
+ * bearer token travels in the Authorization header. The token is never placed in a URL. The whole body is read with a
+ * hard byte cap (refused before buffering when Content-Length is over it, and again while streaming). No Range
+ * request is made: a larger artifact is refused with CONTENT_TOO_LARGE.
  * The caller verifies the bytes' SHA-256, size and type; this adapter only moves bytes and types failures.
  */
 export function createDevArtifactContentClient(options: {
@@ -18,17 +24,18 @@ export function createDevArtifactContentClient(options: {
   readonly fetch?: typeof fetch;
 }): (request: DevArtifactContentRequest) => Promise<DevArtifactContentResponse> {
   const fetcher = options.fetch ?? fetch;
-  return async ({ artifactId, artifactVersionId, maxBytes }) => {
+  return async ({ artifactId, artifactVersionId, sha256, maxBytes }) => {
     const token = options.bearerToken();
     if (!token || token.startsWith("Bearer ")) throw new DevContentError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
-    if (!OPAQUE_ID.test(artifactId) || !EXACT_VERSION.test(artifactVersionId)) {
-      throw new DevContentError("INVALID_REQUEST", 0, "The artifact id or exact version is malformed. Nothing was requested.");
+    if (!OPAQUE_ID.test(artifactId) || !isOpaqueArtifactVersionId(artifactVersionId) || !SHA256.test(sha256)) {
+      throw new DevContentError("INVALID_REQUEST", 0, "The artifact id, opaque version, or content SHA-256 is malformed. Nothing was requested.");
     }
     let response: Response;
     try {
-      response = await fetcher.call(globalThis, `${options.origin}/dev/v1/artifacts/${encodeURIComponent(artifactId)}/content`, {
+      response = await fetcher.call(globalThis,
+        `${options.origin}/dev/v1/artifacts/${encodeURIComponent(artifactId)}/content?versionId=${encodeURIComponent(artifactVersionId)}`, {
         method: "GET", credentials: "omit", redirect: "error", cache: "no-store",
-        headers: { Authorization: `Bearer ${token}`, Accept: "*/*", "If-Match": artifactVersionId },
+        headers: { Authorization: `Bearer ${token}`, Accept: "*/*", "If-Match": `sha256:${sha256}` },
       });
     } catch {
       throw new DevContentError("TRANSPORT_ERROR", 0, "The local Media host did not return a response.");

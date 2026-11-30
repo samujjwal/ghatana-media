@@ -58,5 +58,14 @@ test("the page is DEV_ONLY, accessible, memory-token only, same-origin and sends
   assert.match(source, /X-Chunk-SHA256/u);
   assert.match(source, /nextChunkIndex/u, "continues from the server's offset");
   assert.match(source, /Idempotency-Key/u);
+  assert.match(source, /interface CompletedArtifact[\s\S]*artifactVersionId: string/u,
+    "upload completion must return an artifact version ID separately from its digest");
+  assert.ok(source.includes("const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;"),
+    "both digest-prefixed and bare digest aliases are rejected as version IDs");
+  assert.match(source, /DIGEST_VERSION_ID[\s\S]*artifact\.artifactVersionId/u,
+    "the completed artifact version must be validated as opaque");
+  assert.match(source, /artifactVersionId: artifact\.artifactVersionId/u,
+    "intake registration must use the upload host's artifact version ID");
+  assert.ok(!source.includes("artifactVersionId: `sha256:${artifact.sha256}`"), "the page must not synthesize a version ID from the digest");
   assert.ok(!/https?:\/\//u.test(source), "the page never names another origin");
 });

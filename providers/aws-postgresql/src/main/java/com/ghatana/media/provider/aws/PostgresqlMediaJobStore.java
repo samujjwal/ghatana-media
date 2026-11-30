@@ -35,6 +35,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -48,6 +49,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @doc.pattern Repository
  */
 public final class PostgresqlMediaJobStore implements MediaJobStore {
+    private static final String SCENE_TEXT_OBSERVATION_CREATE_V1 =
+            "media.operation.capability.media-vision-scene-text-observation-create";
+    private static final String SCENE_TEXT_OBSERVATION_MEDIA_TYPE =
+            "application/vnd.ghatana.media.scene-text-observation+json";
+    private static final long SCENE_TEXT_OBSERVATION_MAX_BYTES = 65_536L;
     private static final Set<String> VISION_V1_TYPED_INLINE_EMPTY_OUTPUT_OPERATION_REFS = Set.of(
             "media.operation.capability.media-vision-detect",
             "media.operation.capability.media-vision-classify",
@@ -92,6 +98,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             "media.operation.capability.media-vision-estimate-camera-motion",
             "media.operation.capability.media-vision-scene-text-region-track",
             "media.operation.capability.media-vision-scene-text-observation-create");
+    private static final Set<String> VISION_V1_ARTIFACT_OUTPUT_OPERATION_REFS = Set.of(
+            SCENE_TEXT_OBSERVATION_CREATE_V1);
     private static final Set<String> MULTIMODAL_V1_MAPPED_OUTPUT_OPERATION_REFS = Set.of(
             "media.operation.capability.media-multimodal-analyze-cross-modal",
             "media.operation.capability.media-multimodal-describe",
@@ -1002,12 +1010,17 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         boolean exactTypedInlineVisionBinding = isTypedInlineVisionV1(persistable);
         boolean completedEvent = "media.job.completed".equals(lifecycleEvent.eventType());
         boolean deferMultimodalOutputValidation = completedEvent && persistable.jobType() == JobType.MULTIMODAL;
+        boolean deferVisionArtifactOutputValidation = completedEvent
+                && isVisionArtifactOutputBinding(binding(persistable));
         boolean suppressUnmappedCompletionEvent = !deferMultimodalOutputValidation
+                && !deferVisionArtifactOutputValidation
                 && suppressUnmappedCompletionEvent(persistable, observation, lifecycleEvent, null);
         List<MediaArtifactVersionReference> completedOutputs = completedEvent && !deferMultimodalOutputValidation
+                && !deferVisionArtifactOutputValidation
                 && !suppressUnmappedCompletionEvent
                 ? parseCompletedOutputManifest(persistable) : List.of();
-        if (completedEvent && !deferMultimodalOutputValidation && !suppressUnmappedCompletionEvent) {
+        if (completedEvent && !deferMultimodalOutputValidation && !deferVisionArtifactOutputValidation
+                && !suppressUnmappedCompletionEvent) {
             validateCompletedOutputMapping(persistable, completedOutputs,
                     transcriptStore != null && transcriptDraft != null && transcriptVersionRef != null
                             && !transcriptVersionRef.isBlank(), attempt, null);
@@ -1024,6 +1037,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             Timestamp databaseDeadline = null;
             try {
                 boolean exactMappedMultimodalOutputBinding = false;
+                boolean exactMappedVisionArtifactOutputBinding = false;
                 if (deferMultimodalOutputValidation) {
                     PersistedJobOperationBinding persistedBinding = lockPersistedJobOperationBinding(
                             connection, expected);
@@ -1035,6 +1049,20 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         validateCompletedOutputMapping(
                                 persistable, completedOutputs, false, attempt, persistedBinding);
                         exactMappedMultimodalOutputBinding = isMappedMultimodalArtifactOutputBinding(persistedBinding);
+                    }
+                }
+                if (deferVisionArtifactOutputValidation) {
+                    PersistedJobOperationBinding persistedBinding = lockPersistedJobOperationBinding(
+                            connection, expected);
+                    requirePersistedOperationBinding(expected, persistedBinding);
+                    suppressUnmappedCompletionEvent = suppressUnmappedCompletionEvent(
+                            persistable, observation, lifecycleEvent, persistedBinding);
+                    if (!suppressUnmappedCompletionEvent) {
+                        completedOutputs = parseCompletedOutputManifest(persistable);
+                        validateCompletedOutputMapping(
+                                persistable, completedOutputs, false, attempt, persistedBinding);
+                        exactMappedVisionArtifactOutputBinding =
+                                isVisionArtifactOutputBinding(persistedBinding);
                     }
                 }
                 databaseDeadline = jobDeadline == null
@@ -1068,13 +1096,15 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     if (updateAttempt.executeUpdate() != 1) throw new IllegalStateException("Media attempt finality fence changed");
                 }
                 if (completedEvent && !suppressUnmappedCompletionEvent) {
-                    recordCompletedAttemptOutputs(connection, attempt, expected.principalId(), completedOutputs, now);
+                    recordCompletedAttemptOutputs(
+                            connection, attempt, expected.principalId(), completedOutputs, now, persistable);
                 }
                 String jobSql = "UPDATE media_processing_jobs SET provider_id=?,status=?,started_at=?,completed_at=?,"
                         + "result_json=?,failure_code=?,version=? WHERE tenant_id=? AND job_id=? AND version=? "
                         + "AND COALESCE(expected_artifact_version,'')=? AND lease_owner=? AND lease_token=? AND lease_expires_at>?"
                         + (databaseDeadline == null ? "" : " AND ? > clock_timestamp()")
                         + (exactTypedInlineVisionBinding || exactMappedMultimodalOutputBinding
+                                || exactMappedVisionArtifactOutputBinding
                                 ? " AND canonical_target_operation_ref=? AND canonical_target_operation_version=?"
                                 : "");
                 try (PreparedStatement updateJob = connection.prepareStatement(jobSql)) {
@@ -1094,7 +1124,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setLong(14, System.currentTimeMillis());
                     int nextParameter = 15;
                     if (databaseDeadline != null) updateJob.setTimestamp(nextParameter++, databaseDeadline);
-                    if (exactTypedInlineVisionBinding || exactMappedMultimodalOutputBinding) {
+                    if (exactTypedInlineVisionBinding || exactMappedMultimodalOutputBinding
+                            || exactMappedVisionArtifactOutputBinding) {
                         updateJob.setString(nextParameter++, persistable.canonicalTargetOperationRef());
                         updateJob.setLong(nextParameter, persistable.canonicalTargetOperationVersion());
                     }
@@ -1646,12 +1677,17 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         ProcessingJob persistable = sanitizeForPersistence(terminal);
         boolean completedEvent = "media.job.completed".equals(lifecycleEvent.eventType());
         boolean deferMultimodalOutputValidation = completedEvent && persistable.jobType() == JobType.MULTIMODAL;
+        boolean deferVisionArtifactOutputValidation = completedEvent
+                && isVisionArtifactOutputBinding(binding(persistable));
         boolean suppressUnmappedCompletionEvent = !deferMultimodalOutputValidation
+                && !deferVisionArtifactOutputValidation
                 && suppressUnmappedCompletionEvent(persistable, observation, lifecycleEvent, null);
         List<MediaArtifactVersionReference> completedOutputs = completedEvent && !deferMultimodalOutputValidation
+                && !deferVisionArtifactOutputValidation
                 && !suppressUnmappedCompletionEvent
                 ? parseCompletedOutputManifest(persistable) : List.of();
-        if (completedEvent && !deferMultimodalOutputValidation && !suppressUnmappedCompletionEvent) {
+        if (completedEvent && !deferMultimodalOutputValidation && !deferVisionArtifactOutputValidation
+                && !suppressUnmappedCompletionEvent) {
             validateCompletedOutputMapping(persistable, completedOutputs, false, attempt, null);
         }
         String resultJsonFromObservation = json(observation.result());
@@ -1666,6 +1702,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             connection.setAutoCommit(false);
             try {
                 boolean exactMappedMultimodalOutputBinding = false;
+                boolean exactMappedVisionArtifactOutputBinding = false;
                 if (deferMultimodalOutputValidation) {
                     PersistedJobOperationBinding persistedBinding = lockPersistedJobOperationBinding(
                             connection, expected);
@@ -1677,6 +1714,20 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         validateCompletedOutputMapping(
                                 persistable, completedOutputs, false, attempt, persistedBinding);
                         exactMappedMultimodalOutputBinding = isMappedMultimodalArtifactOutputBinding(persistedBinding);
+                    }
+                }
+                if (deferVisionArtifactOutputValidation) {
+                    PersistedJobOperationBinding persistedBinding = lockPersistedJobOperationBinding(
+                            connection, expected);
+                    requirePersistedOperationBinding(expected, persistedBinding);
+                    suppressUnmappedCompletionEvent = suppressUnmappedCompletionEvent(
+                            persistable, observation, lifecycleEvent, persistedBinding);
+                    if (!suppressUnmappedCompletionEvent) {
+                        completedOutputs = parseCompletedOutputManifest(persistable);
+                        validateCompletedOutputMapping(
+                                persistable, completedOutputs, false, attempt, persistedBinding);
+                        exactMappedVisionArtifactOutputBinding =
+                                isVisionArtifactOutputBinding(persistedBinding);
                     }
                 }
                 try (PreparedStatement updateAttempt = connection.prepareStatement(
@@ -1702,14 +1753,15 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     if (updateAttempt.executeUpdate() != 1) throw new IllegalStateException("Media attempt finality fence changed");
                 }
                 if (completedEvent && !suppressUnmappedCompletionEvent) {
-                    recordCompletedAttemptOutputs(connection, attempt, expected.principalId(), completedOutputs, now);
+                    recordCompletedAttemptOutputs(
+                            connection, attempt, expected.principalId(), completedOutputs, now, persistable);
                 }
                 try (PreparedStatement updateJob = connection.prepareStatement(
                         "UPDATE media_processing_jobs SET provider_id=?,status=?,started_at=?,completed_at=?,result_json=?,"
                                 + "failure_code=?,version=? WHERE tenant_id=? AND job_id=? AND version=? AND status='RUNNING' "
                                 + "AND COALESCE(expected_artifact_version,'')=? "
                                 + "AND (lease_expires_at IS NULL OR lease_expires_at<=?)"
-                                + (exactMappedMultimodalOutputBinding
+                                + (exactMappedMultimodalOutputBinding || exactMappedVisionArtifactOutputBinding
                                         ? " AND canonical_target_operation_ref=? AND canonical_target_operation_version=?"
                                         : ""))) {
                     updateJob.setString(1, persistable.providerId());
@@ -1724,7 +1776,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setLong(10, expected.version());
                     updateJob.setString(11, expected.expectedArtifactVersion());
                     updateJob.setLong(12, now);
-                    if (exactMappedMultimodalOutputBinding) {
+                    if (exactMappedMultimodalOutputBinding || exactMappedVisionArtifactOutputBinding) {
                         updateJob.setString(13, persistable.canonicalTargetOperationRef());
                         updateJob.setLong(14, persistable.canonicalTargetOperationVersion());
                     }
@@ -1860,7 +1912,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             case TRANSCODE -> validTranscodeResult(terminal, outputs, attempt);
             case TEXT_TO_SPEECH -> outputs.size() == 1;
             case SPEECH_TO_TEXT -> outputs.isEmpty() && transcriptCommitReady;
-            case VISION -> validTypedInlineVisionManifest(terminal, outputs);
+            case VISION -> validVisionArtifactManifest(terminal, outputs, persistedBinding)
+                    || validTypedInlineVisionManifest(terminal, outputs);
             case MULTIMODAL -> validMultimodalArtifactManifest(outputs, persistedBinding);
         };
         if (!valid) {
@@ -1878,6 +1931,26 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         return binding != null && binding.jobType() == JobType.MULTIMODAL
                 && Long.valueOf(1L).equals(binding.operationVersion())
                 && MULTIMODAL_V1_MAPPED_OUTPUT_OPERATION_REFS.contains(binding.operationRef());
+    }
+
+    private static boolean validVisionArtifactManifest(
+            ProcessingJob terminal, List<MediaArtifactVersionReference> outputs,
+            PersistedJobOperationBinding persistedBinding) {
+        return isVisionArtifactOutputBinding(persistedBinding)
+                && Objects.equals(terminal.canonicalTargetOperationRef(), persistedBinding.operationRef())
+                && Objects.equals(terminal.canonicalTargetOperationVersion(), persistedBinding.operationVersion())
+                && outputs.size() == 1;
+    }
+
+    private static boolean isVisionArtifactOutputBinding(PersistedJobOperationBinding binding) {
+        return binding != null && binding.jobType() == JobType.VISION
+                && Long.valueOf(1L).equals(binding.operationVersion())
+                && VISION_V1_ARTIFACT_OUTPUT_OPERATION_REFS.contains(binding.operationRef());
+    }
+
+    private static PersistedJobOperationBinding binding(ProcessingJob job) {
+        return new PersistedJobOperationBinding(
+                job.jobType(), job.canonicalTargetOperationRef(), job.canonicalTargetOperationVersion());
     }
 
     private static PersistedJobOperationBinding lockPersistedJobOperationBinding(
@@ -1912,9 +1985,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     }
 
     /**
-     * The current local VISION output-manifest mappings cover all 20 PDP-1 v1 typed-inline operations: their
-     * typed results are inline, nonpersistent, and create no MediaArtifact output. Keep this keyed to the exact
-     * persisted job binding; artifact-backed VISION mappings remain unsupported here.
+     * The local typed-inline VISION mappings cover all 20 PDP-1 v1 inline operations: their results are
+     * nonpersistent and create no MediaArtifact output. Keep this keyed to the exact job binding; the one
+     * locally supported artifact-backed operation is validated by validVisionArtifactManifest instead.
      */
     private static boolean validTypedInlineVisionManifest(
             ProcessingJob terminal, List<MediaArtifactVersionReference> outputs) {
@@ -2016,9 +2089,14 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         return VISION_V1_TYPED_INLINE_EMPTY_OUTPUT_OPERATION_REFS;
     }
 
+    /** Exact PDP-1 artifact-backed VISION refs currently implemented by the local output boundary. */
+    static Set<String> locallyImplementedVisionArtifactOutputOperationRefs() {
+        return VISION_V1_ARTIFACT_OUTPUT_OPERATION_REFS;
+    }
+
     private static void recordCompletedAttemptOutputs(
             Connection connection, ProcessingAttempt attempt, String expectedPrincipalId,
-            List<MediaArtifactVersionReference> outputs, long createdAt) throws SQLException {
+            List<MediaArtifactVersionReference> outputs, long createdAt, ProcessingJob terminal) throws SQLException {
         String principalId;
         try (PreparedStatement job = connection.prepareStatement(
                 "SELECT principal_id FROM media_processing_jobs WHERE tenant_id=? AND job_id=?")) {
@@ -2036,8 +2114,10 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         for (MediaArtifactVersionReference output : outputs) {
             String persistedVersionId;
             String persistedSha256;
+            String contentType;
+            long sizeBytes;
             try (PreparedStatement artifact = connection.prepareStatement(
-                    "SELECT version_id,sha256 FROM media_artifacts WHERE tenant_id=? AND artifact_id=? "
+                    "SELECT version_id,sha256,content_type,size_bytes FROM media_artifacts WHERE tenant_id=? AND artifact_id=? "
                             + "AND principal_id=? AND expires_at>? AND scan_status='CLEAN' FOR UPDATE")) {
                 artifact.setString(1, attempt.tenantId());
                 artifact.setString(2, output.artifactId());
@@ -2050,11 +2130,19 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     }
                     persistedVersionId = row.getString("version_id");
                     persistedSha256 = row.getString("sha256");
+                    contentType = row.getString("content_type");
+                    sizeBytes = row.getLong("size_bytes");
                 }
             }
             if (persistedVersionId == null || !persistedVersionId.equals(output.versionId())
                     || persistedSha256 == null || !persistedSha256.matches("[0-9a-f]{64}")) {
                 throw new SQLException("completed Media output artifact version does not match committed artifact state");
+            }
+            if (isVisionArtifactOutputBinding(binding(terminal))
+                    && (!SCENE_TEXT_OBSERVATION_MEDIA_TYPE.equals(contentType)
+                            || sizeBytes < 1 || sizeBytes > SCENE_TEXT_OBSERVATION_MAX_BYTES)) {
+                throw new SQLException(
+                        "scene-text observation output must match its source-defined media type and byte bound");
             }
             try (PreparedStatement insert = connection.prepareStatement(
                     "INSERT INTO media_processing_attempt_outputs "

@@ -438,7 +438,7 @@ public final class MediaDevVideoRuntime {
         }
         String graph = filterGraph(request.operations());
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.video.enhance.v1", source.artifactId(),
-                source.version().value(), source.sha256(), graph, request.crf());
+                source.versionId(), source.sha256(), graph, request.crf());
         return ledger.run(tenantId, principalId, LANE_ENHANCE, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs, resolution, ENHANCEMENT_SCHEMA, LANE_ENHANCE),
                 () -> produceEnhancement(tenantId, principalId, request, source, resolution, graph),
@@ -638,7 +638,7 @@ public final class MediaDevVideoRuntime {
             if (artifact.sizeBytes() > MAX_SOURCE_BYTES) {
                 throw new VideoRefusedException(422, "VIDEO_LIMIT_EXCEEDED", "a source exceeds the byte ceiling");
             }
-            if (admitted.add(artifact.artifactId() + "@" + artifact.version().value())) {
+            if (admitted.add(artifact.artifactId() + "@" + artifact.versionId())) {
                 Resolution one = admit(tenantId, artifact);
                 if (resolution == null) resolution = one;
             }
@@ -646,12 +646,12 @@ public final class MediaDevVideoRuntime {
         Resolution finalResolution = resolution;
         List<Object> parts = new ArrayList<>();
         parts.add("media.dev.video.compare.v1");
-        parts.add(reference == null ? "none" : reference.artifactId() + "@" + reference.version().value() + "@"
+        parts.add(reference == null ? "none" : reference.artifactId() + "@" + reference.versionId() + "@"
                 + reference.sha256());
         for (int i = 0; i < subjectSources.size(); i++) {
             MediaArtifact s = subjectSources.get(i);
             parts.add(request.subjects().get(i).label());
-            parts.add(s.artifactId() + "@" + s.version().value() + "@" + s.sha256());
+            parts.add(s.artifactId() + "@" + s.versionId() + "@" + s.sha256());
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.video.compare.v1", parts.toArray());
         return ledger.run(tenantId, principalId, LANE_COMPARE, request.requestId(), fingerprint,
@@ -1096,14 +1096,14 @@ public final class MediaDevVideoRuntime {
 
     MediaArtifact source(String tenantId, String principalId, String artifactId, String versionId) {
         return runtime.artifact(tenantId, principalId, artifactId)
-                .filter(found -> found.version().value().equals(versionId))
+                .filter(found -> found.versionId().equals(versionId))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
     }
 
     Resolution admit(String tenantId, MediaArtifact source) {
         Resolution resolution;
         try {
-            resolution = rights.resolve(new ResolutionRequest(tenantId, source.artifactId(), source.version().value(),
+            resolution = rights.resolve(new ResolutionRequest(tenantId, source.artifactId(), source.versionId(),
                     source.sha256(), Scope.PROCESSING));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
@@ -1133,7 +1133,7 @@ public final class MediaDevVideoRuntime {
     static Map<String, Object> sourceRef(MediaArtifact source) {
         Map<String, Object> ref = new LinkedHashMap<>();
         ref.put("artifactId", source.artifactId());
-        ref.put("artifactVersionId", source.version().value());
+        ref.put("artifactVersionId", source.versionId());
         ref.put("sha256", source.sha256());
         ref.put("contentType", source.contentType());
         return ref;

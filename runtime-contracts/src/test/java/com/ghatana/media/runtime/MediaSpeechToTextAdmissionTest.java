@@ -202,7 +202,7 @@ class MediaSpeechToTextAdmissionTest {
                 exactArtifact.tenantId(), exactArtifact.principalId(), exactArtifact.artifactId(),
                 exactArtifact.version(), exactArtifact.sha256(), "SPEECH_TO_TEXT", "speech-transcription",
                 qualifiedProfile.providerId(), qualifiedProfile.providerVersion(), ProcessingBoundary.LOCAL,
-                "us", ProviderDataRetention.NONE);
+                "us", ProviderDataRetention.NONE, exactArtifact.versionId());
         var authorizationEvidence = new MediaSourceAuthorizationContracts.Evidence(
                 "fixture-authority", "decision-1", exactArtifact.tenantId(), exactArtifact.principalId(),
                 exactArtifact.principalId(), exactArtifact.artifactId(), exactArtifact.version(),
@@ -212,7 +212,7 @@ class MediaSpeechToTextAdmissionTest {
                 Set.of(ProviderDataRetention.NONE), "rights-1", "policy-1", "policy-v1",
                 MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                "", "fixture-clock-evidence", 0, now.minusSeconds(1), now.plusSeconds(30));
+                "", "fixture-clock-evidence", 0, now.minusSeconds(1), now.plusSeconds(30), exactArtifact.versionId());
         var admitted = MediaSpeechToTextAdmission.evaluate(
                 qualifiedRequest, exactArtifact, qualifiedProfile, null, authorizationRequest,
                 new MediaSourceAuthorizationContracts.Decision(
@@ -220,6 +220,18 @@ class MediaSpeechToTextAdmissionTest {
                 true, true, clock);
         assertThat(admitted.disposition()).isEqualTo(MediaSpeechToTextAdmission.Disposition.ADMITTED);
         assertThat(admitted.reasons()).isEmpty();
+        var sameDigestDifferentVersion = new MediaSourceAuthorizationContracts.Request(
+                exactArtifact.tenantId(), exactArtifact.principalId(), exactArtifact.artifactId(),
+                exactArtifact.version(), exactArtifact.sha256(), "SPEECH_TO_TEXT", "speech-transcription",
+                qualifiedProfile.providerId(), qualifiedProfile.providerVersion(), ProcessingBoundary.LOCAL,
+                "us", ProviderDataRetention.NONE, "av1_other_source_version");
+        var wrongVersion = MediaSpeechToTextAdmission.evaluate(
+                qualifiedRequest, exactArtifact, qualifiedProfile, null, sameDigestDifferentVersion,
+                new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.ALLOWED, authorizationEvidence),
+                true, true, clock);
+        assertThat(wrongVersion.disposition()).isEqualTo(MediaSpeechToTextAdmission.Disposition.NOT_ADMITTED);
+        assertThat(wrongVersion.reasons()).contains(MediaSpeechToTextAdmission.Reason.RIGHTS_DECISION_MISMATCH);
         var missingWriter = MediaSpeechToTextAdmission.evaluate(
                 qualifiedRequest, exactArtifact, qualifiedProfile, null, authorizationRequest,
                 new MediaSourceAuthorizationContracts.Decision(
@@ -241,7 +253,7 @@ class MediaSpeechToTextAdmissionTest {
                 authorizationEvidence.policyVersion(), authorizationEvidence.sourceKind(),
                 authorizationEvidence.humanConsentDisposition(), authorizationEvidence.consentDecisionId(),
                 authorizationEvidence.sourceClockEvidenceRef(), authorizationEvidence.revocationEpoch(),
-                now.minusSeconds(31), now.minusSeconds(1));
+                now.minusSeconds(31), now.minusSeconds(1), authorizationEvidence.sourceVersionId());
         var staleAuthority = MediaSpeechToTextAdmission.evaluate(
                 qualifiedRequest, exactArtifact, qualifiedProfile, null, authorizationRequest,
                 new MediaSourceAuthorizationContracts.Decision(

@@ -98,7 +98,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         }
         try {
             SourceRecord record = readRecord(request.tenantId(), request.artifactId(),
-                    request.sourceVersion().value());
+                    request.sourceVersionId());
             if (record == null) return decision(MediaSourceAuthorizationContracts.Status.DENIED);
             MediaSourceAuthorizationContracts.Status scope = scopeStatus(record, request, Instant.now());
             if (scope != MediaSourceAuthorizationContracts.Status.ALLOWED) return decision(scope);
@@ -139,7 +139,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             if (decision.revokedAt != null) return decision(MediaSourceAuthorizationContracts.Status.REVOKED);
             if (!decision.expiresAt.isAfter(now)) return decision(MediaSourceAuthorizationContracts.Status.STALE);
             SourceRecord record = readRecord(request.tenantId(), request.artifactId(),
-                    request.sourceVersion().value());
+                    request.sourceVersionId());
             if (record == null) return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
             if (record.revoked() || record.revocationEpoch() != expectedEvidence.revocationEpoch()) {
                 return decision(MediaSourceAuthorizationContracts.Status.REVOKED);
@@ -200,6 +200,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         if (record.revoked()) return MediaSourceAuthorizationContracts.Status.REVOKED;
         if (record.expiredAt(now)) return MediaSourceAuthorizationContracts.Status.STALE;
         boolean scoped = record.principalId().equals(request.principalId())
+                && record.sourceVersion().equals(request.sourceVersionId())
                 && record.sourceSha256().equals(request.sourceSha256())
                 && record.allowedOperations().contains(request.operation().toLowerCase(java.util.Locale.ROOT))
                 && record.allowedPurposes().contains(request.purpose().toLowerCase(java.util.Locale.ROOT))
@@ -312,14 +313,14 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                         """)) {
                     select.setString(1, request.tenantId());
                     select.setString(2, request.artifactId());
-                    select.setString(3, request.sourceVersion().value());
+                    select.setString(3, request.sourceVersionId());
                     try (ResultSet row = select.executeQuery()) {
                         if (!row.next()) {
                             connection.rollback();
                             return decision(MediaSourceAuthorizationContracts.Status.DENIED);
                         }
                         current = PostgresqlMediaSourceRightsAdministration.readRecord(
-                                row, request.tenantId(), request.artifactId(), request.sourceVersion().value());
+                                row, request.tenantId(), request.artifactId(), request.sourceVersionId());
                     }
                 }
                 if (current.revocationEpoch() != observed.revocationEpoch() || current.revoked()) {
@@ -348,7 +349,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                     insert.setString(1, request.tenantId());
                     insert.setString(2, decisionId);
                     insert.setString(3, request.artifactId());
-                    insert.setString(4, request.sourceVersion().value());
+                    insert.setString(4, request.sourceVersionId());
                     insert.setString(5, request.principalId());
                     insert.setString(6, current.sourceOwnerId());
                     insert.setString(7, request.operation());
@@ -377,7 +378,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         }
         audit.info(
                 "MEDIA_SOURCE_AUTHORIZED tenantId={} artifactId={} sourceVersion={} decisionId={} policyDecisionId={} correlationFree",
-                request.tenantId(), request.artifactId(), request.sourceVersion(), decisionId,
+                request.tenantId(), request.artifactId(), request.sourceVersionId(), decisionId,
                 policy.decisionId());
         return new MediaSourceAuthorizationContracts.Decision(
                 MediaSourceAuthorizationContracts.Status.ALLOWED,
@@ -400,7 +401,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 record.allowedProviderRetentions(), decisionId, policy.decisionId(),
                 policy.policyVersion(), record.sourceKind(), record.humanConsentDisposition(),
                 record.consentDecisionId(), record.sourceClockEvidenceRef(), record.revocationEpoch(),
-                verifiedAt, expiresAt);
+                verifiedAt, expiresAt, request.sourceVersionId());
     }
 
     private record DecisionRow(
@@ -414,7 +415,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 MediaSourceAuthorizationContracts.Evidence evidence,
                 SourceRecord record) {
             return artifactId.equals(request.artifactId())
-                    && sourceVersion.equals(request.sourceVersion().value())
+                    && sourceVersion.equals(request.sourceVersionId())
                     && principalId.equals(request.principalId())
                     && operation.equals(request.operation())
                     && purpose.equals(request.purpose())
@@ -461,7 +462,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 record.allowedProviderRetentions(), decision.decisionId(), decision.policyDecisionId(),
                 decision.policyVersion(), record.sourceKind(), record.humanConsentDisposition(),
                 record.consentDecisionId(), record.sourceClockEvidenceRef(), record.revocationEpoch(),
-                decision.decidedAt(), decision.expiresAt());
+                decision.decidedAt(), decision.expiresAt(), request.sourceVersionId());
     }
 
     private DecisionRow readDecisionForUpdate(String tenantId, String decisionId) {
@@ -557,7 +558,8 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             MediaSourceAuthorizationContracts.Request request, SourceRecord record) {
         java.util.Map<String, String> attributes = new java.util.LinkedHashMap<>();
         attributes.put("operation", request.operation());
-        attributes.put("sourceVersion", request.sourceVersion().value());
+        attributes.put("sourceVersion", request.sourceVersionId());
+        attributes.put("sourceSha256", request.sourceSha256());
         attributes.put("purpose", request.purpose());
         attributes.put("provenanceRef", record.provenanceRef());
         if (!record.consentDecisionId().isBlank()) {

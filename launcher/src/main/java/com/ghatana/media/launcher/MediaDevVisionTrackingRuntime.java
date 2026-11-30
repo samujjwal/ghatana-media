@@ -199,7 +199,7 @@ public final class MediaDevVisionTrackingRuntime {
         // Rights were re-checked above on every call (a revoked source refuses even a replay). The ledger maps the
         // requestId to its registered tracks, so the (nondeterministic) detector runs at most once per request.
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.vision.track.v1", source.artifactId(),
-                source.version().value(), source.sha256(), request.maxFrames(), request.strideFrames(),
+                source.versionId(), source.sha256(), request.maxFrames(), request.strideFrames(),
                 request.minIou(), request.maxMissedFrames());
         return ledger.run(tenantId, principalId, LANE_TRACK, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs, resolution, LANE_TRACK),
@@ -406,7 +406,7 @@ public final class MediaDevVisionTrackingRuntime {
                     "source exceeds the byte ceiling");
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.vision.roi.v1", source.artifactId(),
-                source.version().value(), source.sha256(), request.tasks().stream().sorted().toList(),
+                source.versionId(), source.sha256(), request.tasks().stream().sorted().toList(),
                 request.roi().x(), request.roi().y(), request.roi().width(), request.roi().height(),
                 request.frameIndex());
         return ledger.run(tenantId, principalId, LANE_ROI, request.requestId(), fingerprint,
@@ -561,7 +561,7 @@ public final class MediaDevVisionTrackingRuntime {
         Resolution resolution;
         try {
             resolution = vision.rights().resolve(new ResolutionRequest(tenantId, source.artifactId(),
-                    source.version().value(), source.sha256(), Scope.PROCESSING));
+                    source.versionId(), source.sha256(), Scope.PROCESSING));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(vision.rights().resolverId());
         }

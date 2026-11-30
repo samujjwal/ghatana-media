@@ -87,13 +87,15 @@ class MediaDevExplorerLiveSessionLiveIT {
             // consent subjects: a PROCESSING statement, and a VOICE_OR_LIKENESS_USE statement confirmed by a second principal
             byte[] processing = solidPng(0xFF112233);
             String processingId = upload(port, tenant, principal, token, run + "-p", "consent-p.png", "image/png", processing);
+            String processingVersion = storedArtifact(POSTGRES, tenant, principal, processingId).versionId();
             post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", processingId,
-                    "artifactVersionId", "sha256:" + sha256(processing), "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
+                    "artifactVersionId", processingVersion, "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
                     "basis", "TEST: synthetic oscillator tone in an automated test; a statement by a synthetic test principal, not a legal determination"), 201);
             byte[] voice = solidPng(0xFF332211);
             String voiceId = upload(port, tenant, principal, token, run + "-v", "consent-v.png", "image/png", voice);
+            String voiceVersion = storedArtifact(POSTGRES, tenant, principal, voiceId).versionId();
             String attestation = post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", voiceId,
-                    "artifactVersionId", "sha256:" + sha256(voice), "statementKind", "IDENTIFIABLE_PERSON_CONSENT",
+                    "artifactVersionId", voiceVersion, "statementKind", "IDENTIFIABLE_PERSON_CONSENT",
                     "scopes", List.of("VOICE_OR_LIKENESS_USE"),
                     "basis", "TEST: synthetic oscillator tone, no real person; a statement by a synthetic test principal, not real consent"), 201)
                     .path("attestationId").asString();
@@ -110,9 +112,9 @@ class MediaDevExplorerLiveSessionLiveIT {
             Map<String, String> env = builder.environment();
             env.put("MEDIA_DEV_LIVE_BROWSER_TOKEN", token);
             env.put("MEDIA_DEV_LIVE_CONSENT_ID", processingId);
-            env.put("MEDIA_DEV_LIVE_CONSENT_VERSION", "sha256:" + sha256(processing));
+            env.put("MEDIA_DEV_LIVE_CONSENT_VERSION", processingVersion);
             env.put("MEDIA_DEV_LIVE_VOICE_ID", voiceId);
-            env.put("MEDIA_DEV_LIVE_VOICE_VERSION", "sha256:" + sha256(voice));
+            env.put("MEDIA_DEV_LIVE_VOICE_VERSION", voiceVersion);
             env.put("MEDIA_DEV_LIVE_VOICE_ATTESTATION", attestation);
             env.put("MEDIA_DEV_LIVE_POLL_MS", Long.toString(POLL_MS));
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));

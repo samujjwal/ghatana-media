@@ -98,6 +98,7 @@ class MediaSubjectIsolationHttpIT {
         assertThat(completed.statusCode()).as("complete upload: %s", completed.body()).isEqualTo(201);
         JsonNode artifact = MAPPER.readTree(completed.body());
         String artifactId = artifact.get("artifactId").asText();
+        assertThat(artifact.has("artifactVersionId")).as("canonical artifact response does not expose the internal version ID").isFalse();
 
         HttpResponse<String> ownerArtifact = send("GET", "/api/v1/artifacts/" + artifactId,
                 TENANT, ownerToken, null, "");
@@ -256,11 +257,9 @@ class MediaSubjectIsolationHttpIT {
                                                byte[] expectedBytes, String expectedSha) throws Exception {
         JsonNode artifact = MAPPER.readTree(response.body());
         assertThat(artifact.path("artifactId").asText()).isEqualTo(artifactId);
+        assertThat(artifact.has("artifactVersionId")).as("canonical artifact response does not expose the internal version ID").isFalse();
         assertThat(artifact.path("sizeBytes").asLong()).isEqualTo(expectedBytes.length);
         assertThat(artifact.path("sha256").asText()).isEqualTo(expectedSha);
-        // The contract's immutable content version is derived from its persisted SHA-256.
-        assertThat(com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion
-                .fromSha256(artifact.path("sha256").asText()).value()).isEqualTo("sha256:" + expectedSha);
 
         String reference = artifact.path("objectReference").asText();
         URI objectUri = URI.create(reference);
@@ -270,13 +269,15 @@ class MediaSubjectIsolationHttpIT {
         // Match the API locator to the durable metadata row before using that row's object binding.
         try (var connection = DriverManager.getConnection(jdbcUrl, "sa", "");
              var statement = connection.prepareStatement(
-                     "SELECT size_bytes,sha256,object_reference FROM media_artifacts "
+                     "SELECT version_id,size_bytes,sha256,object_reference FROM media_artifacts "
                              + "WHERE tenant_id=? AND artifact_id=? AND principal_id=?")) {
             statement.setString(1, TENANT);
             statement.setString(2, artifactId);
             statement.setString(3, "subject-owner");
             try (var rows = statement.executeQuery()) {
                 assertThat(rows.next()).isTrue();
+                assertThat(rows.getString("version_id")).isNotBlank()
+                        .isNotEqualTo("sha256:" + expectedSha).isNotEqualTo(expectedSha);
                 assertThat(rows.getLong("size_bytes")).isEqualTo(expectedBytes.length);
                 assertThat(rows.getString("sha256")).isEqualTo(expectedSha);
                 assertThat(rows.getString("object_reference")).isEqualTo(reference);

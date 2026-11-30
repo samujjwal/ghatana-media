@@ -90,13 +90,14 @@ class MediaDevTranslatedDubbedVideoIT {
     private static final double DUB_WER_MAX = 0.30;
 
     @Test
-    void englishNarratedVideoBecomesTranslatedAndDubbedSpanishVideoAndTheFaultSuiteHolds() throws Exception {
+    void translatedDubCandidateSurvivesFaultSuiteWhileProjectRenderFailsClosedWithoutWorkspaceAuthority() throws Exception {
         try (Live live = Live.start()) {
             // ---- real input: Kokoro English narration over generated on-screen content, muxed to MP4 ----
             Source source = live.buildSource();
             String narrationId = live.upload("narration-en.wav", "audio/wav", source.wav);
-            String narrationVersion = "sha256:" + sha256(source.wav);
+            String narrationVersion = storedArtifact(POSTGRES, live.tenant, live.owner, narrationId).versionId();
             String videoId = live.upload("source-en.mp4", "video/mp4", source.mp4);
+            String videoVersion = storedArtifact(POSTGRES, live.tenant, live.owner, videoId).versionId();
             System.out.println("J16_SOURCE mp4Bytes=" + source.mp4.length + " wavBytes=" + source.wav.length
                     + " narration=" + NARRATION);
 
@@ -118,7 +119,7 @@ class MediaDevTranslatedDubbedVideoIT {
 
             // ---- Whisper English transcript of the exact narration version ----
             String attestationId = live.attest(narrationId, narrationVersion);
-            live.attest(videoId, "sha256:" + sha256(source.mp4));
+            live.attest(videoId, videoVersion);
             JsonNode stt = live.ownerPost("/dev/v1/speech/transcriptions", sttBody, 201);
             String transcriptId = stt.path("transcript").path("artifact").path("artifactId").asString();
             String transcriptVersion = stt.path("transcript").path("artifact").path("artifactVersionId").asString();
@@ -310,52 +311,40 @@ class MediaDevTranslatedDubbedVideoIT {
                     + "\" WER=" + dubWer + " CER=" + dubCer);
             assertThat(dubWer).as("Whisper es recognizes the dubbed speech as the translation").isLessThanOrEqualTo(DUB_WER_MAX);
 
-            // ---- dubbed MP4: source frame + Spanish dub + Spanish captions through the existing timeline render ----
+            // ---- candidate composition is authored; the render boundary must fail closed without exact
+            //      workspace/project/revision-scoped source-use authority ----
             byte[] frame = live.extractFrame(source);
             String frameId = live.upload("source-frame.png", "image/png", frame);
+            String frameVersion = storedArtifact(POSTGRES, live.tenant, live.owner, frameId).versionId();
             long ticks = Math.max(1, (long) Math.floor(wavSeconds * 24));
             String workspaceId = live.ownerGet("/dev/v1/context", 200).path("selectedAuthorizedWorkspaceId").asString();
             JsonNode project = live.ownerPost("/dev/v1/projects", Map.of("selectedAuthorizedWorkspaceId", workspaceId,
                     "title", "J-16 dubbed video " + live.run, "requestId", "j16-project-" + live.run), 201);
             String projectId = project.path("project").path("projectId").asString();
             String head = live.ownerPost("/dev/v1/projects/" + projectId + "/timelines", Map.of("expectedHeadRevisionId",
-                    project.path("initialRevision").path("revisionId").asString(), "timelineId", "timeline-main"), 201)
+                    project.path("initialRevision").path("revisionId").asString(), "timelineId", "timeline-main",
+                    "requestId", "j16-timeline-create-" + live.run), 201)
                     .path("revision").path("revisionId").asString();
             String revisionId = live.ownerPost("/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
-                    "expectedHeadRevisionId", head, "edits", List.of(
+                    "expectedHeadRevisionId", head, "requestId", "j16-timeline-edit-" + live.run + "-" + head,
+                    "edits", List.of(
                             Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                             Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main", "trackKind", "VIDEO", "order", 0),
-                            clip("clip-frame", "video-main", frameId, "sha256:" + sha256(frame), 1, ticks),
+                            clip("clip-frame", "video-main", frameId, frameVersion, 1, ticks),
                             Map.of("type", "addTrack", "trackId", "audio-dub", "sceneId", "scene-main", "trackKind", "AUDIO", "order", 1),
                             clip("clip-dub", "audio-dub", audioId, audioVersion, ticks, ticks),
                             Map.of("type", "addTrack", "trackId", "caption-es", "sceneId", "scene-main", "trackKind", "CAPTION", "order", 2),
                             clip("clip-captions", "caption-es", captionsId, captionsVersion, ticks, ticks))), 201)
                     .path("revision").path("revisionId").asString();
-            JsonNode render = live.ownerPost("/dev/v1/projects/" + projectId + "/renders", Map.of("requestId", "j16-render-" + live.run,
-                    "revisionId", revisionId, "timelineId", "timeline-main", "width", 320, "height", 180, "framesPerSecond", 10,
-                    "format", "mp4"), 201);
-            String renderId = render.path("renderId").asString();
-            byte[] mp4 = s3Bytes(LOCALSTACK, live.bucket, storedArtifact(POSTGRES, live.tenant, live.owner, renderId));
-            assertThat(sha256(mp4)).isEqualTo(render.path("artifact").path("sha256").asString());
-            JsonNode mp4Probe = probe(mp4, "mp4");
-            assertThat(stream(mp4Probe, "video").path("codec_name").asString()).isEqualTo("h264");
-            assertThat(stream(mp4Probe, "audio").path("codec_name").asString()).isEqualTo("aac");
-            assertThat(stream(mp4Probe, "subtitle")).as("Spanish captions are in the MP4").isNotNull();
-            double mp4AudioSeconds = Double.parseDouble(stream(mp4Probe, "audio").path("duration").asString("0"));
-            assertThat(mp4AudioSeconds).isBetween(wavSeconds - 0.3, wavSeconds + 0.3);
-            Decoded mp4Audio = decode(mp4, "mp4");
-            System.out.println("J16_DUBBED_MP4 bytes=" + mp4.length + " audioSeconds=" + mp4AudioSeconds + " rms=" + mp4Audio.rms()
-                    + " streams=" + mp4Probe.path("streams").size());
-            assertThat(mp4Audio.rms()).as("the Spanish dub is audible in the MP4").isGreaterThan(100.0);
-            String subtitles = live.subtitleText(mp4);
-            assertThat(normalize(subtitles)).contains(normalize(finalText.get(0)).substring(0, 20));
-            boolean dubSourced = false;
-            boolean captionSourced = false;
-            for (JsonNode sourceRef : render.path("lineage").path("sources")) {
-                if (audioId.equals(sourceRef.path("artifactId").asString())) dubSourced = true;
-                if (captionsId.equals(sourceRef.path("artifactId").asString())) captionSourced = true;
-            }
-            assertThat(dubSourced && captionSourced).as("render lineage names the exact dub and caption versions").isTrue();
+            int renderRowsBefore = live.rows("renderSchema");
+            HttpResponse<String> renderBlocked = live.owner("POST", "/dev/v1/projects/" + projectId + "/renders",
+                    Map.of("requestId", "j16-render-" + live.run, "revisionId", revisionId,
+                            "timelineId", "timeline-main", "width", 320, "height", 180,
+                            "framesPerSecond", 10, "format", "mp4"));
+            assertThat(renderBlocked.statusCode()).as(renderBlocked.body()).isEqualTo(503);
+            assertThat(renderBlocked.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE", "UNAVAILABLE");
+            assertThat(live.rows("renderSchema")).as("blocked project render registered no output")
+                    .isEqualTo(renderRowsBefore);
 
             // ---- idempotent dub: the same request replays and runs no model ----
             int dubRowsAfter = live.rows("dubSchema");

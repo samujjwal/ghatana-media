@@ -104,7 +104,7 @@ final class MediaDevRightsRuntime implements AutoCloseable {
             exactArtifact(tenantId, principalId, supporting.substring(0, at), supporting.substring(at + 1));
         }
         return authority.attest(new AuthenticatedPrincipal(tenantId, principalId, Instant.now()), new AttestRequest(
-                artifact.artifactId(), artifact.version().value(), artifact.sha256(), statement.kind(),
+                artifact.artifactId(), artifact.versionId(), artifact.sha256(), statement.kind(),
                 statement.scopes(), statement.basis(), supporting, statement.requestedConfirmerPrincipalId(),
                 statement.expiresAt()));
     }
@@ -141,16 +141,16 @@ final class MediaDevRightsRuntime implements AutoCloseable {
         Map<Scope, Resolution> admission = new EnumMap<>(Scope.class);
         for (Scope scope : Scope.values()) {
             admission.put(scope, authority.resolve(new ResolutionRequest(
-                    tenantId, artifact.artifactId(), artifact.version().value(), artifact.sha256(), scope)));
+                    tenantId, artifact.artifactId(), artifact.versionId(), artifact.sha256(), scope)));
         }
-        return new VersionView(authority.listForVersion(tenantId, artifact.artifactId(), artifact.version().value()), admission);
+        return new VersionView(authority.listForVersion(tenantId, artifact.artifactId(), artifact.versionId()), admission);
     }
 
     Clock clock() { return clock; }
 
     private MediaArtifact exactArtifact(String tenantId, String principalId, String artifactId, String versionId) {
         return runtime.artifact(tenantId, principalId, artifactId)
-                .filter(found -> found.version().value().equals(versionId))
+                .filter(found -> found.versionId().equals(versionId))
                 .orElseThrow(ArtifactVersionUnavailableException::new);
     }
 

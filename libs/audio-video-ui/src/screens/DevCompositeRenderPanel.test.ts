@@ -11,12 +11,12 @@ import {
 afterEach(cleanup);
 
 const hex = (c: string): string => c.repeat(64);
-const VERSION = `sha256:${hex("a")}`;
+const VERSION = "av1-source-video-a";
 const capabilitiesBody = (): unknown => ({ scope: "DEV_ONLY", videoSourceTypes: ["video/mp4"], audioSourceTypes: ["audio/wav"],
   captionModes: ["MUX", "BURN", "BOTH"], gapPolicies: ["REFUSE", "BLACK"], note: "A video clip's embedded audio is not used.",
   limits: { maxClips: 64, maxTimelineSeconds: 120, maxOutputBytes: 67108864 } });
 const renderBody = (replayed = false): unknown => ({ schema: "media.dev.composite-render.v1", scope: "DEV_ONLY", renderId: "render-1", replayed,
-  artifact: { artifactId: "render-1", artifactVersionId: `sha256:${hex("b")}`, contentType: "video/mp4", sizeBytes: 1234, sha256: hex("b") },
+  artifact: { artifactId: "render-1", artifactVersionId: "av1-composite-render-b", contentType: "video/mp4", sizeBytes: 1234, sha256: hex("b") },
   lineage: { width: 320, height: 240, framesPerSecond: 25, frameCount: 100, durationSeconds: "4.000000000",
     sources: [{ clipId: "v-a", trackKind: "VIDEO", artifactId: "a", artifactVersionId: VERSION, sha256: hex("a") }],
     composition: { captionMode: "BOTH", captionCueCount: 2 },
@@ -56,12 +56,20 @@ describe("composite render boundary", () => {
     expect(() => parseCompositeCapabilities({ scope: "PROD", limits: {} })).toThrow(DevCompositeHostError);
   });
 
-  it("parses a render view and refuses a version that is not sha256 of its digest", () => {
+  it("parses opaque artifact IDs separately from SHA-256 and rejects digest-shaped IDs", () => {
     const view = parseCompositeRender({ status: 201, body: renderBody() });
     expect(view).toMatchObject({ renderId: "render-1", frameCount: 100, measured: { videoCodec: "h264", subtitleCodec: "mov_text" } });
-    const bad = renderBody() as { artifact: { artifactVersionId: string } };
-    bad.artifact.artifactVersionId = `sha256:${hex("c")}`;
-    expect(() => parseCompositeRender({ status: 201, body: bad })).toThrow(DevCompositeHostError);
+    expect(view.artifact).toMatchObject({ artifactVersionId: "av1-composite-render-b", sha256: hex("b") });
+    for (const alias of [`sha256:${hex("c")}`, hex("c")]) {
+      const bad = renderBody() as { artifact: { artifactVersionId: string } };
+      bad.artifact.artifactVersionId = alias;
+      expect(() => parseCompositeRender({ status: 201, body: bad })).toThrow(DevCompositeHostError);
+    }
+    for (const alias of [`sha256:${hex("c")}`, hex("c")]) {
+      const bad = renderBody() as { lineage: { sources: { artifactVersionId: string }[] } };
+      bad.lineage.sources[0]!.artifactVersionId = alias;
+      expect(() => parseCompositeRender({ status: 201, body: bad })).toThrow(DevCompositeHostError);
+    }
     expect(() => parseCompositeRender({ status: 201, body: { scope: "DEV_ONLY" } })).toThrow(DevCompositeHostError);
   });
 
@@ -92,11 +100,16 @@ describe("DevCompositeRenderPanel", () => {
     const row = screen.getByRole("group", { name: "Clip 1" });
     fireEvent.change(within(row).getByLabelText("Clip id"), { target: { value: "v-a" } });
     fireEvent.change(within(row).getByLabelText("Artifact id"), { target: { value: "artifact-a" } });
-    fireEvent.change(within(row).getByLabelText("Exact version"), { target: { value: "sha256:abc" } });
+    fireEvent.change(within(row).getByLabelText("Opaque artifact version ID"), { target: { value: "sha256:abc" } });
     fireEvent.click(screen.getByRole("button", { name: "Place clips on the timeline" }));
-    expect(await screen.findByText(/Clip 1: the exact version must be sha256/u)).toBeTruthy();
+    expect(await screen.findByText(/Clip 1: enter a bounded opaque artifact version ID/u)).toBeTruthy();
     expect(port.applyEdits).not.toHaveBeenCalled();
-    fireEvent.change(within(row).getByLabelText("Exact version"), { target: { value: VERSION } });
+    for (const alias of [`sha256:${hex("c")}`, hex("c")]) {
+      fireEvent.change(within(row).getByLabelText("Opaque artifact version ID"), { target: { value: alias } });
+      fireEvent.click(screen.getByRole("button", { name: "Place clips on the timeline" }));
+      expect(port.applyEdits).not.toHaveBeenCalled();
+    }
+    fireEvent.change(within(row).getByLabelText("Opaque artifact version ID"), { target: { value: VERSION } });
     fireEvent.click(screen.getByLabelText(/Create the scene and tracks first/u));
     fireEvent.click(screen.getByRole("button", { name: "Place clips on the timeline" }));
     await waitFor(() => expect(port.applyEdits).toHaveBeenCalledTimes(1));
@@ -111,6 +124,8 @@ describe("DevCompositeRenderPanel", () => {
     expect(await screen.findByText(/320 x 240 at 25 fps, 100 frames/u)).toBeTruthy();
     expect(screen.getByText(hex("b"))).toBeTruthy();
     expect(screen.getByText("v-a")).toBeTruthy();
+    expect(screen.getByText(VERSION)).toBeTruthy();
+    expect(screen.getByText(hex("a"))).toBeTruthy();
     // an unchanged request reuses its requestId (a replay), a changed one gets a fresh id
     fireEvent.click(screen.getByRole("button", { name: "Render finished master" }));
     await waitFor(() => expect(port.render).toHaveBeenCalledTimes(2));

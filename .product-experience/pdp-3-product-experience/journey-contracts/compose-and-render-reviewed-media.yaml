@@ -106,6 +106,7 @@ steps:
       - media.action.trim-track
       - media.action.edit-transition-or-caption-alignment
       - media.action.inspect-artifact
+      - media.action.select-project-source-version
       - media.action.validate-composition
     surfaceRefs:
       - media.surface.web
@@ -190,6 +191,7 @@ steps:
         - media.action.trim-track
         - media.action.edit-transition-or-caption-alignment
         - media.action.inspect-artifact
+        - media.action.select-project-source-version
         - media.action.validate-composition
       choiceSet:
         status: SOURCE_BOUND_ACTION_SET; USER_SELECTION_REQUIRED
@@ -223,6 +225,14 @@ steps:
             semanticRole: DOMAIN_OPERATION
             operationRefs:
               - media.operation-slice.inspect-artifact
+            capabilityRefs: [ media.artifact.inspect ]
+            requirementRefs: [ MEDIA-REQ-CAP-ARTIFACT ]
+            selection: EXPLICIT_USER_SELECTION_REQUIRED
+            runtimeAdmission: NOT_ADMITTED
+          - actionRef: media.action.select-project-source-version
+            semanticRole: DOMAIN_OPERATION
+            operationRefs:
+              - media.operation-slice.inspect-project-source-metadata
             capabilityRefs: [ media.artifact.inspect ]
             requirementRefs: [ MEDIA-REQ-CAP-ARTIFACT ]
             selection: EXPLICIT_USER_SELECTION_REQUIRED
@@ -289,6 +299,7 @@ steps:
           - media.action.trim-track
           - media.action.edit-transition-or-caption-alignment
           - media.action.inspect-artifact
+          - media.action.select-project-source-version
           - media.action.validate-composition
         runtimeAdmission: NOT_ADMITTED
       canonicalBindings:
@@ -308,6 +319,7 @@ steps:
           - media.action.trim-track
           - media.action.edit-transition-or-caption-alignment
           - media.action.inspect-artifact
+          - media.action.select-project-source-version
           - media.action.validate-composition
         actionChoiceDisposition: EXACT_SCREEN_ACTION_SET; NO_DEFAULT; USER_SELECTION_REQUIRED
       fixtureOracle:
@@ -334,6 +346,7 @@ steps:
         - media.action.trim-track
         - media.action.edit-transition-or-caption-alignment
         - media.action.inspect-artifact
+        - media.action.select-project-source-version
         - media.action.validate-composition
       actionChoiceDisposition: EXACT_SCREEN_ACTION_SET; NO_DEFAULT; USER_SELECTION_REQUIRED
       actionChoiceSourceRef: screen-contracts/compose-media.yaml
@@ -2032,6 +2045,184 @@ steps:
       Missing/stale/unavailable evidence is UNKNOWN; absence is scoped only and
       this read implies no command effect or replay.
       [.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationProfiles/profiles/@id=media.operation-profile.scoped-query.v1/resultEnvelope]
+  - view: media.view.edit-media
+    legacyViewRef: M-EDIT
+    screenContractRef: screen-contracts/edit-media.yaml
+    viewIntent: Optional return to the edit surface after output inspection to restore one exact project revision already observed in this workspace session.
+    optionalAfterTerminalOutcome: true
+    completionEffect: NONE; J-18 finished-asset completion remains the preceding render/output outcome.
+    actionRef: media.action.restore-observed-project-revision
+    actionBindingState: SOURCE_BOUND_OPTIONAL_COMMAND; RUNTIME_NOT_ADMITTED
+    stateRefs: []
+    stateBindingState: Exact project and immutable revision identities are bound by the owner operation; head comparison and readback remain request-scoped, and no separate P1 state transition reference is asserted.
+    candidateActionRefs: []
+    surfaceRefs:
+      - media.surface.web
+    objectRefs:
+      - media.domain.project
+      - media.domain.project-revision
+    canonicalOperationRef: media.operation.capability.media-project-restore
+    authorityRef: null
+    decisionRef: .product-experience/decision-log.md#PXD-280
+    transitionRef: null
+    handoffRef: null
+    success: &j18_restore_success
+      status: SOURCE_DEFINED_DEV_ONLY_REVISION_RESPONSE_AND_EXACT_READBACK
+      scope: optional-next-action-immediate-result
+      sourceRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/path=/dev/v1/projects/{projectId}/restore/ownerDefinedConsumerBindings/@id=media.dev.http-support.j18-observed-project-revision-restore.v1
+      resultSchemaRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/path=/dev/v1/projects/{projectId}/restore/ownerDefinedConsumerBindings/@id=media.dev.http-support.j18-observed-project-revision-restore/response
+      operationRef: media.operation.capability.media-project-restore
+      meaning: The DEV {revision,scope} response must match the same projectId, exact previously observed targetRevisionId, expectedHeadRevisionId, and requestId. Then read back the current head and verify the same project, exact new revision, parentRevisionId equal to expectedHeadRevisionId, new revision distinct from target and prior head, and immutable content equal to the selected target snapshot. HTTP 201 alone is not success.
+      evidenceBoundary: DEV_ONLY exact-response and current-head/snapshot readback semantics; this response is not the P1 result envelope or restoreReceipt. No runtime result is asserted.
+      laterJourneyOutcomeRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/terminalSuccess
+    failure: &j18_restore_failure
+      status: SOURCE_DEFINED_TYPED_REFUSAL; NO_HEAD_MUTATION
+      sourceRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/path=/dev/v1/projects/{projectId}/restore/ownerDefinedConsumerBindings/@id=media.dev.http-support.j18-observed-project-revision-restore/refusal
+      summary:
+        - Missing or stale current project-read/project-write authority, or an exact target that is absent or not visible in caller scope.
+        - Stale expected head, requestId reused with changed inputs, or a target/project mismatch; preserve all prior revisions and do not silently rebase or substitute.
+    degradedBehavior: &j18_restore_degraded
+      status: SOURCE_BACKED_UNKNOWN_HOLD
+      sourceRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/path=/dev/v1/projects/{projectId}/restore/ownerDefinedConsumerBindings/@id=media.dev.http-support.j18-observed-project-revision-restore/response
+      disposition: Any incomplete, unavailable, or mismatched owner response or current-head/snapshot readback is UNKNOWN; hold further writes and reconcile the same requestId and exact inputs before retry.
+      runtimeAdmission: NOT_ADMITTED
+      dispatch: ONLY_AFTER_EXPLICIT_CONFIRMATION_AND_ALL_SOURCE_GUARDS_PASS
+      ownerAcceptedOutcomeOracle: false
+    recovery: &j18_restore_recovery
+      status: SOURCE_DEFINED_SAME_IDENTITY_RECONCILIATION
+      sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition
+      summary: On UNKNOWN preserve the exact target, expected head, and requestId; reconcile the same request and readback before any retry. Never enumerate history, silently rebase, choose a substitute revision, or issue a new identity while finality is unknown.
+    postconditions:
+      status: SOURCE_DEFINED_SUCCESSOR_ONLY
+      sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      summary:
+        - Create one new immutable successor whose parent is the exact expected head; preserve every existing revision.
+        - Do not reverse render, export, review, rights, or delivery effects, or restore historical membership, policy, or rights.
+    requirementRefs: []
+    verification:
+      requiredChecks: [same-session-observed-target, exact-target-reread, current-project-read-and-write-authority, expected-head-compare-and-set, exact-current-head-readback, immutable-snapshot-equality]
+      evidenceRefs: []
+      status: not-run
+      reason: These are source-defined checks only; no owner/runtime execution evidence is asserted.
+    bindingStatus:
+      status: SOURCE_BOUND_OPTIONAL_ACTION; OWNER_AND_INDEPENDENT_REVIEW_OPEN
+      candidateFields: []
+      pendingFields: [transport-equivalence, runtime-admission, owner-acceptance]
+      reason: PXD-280 defines a distinct optional DEV_ONLY branch; the existing PXD-075 edit-step action remains local-draft eligibility only.
+    stepDefinitionSemantics:
+      schemaVersion: media.pdp-3-step-definition.v1
+      sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+      journeyRef: J-18
+      ordinal: 7
+      viewRef: media.view.edit-media
+      ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-280
+      bindingStatus: SOURCE_DEFINED_ACTION_SEMANTICS; REVIEW_AND_RUNTIME_OPEN
+      action:
+        actionRef: media.action.restore-observed-project-revision
+        semanticRole: DOMAIN_OPERATION
+        actorRefs:
+          - media.creator
+          - media.editor
+        guards:
+          - retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session
+          - reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore
+          - require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence
+          - confirm-current-project-restore-capability-at-effect-time
+          - read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set
+          - map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId
+          - map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision
+        effect: Restore only the exact previously server-observed immutable target revision by creating one new immutable ProjectRevision containing the selected target content. Set its parentRevisionId to the exact expectedHeadRevisionId and advance the project head only by atomic compare-and-set; preserve every prior revision and do not reverse render, export, review, rights, or delivery effects.
+        reversibilityDisposition: NOT_REVERSIBLE
+        finality: For the DEV_ONLY flow, join the exact owner revision response with the original request tuple (projectId, targetRevisionId, expectedHeadRevisionId, requestId), then read back the current head and verify project identity, the new revision, parentRevisionId equal to expectedHeadRevisionId, new revision identity distinct from target and prior head, and immutable content equal to the selected target snapshot. The DEV {revision,scope} response is not the P1 restoreReceipt and does not establish success by itself; transport acknowledgement alone is not success.
+        failureRecovery: Preserve the exact target, expected head, and request identity. A stale head or inaccessible target fails without head mutation or global-existence disclosure; unknown owner response or readback remains UNKNOWN and cannot be reported as success.
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation.capability.media-project-restore
+        runtimeAdmission: NOT_ADMITTED
+        actionDefinitionDecisionRef: .product-experience/decision-log.md#PXD-280
+        selectionBasis: EXPLICIT_USER_CONFIRMATION_AFTER_OUTPUT_INSPECTION; TARGET_MUST_ALREADY_BE_OBSERVED_IN_THIS_ACTIVE_WORKSPACE_SESSION
+        transitionDisposition: SOURCE_DEFINED_PROJECT_HEAD_COMPARE_AND_SET_TO_NEW_IMMUTABLE_SUCCESSOR; NO_HISTORY_REWIND
+      stepSourceFacts:
+        intent: Optional restore of one exact previously server-observed project revision after output inspection.
+        result: >-
+          The DEV {revision,scope} response must match the same projectId, exact previously observed targetRevisionId, expectedHeadRevisionId, and requestId. Then read back the current head and verify the same project, exact new revision, parentRevisionId equal to expectedHeadRevisionId, new revision distinct from target and prior head, and immutable content equal to the selected target snapshot. HTTP 201 alone is not success; this response is not the P1 result envelope or restoreReceipt.
+        resultSourceRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/path=/dev/v1/projects/{projectId}/restore/ownerDefinedConsumerBindings/@id=media.dev.http-support.j18-observed-project-revision-restore/response
+        resultDisposition: SOURCE_BOUND_DEV_ONLY_RESPONSE_AND_READBACK; NOT_P1_RESULT_ENVELOPE
+        success: *j18_restore_success
+        failure: *j18_restore_failure
+        degradedBehavior: *j18_restore_degraded
+        recovery: *j18_restore_recovery
+      operationContractBinding:
+        sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+        operationRef: media.operation.capability.media-project-restore
+        operationKind: COMMAND
+        domainObjectRefs:
+          - media.domain.project
+          - media.domain.project-revision
+        stateRefs: []
+        authorityRefs:
+          - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+          - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+        profileRef: null
+        scopeStatus: PXD-280 definition-only; DEV_ONLY {revision,scope} response is not P1 result-envelope or restoreReceipt; runtime NOT_ADMITTED
+        runtimeAdmission: NOT_ADMITTED
+      stepOutcomeSemantics:
+        status: SOURCE_DEFINED_ACTION_BRANCHES; INDEPENDENT_REVIEW_OPEN
+        sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition
+        actionRef: media.action.restore-observed-project-revision
+        positive:
+          sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition
+          intendedResult:
+            status: DEV_ONLY_EXACT_RESPONSE_AND_READBACK_REQUIRED
+            sourceRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/path=/dev/v1/projects/{projectId}/restore/ownerDefinedConsumerBindings/@id=media.dev.http-support.j18-observed-project-revision-restore/response
+            summary: Verify same-request owner revision response and exact current-head/snapshot readback; do not treat transport acknowledgement or the DEV response as a P1 receipt.
+          effect: Create one immutable successor containing the exact selected snapshot; do not rewind history or reverse output/rights/delivery effects.
+          finality: exact same-request response plus exact current-head/snapshot readback
+        denied:
+          sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition
+          effect: none; preserve the current project head and all prior revisions.
+          recovery: preserve exact target and expected head; explain scoped denial without disclosing global target existence.
+        unknown:
+          sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition
+          effect: none asserted; hold further writes.
+          recovery: reconcile the same requestId, target revision, expected head, and readback; no blind retry.
+      transitionApplicability:
+        status: SOURCE_DEFINED_COMPARE_AND_SET_TO_NEW_IMMUTABLE_PROJECT_REVISION; RUNTIME_NOT_ADMITTED
+        transitionRef: null
+        stateRefs: []
+        operationRef: media.operation.capability.media-project-restore
+        sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+        runtimeAdmission: NOT_ADMITTED
+      canonicalBindings:
+        surfaceRefs:
+          - media.surface.web
+        objectRefs:
+          - media.domain.project
+          - media.domain.project-revision
+        stateRefs: []
+        canonicalOperationRef: media.operation.capability.media-project-restore
+        canonicalOperationRefs:
+          - media.operation.capability.media-project-restore
+        authorityRef: null
+        authorityRefs:
+          - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+          - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+        transitionRef: null
+        requirementRefs: []
+        scenarioRefs: []
+      fixtureOracle:
+        status: SOURCE_DEFINED_GUARD_FIXTURES; NO_RUNTIME_EXECUTION
+        sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition
+        positiveBranch: Exact target was observed in this active session, exact reread and current rights pass, expected head is current, and same-request response plus current-head/snapshot readback match.
+        nonhappyBranch: Target is absent or not visible, current project-read/write authority is denied, or expected head is stale; no project-head mutation.
+        recoveryBranch: Any incomplete or mismatched response/readback remains UNKNOWN; reconcile the same request identity and exact inputs before retry.
+        executable: false
+        ownerOracleAcceptance: pending-independent-review
+    scenarioRefs: []
+    canonicalBindings:
+      actionChoiceRefs: []
+    result: >-
+      The DEV {revision,scope} response must match the same projectId, exact previously observed targetRevisionId, expectedHeadRevisionId, and requestId. Then read back the current head and verify the same project, exact new revision, parentRevisionId equal to expectedHeadRevisionId, new revision distinct from target and prior head, and immutable content equal to the selected target snapshot. HTTP 201 alone is not success; this response is not the P1 result envelope or restoreReceipt.
 stepBindingRule: The ordered view path is sourced from PDP-0 and each legacy
   view maps to one registered intent-based screen. Null actionRef and empty
   stateRefs are deliberate open bindings, not no-op actions or completed

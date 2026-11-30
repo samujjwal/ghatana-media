@@ -47,6 +47,7 @@ class MediaTestHarnessCatalogTest {
                         "disabled-legacy-scaffolds",
                         "launcher-h2-localstack-subject-isolation",
                         "launcher-postgres-localstack",
+                        "explorer-browser-render-outputs",
                         "source-free-canonical-runtime-selected",
                         "postgres-localstack-restart-and-policy",
                         "postgres-stt-fencing",
@@ -140,6 +141,85 @@ class MediaTestHarnessCatalogTest {
     }
 
     @Test
+    void devAnimationHostSelectorUsesExistingIsolatedContainerProfile() throws Exception {
+        Path root = repositoryRoot();
+        var profile = MediaTestHarness.testProfiles(root).stream()
+                .filter(candidate -> candidate.id().equals("launcher-postgres-localstack"))
+                .findFirst().orElseThrow();
+
+        assertThat(profile.tier()).isEqualTo(MediaTestHarness.TestTier.ISOLATED_INTEGRATION);
+        assertThat(profile.selectors()).containsExactly(
+                "com.ghatana.media.integration.MediaLauncherEndToEndIT",
+                "com.ghatana.media.integration.MediaDevAnimationIT"
+                        + ".realLauncherRendersDecodableMp4WithGoldenFramesAndCurvesAndSurvivesTheFaultSuite");
+        assertThat(profile.sources()).contains(
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAnimationIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevFaultInjector.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java");
+        assertThat(profile.prerequisites()).contains(
+                "Docker daemon",
+                "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries");
+        assertThat(profile.resources()).contains(
+                "Host FFmpeg/ffprobe for the DEV_ONLY MP4 render and decoded-frame oracle");
+        assertThat(profile.safety()).contains("DEV_ONLY rights fixtures", "No customer data");
+        assertThat(profile.evidenceLimit()).contains(
+                "independent FFmpeg decode/golden-frame checks",
+                "do not prove source-use authority",
+                "do not establish production behavior or J-12 journey completion");
+    }
+
+    @Test
+    void explorerBrowserRenderProfileBindsOnlyTheJ12J13AndJ14Selectors() throws Exception {
+        var profile = MediaTestHarness.testProfiles(repositoryRoot()).stream()
+                .filter(candidate -> candidate.id().equals("explorer-browser-render-outputs"))
+                .findFirst().orElseThrow();
+
+        assertThat(profile.tier()).isEqualTo(MediaTestHarness.TestTier.ISOLATED_INTEGRATION);
+        assertThat(profile.selectors()).containsExactly(
+                "com.ghatana.media.integration.MediaDevExplorerAnimationLiveIT"
+                        + ".explorerAuthorsRendersPlaysTheVerifiedMp4InChromiumAndShowsTypedRefusals",
+                "com.ghatana.media.integration.MediaDevExplorerRigLiveIT"
+                        + ".explorerAuthorsRigRendersPlaysTheVerifiedMp4InChromiumAndShowsJointAnglesAndTypedRefusals",
+                "com.ghatana.media.integration.MediaDevExplorerSimulationLiveIT"
+                        + ".explorerAuthorsSolvesVerifiesPlotAndVideoInChromiumAndShowsTypedRefusalsAndAbstentions");
+        assertThat(profile.sources()).contains(
+                "apps/media-experience-explorer/package.json",
+                "apps/media-experience-explorer/test/dev-animation-live-browser.mjs",
+                "apps/media-experience-explorer/test/dev-rig-live-browser.mjs",
+                "apps/media-experience-explorer/test/dev-simulation-live-browser.mjs",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerAnimationLiveIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerRigLiveIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerSimulationLiveIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java",
+                "pnpm-lock.yaml",
+                "scripts/media-dev-identity-token.mjs");
+        assertThat(profile.prerequisites()).contains(
+                "Docker daemon",
+                "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries",
+                "Node.js and the workspace Vite 7.3.1 package",
+                "Playwright 1.63.0 package and its Chromium runtime");
+        assertThat(profile.resources()).contains(
+                "Testcontainers PostgreSQL 16 (fresh database per test)",
+                "Testcontainers LocalStack S3 (localstack/localstack:3.8)",
+                "loopback Media launcher and Vite Explorer dev server",
+                "Host FFmpeg/ffprobe for MP4 rendering and independent readback",
+                "Playwright 1.63.0 with Chromium");
+        assertThat(profile.safety()).contains(
+                "synthetic tenant/principal identifiers",
+                "test rights statements are not legal approval",
+                "No customer data");
+        assertThat(profile.evidenceLimit()).contains(
+                "browser decode checks",
+                "independent coordinate/reference qualification",
+                "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
+                "deterministic model output is not measurement evidence or scientific qualification",
+                "AWS behavior, or production admission",
+                "full J12/J13/J14 journey completion");
+    }
+
+    @Test
     void outcomeJourneySelectorsAndExplicitUnrepresentedStatusAreReconciled() throws Exception {
         Path root = repositoryRoot();
         var catalog = new tools.jackson.databind.ObjectMapper().readTree(
@@ -196,6 +276,8 @@ class MediaTestHarnessCatalogTest {
                 + ".realExplorerResumesUploadAfterReloadAndLauncherRestart";
         String j02TimelineLinkSelector = "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT"
                 + ".realExplorerUploadsThenLinksExactArtifactVersionAcrossLauncherRestart";
+        String j01BrowserTimelineRestartSelector = "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT"
+                + ".realExplorerBrowserCreatesReplaysAndReopensExactTimelineAcrossLauncherRestart";
         assertThat(j02.selectors()).containsExactly(
                 "com.ghatana.media.integration.MediaLauncherArtifactIntakeRestartIT"
                         + ".authenticatedUploadResumesAcknowledgedPrefixAfterLauncherProcessRestart",
@@ -203,7 +285,12 @@ class MediaTestHarnessCatalogTest {
                 j02CliResumeSelector,
                 j02BrowserSelector,
                 j02RecoverySelector,
-                j02TimelineLinkSelector);
+                j02TimelineLinkSelector,
+                j01BrowserTimelineRestartSelector,
+                "com.ghatana.media.integration.MediaDevResumableIntakeIT"
+                        + ".chunkedMp4SurvivesKillResumesWithoutResendAndBecomesAProbedVersionedRightsGatedArtifact",
+                "com.ghatana.media.integration.MediaDevExplorerResumableUploadLiveIT"
+                        + ".browserUploadResumesAcrossLauncherKillAndRegistersProbedVersions");
         assertThat(j02.sources()).contains(
                 ".product-experience/pdp-0-product-truth/journey-catalog.yaml",
                 ".product-experience/pdp-3-product-experience/journey-contracts/upload-import-and-verify-artifact.yaml",
@@ -213,11 +300,21 @@ class MediaTestHarnessCatalogTest {
                 "libs/audio-video-client/src/cli.ts",
                 "libs/audio-video-client/src/canonical-operations.ts",
                 "apps/media-experience-explorer/package.json",
+                "pnpm-lock.yaml",
                 "integration-tests/src/test/resources/media-dev-artifact-upload-recovery-live-browser.mjs",
+                "apps/media-experience-explorer/test/dev-project-timeline-live-browser.mjs",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java",
-                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProjectTimelineRestartIT.java");
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProjectTimelineRestartIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherProcessFixtures.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevResumableIntakeIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerResumableUploadLiveIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java",
+                "apps/media-experience-explorer/test/dev-resumable-upload-live-browser.mjs",
+                "scripts/media-dev-identity-token.mjs");
         assertThat(j02.resources()).contains("Node.js compiled CLI process",
-                "Playwright Chromium browser and Vite Explorer process");
+                "Node.js Playwright process for the Explorer project-timeline scenario",
+                "Playwright Chromium browser and Vite Explorer process", "host FFmpeg/ffprobe 7.x or newer");
         assertThat(j02.prerequisites()).anySatisfy(prerequisite -> assertThat(prerequisite)
                 .contains("pnpm install", "pnpm --filter @audio-video/client build", "compiled CLI entry point"));
         assertThat(j02.evidenceLimit()).contains("bounded local DEV_ONLY J-02 SDK denial/recovery",
@@ -227,8 +324,14 @@ class MediaTestHarnessCatalogTest {
                 "exact SHA-256 version into a project timeline clip across launcher restarts");
         assertThat(j02.prerequisites()).anySatisfy(prerequisite -> assertThat(prerequisite)
                 .contains("Playwright 1.63.0 Chromium runtime", "Vite 7.3.1", "8.3.0"));
+        assertThat(j02.prerequisites()).anySatisfy(prerequisite -> assertThat(prerequisite)
+                .contains("Node.js runtime for the DEV_ONLY project-timeline Playwright browser process"));
+        assertThat(j02.safety()).contains("unique PostgreSQL schema and LocalStack bucket",
+                "loopback-only launcher/Vite/Chromium processes", "No production credentials or customer data");
         assertThat(j02.evidenceLimit()).contains("one browser upload-recovery scenario",
-                "generated synthetic WAV bytes");
+                "generated synthetic WAV bytes", "J-01 project/timeline create, replay, edit",
+                "does not verify decoder clock mapping, current rights, or rendered output",
+                "J-01 or J-02 completion");
         String j02SdkSource = Files.readString(root.resolve(
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java"));
         assertThat(j02SdkSource).contains("issueArtifactReadOnlyDevToken(tenant, principal)",
@@ -247,7 +350,17 @@ class MediaTestHarnessCatalogTest {
                 "com.ghatana.media.launcher.MediaDevOnlyJobCancellationFinalityPostgresIT"
                         + ".definitiveProviderSuccessFinalizesAfterUnconfirmedCancellation",
                 "com.ghatana.media.launcher.MediaDevOnlyJobCancellationRestartPostgresIT"
-                        + ".hardProcessLossDuringCancelDispatchReplaysUnknownWithoutRedispatch");
+                        + ".hardProcessLossDuringCancelDispatchReplaysUnknownWithoutRedispatch",
+                "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT"
+                        + ".killedLauncherJobsAreReconciledAcrossRestartWithoutRerunAndTheExplorerWatchesThem",
+                "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT"
+                        + ".canonicalAttemptCancellationSurvivesRestartAndReachesNativeFeedAndReadback",
+                "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT"
+                        + ".failedAttemptAfterRestartReachesNativeFeedAndTerminalReadback",
+                "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT"
+                        + ".installedCliReconcilesLostSubmitAcknowledgementAfterRestartWithoutSecondEffect",
+                "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT"
+                        + ".providerAbsentAfterRestartLeavesAnHonestUnknownAndNeverReRunsOrGuessesTheOutput");
         assertThat(j20.sources()).contains(
                 ".product-experience/pdp-0-product-truth/journey-catalog.yaml",
                 ".product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml",
@@ -258,13 +371,42 @@ class MediaTestHarnessCatalogTest {
                 "libs/audio-video-client/src/canonical-operations.ts",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java",
                 "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevOnlyJobCancellationFinalityPostgresIT.java",
-                "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevOnlyJobCancellationRestartPostgresIT.java");
+                "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevOnlyJobCancellationRestartPostgresIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevJobRestartRecoveryIT.java",
+                "apps/media-experience-explorer/test/dev-job-restart-live-browser.mjs",
+                "scripts/media-dev-identity-token.mjs");
+        assertThat(j20.resources()).contains("host FFmpeg/ffprobe 8.0.1", "Playwright Chromium browser");
         assertThat(j20.evidenceLimit()).contains("completed local-diagnostic job across launcher restart",
                 "definitive typed synthetic provider receipt", "PostgreSQL",
                 "runtime/store reconstruction", "do not prove real provider output",
                 "after a test-owned LOCAL cancellation callback begins",
                 "persisted cancellation fingerprint", "no second provider call",
                 "does not establish journey completion");
+        var j26 = profiles.get("journey-outcome-j26");
+        assertThat(j26.selectors()).containsExactly(
+                "com.ghatana.media.provider.aws.MediaPostgresqlS3ArtifactErasureTreeTest"
+                        + ".expiryPurgesExactTenantArtifactTreeAndLegalHoldPreservesDeniedTree",
+                "com.ghatana.media.provider.aws.MediaPostgresqlS3ArtifactErasureTreeTest"
+                        + ".lostDeleteAcknowledgementKeepsMetadataForIdempotentErasureRetry",
+                "com.ghatana.media.integration.MediaDevErasureJourneyIT"
+                        + ".erasingARealTreeRemovesEverySurfaceHonorsHoldsAndDiscloses_nothing_afterwardsAcrossARestart",
+                "com.ghatana.media.integration.MediaDevErasureJourneyIT"
+                        + ".aCrashMidErasureResumesToCompletionAfterRestartWithNoWindowInWhichAnythingIsReadable",
+                "com.ghatana.media.integration.MediaDevErasureJourneyIT"
+                        + ".aProductionLikeGateRefusesHoldReleaseAndEraseFromADevIssuedPrincipalAndErasesNothing",
+                "com.ghatana.media.integration.MediaDevExplorerErasureLiveIT"
+                        + ".explorerReviewsHoldsReleasesConfirmsAndErasesARealRenderTreeAndReadsTheReceiptAcrossARestart");
+        assertThat(j26.sources()).contains(
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevErasureJourneyIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerErasureLiveIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java",
+                "apps/media-experience-explorer/package.json",
+                "apps/media-experience-explorer/test/dev-erasure-live-browser.mjs");
+        assertThat(j26.prerequisites()).anySatisfy(prerequisite -> assertThat(prerequisite)
+                .contains("MEDIA_DEV_RENDER_FFMPEG", "MEDIA_DEV_RENDER_FFPROBE"));
+        assertThat(j26.evidenceLimit()).contains("four added DEV_ONLY selectors",
+                "do not establish lawful authority", "J-26 remains open");
         var j22 = profiles.get("journey-outcome-j22");
         assertThat(j22.selectors()).containsExactly(
                 "com.ghatana.audio.video.integration.DeliveryDestinationReceiptScenarioTest"

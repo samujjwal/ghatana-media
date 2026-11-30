@@ -21,7 +21,7 @@ const statusBody = (over: { ready?: boolean } = {}): unknown => ({
   primitives: ["RECTANGLE", "ELLIPSE", "LINE", "RASTER_ASSET"], easings: ["LINEAR", "EASE_IN", "EASE_OUT", "EASE_IN_OUT"],
   encoder: { codec: "libx264", defaultCrf: 14, minCrf: 10, maxCrf: 30 }, rightsAuthority: { ready: true, scope: "PROCESSING" },
 });
-const artifact = (id: string, c: string, type: string): Record<string, unknown> => ({ artifactId: id, artifactVersionId: `sha256:${hex(c)}`,
+const artifact = (id: string, c: string, type: string): Record<string, unknown> => ({ artifactId: id, artifactVersionId: `av1_${id}_version_1`,
   contentType: type, sizeBytes: 5, sha256: hex(c) });
 const renderBody = (replayed = false, frames = 3): unknown => ({
   schema: "media.dev.animation-render.v1", scope: "DEV_ONLY", renderId: "manifest-1", replayed, note: "DEV_ONLY",
@@ -83,6 +83,9 @@ describe("animation authoring model", () => {
     const wrongCount = renderBody(false, 3) as { manifest: { profile: { frameCount: number } } };
     wrongCount.manifest.profile.frameCount = 4;
     expect(() => parseAnimationRenderView({ status: 201, body: wrongCount })).toThrow(DevAnimationHostError);
+    const digestAsVersion = renderBody() as { video: Record<string, unknown> };
+    digestAsVersion.video.artifactVersionId = `sha256:${hex("b")}`;
+    expect(() => parseAnimationRenderView({ status: 201, body: digestAsVersion })).toThrow(DevAnimationHostError);
     const failure = describeAnimationFailure(new DevAnimationHostError("ANIMATION_SPEC_INVALID", 422, "frame must be within range.", { path: "$.shapes[0].keyframes[1].frame" }));
     expect(failure).toMatchObject({ tone: "invalid", path: "$.shapes[0].keyframes[1].frame" });
     expect(describeAnimationFailure(new DevAnimationHostError("RIGHTS_NOT_ADMITTED", 403, "x", { path: "$.assets[0]", verdict: "REVOKED" })).text).toContain("REVOKED");
@@ -166,12 +169,34 @@ describe("DevAnimationPanel", () => {
     expect(document.querySelector("[data-preview-description]")!.textContent).toContain("box:");
   });
 
+  it("does not create a preview URL when exact-version bytes have the wrong size or media type", async () => {
+    const createObjectUrl = vi.fn(() => "blob:video");
+    URL.createObjectURL = createObjectUrl as never;
+    const refusals = [
+      { response: { status: 200, contentType: "video/mp4", bytes: new TextEncoder().encode("1234") }, code: "CONTENT_SIZE_MISMATCH" },
+      { response: { status: 200, contentType: "application/octet-stream", bytes: new TextEncoder().encode("12345") }, code: "CONTENT_TYPE_MISMATCH" },
+    ] as const;
+
+    for (const { response, code } of refusals) {
+      cleanup();
+      const port = fakePort({ readArtifactContent: vi.fn(() => Promise.resolve(response)) });
+      await mounted(port);
+      fireEvent.click(screen.getByRole("button", { name: "Render" }));
+      await waitFor(() => expect(document.querySelector("[data-render-result]")).toBeTruthy());
+      fireEvent.click(screen.getByRole("button", { name: /Load the video/u }));
+      await waitFor(() => expect(document.querySelector("[data-playback-state=failed]")).toBeTruthy());
+      expect(document.querySelector("[data-playback-status]")!.textContent).toContain(code);
+      expect(document.querySelector("video")).toBeNull();
+      expect(createObjectUrl).not.toHaveBeenCalled();
+    }
+  });
+
   it("plays the video only after the registered SHA-256 matches", async () => {
     const bytes = new TextEncoder().encode("12345");
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     const sha = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
     const body = renderBody() as { video: Record<string, unknown> };
-    body.video = { ...body.video, sha256: sha, artifactVersionId: `sha256:${sha}` };
+    body.video = { ...body.video, sha256: sha, artifactVersionId: "av1_video_opaque_version_1" };
     URL.createObjectURL = vi.fn(() => "blob:video") as never;
     URL.revokeObjectURL = vi.fn() as never;
     const port = fakePort({ render: vi.fn(() => ok(201, body)), readArtifactContent: vi.fn(() => Promise.resolve({ status: 200, contentType: "video/mp4", bytes })) });
@@ -182,6 +207,9 @@ describe("DevAnimationPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /Load the video/u }));
     await waitFor(() => expect(document.querySelector("video[data-verified-preview=animation-video]")).toBeTruthy());
     expect(document.querySelector("[data-playback-status]")!.textContent).toContain(sha);
+    expect(port.readArtifactContent).toHaveBeenCalledWith(expect.objectContaining({
+      artifactId: "video-1", artifactVersionId: "av1_video_opaque_version_1", sha256: sha,
+    }));
     // tampered bytes are refused
     cleanup();
     const tampered = fakePort({ render: vi.fn(() => ok(201, body)),

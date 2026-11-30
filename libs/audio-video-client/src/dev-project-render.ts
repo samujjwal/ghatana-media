@@ -16,8 +16,9 @@ export type {
 
 /**
  * Accesses the local DEV_ONLY project-render routes through the same authenticated transport as the Media SDK.
- * Render results retain exact project, revision, timeline and source artifact-version references. Content reads
- * require the returned artifact version and verify the registered size, MIME type and digest before returning bytes.
+ * Render results retain exact project, revision, timeline and opaque source/output artifact-version references.
+ * Content reads name the opaque version separately from its SHA-256 ETag, then verify registered size, MIME type,
+ * and digest before returning bytes.
  * This adapter is deliberately loopback-only and does not imply production admission or delivery.
  */
 export class MediaDevOnlyProjectRenderClient {

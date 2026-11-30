@@ -5,7 +5,7 @@ sourceRefs:
   - .product-experience/pdp-3-product-experience/local-step-effect-contracts.yaml
   - .product-experience/pdp-1-domain-data/domain-objects.yaml
   - .product-experience/pdp-1-domain-data/operations.yaml
-recordCount: 130
+recordCount: 132
 records:
   - id: media.step-version-binding.j-05-01.v1
     journeyRef: J-05
@@ -2081,6 +2081,108 @@ records:
       or substituted-latest identity is UNKNOWN; it cannot authorize a consequential effect.
     runtimeAdmission: NOT_ADMITTED
     decisionRef: .product-experience/decision-log.md#PXD-119
+    acceptanceEffect: none
+  - id: media.step-version-binding.j-18-07.v1
+    journeyRef: J-18
+    ordinal: 7
+    stepRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6
+    stepSemanticDefinitionId: J-18.step-07
+    actionRef: media.action.restore-observed-project-revision
+    operationBindings:
+      - operationRef: media.operation.capability.media-project-restore
+        contractRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+        requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema
+        requestReferenceFields:
+          - fieldSelector: /properties/input2/properties/payload/properties/artifactId
+            allowedObjectRefs:
+              - media.domain.project
+            versionRule: exact projectId; trusted tenant and principal remain host-supplied context
+          - fieldSelector: /properties/input2/properties/payload/properties/versionId
+            allowedObjectRefs:
+              - media.domain.project-revision
+            versionRule: exact previously server-observed target revisionId retained in the same active workspace session; no history enumeration or latest alias
+          - fieldSelector: /properties/parameters/properties/expectedHeadRevisionId
+            allowedObjectRefs:
+              - media.domain.project-revision
+            versionRule: exact current head read immediately before compare-and-set; stale head is rejected without silent rebase
+        requestSemanticFields:
+          - fieldName: requestId
+            fieldSelector: /properties/requestId
+            semanticRule: Stable same-tenant/principal idempotency identity bound to the exact project, target revision, and expected head
+        resultVersionFields: []
+        resultSemanticsRef: null
+        affectedObjectRefs:
+          - media.domain.project
+          - media.domain.project-revision
+        disposition: P1_COMMAND_INPUT_TUPLE_BOUND; DEV_ONLY_RESPONSE_AND_READBACK_ARE_SEPARATE_FROM_P1_RESULT
+    objectBindings:
+      - objectRef: media.domain.project
+        identityContractRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.project
+        identityTupleFields:
+          - tenantId
+          - projectId
+        identityTupleComponentsRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.project/identityComponents
+        versionTupleFields: []
+        disposition: EXACT_PROJECT_IDENTITY_REQUIRED
+      - objectRef: media.domain.project-revision
+        identityContractRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.project-revision
+        identityTupleFields:
+          - tenantId
+          - projectId
+          - revisionId
+        identityTupleComponentsRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.project-revision/identityComponents
+        versionTupleFields:
+          - revisionId
+        disposition: EXACT_IMMUTABLE_PROJECT_REVISION_TUPLE_REQUIRED
+    versionFieldBindings:
+      - id: media.step-version-object-binding.j-18-07.target-revision.v1
+        objectRef: media.domain.project-revision
+        fields:
+          - direction: REQUEST
+            operationRef: media.operation.capability.media-project-restore
+            requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema
+            fieldSelector: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema/properties/input2/properties/payload/properties/versionId
+            fieldName: input2.payload.versionId
+            semanticDisposition: EXACT_TARGET_REVISION_ID; TARGET_WAS_PREVIOUSLY_SERVER_OBSERVED_IN_THIS_ACTIVE_SESSION
+            versionRule: The selected target is an opaque owner-issued revisionId in the same exact tenant/project tuple; never derive identity from content digest or enumerate/substitute history.
+            requiredVersionBinding: OWNER_ISSUED_EXACT_REVISION_ID; SAME_ACTIVE_WORKSPACE_SESSION; NOT_A_RUNTIME_RECEIPT
+          - direction: REQUEST
+            operationRef: media.operation.capability.media-project-restore
+            requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema
+            fieldSelector: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore/requestSchema/properties/parameters/properties/expectedHeadRevisionId
+            fieldName: parameters.expectedHeadRevisionId
+            semanticDisposition: EXACT_CURRENT_PROJECT_HEAD_PRECONDITION
+            versionRule: Bind the exact current head from a fresh authorized read; any stale or mismatched head fails closed without silent rebase.
+            requiredVersionBinding: OWNER_ISSUED_EXACT_HEAD_REVISION_ID; COMPARE_AND_SET_REQUIRED
+        coverageDisposition: EXACT_TARGET_AND_EXPECTED_HEAD_REQUEST_TUPLES_BOUND; DEV_RESULT_READBACK_SEMANTICS_SEPARATE
+        exactVersionTupleRequirement:
+          - tenantId
+          - projectId
+          - revisionId
+        transitiveVersionJoins: []
+        canonicalVersionIdentityRequirement:
+          identityContractRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.project-revision
+          identityComponentsRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.project-revision/identityComponents
+          exactTupleFields:
+            - tenantId
+            - projectId
+            - revisionId
+          tupleComparison: ALL_IDENTITY_COMPONENTS_MUST_MATCH_THE_SAME_EXACT_OWNER_ISSUED_PROJECT_REVISION; NO_CROSS_TENANT_OR_CROSS_PROJECT_JOIN
+          trustedContextFields:
+            - tenantId
+          missingOrStaleDisposition: UNKNOWN
+          foreignTenantOrMixedVersionDisposition: UNKNOWN
+        sourceBoundaryRefs: []
+        deferredVersionBinding: null
+        logicalVersionJoin: null
+        applicabilityContract: null
+        runtimeObservationDisposition: DEFINITION_FIELD_ONLY; runtime NOT_ADMITTED
+        acceptanceEffect: none
+    localDraftRevisionContractRef: null
+    versionDisposition: EXACT_TARGET_AND_EXPECTED_HEAD_PROJECT_REVISION_TUPLES_REQUIRED; DEV_RESPONSE_NOT_P1_RESULT_ENVELOPE
+    versionBindingRule: Re-read only the exact server-observed target in the active workspace session under current scope; bind the exact project, target revision, fresh expected head, and stable requestId. Confirm the same request tuple and exact current-head/snapshot readback. Missing, stale, foreign-tenant, mismatched, or unavailable evidence is UNKNOWN; no history enumeration, latest alias, substitution, or P1 receipt inference.
+    runtimeAdmission: NOT_ADMITTED
+    decisionRef: .product-experience/decision-log.md#PXD-280
     acceptanceEffect: none
   - id: media.step-version-binding.j-27-01.v1
     journeyRef: J-27
@@ -6507,10 +6609,117 @@ records:
     runtimeAdmission: NOT_ADMITTED
     decisionRef: .product-experience/decision-log.md#PXD-119
     acceptanceEffect: none
-  - id: media.step-version-binding.j-15-01.v1
+  - id: media.step-version-binding.j-15-run-dev-only-simulation.v1
     journeyRef: J-15
     ordinal: 1
     stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+    stepSemanticDefinitionId: J-15.run-dev-only-simulation
+    actionRef: media.action.run-dev-only-simulation
+    operationBindings:
+      - operationRef: media.operation-slice.run-dev-only-simulation
+        contractRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation
+        requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/requestSchema
+        requestReferenceFields: []
+        requestSemanticFields:
+          - fieldName: requestId
+            semanticRule: Tenant/principal-scoped idempotency key; it is not an artifact version.
+          - fieldName: scenario
+            sourceRef: .product-experience/decision-log.md#PXD-244
+            semanticRule: Exact closed source-free scenario; no project or simulation-world version is an input.
+        resultVersionFields:
+          - fieldName: resultArtifact
+            artifactType: exact immutable DEV_ONLY result artifact version
+            boundObjectRefs:
+              - media.domain.artifact
+              - media.domain.artifact-version
+            fieldSelector: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/resultSchema/exactResult
+            versionRule: The returned artifact identity includes its opaque versionId and raw SHA-256 digest; bind the exact versionId and retain SHA-256 separately.
+          - fieldName: optionalArtifacts[].versionId
+            artifactType: optional exact immutable PNG or MP4 sibling version
+            boundObjectRefs:
+              - media.domain.artifact
+              - media.domain.artifact-version
+            fieldSelector: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/resultSchema/optionalArtifacts
+            versionRule: If returned, each optional sibling retains its exact immutable version identity; no latest-version alias is accepted.
+        resultSemanticsRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/resultSchema
+        affectedObjectRefs:
+          - media.domain.artifact-version
+        disposition: OWNER_REQUEST_SCHEMA_RESOLVED
+    objectBindings:
+      - objectRef: media.domain.artifact-version
+        identityContractRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version
+        identityTupleFields:
+          - tenantId
+          - artifactId
+          - versionId
+        identityTupleComponentsRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version/identityComponents
+        versionTupleFields:
+          - versionId
+        disposition: EXACT_VERSION_IDENTITY_TUPLE_REQUIRED
+    versionFieldBindings:
+      - id: media.step-version-object-binding.j-15-run-dev-only-simulation.artifact-version.v1
+        objectRef: media.domain.artifact-version
+        fields:
+          - direction: OWNER_RESULT
+            operationRef: media.operation-slice.run-dev-only-simulation
+            requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/requestSchema
+            resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/resultSchema
+            fieldSelector: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/resultSchema/exactResult
+            fieldName: resultArtifact.versionId
+            artifactType: immutable DEV_ONLY result artifact version
+            boundObjectRefs:
+              - media.domain.artifact
+              - media.domain.artifact-version
+            semanticDisposition: PXD-273 exact output identity; PXD-274 evidence label remains descriptive provenance only.
+            versionRule: Bind the owner-issued opaque versionId to the same exact result artifact; retain its raw SHA-256 digest separately as immutable provenance.
+            requiredVersionBinding: OWNER_ISSUED_VERSION_IDENTITY; NOT_A_RUNTIME_RECEIPT
+          - direction: OWNER_RESULT
+            operationRef: media.operation-slice.run-dev-only-simulation
+            requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/requestSchema
+            resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/resultSchema
+            fieldSelector: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/resultSchema/optionalArtifacts
+            fieldName: optionalArtifacts[].versionId
+            artifactType: optional exact immutable PNG or MP4 sibling version
+            boundObjectRefs:
+              - media.domain.artifact
+              - media.domain.artifact-version
+            semanticDisposition: PXD-273 exact sibling identity when present; no optional artifact is inferred.
+            versionRule: When an optional sibling is returned, bind its owner-issued opaque versionId to the same artifact and retain SHA-256 separately; no latest alias.
+            requiredVersionBinding: OWNER_ISSUED_VERSION_IDENTITY_WHEN_PRESENT; NOT_A_RUNTIME_RECEIPT
+        coverageDisposition: EXACT_VERSION_REQUEST_OR_RESULT_FIELD_BOUND
+        exactVersionTupleRequirement:
+          - versionId
+        transitiveVersionJoins: []
+        canonicalVersionIdentityRequirement:
+          identityContractRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version
+          identityComponentsRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version/identityComponents
+          exactTupleFields:
+            - tenantId
+            - artifactId
+            - versionId
+          tupleComparison: ALL_IDENTITY_COMPONENTS_MUST_MATCH_THE_SAME_EXACT_OWNER_ISSUED_VERSION; NO_LATEST_ALIAS_OR_CROSS_TENANT_JOIN
+          trustedContextFields:
+            - tenantId
+          missingOrStaleDisposition: UNKNOWN
+          foreignTenantOrMixedVersionDisposition: UNKNOWN
+        sourceBoundaryRefs:
+          - .product-experience/decision-log.md#PXD-273
+          - .product-experience/decision-log.md#PXD-274
+        deferredVersionBinding: null
+        logicalVersionJoin: null
+        applicabilityContract: Exact result artifact version is required; each optional sibling is bound only when returned.
+        runtimeObservationDisposition: DEFINITION_FIELD_ONLY; runtime NOT_ADMITTED
+        acceptanceEffect: none
+    localDraftRevisionContractRef: null
+    versionDisposition: EXACT_CANONICAL_VERSION_TUPLE_REQUIRED; SOURCE_FREE_INPUT
+    versionBindingRule: The DEV_ONLY result and any returned optional siblings use exact owner-issued artifactId/versionId identities; SHA-256 is separate immutable provenance, and latest aliases are not accepted. No source-world or project version is an input.
+    runtimeAdmission: NOT_ADMITTED
+    decisionRef: .product-experience/decision-log.md#PXD-273
+    acceptanceEffect: none
+  - id: media.step-version-binding.j-15-01.v1
+    journeyRef: J-15
+    ordinal: 2
+    stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
     stepSemanticDefinitionId: J-15.step-01
     actionRef: media.action.inspect-simulation-result
     operationBindings:
@@ -6633,8 +6842,8 @@ records:
     acceptanceEffect: none
   - id: media.step-version-binding.j-15-02.v1
     journeyRef: J-15
-    ordinal: 2
-    stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+    ordinal: 3
+    stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
     stepSemanticDefinitionId: J-15.step-02
     actionRef: media.action.review-processing-parameters
     operationBindings:
@@ -6725,8 +6934,8 @@ records:
     acceptanceEffect: none
   - id: media.step-version-binding.j-15-03.v1
     journeyRef: J-15
-    ordinal: 3
-    stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+    ordinal: 4
+    stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
     stepSemanticDefinitionId: J-15.step-03
     actionRef: media.action.inspect-quality-evidence
     operationBindings:
@@ -6855,8 +7064,8 @@ records:
     acceptanceEffect: none
   - id: media.step-version-binding.j-15-04.v1
     journeyRef: J-15
-    ordinal: 4
-    stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+    ordinal: 5
+    stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
     stepSemanticDefinitionId: J-15.step-04
     actionRef: media.action.compare-candidate-on-metric
     operationBindings:

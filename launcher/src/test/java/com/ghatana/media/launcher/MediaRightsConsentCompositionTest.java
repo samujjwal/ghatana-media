@@ -28,7 +28,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** Selection, fail-closed behaviour, scope mapping and identity assurance of the canonical rights composition. */
 class MediaRightsConsentCompositionTest {
     private static final String DIGEST = "b".repeat(64);
-    private static final String VERSION = "sha256:" + DIGEST;
+    private static final String VERSION = "av1_composition_source_version";
+    private static final String LEGACY_VERSION = "sha256:" + DIGEST;
 
     @Test
     void noSourceAuthorityMeansNothingToGate() {
@@ -87,6 +88,12 @@ class MediaRightsConsentCompositionTest {
         var decision = composed.authority().resolve(request, principal());
         assertThat(decision.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
         assertThat(decision.evidence().policyDecisionId()).isEqualTo("policy-1");
+        var sameDigestDifferentVersion = new MediaSourceAuthorizationContracts.Request(
+                "tenant-a", "principal-a", "artifact-1", new ArtifactVersion(LEGACY_VERSION), DIGEST,
+                "VISION", "analysis", "provider", "v1", ProcessingBoundary.LOCAL, "local",
+                ProviderDataRetention.NONE, "av1_other_composition_source_version");
+        assertThat(composed.authority().resolve(sameDigestDifferentVersion, principal()).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.STALE);
 
         admin.revoke(principal(), record.attestation().attestationId(), "TEST revoke");
         assertThat(composed.authority().resolve(request, principal()).status())
@@ -180,8 +187,8 @@ class MediaRightsConsentCompositionTest {
 
     private static MediaSourceAuthorizationContracts.Request request(String operation) {
         return new MediaSourceAuthorizationContracts.Request("tenant-a", "principal-a", "artifact-1",
-                new ArtifactVersion(VERSION), DIGEST, operation, "analysis", "provider", "v1",
-                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE);
+                new ArtifactVersion(LEGACY_VERSION), DIGEST, operation, "analysis", "provider", "v1",
+                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, VERSION);
     }
 
     /** TEST DOUBLE for the Shared-policy authority: always allows; the gate decides on attestations. */
@@ -203,7 +210,8 @@ class MediaRightsConsentCompositionTest {
                         Set.of(request.providerRetention()), "rights-1", "policy-1", "policy-v1",
                         MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                         MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                        "", "fixture-clock", 0, now.minusSeconds(1), now.plusSeconds(300));
+                        "", "fixture-clock", 0, now.minusSeconds(1), now.plusSeconds(300),
+                        request.sourceVersionId());
                 return new MediaSourceAuthorizationContracts.Decision(
                         MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
             }

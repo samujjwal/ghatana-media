@@ -49,6 +49,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionReadSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRegistration;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
@@ -166,6 +167,28 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     com.ghatana.media.runtime.MediaRuntimeContracts.JobType.TEXT_TO_SPEECH,
                     com.ghatana.media.runtime.MediaRuntimeContracts.JobType.VISION,
                     com.ghatana.media.runtime.MediaRuntimeContracts.JobType.MULTIMODAL);
+    /** Exact PDP-1 v1 VISION operations whose successful inline result has zero MediaArtifact outputs. */
+    private static final Set<String> VISION_V1_TYPED_INLINE_EMPTY_OUTPUT_OPERATION_REFS = Set.of(
+            "media.operation.capability.media-vision-detect",
+            "media.operation.capability.media-vision-classify",
+            "media.operation.capability.media-vision-segment-image",
+            "media.operation.capability.media-vision-segment-video",
+            "media.operation.capability.media-vision-track-object",
+            "media.operation.capability.media-vision-track-point",
+            "media.operation.capability.media-vision-estimate-optical-flow",
+            "media.operation.capability.media-vision-estimate-depth",
+            "media.operation.capability.media-vision-estimate-surface-normals",
+            "media.operation.capability.media-vision-estimate-human-pose",
+            "media.operation.capability.media-vision-estimate-hand-pose",
+            "media.operation.capability.media-vision-estimate-face-landmarks",
+            "media.operation.capability.media-vision-analyze-expression",
+            "media.operation.capability.media-vision-analyze-gaze",
+            "media.operation.capability.media-vision-matte-foreground-background",
+            "media.operation.capability.media-vision-segment-motion",
+            "media.operation.capability.media-vision-estimate-saliency",
+            "media.operation.capability.media-vision-classify-scene",
+            "media.operation.capability.media-vision-detect-shot-boundary",
+            "media.operation.capability.media-vision-estimate-camera-motion");
 
     private final MediaRuntimeConfig config;
     private final MediaArtifactStore artifactStore;
@@ -762,6 +785,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(value -> value.principalId().equals(principalId));
     }
 
+    /** Reads metadata only for one exact opaque artifact version in the authenticated owner scope. */
+    public Optional<MediaArtifact> artifact(String tenantId, String principalId,
+                                           MediaArtifactVersionReference reference) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        java.util.Objects.requireNonNull(reference, "reference");
+        return artifactStore.artifact(tenantId, reference)
+                .filter(value -> reference.artifactId().equals(value.artifactId())
+                        && reference.versionId().equals(value.versionId())
+                        && value.principalId().equals(principalId));
+    }
+
     /**
      * Truthful provider availability for a job type, evaluated with the exact
      * provider-selection rules used at submission. Never implies rights admission.
@@ -838,7 +873,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     artifact.sha256(), jobType.name(), purpose,
                     provider.providerId(), provider.providerVersion(),
                     provider.processingBoundary(), provider.processingRegion(),
-                    provider.providerDataRetention());
+                    provider.providerDataRetention(), artifact.versionId());
         } catch (IllegalArgumentException malformed) {
             return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.DENIED);
         }
@@ -1440,6 +1475,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || !evidence.principalId().equals(artifact.principalId())
                 || !evidence.artifactId().equals(artifact.artifactId())
                 || !evidence.sourceVersion().equals(artifact.version())
+                || !evidence.sourceVersionId().equals(artifact.versionId())
                 || !evidence.sourceSha256().equals(artifact.sha256())) {
             throw new MediaCapabilityNotAdmittedException(
                     MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
@@ -1599,7 +1635,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 request.tenantId(), request.principalId(), artifact.artifactId(), artifact.version(),
                 artifact.sha256(), request.jobType().name(), request.governanceContext().purpose(),
                 provider.providerId(), provider.providerVersion(), provider.processingBoundary(),
-                provider.processingRegion(), provider.providerDataRetention());
+                provider.processingRegion(), provider.providerDataRetention(), artifact.versionId());
     }
 
     private ConsentDecision consentForSourceAuthorization(
@@ -1748,6 +1784,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 && expected.sourceOwnerId().equals(refreshed.sourceOwnerId())
                 && expected.artifactId().equals(refreshed.artifactId())
                 && expected.sourceVersion().equals(refreshed.sourceVersion())
+                && expected.sourceVersionId().equals(refreshed.sourceVersionId())
                 && expected.sourceSha256().equals(refreshed.sourceSha256())
                 && expected.operation().equals(refreshed.operation())
                 && expected.purpose().equals(refreshed.purpose())
@@ -3011,6 +3048,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(value -> value.principalId().equals(principalId));
     }
 
+    /** Reads an exact principal-scoped observation receipt; unsupported stores fail closed. */
+    public Optional<StreamSessionReadSnapshot> readStreamStateSnapshot(
+            String tenantId, String principalId, String sessionId) {
+        ensureOpen();
+        return streamStore.readStateSnapshot(tenantId, principalId, sessionId);
+    }
+
     boolean streamConnectionTokenMatches(String tenantId, String sessionId, String token) {
         ensureOpen();
         return token != null && !token.isBlank()
@@ -4011,7 +4055,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     if (audioRegistration.registeredArtifact() != null) {
                         providerResult = audioRegistration.providerResult();
                     }
-                    registeredResult.set(providerResult);
+                    registeredResult.set(providerResultForAttemptPersistence(value, providerResult));
                     Map<String, Object> modalityResult = MediaModalityContracts.governedResult(
                             request, dispatchArtifact, outcome.provider().providerId(),
                             outcome.provider().providerVersion(),
@@ -4022,7 +4066,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     Map<String, Object> governedResult = semanticRedaction.promoteIfRequested(
                             request, modalityResult, outcome.consent());
                     governedResult = completedResultWithOutputManifest(
-                            request.jobType(), governedResult,
+                            value, governedResult,
                             audioRegistration.registeredArtifact() != null
                                     ? audioRegistration.registeredArtifact()
                                     : deliveryRegistration.registeredArtifact(),
@@ -4327,6 +4371,46 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return Map.copyOf(completed);
     }
 
+    /**
+     * Select an operation-specific manifest only from the exact target operation tuple persisted on the job.
+     * The P1 typed-inline VISION values remain outside both the job result and the persisted attempt observation.
+     */
+    static Map<String, Object> completedResultWithOutputManifest(
+            ProcessingJob persistedJob,
+            Map<String, Object> result,
+            MediaArtifact registeredArtifact,
+            boolean transcriptCommitReady,
+            ProviderOutputDescriptor providerOutput) {
+        if (isTypedInlineVisionV1(persistedJob)) {
+            if (registeredArtifact != null || providerOutput != null) {
+                throw new IllegalArgumentException(
+                        "typed-inline VISION completion cannot claim a MediaArtifact output");
+            }
+            return Map.of("outputVersionRefs", List.of());
+        }
+        return completedResultWithOutputManifest(
+                persistedJob.jobType(), result, registeredArtifact, transcriptCommitReady, providerOutput);
+    }
+
+    /** Provider typed-inline VISION values are never copied into the durable attempt observation. */
+    static Map<String, Object> providerResultForAttemptPersistence(
+            ProcessingJob persistedJob, Map<String, Object> providerResult) {
+        if (isTypedInlineVisionV1(persistedJob)) return Map.of();
+        return providerResult;
+    }
+
+    private static boolean isTypedInlineVisionV1(ProcessingJob persistedJob) {
+        return persistedJob != null
+                && persistedJob.jobType() == JobType.VISION
+                && Long.valueOf(1L).equals(persistedJob.canonicalTargetOperationVersion())
+                && VISION_V1_TYPED_INLINE_EMPTY_OUTPUT_OPERATION_REFS.contains(
+                        persistedJob.canonicalTargetOperationRef());
+    }
+
+    static Set<String> p1VisionTypedInlineV1OperationRefs() {
+        return VISION_V1_TYPED_INLINE_EMPTY_OUTPUT_OPERATION_REFS;
+    }
+
     private static ProcessingJob withResultAtSameRevision(
             ProcessingJob job, Map<String, Object> result) {
         return new ProcessingJob(job.jobId(), job.requestId(), job.tenantId(), job.principalId(),
@@ -4384,6 +4468,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             lineage.put("derivation", "TEXT_TO_SPEECH");
             lineage.put("derivedFromArtifactId", source.artifactId());
             lineage.put("derivedFromArtifactVersion", source.version().value());
+            lineage.put("derivedFromArtifactVersionId", source.versionId());
+            lineage.put("sourceSha256", source.sha256());
             lineage.put("jobId", job.jobId());
             lineage.put("requestId", request.requestId());
             lineage.put("providerId", provider.providerId());
@@ -4431,6 +4517,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             result.put("audioArtifactRef", "urn:ghatana:media-artifact:" + registered.artifactId());
             result.put("audioArtifactId", registered.artifactId());
             result.put("audioArtifactVersion", registered.version().value());
+            result.put("audioArtifactVersionId", registered.versionId());
             result.put("audioArtifactSha256", registered.sha256());
             return new SynthesizedAudioRegistration(Map.copyOf(result), registered);
         } catch (RuntimeException failure) {
@@ -5409,6 +5496,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         identity.put("principalId", request.principalId());
         identity.put("artifactId", request.artifactId());
         identity.put("artifactVersion", artifact.version().value());
+        identity.put("artifactVersionId", artifact.versionId());
         identity.put("artifactDigest", artifact.sha256());
         identity.put("jobType", request.jobType().name());
         identity.put("providerId", provider.providerId());

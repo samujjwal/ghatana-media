@@ -192,6 +192,9 @@ class MediaRuntimeCanonicalStreamFramePortTest {
             var binding = port.currentBinding(
                     "tenant-a", registration.session().sessionId(), "principal-a").orElseThrow();
             assertThat(binding.lastAcknowledgedSequence()).isEqualTo(6);
+            assertThat(binding.sourceRef()).isEqualTo(sourceRef);
+            assertThat(binding.sequenceStart()).isEqualTo(7);
+            assertThat(binding.clockDomainRef()).isEqualTo("camera-clock-v3");
             assertThat(port.offer(binding, new AudioStreamSession.DecodedFrame(6, 120L, new byte[] {1}))
                     .disposition()).isEqualTo(CanonicalStreamFramePort.Disposition.NOT_ADMITTED);
             assertThat(provider.calls()).isZero();

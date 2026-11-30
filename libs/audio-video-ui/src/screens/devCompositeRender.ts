@@ -67,6 +67,9 @@ const isRecord = (value: unknown): value is Json => !!value && typeof value === 
 const str = (value: unknown): string | null => typeof value === "string" && value.length > 0 ? value : null;
 const finite = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) ? value : null;
 const SHA = /^[0-9a-f]{64}$/u;
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const isOpaqueVersionId = (value: string): boolean => OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
 
 export interface CompositeCapabilities {
   readonly videoTypes: readonly string[];
@@ -119,7 +122,7 @@ export function parseCompositeRender(response: DevCompositeHostResponse): Compos
   if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.artifact) || !isRecord(body.lineage)) return bad();
   const artifactId = str(body.artifact.artifactId), version = str(body.artifact.artifactVersionId), sha = str(body.artifact.sha256);
   const contentType = str(body.artifact.contentType), renderId = str(body.renderId);
-  if (!artifactId || !version || !sha || !contentType || !renderId || !SHA.test(sha) || version !== `sha256:${sha}`) return bad();
+  if (!artifactId || !version || !isOpaqueVersionId(version) || !sha || !SHA.test(sha) || !contentType || !renderId) return bad();
   const lineage = body.lineage;
   const encoding = isRecord(lineage.encoding) ? lineage.encoding : {};
   const composition = isRecord(lineage.composition) ? lineage.composition : {};
@@ -128,7 +131,7 @@ export function parseCompositeRender(response: DevCompositeHostResponse): Compos
     for (const entry of lineage.sources) {
       if (!isRecord(entry)) return bad();
       const clipId = str(entry.clipId), artifact = str(entry.artifactId), versionId = str(entry.artifactVersionId), digest = str(entry.sha256);
-      if (!clipId || !artifact || !versionId || !digest) return bad();
+      if (!clipId || !artifact || !versionId || !isOpaqueVersionId(versionId) || !digest || !SHA.test(digest)) return bad();
       sources.push({ clipId, trackKind: str(entry.trackKind) ?? "", artifactId: artifact, artifactVersionId: versionId, sha256: digest });
     }
   }

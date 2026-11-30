@@ -16,7 +16,7 @@ const productionIds = [
   'media.cli.job.cancel',
 ];
 
-test('six local-development CLI definitions stay separate from fixture and production populations', () => {
+test('seven local-development CLI definitions stay separate from fixture and production populations', () => {
   const source = readYaml('.product-experience/pdp-3-product-experience/cli/local-development-command-registry.yaml');
   const crosswalk = readYaml('.product-experience/pdp-3-product-experience/cli/source-crosswalk.yaml');
   const p2 = readYaml('.product-experience/pdp-2-design-interface-system/cli-language.yaml');
@@ -29,6 +29,7 @@ test('six local-development CLI definitions stay separate from fixture and produ
   const expectedIds = [
     'media.cli.local-development.artifact.upload',
     'media.cli.local-development.artifact.inspect',
+    'media.cli.local-development.artifact.get',
     'media.cli.local-development.job.get',
     'media.cli.local-development.job.submit',
     'media.cli.local-development.batch.run',
@@ -40,7 +41,7 @@ test('six local-development CLI definitions stay separate from fixture and produ
   assert.equal(source.sourceDisposition.scope, 'explicit-local-development-source-contract-extension');
   assert.equal(source.sourceDisposition.decisionRef, '.product-experience/decision-log.md#PXD-051');
   assert.equal(source.sourceDisposition.supersedesPlanConflict, true);
-  assert.match(source.sourceDisposition.clarification, /six listed local-development command identities only/u);
+  assert.match(source.sourceDisposition.clarification, /PXD-276 adds one exact-version metadata-only read/u);
   assert.equal(source.sourceDisposition.productionAdmission, 'OPEN');
   assert.equal(source.executionScope.binary, 'libs/audio-video-client/package.json#bin.ghatanamedia-api-dev');
   assert.equal(source.executionScope.runtimeProfile, 'MEDIA_PROFILE-exactly-dev');
@@ -53,7 +54,7 @@ test('six local-development CLI definitions stay separate from fixture and produ
   assert.equal(source.productionAdmission.productionIdentityCount, productionIds.length);
   assert.deepEqual(source.productionAdmission.productionIdentities, productionIds);
 
-  assert.equal(crosswalk.populations.localDevelopmentCommandDefinitions.count, 6);
+  assert.equal(crosswalk.populations.localDevelopmentCommandDefinitions.count, 7);
   assert.equal(crosswalk.populations.localDevelopmentCommandDefinitions.entrypoint, 'libs/audio-video-client/src/cli-dev.ts');
   assert.equal(crosswalk.populations.localDevelopmentCommandDefinitions.implementation,
     'libs/audio-video-client/src/cli.ts#runLocalDevelopmentCli');
@@ -122,6 +123,7 @@ test('six local-development CLI definitions stay separate from fixture and produ
     [
       'artifact upload:media.cli.local-development.artifact.upload',
       'artifact inspect:media.cli.local-development.artifact.inspect',
+      'artifact get:media.cli.local-development.artifact.get',
       'job get:media.cli.local-development.job.get',
       'job submit:media.cli.local-development.job.submit',
       'job cancel:media.cli.local-development.job.cancel',
@@ -177,7 +179,8 @@ test('local-dev bindings are exact and cancellation stays isolated from producti
     assert.equal(openapi.paths[route][method.toLowerCase()].operationId, operationId);
   }
 
-  for (const command of source.commands.filter(item => !item.id.endsWith('.job.cancel') && !item.id.endsWith('.batch.run'))) {
+  for (const command of source.commands.filter(item => !item.id.endsWith('.job.cancel')
+    && !item.id.endsWith('.batch.run') && !item.id.endsWith('.artifact.get'))) {
     for (const [index, operationRef] of command.operationRefs.entries()) {
       const row = operationRows.get(operationRef);
       assert.ok(row, `${command.id} references current owner operation ${operationRef}`);
@@ -198,6 +201,22 @@ test('local-dev bindings are exact and cancellation stays isolated from producti
   const inspect = source.commands.find(item => item.id.endsWith('.artifact.inspect'));
   assert.deepEqual(inspect.operationRefs, ['media.operation-slice.inspect-artifact']);
   assert.deepEqual(inspect.httpOperations, ['getMediaArtifact']);
+
+  const artifactGet = source.commands.find(item => item.id.endsWith('.artifact.get'));
+  assert.equal(artifactGet.canonicalCommand, 'ghatanamedia-api-dev artifact get');
+  assert.deepEqual(artifactGet.journeyRefs, ['J-02']);
+  assert.equal(artifactGet.actionRef, 'media.action.inspect-source');
+  assert.deepEqual(artifactGet.operationRefs, ['media.operation-slice.inspect-artifact-version']);
+  assert.equal(artifactGet.route,
+    'GET-/dev/v1/artifacts/{artifactId}/metadata?versionId=<opaque-artifactVersionId>');
+  assert.deepEqual(artifactGet.requiredOptions, ['--endpoint', '--tenant', '--principal', '--request-json']);
+  assert.equal(artifactGet.productionAdmission, 'NOT_ADMITTED');
+  assert.match(artifactGet.exactResult, /integrity-and-lifecycle-UNKNOWN-without-an-exact-version-record/u);
+  const crosswalkArtifactGet = crosswalk.populations.localDevelopmentCommandDefinitions.identities
+    .find(item => item.commandId === artifactGet.id);
+  assert.equal(crosswalkArtifactGet.route, artifactGet.route);
+  assert.equal(crosswalkArtifactGet.actionRef, 'media.action.inspect-source');
+  assert.equal(crosswalkArtifactGet.productionAdmission, 'NOT_ADMITTED');
 
   const jobRead = source.commands.find(item => item.id.endsWith('.job.get'));
   assert.deepEqual(jobRead.operationRefs, ['media.operation-slice.inspect-job']);
@@ -277,7 +296,9 @@ test('local-dev bindings are exact and cancellation stays isolated from producti
   ]);
   assert.match(ownerCancel.ownerDefinition.authority, /current-trusted-principal-and-current-job-cancel-policy/u);
   assert.match(ownerCancel.ownerDefinition.guards.join(' '), /current-attempt-and-dispatch-evidence/u);
-  assert.match(ownerCancel.ownerDefinition.childCancellationRule.scopeStatus, /fan-out execution.*NOT_EVALUATED/u);
+  const childCancellationScope = ownerCancel.ownerDefinition.childCancellationRule.scopeStatus;
+  assert.match(childCancellationScope, /complete fan-out.*remain NOT_EVALUATED/u);
+  assert.match(childCancellationScope, /current attempt\/fence.*remain NOT_EVALUATED/u);
   assert.equal(production.productionCommandPopulation.count, productionIds.length);
   assert.deepEqual(production.commands.map(command => command.id), productionIds);
   assert.equal(source.productionAdmission.status, 'OPEN');

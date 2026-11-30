@@ -240,7 +240,7 @@ final class MediaDevRigRuntime {
         if (!(ref instanceof Map<?, ?> map) || !(map.get("artifactId") instanceof String id)
                 || !(map.get("artifactVersionId") instanceof String version)) return Optional.empty();
         return runtime.artifact(tenantId, principalId, id)
-                .filter(artifact -> artifact.version().value().equals(version) && kind.equals(artifact.metadata().get("kind")));
+                .filter(artifact -> artifact.versionId().equals(version) && kind.equals(artifact.metadata().get("kind")));
     }
 
     private Map<String, Object> readManifest(String tenantId, String principalId, MediaArtifact manifest) {
@@ -283,7 +283,7 @@ final class MediaDevRigRuntime {
         StringBuilder assetDigests = new StringBuilder();
         for (ResolvedAsset asset : assets) {
             assetDigests.append(asset.ref().id()).append('=').append(asset.artifact().artifactId()).append('@')
-                    .append(asset.artifact().version().value()).append(';');
+                    .append(asset.artifact().versionId()).append(';');
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.rig.render.v1", parsed.specSha256(),
                 request.crf(), assetDigests.toString());
@@ -309,7 +309,7 @@ final class MediaDevRigRuntime {
         List<ResolvedAsset> resolved = new ArrayList<>();
         for (MediaDevRigSpec.AssetRef ref : parsed.assets()) {
             MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
-                    .filter(found -> found.version().value().equals(ref.artifactVersionId()))
+                    .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
             String type = artifact.contentType().toLowerCase(Locale.ROOT);
             if (!type.equals("image/png") && !type.equals("image/jpeg")) {
@@ -328,7 +328,7 @@ final class MediaDevRigRuntime {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
-                    artifact.version().value(), artifact.sha256(), Scope.PROCESSING));
+                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }
@@ -393,7 +393,7 @@ final class MediaDevRigRuntime {
             Set<SourceVersionRef> eligible = new HashSet<>();
             eligible.add(parsed.authoredSource(tenantId));
             for (ResolvedAsset asset : assets) {
-                eligible.add(new SourceVersionRef(tenantId, asset.artifact().artifactId(), asset.artifact().version().value()));
+                eligible.add(new SourceVersionRef(tenantId, asset.artifact().artifactId(), asset.artifact().versionId()));
             }
             GlbArtifact glb = exportGlb(engine, rig, eligible);
             verifyGlbDeclaration(glb);
@@ -738,7 +738,7 @@ final class MediaDevRigRuntime {
         List<Map<String, Object>> assetRefs = new ArrayList<>();
         List<String> attestations = new ArrayList<>();
         for (ResolvedAsset asset : assets) {
-            Map<String, Object> ref = MediaDevDubSupport.ref(asset.artifact());
+            Map<String, Object> ref = artifactRef(asset.artifact());
             ref.put("assetId", asset.ref().id());
             ref.put("contentType", asset.artifact().contentType());
             Map<String, Object> admission = new LinkedHashMap<>();
@@ -828,8 +828,8 @@ final class MediaDevRigRuntime {
         manifest.put("requestId", request.requestId());
         manifest.put("specSha256", parsed.specSha256());
         manifest.put("spec", parsed.canonical());
-        manifest.put("video", MediaDevDubSupport.ref(video));
-        manifest.put("glb", MediaDevDubSupport.ref(glbArtifact));
+        manifest.put("video", artifactRef(video));
+        manifest.put("glb", artifactRef(glbArtifact));
         manifest.put("coordinateFrame", coordinateFrame);
         Map<String, Object> profile = new LinkedHashMap<>();
         profile.put("width", parsed.width());
@@ -863,7 +863,7 @@ final class MediaDevRigRuntime {
         manifest.put("claims", claims);
         Map<String, Object> manifestLineage = new LinkedHashMap<>(shared);
         manifestLineage.put("kind", KIND_MANIFEST);
-        manifestLineage.put("siblings", Map.of("video", MediaDevDubSupport.ref(video), "glb", MediaDevDubSupport.ref(glbArtifact)));
+        manifestLineage.put("siblings", Map.of("video", artifactRef(video), "glb", artifactRef(glbArtifact)));
         byte[] manifestBytes = MediaDevDubSupport.json(manifest);
         MediaArtifact manifestArtifact = registerOne(tenantId, principalId, "manifest", request.requestId(), manifestBytes,
                 "application/json", "json", "rig-manifest-" + MediaDevDubSupport.safeName(request.requestId()), manifestLineage);
@@ -896,6 +896,14 @@ final class MediaDevRigRuntime {
                     new IllegalStateException("registered artifact digest does not match produced bytes"));
         }
         return artifact;
+    }
+
+    private static Map<String, Object> artifactRef(MediaArtifact artifact) {
+        Map<String, Object> ref = new LinkedHashMap<>();
+        ref.put("artifactId", artifact.artifactId());
+        ref.put("artifactVersionId", artifact.versionId());
+        ref.put("sha256", artifact.sha256());
+        return ref;
     }
 
     // ------------------------------------------------------------------ helpers

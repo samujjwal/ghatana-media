@@ -73,6 +73,34 @@ pdp1ResultEvidence:
       finality: Observation only; the returned head is current as of observedAt and is not a write precondition or rights proof.
       unknownDisposition: If reconciliation cannot establish the original creation receipt and initialRevisionId, preserve UNKNOWN_OUTCOME.
       errorsAndRecovery: Reobserve the same selector under current authority; never create or replay from an unavailable or scoped-absence result.
+  supportingSelectorBindings:
+    - decisionRef: .product-experience/decision-log.md#PXD-275
+      contextStepRef: .product-experience/pdp-3-product-experience/journey-contracts/first-use-and-project-creation.yaml#/steps/3
+      journeyRef: J-01
+      screenRef: media.view.work-in-project
+      triggerActionRef: media.action.select-project-source-version
+      operationRef: media.operation-slice.inspect-project-source-metadata
+      operationSourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-project-source-metadata
+      p0BindingSource: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-01/developmentOnlyExample
+      p2TransportSource: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/@path=/dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata/ownerDefinedConsumerBindings/@id=media.dev.http-support.j01-project-source-metadata.v1
+      optional: true
+      scope: Existing project context only; this selector does not add a J-01 step or change the empty project-creation result.
+      request:
+        method: GET
+        path: /dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata
+        projectId: exact opened project under current J-01 workspace authority
+        artifactId: exact owner artifact selected by the user
+        trustedIdentity: current tenant and principal from the verified DEV_ONLY host only
+      currentPermissions: [media:project:dev:read, media:artifact:read]
+      enforcement: check project permission at the route guard and artifact-read permission for the exact owner artifact on each request
+      refusalMapping: foreign project is HTTP 403; absent or foreign owner artifact is HTTP 404
+      responseFields: [projectId, artifactId, artifactVersionId, fileName, contentType, sizeBytes, sha256, observedAt, scope]
+      versionAndDigest: opaque artifactVersionId and SHA-256 are separate values from the same stored record; scope is DEV_ONLY
+      selectionRule: a new read is a new observation; preserve the exact selected tuple until explicit reselection
+      effectBoundary: read-only metadata; no project mutation, attachment, bytes, objectReference, source-use rights, availability, consent, or effect authority
+      canonicalApi: unchanged; no route or response field is added to /api/v1
+      runtimeAdmission: NOT_ADMITTED
+      journeyAcceptance: OPEN
 preconditions:
   - Resolve an authenticated principal and authorized tenant/workspace through the admitted Shared
     identity contract before showing protected project data.

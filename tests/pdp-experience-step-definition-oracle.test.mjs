@@ -61,8 +61,8 @@ function inputFor(binding, actorRef, fixtureOutcomes, selectedActionRef = null) 
   };
 }
 
-test("all 130 steps bind fail-closed, but fixture booleans never establish guard semantics", () => {
-  assert.equal(steps.length, 130);
+test("all 132 steps bind fail-closed, but fixture booleans never establish guard semantics", () => {
+  assert.equal(steps.length, 132);
   const outcomes = new Set();
   for (const { journey, index, step } of steps) {
     const binding = step.stepDefinitionSemantics;
@@ -156,7 +156,7 @@ test("all 130 steps bind fail-closed, but fixture booleans never establish guard
   assert.ok(outcomes.has("OBSERVATION_ONLY"));
 });
 
-test("all 130 projected steps retain exact action and step recovery source clauses", async () => {
+test("all 132 projected steps retain exact action and step recovery source clauses", async () => {
   const actionDocument = parse(await readFile(`${base}/action-registry.yaml`, "utf8"));
   const actionById = new Map([...(actionDocument.actions ?? []), ...(actionDocument.ownerDefinedActions ?? [])].map((action) => [action.id, action]));
   const oracleDocumentRef = `${base}/step-definition-oracles.yaml`;
@@ -201,18 +201,18 @@ test("all 130 projected steps retain exact action and step recovery source claus
       else assert.equal(recovered, step.recovery, `${sourceRef} recovery resolves exactly`);
     }
   }
-  assert.equal(sourceBoundRecoveryCount, 121);
+  assert.equal(sourceBoundRecoveryCount, 123);
 });
 
 test("step source-binding coverage is not reported as guard-semantic completion", () => {
   const coverage = stepOracleSource.guardFactEvaluationCoverage;
   assert.equal(coverage.id, "media.pdp3.step-guard-fact-coverage.v1");
-  assert.equal(coverage.stepCount, 130);
-  assert.equal(coverage.sourceBindingsRecorded, 130);
-  assert.equal(coverage.guardedDomainIdentityWorkflowSteps, 96);
+  assert.equal(coverage.stepCount, 132);
+  assert.equal(coverage.sourceBindingsRecorded, 132);
+  assert.equal(coverage.guardedDomainIdentityWorkflowSteps, 98);
   assert.equal(coverage.guardedDomainIdentityWorkflowFactEvaluators, 57);
   assert.equal(coverage.definitionFixturePredicateEvaluators, 57);
-  assert.equal(coverage.evaluatedGuardInstances, 260);
+  assert.equal(coverage.evaluatedGuardInstances, 267);
   assert.equal(coverage.unresolvedGuardFactInstances, 0);
   assert.equal(coverage.unresolvedGuardFactSteps, 0);
   assert.equal(coverage.trustedRuntimeGuardEvaluators, 0);

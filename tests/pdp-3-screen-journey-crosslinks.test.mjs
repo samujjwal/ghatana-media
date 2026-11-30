@@ -176,17 +176,17 @@ test("PDP-3 screen and journey contracts preserve exact registry cross-links", (
       assertOperationRequiresAction(step, `${journey.id} step ${step.view}`, journey.id, operationById, ownerActionById);
     }
   }
-  assert.equal(stepCount, 130);
+  assert.equal(stepCount, 131);
   assert.equal(seededJourneyIds.size, 4);
-  assert.equal(linkedSteps, 130);
+  assert.equal(linkedSteps, 131);
   assert.equal(unresolvedViewSteps, 0);
   assert.equal(journeys.coverageObservation.stepBindings.screenContractRef.blocker.startsWith("none;"), true);
   assert.equal(linkedViewJourneyRefs, 132);
   assert.deepEqual({ actionLinks, requirementLinks, capabilityLinks, outcomeLinks, operationLinks }, {
     // `step.action` is the retained historical screen-consequence subset. The
-    // current 122 action/actionRef bindings and one owner action are asserted
+    // current 123 action/actionRef bindings and one owner action are asserted
     // separately against currentStepBindingObservation below.
-    actionLinks: 20, requirementLinks: 41, capabilityLinks: 41, outcomeLinks: 72, operationLinks: 95,
+    actionLinks: 20, requirementLinks: 42, capabilityLinks: 41, outcomeLinks: 72, operationLinks: 95,
   });
 });
 
@@ -213,9 +213,9 @@ test("PDP-3 coverage preserves historical action counts and exposes current per-
     }
   }
 
-  assert.equal(stepCount, 130);
-  assert.equal(screenContractRefCount, 130);
-  assert.equal(actionBindings.length, 122, "current exact source action refs are counted by occurrence");
+  assert.equal(stepCount, 131);
+  assert.equal(screenContractRefCount, 131);
+  assert.equal(actionBindings.length, 123, "current exact source action refs are counted by occurrence");
   let ownerActionBindings = 0;
   let explicitChoiceSets = 0;
   let passiveQueries = 0;
@@ -239,7 +239,7 @@ test("PDP-3 coverage preserves historical action counts and exposes current per-
   assert.equal(historical.historicalObservationDisposition.priorUnresolvedStepActionBindingCount, 112);
   assert.equal(observation.orderedStepCount, stepCount);
   assert.deepEqual(observation.actionDispositionCounts, {
-    exactSourceActionRef: 120,
+    exactSourceActionRef: 121,
     ownerDefinedActionRef: ownerActionBindings,
     explicitUnselectedChoiceSet: explicitChoiceSets,
     passiveCanonicalQueryWithoutActionDispatch: passiveQueries,
@@ -247,8 +247,9 @@ test("PDP-3 coverage preserves historical action counts and exposes current per-
     unresolvedStepActionBinding: 0,
   });
   assert.equal(observation.acceptanceBoundary.includes("do not establish independent PDP-3 acceptance"), true);
-  assert.equal(historical.stepBindings.screenContractRef.linked, screenContractRefCount);
-  assert.equal(historical.stepBindings.screenContractRef.unresolved, stepCount - screenContractRefCount);
+  assert.equal(historical.stepBindings.screenContractRef.linked, historical.orderedStepCount);
+  assert.equal(historical.stepBindings.screenContractRef.unresolved,
+    historical.orderedStepCount - historical.stepBindings.screenContractRef.linked);
 });
 
 test("PDP-3 cross-link assertions reject stale, orphan, and duplicate references", () => {

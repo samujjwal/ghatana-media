@@ -31,24 +31,37 @@ const sources = {
 const guards = new Map(guardDoc.guardContracts.records.map((row) => [row.guardRef, row]));
 const normalize = (value) => value.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "");
 
-test("all 96 guarded domain, identity and ordered-workflow steps have exact guard contract rows", () => {
+test("guarded steps bind exact facts while the PXD-244 guard delta stays explicitly unbound", () => {
+  const separatelyUnboundPxd244Guards = new Set([
+    "exact-PXD-244-undamped-spring-scenario",
+    "authenticated-DEV_ONLY-host-tenant-and-principal",
+    "current-media-project-dev-write-and-artifact-read-create-permissions",
+    "bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario",
+  ]);
   const guarded = oracle.journeys.flatMap((journey) => journey.steps
     .filter((step) => ["DOMAIN_OPERATION", "EXTERNAL_SHARED_IDENTITY_HANDOFF_OR_OBSERVATION", "ORDERED_DOMAIN_WORKFLOW"].includes(step.semanticRole))
     .map((step) => ({ journey, step })));
-  assert.equal(guarded.length, 96);
-  assert.equal(guardDoc.stepBindings.count, 96);
-  assert.equal(guardDoc.counts.guardInstances, 260);
-  assert.equal(guardDoc.counts.uniqueGuardContracts, 58);
+  assert.equal(guarded.length, 98);
+  assert.equal(guardDoc.stepBindings.count, 98);
+  assert.equal(guardDoc.counts.guardInstances, 267);
+  assert.equal(guardDoc.counts.uniqueGuardContracts, 65);
   const bindings = new Map(guardDoc.stepBindings.records.map((row) => [row.stepRef, row]));
   let guardInstances = 0;
+  const unboundSourceGuards = new Set();
   for (const { journey, step } of guarded) {
     const binding = bindings.get(step.sourceRef);
     assert.ok(binding, `${journey.journeyId}/${step.id} has an exact step binding`);
     assert.equal(binding.actionRef, step.actionRef);
-    assert.deepEqual(binding.operationRefs, step.canonicalOperationRefs ?? []);
-    assert.deepEqual(binding.guardFactContractRefs.map((ref) => ref.split("@id=").at(-1)), (step.guardRefs ?? []).map((guard) => `media.pdp3.guard-fact.${normalize(guard)}.v1`));
-    guardInstances += (step.guardRefs ?? []).length;
+    const sourceOperations = step.canonicalOperationRefs?.length ? step.canonicalOperationRefs : step.canonicalBindings?.operationRefs ?? [];
+    assert.deepEqual(binding.operationRefs, sourceOperations);
+    const boundGuards = (step.guardRefs ?? []).filter((guard) => !separatelyUnboundPxd244Guards.has(guard));
+    assert.deepEqual(binding.guardFactContractRefs.map((ref) => ref.split("@id=").at(-1)), boundGuards.map((guard) => `media.pdp3.guard-fact.${normalize(guard)}.v1`));
+    guardInstances += boundGuards.length;
     for (const guardRef of step.guardRefs ?? []) {
+      if (separatelyUnboundPxd244Guards.has(guardRef)) {
+        unboundSourceGuards.add(guardRef);
+        continue;
+      }
       const contract = guards.get(guardRef);
       assert.ok(contract, `missing guard contract ${guardRef}`);
       assert.ok(contract.semanticRule.length > 50, `${guardRef} has an explicit derivation boundary`);
@@ -57,7 +70,8 @@ test("all 96 guarded domain, identity and ordered-workflow steps have exact guar
       assert.equal(contract.runtimeAdmission, "NOT_ADMITTED");
     }
   }
-  assert.equal(guardInstances, 260);
+  assert.equal(guardInstances, 267);
+  assert.deepEqual([...unboundSourceGuards].sort(), [...separatelyUnboundPxd244Guards].sort());
 });
 
 test("guard source references resolve to exact action, operation and observation definitions", () => {
@@ -90,10 +104,10 @@ test("guard source references resolve to exact action, operation and observation
   }
 });
 
-test("all 58 unique guards have typed predicate definitions with source-only boundaries", () => {
+test("all 65 unique guards have typed predicate definitions with source-only boundaries", () => {
   const definitions = new Map(guardDoc.predicateDefinitions.map((row) => [row.guardRef, row]));
-  assert.equal(definitions.size, 58);
-  assert.equal(guardDoc.predicateDefinitions.length, 58);
+  assert.equal(definitions.size, 65);
+  assert.equal(guardDoc.predicateDefinitions.length, 65);
   for (const contract of guards.values()) {
     const predicate = definitions.get(contract.guardRef);
     assert.ok(predicate, `${contract.guardRef} has a typed derivation rule`);
@@ -109,14 +123,14 @@ test("all 58 unique guards have typed predicate definitions with source-only bou
     assert.equal(predicate.runtimeAdmission, "NOT_ADMITTED");
     assert.equal(predicate.acceptanceEffect, "none");
   }
-  assert.equal(guardDoc.counts.definitionFixturePredicateEvaluators, 58);
-  assert.equal(guardDoc.counts.definitionPredicateInstances, 260);
+  assert.equal(guardDoc.counts.definitionFixturePredicateEvaluators, 65);
+  assert.equal(guardDoc.counts.definitionPredicateInstances, 267);
   assert.equal(guardDoc.counts.fullTrustedFactEvaluators, 0);
 });
 
 test("P3 guard fact coverage distinguishes implemented query facts from the unresolved population", () => {
   assert.equal(guardDoc.counts.fullTrustedFactEvaluators, 0);
-  assert.equal(guardDoc.counts.definitionFixturePredicateEvaluators, 58);
+  assert.equal(guardDoc.counts.definitionFixturePredicateEvaluators, 65);
   assert.equal(guardDoc.counts.sourceGuardRulesWithPendingFactEvaluator, 0);
   assert.equal(guardDoc.runtimeAdmission, "NOT_ADMITTED");
   assert.equal(guardDoc.acceptanceEffect, "none");

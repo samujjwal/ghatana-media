@@ -6,7 +6,7 @@ import {
 const bytes = new Uint8Array([71, 73, 70, 56, 57, 97, 1, 2, 3]);
 async function registered(over: Partial<RegisteredArtifact> = {}): Promise<RegisteredArtifact> {
   const sha = await sha256Hex(bytes);
-  return { artifactId: "art-1", artifactVersionId: `sha256:${sha}`, contentType: "image/gif", sizeBytes: bytes.byteLength, sha256: sha, ...over };
+  return { artifactId: "art-1", artifactVersionId: "av1_shared_content_1", contentType: "image/gif", sizeBytes: bytes.byteLength, sha256: sha, ...over };
 }
 const reader = (response: Partial<Awaited<ReturnType<DevArtifactContentReader["readArtifactContent"]>>> = {}): DevArtifactContentReader & { readArtifactContent: ReturnType<typeof vi.fn> } =>
   ({ readArtifactContent: vi.fn(async () => ({ status: 200, contentType: "image/gif", bytes, ...response })) });
@@ -17,7 +17,9 @@ describe("readVerifiedContent", () => {
     const result = await readVerifiedContent(port, art);
     expect(result.bytes).toEqual(bytes);
     expect(result.sha256).toBe(art.sha256);
-    expect(port.readArtifactContent).toHaveBeenCalledWith({ artifactId: "art-1", artifactVersionId: art.artifactVersionId, maxBytes: DEV_CONTENT_MAX_BYTES });
+    expect(port.readArtifactContent).toHaveBeenCalledWith({
+      artifactId: "art-1", artifactVersionId: art.artifactVersionId, sha256: art.sha256, maxBytes: DEV_CONTENT_MAX_BYTES,
+    });
   });
   it("accepts a content type with parameters when the base type matches", async () => {
     await expect(readVerifiedContent(reader({ contentType: "Image/GIF; charset=binary" }), await registered())).resolves.toBeTruthy();

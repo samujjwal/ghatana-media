@@ -309,7 +309,7 @@ public final class MediaDevSpeechRuntime {
     private record ResolutionRequestBuilder(String tenantId, MediaArtifact source) {
         MediaRightsConsentContracts.ResolutionRequest build() {
             return new MediaRightsConsentContracts.ResolutionRequest(tenantId, source.artifactId(),
-                    source.version().value(), source.sha256(), MediaRightsConsentContracts.Scope.PROCESSING);
+                    source.versionId(), source.sha256(), MediaRightsConsentContracts.Scope.PROCESSING);
         }
     }
 
@@ -429,7 +429,7 @@ public final class MediaDevSpeechRuntime {
                     "no verified local speech-to-text model is installed for this server");
         }
         MediaArtifact source = runtime.artifact(tenantId, principalId, request.artifactId())
-                .filter(found -> found.version().value().equals(request.artifactVersionId()))
+                .filter(found -> found.versionId().equals(request.artifactVersionId()))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
         if (!WAV_TYPES.contains(source.contentType().toLowerCase(Locale.ROOT))) {
             throw new SpeechRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED",
@@ -448,7 +448,7 @@ public final class MediaDevSpeechRuntime {
         // Rights were re-checked above on every call, so a revoked source refuses even a replay. The ledger maps the
         // requestId to its registered outputs and runs the (nondeterministic) recognizer at most once per request.
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.speech.transcribe.v1", source.artifactId(),
-                source.version().value(), source.sha256(), request.language());
+                source.versionId(), source.sha256(), request.language());
         return ledger.run(tenantId, principalId, LANE_TRANSCRIBE, request.requestId(), fingerprint,
                 outputs -> replayTranscription(tenantId, principalId, outputs),
                 () -> produceTranscription(tenantId, principalId, request, runner, source, rights),
@@ -519,7 +519,7 @@ public final class MediaDevSpeechRuntime {
         shared.put("engine", "whisper.cpp/" + stt.providerVersion() + "+" + LocalWhisperCppSttProvider.MODEL_KEY);
         Map<String, Object> sourceRef = new LinkedHashMap<>();
         sourceRef.put("artifactId", source.artifactId());
-        sourceRef.put("artifactVersionId", source.version().value());
+        sourceRef.put("artifactVersionId", source.versionId());
         sourceRef.put("sha256", source.sha256());
         sourceRef.put("contentType", source.contentType());
         shared.put("source", sourceRef);
@@ -706,12 +706,12 @@ public final class MediaDevSpeechRuntime {
         for (Map.Entry<String, ArtifactVersionRef> entry : references.entrySet()) {
             ArtifactVersionRef ref = entry.getValue();
             MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
-                    .filter(found -> found.version().value().equals(ref.artifactVersionId()))
+                    .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
             MediaRightsConsentContracts.Resolution resolution;
             try {
                 resolution = referenceResolver.resolve(new MediaRightsConsentContracts.ResolutionRequest(tenantId,
-                        artifact.artifactId(), artifact.version().value(), artifact.sha256(),
+                        artifact.artifactId(), artifact.versionId(), artifact.sha256(),
                         MediaRightsConsentContracts.Scope.VOICE_OR_LIKENESS_USE));
             } catch (RuntimeException unavailable) {
                 resolution = null;

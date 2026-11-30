@@ -680,7 +680,7 @@ public final class MediaDevProjectRenderRuntime {
 
     private MediaArtifact exactSource(String tenantId, String principalId, Clip clip) {
         return runtime.artifact(tenantId, principalId, clip.source().artifactId())
-                .filter(found -> found.version().value().equals(clip.source().artifactVersionId()))
+                .filter(found -> found.versionId().equals(clip.source().artifactVersionId()))
                 .orElseThrow(SourceVersionUnavailableException::new);
     }
 

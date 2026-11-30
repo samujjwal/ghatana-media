@@ -82,6 +82,17 @@ const num = (value: unknown, what: string): number =>
   typeof value === "number" && Number.isFinite(value) ? value : bad(`${what} is not a finite number.`);
 const list = (value: unknown, what: string, max = MAX_ITEMS): readonly unknown[] =>
   Array.isArray(value) && value.length <= max ? value : bad(`${what} is not a bounded array.`);
+const SHA = /^[0-9a-f]{64}$/u;
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const versionId = (value: unknown, what: string): string => {
+  const id = text(value, what, 128);
+  return OPAQUE_ID.test(id) && !DIGEST_VERSION_ID.test(id) ? id : bad(`${what} must be a bounded opaque artifact version ID.`);
+};
+const sha256 = (value: unknown, what: string): string => {
+  const digest = text(value, what, 64);
+  return SHA.test(digest) ? digest : bad(`${what} must be 64 lowercase hexadecimal characters.`);
+};
 
 function parseEvidence(raw: unknown): GroundedEvidence {
   const item = record(raw, "evidence item");
@@ -123,6 +134,12 @@ export function parseGroundedAnswerView(body: unknown, expected: { readonly outp
   const doc = record(root.document, "document");
   if (doc.schema !== "media.dev.grounded-answer.v1") bad("document schema is not recognised.");
   const source = record(doc.source, "source");
+  const artifactId = text(art.artifactId, "artifact id", 128);
+  const artifactVersionId = versionId(art.artifactVersionId, "artifact version ID");
+  const artifactSha256 = sha256(art.sha256, "artifact SHA-256");
+  const sourceArtifactId = text(source.artifactId, "source id", 128);
+  const sourceVersionId = versionId(source.artifactVersionId, "source artifact version ID");
+  const sourceSha256 = sha256(source.sha256, "source SHA-256");
   const clock = record(doc.sourceClock, "source clock");
   const evidence = list(doc.evidence, "evidence").map(parseEvidence);
   const ids = new Set<string>();
@@ -160,11 +177,10 @@ export function parseGroundedAnswerView(body: unknown, expected: { readonly outp
   if (durationMicros <= 0) bad("container duration is not positive.");
   return {
     outputId, replayed: root.replayed === true,
-    artifact: { artifactId: text(art.artifactId, "artifact id", 128), artifactVersionId: text(art.artifactVersionId, "artifact version", 100), sha256: text(art.sha256, "artifact sha256", 64),
+    artifact: { artifactId, artifactVersionId, sha256: artifactSha256,
       contentType: text(art.contentType, "artifact type", 100), sizeBytes: typeof art.sizeBytes === "number" ? art.sizeBytes : null },
     requestId: text(doc.requestId, "request id", 128), question: text(doc.question, "question", 400),
-    source: { artifactId: text(source.artifactId, "source id", 128), artifactVersionId: text(source.artifactVersionId, "source version", 100),
-      sha256: text(source.sha256, "source sha256", 64), contentType: text(source.contentType, "source type", 100) },
+    source: { artifactId: sourceArtifactId, artifactVersionId: sourceVersionId, sha256: sourceSha256, contentType: text(source.contentType, "source type", 100) },
     clock: { clockId: text(clock.clockId, "clock id", 200), containerStartMicros: startMicros, containerDurationMicros: durationMicros },
     children, evidenceCompleteness: completeness as "COMPLETE" | "PARTIAL", evidence, status, claims, notGrounded,
   };

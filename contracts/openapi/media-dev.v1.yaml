@@ -284,6 +284,11 @@ components:
       minLength: 1
       maxLength: 128
       pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$'
+    ArtifactVersionId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^(?!sha256:[0-9a-f]{64}$)(?![0-9a-f]{64}$)[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
     RequestId:
       type: string
       minLength: 1
@@ -298,7 +303,7 @@ components:
       required: [artifactId, artifactVersionId, contentType, sizeBytes, sha256, artifactPath]
       properties:
         artifactId: { $ref: '#/components/schemas/OpaqueId' }
-        artifactVersionId: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
+        artifactVersionId: { $ref: '#/components/schemas/ArtifactVersionId' }
         contentType: { type: string }
         sizeBytes: { type: integer, minimum: 1, maximum: 9007199254740991 }
         sha256: { $ref: '#/components/schemas/Sha256' }
@@ -322,7 +327,7 @@ components:
         clipId: { $ref: '#/components/schemas/OpaqueId' }
         trackId: { $ref: '#/components/schemas/OpaqueId' }
         artifactId: { $ref: '#/components/schemas/OpaqueId' }
-        artifactVersionId: { type: string, minLength: 1 }
+        artifactVersionId: { $ref: '#/components/schemas/ArtifactVersionId' }
         trackKind: { type: string }
         sha256: { $ref: '#/components/schemas/Sha256' }
         normalizedFrameSha256: { $ref: '#/components/schemas/Sha256' }
@@ -361,7 +366,7 @@ components:
       properties:
         requestId: { $ref: '#/components/schemas/RequestId' }
         artifactId: { $ref: '#/components/schemas/OpaqueId' }
-        artifactVersionId: { type: string, minLength: 1, maxLength: 384 }
+        artifactVersionId: { $ref: '#/components/schemas/ArtifactVersionId' }
         destinationId: { type: string, minLength: 1, maxLength: 384 }
     DevExportResult:
       type: object
@@ -369,7 +374,7 @@ components:
       properties:
         requestId: { $ref: '#/components/schemas/RequestId' }
         artifactId: { $ref: '#/components/schemas/OpaqueId' }
-        artifactVersionId: { type: string }
+        artifactVersionId: { $ref: '#/components/schemas/ArtifactVersionId' }
         artifactDigest: { $ref: '#/components/schemas/Sha256' }
         destinationId: { type: string }
         status: { type: string, enum: [QUEUED, SENT, DESTINATION_CONFIRMED, OUTCOME_UNKNOWN, REVOKED, UNAVAILABLE] }
@@ -430,7 +435,7 @@ components:
         resultArtifact: { $ref: '#/components/schemas/ArtifactReference' }
         plotArtifact: { $ref: '#/components/schemas/ArtifactReference' }
         videoArtifact: { $ref: '#/components/schemas/ArtifactReference' }
-        lineage: { type: object, required: [simulationSchema, scope, kind, requestId, scenarioSha256, outcome, evidenceClass, productionEligible, inputs], properties: { simulationSchema: { const: media.dev.simulation.v1 }, scope: { const: DEV_ONLY }, kind: { const: SIMULATION_RESULT }, requestId: { $ref: '#/components/schemas/RequestId' }, scenarioSha256: { $ref: '#/components/schemas/Sha256' }, outcome: { type: string, enum: [COMPLETED, ABSTAINED] }, evidenceClass: { const: SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE }, productionEligible: { const: false }, inputs: { type: array, minItems: 1 } } }
+        lineage: { type: object, required: [simulationSchema, scope, kind, requestId, scenarioSha256, outcome, evidenceClass, productionEligible, inputs], properties: { simulationSchema: { const: media.dev.simulation.v1 }, scope: { const: DEV_ONLY }, kind: { const: SIMULATION_RESULT }, requestId: { $ref: '#/components/schemas/RequestId' }, scenarioSha256: { $ref: '#/components/schemas/Sha256' }, outcome: { type: string, enum: [COMPLETED, ABSTAINED] }, evidenceClass: { const: DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE }, productionEligible: { const: false }, inputs: { type: array, minItems: 1 } } }
         replayed: { type: boolean }
         note: { type: string }
     DevCreativeOutput:

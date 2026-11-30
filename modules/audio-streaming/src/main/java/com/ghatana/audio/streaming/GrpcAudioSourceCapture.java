@@ -31,13 +31,21 @@ public final class GrpcAudioSourceCapture {
     }
 
     public record Request(
-            String tenantId, String streamId, String principalId, String purposeRef, String sourceVersion) {
+            String tenantId, String streamId, String principalId, String purposeRef, String sourceVersion,
+            /** Exact persisted stream source identity, separate from sourceVersion/sourceCursor. */
+            String sourceRef, long sequenceStart, String clockDomainRef) {
         public Request {
             tenantId = opaqueId(tenantId, "tenantId");
             streamId = opaqueId(streamId, "streamId");
             principalId = opaqueId(principalId, "principalId");
             purposeRef = versionRef(purposeRef, "purposeRef");
             sourceVersion = versionRef(sourceVersion, "sourceVersion");
+            validateSourceBinding(sourceRef, sequenceStart, clockDomainRef);
+        }
+
+        /** Legacy source request shape binds only an unqualified stream starting at sequence zero. */
+        public Request(String tenantId, String streamId, String principalId, String purposeRef, String sourceVersion) {
+            this(tenantId, streamId, principalId, purposeRef, sourceVersion, null, 0, null);
         }
     }
 
@@ -128,7 +136,8 @@ public final class GrpcAudioSourceCapture {
         if (nextMedia > AudioStreamSession.MAX_FRAME_SEQUENCE_NUMBER) {
             return new Result(Disposition.UNKNOWN, 0, -1, "canonical stream sequence is exhausted");
         }
-        if ((binding.sourceVersion() == null && binding.lastAcknowledgedSequence() != -1)
+        if ((binding.sourceVersion() == null
+                        && binding.lastAcknowledgedSequence() != binding.sequenceStart() - 1)
                 || (binding.sourceVersion() != null
                         && !request.sourceVersion().equals(binding.sourceVersion()))) {
             return new Result(Disposition.UNKNOWN, 0, -1,
@@ -290,6 +299,9 @@ public final class GrpcAudioSourceCapture {
             CanonicalStreamFramePort.Binding value = found.get();
             return value.tenantId().equals(request.tenantId()) && value.streamId().equals(request.streamId())
                     && value.principalId().equals(request.principalId()) && value.purposeRef().equals(request.purposeRef())
+                    && Objects.equals(value.sourceRef(), request.sourceRef())
+                    && value.sequenceStart() == request.sequenceStart()
+                    && Objects.equals(value.clockDomainRef(), request.clockDomainRef())
                     ? found : Optional.empty();
         } catch (RuntimeException unavailable) {
             return Optional.empty();
@@ -328,7 +340,39 @@ public final class GrpcAudioSourceCapture {
             CanonicalStreamFramePort.Binding right) {
         return left.streamId().equals(right.streamId()) && left.tenantId().equals(right.tenantId())
                 && left.principalId().equals(right.principalId()) && left.purposeRef().equals(right.purposeRef())
-                && left.sessionRevision() == right.sessionRevision();
+                && left.sessionRevision() == right.sessionRevision()
+                && Objects.equals(left.sourceRef(), right.sourceRef())
+                && left.sequenceStart() == right.sequenceStart()
+                && Objects.equals(left.clockDomainRef(), right.clockDomainRef());
+    }
+
+    private static void validateSourceBinding(String sourceRef, long sequenceStart, String clockDomainRef) {
+        if (sequenceStart < 0 || sequenceStart > 9_007_199_254_740_991L
+                || (sourceRef == null && sequenceStart != 0)
+                || (sourceRef != null && !validOpaqueVersionedReference(sourceRef))
+                || (sourceRef != null && clockDomainRef == null)
+                || (clockDomainRef != null && (clockDomainRef.length() > 128
+                        || !clockDomainRef.matches("[A-Za-z0-9][A-Za-z0-9._:-]*")))) {
+            throw new IllegalArgumentException("source identity, sequence start or clock binding is invalid");
+        }
+    }
+
+    private static boolean validOpaqueVersionedReference(String value) {
+        if (value == null || value.isEmpty() || value.codePointCount(0, value.length()) > 384) return false;
+        int first = value.codePointAt(0);
+        int last = value.codePointBefore(value.length());
+        if (isSpace(first) || isSpace(last)) return false;
+        for (int index = 0; index < value.length(); index++) {
+            char current = value.charAt(index);
+            if (Character.isISOControl(current)) return false;
+            if (Character.isHighSurrogate(current)) {
+                if (index + 1 >= value.length() || !Character.isLowSurrogate(value.charAt(index + 1))) return false;
+                index++;
+            } else if (Character.isLowSurrogate(current)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String required(String value, String name) {

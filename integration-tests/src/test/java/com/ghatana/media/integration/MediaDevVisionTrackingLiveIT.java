@@ -129,7 +129,7 @@ class MediaDevVisionTrackingLiveIT {
             Files.write(videoFile, video);
             TrackingVideoFixture.Probe probe = TrackingVideoFixture.probe(ffprobe, videoFile);
             String videoId = upload(port, tenant, principal, token, run + "-video", "motion.mp4", "video/mp4", video);
-            String version = "sha256:" + sha256(video);
+            String version = storedArtifact(POSTGRES, tenant, principal, videoId).versionId();
 
             JsonNode status = get(port, tenant, token, "/dev/v1/vision/status", 200);
             assertThat(status.path("florence").path("state").asString()).isEqualTo("QUALIFIED");

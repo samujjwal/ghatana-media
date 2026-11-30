@@ -144,7 +144,7 @@ public final class MediaDevCaptionRuntime {
                                                                             MediaArtifact artifact) {
         if (reviews == null) return Optional.empty();
         return Optional.of(reviews.artifactReviewStatus(tenantId, principalId, artifact.artifactId(),
-                artifact.version().value()));
+                artifact.versionId()));
     }
 
     // ---- correct ----
@@ -158,11 +158,11 @@ public final class MediaDevCaptionRuntime {
     private CaptionVersion correctAdmitted(String tenantId, String principalId, CorrectionRequest request) {
         MediaArtifact base = runtime.artifact(tenantId, principalId, request.baseArtifactId())
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
-        if (!base.version().value().equals(request.expectedVersionId())) {
+        if (!base.versionId().equals(request.expectedVersionId())) {
             throw new CaptionRefusedException(409, "CAPTION_VERSION_CONFLICT",
                     "the caption version you edited is not the current version of this caption; reload it",
                     Map.of("expectedVersionId", request.expectedVersionId(),
-                            "currentVersionId", base.version().value()));
+                            "currentVersionId", base.versionId()));
         }
         if (!isCaptionVersion(base)) {
             throw new CaptionRefusedException(422, "CAPTION_BASE_NOT_SUPPORTED",
@@ -193,7 +193,7 @@ public final class MediaDevCaptionRuntime {
         lineage.put("requestId", request.requestId());
         Map<String, Object> parent = new LinkedHashMap<>();
         parent.put("artifactId", base.artifactId());
-        parent.put("artifactVersionId", base.version().value());
+        parent.put("artifactVersionId", base.versionId());
         parent.put("sha256", base.sha256());
         parent.put("kind", String.valueOf(baseLineage.get("kind")));
         lineage.put("parent", parent);
@@ -201,7 +201,7 @@ public final class MediaDevCaptionRuntime {
         if (machine == null) {
             machine = new LinkedHashMap<>();
             machine.put("artifactId", base.artifactId());
-            machine.put("artifactVersionId", base.version().value());
+            machine.put("artifactVersionId", base.versionId());
             machine.put("sha256", base.sha256());
         }
         lineage.put("machineVersion", machine);
@@ -225,7 +225,7 @@ public final class MediaDevCaptionRuntime {
                     .append(cue.text().length()).append(':').append(cue.text()).append('|');
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.caption.correct.v1", base.artifactId(),
-                base.version().value(), base.sha256(), cueCanonical.toString());
+                base.versionId(), base.sha256(), cueCanonical.toString());
         return ledger.run(tenantId, principalId, LANE_CORRECT, request.requestId(), fingerprint,
                 outputs -> {
                     OutputRef ref = outputs.getFirst();
@@ -253,7 +253,7 @@ public final class MediaDevCaptionRuntime {
         // parent collides in the durable idempotency store instead of silently forking or overwriting the chain.
         String idempotencyKey = "dev-caption:v1:" + MediaDevProjectRenderRuntime.sha256Hex(
                 (tenantId + "\u0000" + principalId + "\u0000" + base.artifactId() + "\u0000"
-                        + base.version().value()).getBytes(StandardCharsets.UTF_8));
+                        + base.versionId()).getBytes(StandardCharsets.UTF_8));
         MediaDevProjectRenderRuntime.Registered registered;
         try {
             registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
@@ -289,7 +289,7 @@ public final class MediaDevCaptionRuntime {
                         "the DEV_ONLY review lane is not enabled, so no caption version can be reviewed");
             }
             var status = reviews.artifactReviewStatus(tenantId, principalId, caption.artifactId(),
-                    caption.version().value());
+                    caption.versionId());
             if (!status.acceptedByAssignedReviewer()) {
                 throw new MediaDevProjectRenderRuntime.RenderNotSupportedException("CAPTION_NOT_REVIEWED",
                         "the exact caption version has no current ACCEPT from an assigned reviewer");

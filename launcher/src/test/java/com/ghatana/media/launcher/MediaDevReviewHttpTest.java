@@ -55,8 +55,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * DEV_ONLY hosted versioned review through the HTTP host: open on an exact project revision / registered render
- * artifact version, comment, decide, read back after a runtime restart, stale-after-change, idempotency and denial.
+ * DEV_ONLY hosted versioned review through the HTTP host: open on exact project revisions and registered artifact
+ * versions, comment, decide, read back after a runtime restart, stale-after-change, idempotency and denial.
  */
 class MediaDevReviewHttpTest {
     private static final String TENANT = "tenant-local";
@@ -295,15 +295,11 @@ class MediaDevReviewHttpTest {
     }
 
     @Test
-    void reviewsARegisteredRenderArtifactVersionAndBindsTheExactVersion() throws Exception {
-        Proj project = projectWithClip("review-artifact");
-        HttpResponse<String> render = post("/dev/v1/projects/" + project.projectId() + "/renders",
-                JSON.writeValueAsString(Map.of("requestId", "render-r1", "revisionId", project.revisionId(),
-                        "timelineId", "timeline-main", "width", 16, "height", 12, "framesPerSecond", 10)), PRINCIPAL);
-        assertThat(render.statusCode()).as(render.body()).isEqualTo(201);
-        Map<String, Object> artifact = object(read(render.body()).get("artifact"));
-        String artifactId = (String) artifact.get("artifactId");
-        String versionId = (String) artifact.get("artifactVersionId");
+    void reviewsARegisteredArtifactVersionAndBindsTheExactVersion() throws Exception {
+        MediaArtifact artifact = upload(runtime, "review-artifact.png", "image/png", png(0xff00ff00),
+                "review-artifact-upload");
+        String artifactId = artifact.artifactId();
+        String versionId = artifact.versionId();
 
         HttpResponse<String> opened = post("/dev/v1/reviews", JSON.writeValueAsString(Map.of("subject", Map.of(
                 "kind", "ARTIFACT_VERSION", "artifactId", artifactId, "artifactVersionId", versionId))), PRINCIPAL);
@@ -319,6 +315,25 @@ class MediaDevReviewHttpTest {
                 PRINCIPAL);
         assertThat(wrong.statusCode()).isEqualTo(404);
         assertThat(wrong.body()).contains("REVIEW_SUBJECT_NOT_FOUND");
+
+        byte[] expectedBytes = png(0xff00ff00);
+        HttpResponse<byte[]> ownerContent = getBytes("/dev/v1/reviews/" + view.get("reviewCaseId") + "/content",
+                PRINCIPAL);
+        assertThat(ownerContent.statusCode()).as(new String(ownerContent.body(), StandardCharsets.UTF_8)).isEqualTo(200);
+        assertThat(ownerContent.body()).containsExactly(expectedBytes);
+
+        assign((String) view.get("reviewCaseId"), REVIEWER, List.of("QUALITY"), EXPIRES, 0,
+                "artifact-review-assignment", 201);
+        HttpResponse<byte[]> reviewerContent = getBytes("/dev/v1/reviews/" + view.get("reviewCaseId") + "/content",
+                REVIEWER);
+        assertThat(reviewerContent.statusCode()).as(new String(reviewerContent.body(), StandardCharsets.UTF_8))
+                .isEqualTo(200);
+        assertThat(reviewerContent.body()).containsExactly(expectedBytes);
+
+        HttpResponse<byte[]> unassignedContent = getBytes("/dev/v1/reviews/" + view.get("reviewCaseId") + "/content",
+                OTHER);
+        assertThat(unassignedContent.statusCode()).isEqualTo(403);
+        assertThat(new String(unassignedContent.body(), StandardCharsets.UTF_8)).contains("REVIEW_ACCESS_DENIED");
 
         // Artifact review additionally needs artifact read permission.
         Set<String> projectOnly = Set.of("media:project:dev:read", "media:project:dev:write");
@@ -639,6 +654,14 @@ class MediaDevReviewHttpTest {
         return send("GET", path, null, principal, PERMISSIONS);
     }
 
+    private HttpResponse<byte[]> getBytes(String path, String principal) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(base + path))
+                .header("Authorization", "Bearer " + token(principal, PERMISSIONS))
+                .header("X-Tenant-Id", TENANT)
+                .GET().build();
+        return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
     private HttpResponse<String> send(String method, String path, String body, String principal,
                                       Set<String> permissions) throws Exception {
         return send(method, path, body, principal, permissions, TENANT);
@@ -659,7 +682,7 @@ class MediaDevReviewHttpTest {
                                                long storyStartTicks, long storyDurationTicks) {
         return Map.of("type", "putClip", "clip", Map.of(
                 "clipId", clipId, "sceneId", "scene-main", "trackId", trackId,
-                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.version().value()),
+                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId()),
                 "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(1, "SOURCE_PRESENTATION"),
                 "storyStart", time(storyStartTicks, "STORY"), "storyDuration", time(storyDurationTicks, "STORY")));
     }

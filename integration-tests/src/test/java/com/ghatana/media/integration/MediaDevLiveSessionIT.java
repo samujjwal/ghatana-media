@@ -12,7 +12,11 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
+import java.net.URI;
 import java.net.Socket;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -138,7 +142,7 @@ class MediaDevLiveSessionIT {
     private Consent consent(Rig rig, String tenant, String principal, String token, String label, String scope, String confirmerToken) throws Exception {
         byte[] bytes = uniquePng(); // a small real PNG is the consent subject: the statement attaches to this exact file
         String artifactId = upload(rig.port, tenant, principal, token, label + "-" + UUID.randomUUID(), "consent-" + label + ".png", "image/png", bytes);
-        String version = "sha256:" + sha256(bytes);
+        String version = storedArtifact(POSTGRES, tenant, principal, artifactId).versionId();
         boolean voice = "VOICE_OR_LIKENESS_USE".equals(scope);
         JsonNode attested = post(rig.port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", artifactId,
                 "artifactVersionId", version, "statementKind", voice ? "IDENTIFIABLE_PERSON_CONSENT" : "MEDIA_RIGHTS",
@@ -227,10 +231,19 @@ class MediaDevLiveSessionIT {
             assertThat(countArtifacts(POSTGRES, tenant, principal, "audio/wav")).isEqualTo(1);
             assertThat(completed.path("consent").path("attestationIds").path(0).asString()).isEqualTo(consent.attestationId());
             // the stored WAV is also served by the exact-version content route
-            HttpResponse<byte[]> served = java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
-                            java.net.URI.create("http://127.0.0.1:" + rig.port + "/dev/v1/artifacts/" + completed.path("outputs").path("wav").path("artifactId").asString() + "/content?version="
-                                    + completed.path("outputs").path("wav").path("artifactVersionId").asString()))
-                    .header("Authorization", "Bearer " + token).header("X-Tenant-Id", tenant).GET().build(), java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+            JsonNode wavArtifact = completed.path("outputs").path("wav");
+            String wavVersionId = wavArtifact.path("artifactVersionId").asString();
+            String wavSha256 = wavArtifact.path("sha256").asString();
+            URI wavContentUri = URI.create("http://127.0.0.1:" + rig.port + "/dev/v1/artifacts/"
+                    + wavArtifact.path("artifactId").asString() + "/content?versionId="
+                    + URLEncoder.encode(wavVersionId, StandardCharsets.UTF_8));
+            HttpRequest wavContentRequest = HttpRequest.newBuilder(wavContentUri)
+                    .header("Authorization", "Bearer " + token)
+                    .header("X-Tenant-Id", tenant)
+                    .header("If-Match", "sha256:" + wavSha256)
+                    .GET().build();
+            HttpResponse<byte[]> served = HttpClient.newHttpClient().send(wavContentRequest,
+                    HttpResponse.BodyHandlers.ofByteArray());
             assertThat(served.statusCode()).isEqualTo(200);
             assertThat(sha256(served.body())).isEqualTo(completed.path("outputs").path("wav").path("sha256").asString());
             // EOS is idempotent: a replay returns the same artifacts, registers nothing new
@@ -312,8 +325,9 @@ class MediaDevLiveSessionIT {
             assertThat(noConsent.statusCode()).as(noConsent.body()).isEqualTo(404);
             byte[] unattestedBytes = uniquePng();
             String unattestedId = upload(rig.port, tenant, principal, token, "unattested-" + rig.run, "unattested.png", "image/png", unattestedBytes);
+            String unattestedVersion = storedArtifact(POSTGRES, tenant, principal, unattestedId).versionId();
             HttpResponse<String> denied = send(rig.port, tenant, token, "POST", SESSIONS, JSON.writeValueAsString(Map.of("requestId", "denied-" + rig.run,
-                    "consent", Map.of("artifactId", unattestedId, "artifactVersionId", "sha256:" + sha256(unattestedBytes), "scope", "PROCESSING"))));
+                    "consent", Map.of("artifactId", unattestedId, "artifactVersionId", unattestedVersion, "scope", "PROCESSING"))));
             assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
             assertThat(JSON.readTree(denied.body()).path("error").path("code").asString()).isEqualTo("RIGHTS_NOT_ADMITTED");
 

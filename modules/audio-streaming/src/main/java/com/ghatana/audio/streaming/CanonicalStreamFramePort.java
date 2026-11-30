@@ -39,7 +39,13 @@ public interface CanonicalStreamFramePort {
             long lastAcknowledgedSequence,
             Instant leaseExpiresAt,
             String sourceVersion,
-            Long sourceCursor) {
+            Long sourceCursor,
+            /** Persisted stream-source identity; distinct from per-frame artifact sourceVersion. */
+            String sourceRef,
+            /** First canonical Media sequence assigned to this source-bound session. */
+            long sequenceStart,
+            /** Persisted source clock label; binding it does not qualify the clock. */
+            String clockDomainRef) {
         public Binding {
             streamId = required(streamId, "streamId");
             tenantId = required(tenantId, "tenantId");
@@ -57,12 +63,52 @@ public interface CanonicalStreamFramePort {
                             || lastAcknowledgedSequence < 0)) {
                 throw new IllegalArgumentException("canonical source checkpoint is invalid");
             }
+            validateSourceBinding(sourceRef, sequenceStart, clockDomainRef);
+            if (lastAcknowledgedSequence < sequenceStart - 1) {
+                throw new IllegalArgumentException("canonical sequence cursor precedes sequenceStart");
+            }
+        }
+
+        public Binding(String streamId, String tenantId, String principalId, String purposeRef,
+                long sessionRevision, long storeVersion, long lastAcknowledgedSequence, Instant leaseExpiresAt,
+                String sourceVersion, Long sourceCursor) {
+            this(streamId, tenantId, principalId, purposeRef, sessionRevision, storeVersion,
+                    lastAcknowledgedSequence, leaseExpiresAt, sourceVersion, sourceCursor, null, 0, null);
         }
 
         public Binding(String streamId, String tenantId, String principalId, String purposeRef,
                 long sessionRevision, long storeVersion, long lastAcknowledgedSequence, Instant leaseExpiresAt) {
             this(streamId, tenantId, principalId, purposeRef, sessionRevision, storeVersion,
-                    lastAcknowledgedSequence, leaseExpiresAt, null, null);
+                    lastAcknowledgedSequence, leaseExpiresAt, null, null, null, 0, null);
+        }
+
+        private static void validateSourceBinding(String sourceRef, long sequenceStart, String clockDomainRef) {
+            if (sequenceStart < 0 || sequenceStart > 9_007_199_254_740_991L
+                    || (sourceRef == null && sequenceStart != 0)
+                    || (sourceRef != null && !validOpaqueVersionedReference(sourceRef))
+                    || (sourceRef != null && clockDomainRef == null)
+                    || (clockDomainRef != null && (clockDomainRef.length() > 128
+                            || !clockDomainRef.matches("[A-Za-z0-9][A-Za-z0-9._:-]*")))) {
+                throw new IllegalArgumentException("canonical source identity, sequence start or clock binding is invalid");
+            }
+        }
+
+        private static boolean validOpaqueVersionedReference(String value) {
+            if (value == null || value.isEmpty() || value.codePointCount(0, value.length()) > 384) return false;
+            int first = value.codePointAt(0);
+            int last = value.codePointBefore(value.length());
+            if (isSpace(first) || isSpace(last)) return false;
+            for (int index = 0; index < value.length(); index++) {
+                char current = value.charAt(index);
+                if (Character.isISOControl(current)) return false;
+                if (Character.isHighSurrogate(current)) {
+                    if (index + 1 >= value.length() || !Character.isLowSurrogate(value.charAt(index + 1))) return false;
+                    index++;
+                } else if (Character.isLowSurrogate(current)) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private static String required(String value, String field) {

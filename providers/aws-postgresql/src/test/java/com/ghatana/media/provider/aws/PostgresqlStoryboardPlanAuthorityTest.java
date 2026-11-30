@@ -5,8 +5,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ghatana.media.production.timeline.ProjectTimelineEngine;
+import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
 import com.ghatana.media.production.timeline.StoryboardPlanner;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.DriverManager;
+import java.util.HexFormat;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +37,133 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 @ResourceLock("MediaAwsPostgresqlRuntimeState")
 class PostgresqlStoryboardPlanAuthorityTest {
     private static final Actor OWNER = new Actor("tenant-storyboard", "principal-storyboard");
+
+    @Test
+    void resolvesOnlyTheExactOrderedSceneGraphsAndKeepsRightsReviewAndRenderUnadmitted() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            ProjectFixture created = fixture.createProject(OWNER, "scenegraph-create-exact");
+            StoryboardPlanner.ScenePlan plan = planWithSceneCount(fixture, created, "scenegraph-plan", "v1", 2);
+            fixture.authority.append(OWNER, plan, plan.expectedProjectRevisionId(), null, "scenegraph-save-exact");
+            StoryboardSceneGraphResolver.Request request = inspectionRequest(plan);
+            List<StoryboardPlanner.SceneGraphRef> refs = plan.binding().sceneRefs();
+            byte[] firstBytes = "opaque-engine-payload-1".getBytes(StandardCharsets.UTF_8);
+            byte[] secondBytes = "opaque-engine-payload-2".getBytes(StandardCharsets.UTF_8);
+
+            seedExactMembership(fixture, created, List.of(new AssetVersionFixture(
+                    "asset-1", "artifact-1", "artifact-version-1")));
+            seedSceneGraph(fixture, refs.get(0), firstBytes, List.of(new AssetVersionFixture(
+                    "asset-1", "artifact-1", "artifact-version-1")));
+            seedSceneGraph(fixture, refs.get(1), secondBytes, List.of());
+
+            StoryboardSceneGraphResolver.Result result = fixture.authority.resolveSceneGraphs(OWNER, request);
+
+            assertThat(result.resolution()).isEqualTo(StoryboardSceneGraphResolver.Resolution.RESOLVED_EXACT);
+            assertThat(result.sceneGraphs()).extracting(snapshot -> snapshot.sceneGraphRef().sceneGraphId())
+                    .containsExactly(refs.get(0).sceneGraphId(), refs.get(1).sceneGraphId());
+            assertThat(result.sceneGraphs().get(0).contentDigest()).isEqualTo("sha256:" + sha256(firstBytes));
+            assertThat(result.sceneGraphs().get(0).assetVersionRefs()).containsExactly(
+                    new StoryboardSceneGraphResolver.AssetVersionRef(
+                            new StoryboardSceneGraphResolver.MediaAssetRef(OWNER.tenantId(),
+                                    created.project().projectId(), "asset-1"),
+                            new StoryboardSceneGraphResolver.ArtifactVersionRef(OWNER.tenantId(),
+                                    "artifact-1", "artifact-version-1")));
+            assertThat(result.sourceRightsDisposition())
+                    .isEqualTo(StoryboardSceneGraphResolver.EvidenceDisposition.UNKNOWN);
+            assertThat(result.reviewDisposition())
+                    .isEqualTo(StoryboardSceneGraphResolver.EvidenceDisposition.UNKNOWN);
+            assertThat(result.contentBytesReturned()).isFalse();
+            assertThat(result.renderAdmission()).isEqualTo(StoryboardSceneGraphResolver.RenderAdmission.NOT_ADMITTED);
+
+            StoryboardSceneGraphResolver.Result outsideCallerScope = fixture.authority.resolveSceneGraphs(
+                    new Actor("other-tenant", "other-principal"), request);
+            assertThat(outsideCallerScope.resolution())
+                    .isEqualTo(StoryboardSceneGraphResolver.Resolution.NOT_FOUND_IN_CALLER_SCOPE);
+            assertThat(outsideCallerScope.sceneGraphs()).isEmpty();
+        }
+    }
+
+    @Test
+    void absentMembershipOrCorruptIntegrityReturnsUnknownWithoutPartialGraphs() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            ProjectFixture created = fixture.createProject(OWNER, "scenegraph-create-unknown");
+            StoryboardPlanner.ScenePlan plan = planWithSceneCount(fixture, created, "scenegraph-plan", "v1", 2);
+            fixture.authority.append(OWNER, plan, plan.expectedProjectRevisionId(), null, "scenegraph-save-unknown");
+            List<StoryboardPlanner.SceneGraphRef> refs = plan.binding().sceneRefs();
+            byte[] firstBytes = "opaque-engine-payload-1".getBytes(StandardCharsets.UTF_8);
+            byte[] corruptBytes = "opaque-engine-payload-2".getBytes(StandardCharsets.UTF_8);
+            seedSceneGraph(fixture, refs.get(0), firstBytes, List.of());
+            seedSceneGraph(fixture, refs.get(1), corruptBytes, List.of());
+
+            StoryboardSceneGraphResolver.Result unknownMembership = fixture.authority.resolveSceneGraphs(
+                    OWNER, inspectionRequest(plan));
+            assertThat(unknownMembership.resolution()).isEqualTo(StoryboardSceneGraphResolver.Resolution.UNKNOWN);
+            assertThat(unknownMembership.sceneGraphs()).isEmpty();
+        }
+        try (Fixture fixture = openFixture()) {
+            ProjectFixture created = fixture.createProject(OWNER, "scenegraph-create-corrupt");
+            StoryboardPlanner.ScenePlan plan = planWithSceneCount(fixture, created, "scenegraph-plan", "v1", 2);
+            fixture.authority.append(OWNER, plan, plan.expectedProjectRevisionId(), null, "scenegraph-save-corrupt");
+            List<StoryboardPlanner.SceneGraphRef> refs = plan.binding().sceneRefs();
+            byte[] firstBytes = "opaque-engine-payload-1".getBytes(StandardCharsets.UTF_8);
+            byte[] corruptBytes = "opaque-engine-payload-2".getBytes(StandardCharsets.UTF_8);
+            seedExactMembership(fixture, created, List.of());
+            seedSceneGraph(fixture, refs.get(0), firstBytes, List.of());
+            seedSceneGraph(fixture, refs.get(1), corruptBytes, List.of(), "0".repeat(64));
+
+            StoryboardSceneGraphResolver.Result corruptIntegrity = fixture.authority.resolveSceneGraphs(
+                    OWNER, inspectionRequest(plan));
+            assertThat(corruptIntegrity.resolution()).isEqualTo(StoryboardSceneGraphResolver.Resolution.UNKNOWN);
+            assertThat(corruptIntegrity.sceneGraphs()).isEmpty();
+        }
+    }
+
+    @Test
+    void missingExactSceneGraphReturnsNotFoundAndStaleProjectHeadReturnsStale() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            ProjectFixture created = fixture.createProject(OWNER, "scenegraph-create-negative");
+            StoryboardPlanner.ScenePlan plan = planWithSceneCount(fixture, created, "scenegraph-plan", "v1", 2);
+            fixture.authority.append(OWNER, plan, plan.expectedProjectRevisionId(), null, "scenegraph-save-negative");
+            seedExactMembership(fixture, created, List.of());
+            byte[] bytes = "opaque-engine-payload".getBytes(StandardCharsets.UTF_8);
+            seedSceneGraph(fixture, plan.binding().sceneRefs().get(0), bytes, List.of());
+
+            StoryboardSceneGraphResolver.Result missing = fixture.authority.resolveSceneGraphs(
+                    OWNER, inspectionRequest(plan));
+            assertThat(missing.resolution())
+                    .isEqualTo(StoryboardSceneGraphResolver.Resolution.NOT_FOUND_IN_CALLER_SCOPE);
+            assertThat(missing.sceneGraphs()).isEmpty();
+
+            fixture.timelineEngine.createTimeline(OWNER, created.project().projectId(),
+                    created.project().headRevisionId(), "scenegraph-move-head", "scenegraph-move-head-request");
+            StoryboardSceneGraphResolver.Result stale = fixture.authority.resolveSceneGraphs(
+                    OWNER, inspectionRequest(plan));
+            assertThat(stale.resolution()).isEqualTo(StoryboardSceneGraphResolver.Resolution.STALE);
+            assertThat(stale.sceneGraphs()).isEmpty();
+        }
+    }
+
+    @Test
+    void graphAssetVersionOutsideTheExactProjectRevisionReturnsStaleWithoutPartialGraphs() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            ProjectFixture created = fixture.createProject(OWNER, "scenegraph-create-membership-stale");
+            StoryboardPlanner.ScenePlan plan = planWithSceneCount(fixture, created,
+                    "scenegraph-plan-membership", "v1", 2);
+            fixture.authority.append(OWNER, plan, plan.expectedProjectRevisionId(), null,
+                    "scenegraph-save-membership-stale");
+            seedExactMembership(fixture, created, List.of(new AssetVersionFixture(
+                    "asset-1", "artifact-1", "artifact-version-1")));
+            List<StoryboardPlanner.SceneGraphRef> refs = plan.binding().sceneRefs();
+            seedSceneGraph(fixture, refs.get(0), "graph-one".getBytes(StandardCharsets.UTF_8),
+                    List.of(new AssetVersionFixture("asset-1", "artifact-1", "artifact-version-2")));
+            seedSceneGraph(fixture, refs.get(1), "graph-two".getBytes(StandardCharsets.UTF_8), List.of());
+
+            StoryboardSceneGraphResolver.Result result = fixture.authority.resolveSceneGraphs(
+                    OWNER, inspectionRequest(plan));
+
+            assertThat(result.resolution()).isEqualTo(StoryboardSceneGraphResolver.Resolution.STALE);
+            assertThat(result.sceneGraphs()).isEmpty();
+        }
+    }
 
     @Container static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
             DockerImageName.parse("postgres:16-alpine"));
@@ -264,23 +395,96 @@ class PostgresqlStoryboardPlanAuthorityTest {
 
     private static StoryboardPlanner.ScenePlan plan(Fixture fixture, ProjectFixture created, String planId,
             String version, String narrative) {
+        return planWithSceneCount(fixture, created, planId, version, narrative, 1);
+    }
+
+    private static StoryboardPlanner.ScenePlan planWithSceneCount(Fixture fixture, ProjectFixture created,
+            String planId, String version, int sceneCount) {
+        return planWithSceneCount(fixture, created, planId, version, "A storyboard test brief", sceneCount);
+    }
+
+    private static StoryboardPlanner.ScenePlan planWithSceneCount(Fixture fixture, ProjectFixture created,
+            String planId, String version, String narrative, int sceneCount) {
         StoryboardPlanner planner = new StoryboardPlanner(
                 (actor, source, purpose) -> StoryboardPlanner.SourceDecision.ELIGIBLE, fixture.timelineEngine);
         StoryboardPlanner.ScenePlan draft = planner.prepare(OWNER, created.project().projectId(),
                 created.project().headRevisionId(), planId, version,
-                new StoryboardPlanner.AuthoredBrief("brief-" + version, "b1", "personal-project", narrative, List.of()),
-                List.of(new StoryboardPlanner.AuthoredScene("scene-" + version, 0, "scene intent", story(0), story(20),
-                        List.of(new StoryboardPlanner.ShotInput("shot-" + version, 0, "shot intent", story(0),
-                                story(1), List.of())))));
+                new StoryboardPlanner.AuthoredBrief("brief-" + version, "b1", "personal-project",
+                        narrative, List.of()),
+                java.util.stream.IntStream.range(0, sceneCount).mapToObj(index ->
+                        new StoryboardPlanner.AuthoredScene("scene-" + version + "-" + index, index,
+                                "scene intent " + index, story(index * 30L), story(index * 30L + 20),
+                                List.of(new StoryboardPlanner.ShotInput("shot-" + version + "-" + index,
+                                        0, "shot intent " + index, story(index * 30L),
+                                        story(index * 30L + 1), List.of())))).toList());
         StoryboardPlanner.ScenePlanRef scenePlanRef = new StoryboardPlanner.ScenePlanRef(
                 OWNER.tenantId(), created.project().projectId(), planId, version);
         List<StoryboardPlanner.SceneGraphRef> sceneRefs = java.util.stream.IntStream.range(0, draft.scenes().size())
                 .mapToObj(index -> new StoryboardPlanner.SceneGraphRef(OWNER.tenantId(), created.project().projectId(),
-                        "test-graph-" + planId + "-" + index, "test-graph-version-" + version))
+                        "test-graph-" + planId + "-" + index, "test-graph-version-" + version + "-" + index))
                 .toList();
         StoryboardPlanner.TimelineRef timelineRef = new StoryboardPlanner.TimelineRef(OWNER.tenantId(),
                 created.project().projectId(), created.timeline().timelineId(), created.timeline().semanticVersionId());
         return planner.bind(OWNER, draft, created.revision().revisionId(), scenePlanRef, sceneRefs, timelineRef);
+    }
+
+    private static StoryboardSceneGraphResolver.Request inspectionRequest(StoryboardPlanner.ScenePlan plan) {
+        StoryboardPlanner.StoryboardBinding binding = plan.binding();
+        return new StoryboardSceneGraphResolver.Request(plan.projectId(),
+                new StoryboardSceneGraphResolver.ScenePlanSelector(plan.projectId(), plan.scenePlanId(),
+                        plan.semanticVersion()),
+                new StoryboardSceneGraphResolver.ProjectRevisionSelector(plan.projectId(),
+                        binding.expectedProjectRevisionId()),
+                new StoryboardSceneGraphResolver.TimelineSelector(plan.projectId(),
+                        binding.timelineRef().timelineId(), binding.timelineSnapshotSemanticVersionId()),
+                binding.sceneRefs().stream().map(ref -> new StoryboardSceneGraphResolver.SceneGraphSelector(
+                        ref.projectId(), ref.sceneGraphId(), ref.semanticVersion())).toList());
+    }
+
+    private static void seedExactMembership(Fixture fixture, ProjectFixture created,
+            List<AssetVersionFixture> refs) throws Exception {
+        fixture.sqlUpdate("""
+                INSERT INTO media_project_revision_asset_memberships
+                  (tenant_id,project_id,revision_id,evidence_state) VALUES (?,?,?,'EXACT')
+                """, OWNER.tenantId(), created.project().projectId(), created.revision().revisionId());
+        for (int index = 0; index < refs.size(); index++) {
+            AssetVersionFixture ref = refs.get(index);
+            fixture.sqlUpdate("""
+                    INSERT INTO media_project_revision_asset_version_refs
+                      (tenant_id,project_id,revision_id,ref_order,media_asset_id,artifact_id,artifact_version_id)
+                    VALUES (?,?,?,?,?,?,?)
+                    """, OWNER.tenantId(), created.project().projectId(), created.revision().revisionId(), index,
+                    ref.mediaAssetId(), ref.artifactId(), ref.artifactVersionId());
+        }
+    }
+
+    private static void seedSceneGraph(Fixture fixture, StoryboardPlanner.SceneGraphRef ref,
+            byte[] contentBytes, List<AssetVersionFixture> assetRefs) throws Exception {
+        seedSceneGraph(fixture, ref, contentBytes, assetRefs, sha256(contentBytes));
+    }
+
+    private static void seedSceneGraph(Fixture fixture, StoryboardPlanner.SceneGraphRef ref,
+            byte[] contentBytes, List<AssetVersionFixture> assetRefs, String storedDigest) throws Exception {
+        fixture.sqlUpdate("""
+                INSERT INTO media_scene_graph_versions
+                  (tenant_id,project_id,scene_graph_id,semantic_version,content_bytes,content_sha256)
+                VALUES (?,?,?,?,?,?)
+                """, ref.tenantId(), ref.projectId(), ref.sceneGraphId(), ref.semanticVersion(),
+                contentBytes, storedDigest);
+        for (int index = 0; index < assetRefs.size(); index++) {
+            AssetVersionFixture asset = assetRefs.get(index);
+            fixture.sqlUpdate("""
+                    INSERT INTO media_scene_graph_asset_version_refs
+                      (tenant_id,project_id,scene_graph_id,semantic_version,ref_order,
+                       media_asset_id,artifact_id,artifact_version_id)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """, ref.tenantId(), ref.projectId(), ref.sceneGraphId(), ref.semanticVersion(), index,
+                    asset.mediaAssetId(), asset.artifactId(), asset.artifactVersionId());
+        }
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 
     private static RationalTime story(long seconds) {
@@ -411,6 +615,15 @@ class PostgresqlStoryboardPlanAuthorityTest {
             }
         }
 
+        void sqlUpdate(String sql, Object... values) throws Exception {
+            try (var connection = DriverManager.getConnection(
+                    scopedJdbcUrl(schema), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var statement = connection.prepareStatement(sql)) {
+                for (int index = 0; index < values.length; index++) statement.setObject(index + 1, values[index]);
+                statement.executeUpdate();
+            }
+        }
+
         void reopenAuthority() {
             authority.close();
             authority = new PostgresqlStoryboardPlanAuthority();
@@ -427,4 +640,5 @@ class PostgresqlStoryboardPlanAuthorityTest {
 
     private record ProjectFixture(Project project, Revision revision, TimelineSnapshot timeline) { }
     private record RaceResult(StoryboardPlanner.SavedPlan saved, Throwable failure) { }
+    private record AssetVersionFixture(String mediaAssetId, String artifactId, String artifactVersionId) { }
 }

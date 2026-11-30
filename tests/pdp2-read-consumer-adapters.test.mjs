@@ -142,6 +142,16 @@ test("artifact source read is exact Java observation and never canonical version
     operations.ownerDefinedOperationContracts.records.find(({ id }) => id === "media.operation-slice.inspect-artifact-version").ownerWireSchema.requestSchema);
   assert.equal(resolveYamlSelector(operations, artifact.observedLegacyTransport.exactVersionRead.resultSchemaRef),
     operations.ownerDefinedOperationContracts.records.find(({ id }) => id === "media.operation-slice.inspect-artifact-version").ownerWireSchema.resultSchema);
+  const devOnly = artifact.observedLegacyTransport.exactVersionRead.devOnlyBinding;
+  assert.equal(devOnly.decisionRef, ".product-experience/decision-log.md#PXD-276");
+  assert.equal(devOnly.method, "GET");
+  assert.equal(devOnly.path, "/dev/v1/artifacts/{artifactId}/metadata");
+  assert.equal(devOnly.query, "versionId=<opaque artifactVersionId>");
+  assert.deepEqual(devOnly.currentPermissions, ["media:project:dev:read", "media:artifact:read"]);
+  assert.equal(devOnly.canonicalApi, "unchanged");
+  assert.match(devOnly.success, /integrity-and-lifecycle-UNKNOWN-without-an-exact-version-record/u);
+  assert.equal(devOnly.failureMapping.NOT_FOUND_IN_CALLER_SCOPE,
+    "absent-stale-foreign-or-mismatched-exact-tuple-with-no-identity-detail");
   const exactVersionOwner = operations.ownerDefinedOperationContracts.records.find(({ id }) => id === artifact.observedLegacyTransport.exactVersionRead.operationRef);
   assert.ok(exactVersionOwner?.ownerWireSchema?.requestSchema);
   assert.ok(exactVersionOwner?.ownerWireSchema?.resultSchema);

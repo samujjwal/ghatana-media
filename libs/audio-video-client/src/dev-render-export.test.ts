@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { MediaDevOnlyRenderExportClient } from "./dev-render-export.js";
 
 const digest = "a".repeat(64);
+const digestVersionAliases = [
+  ["sha256-prefixed digest", `sha256:${"b".repeat(64)}`],
+  ["bare digest", "c".repeat(64)],
+] as const;
 
 function config(fetchImpl: typeof fetch) {
   return {
@@ -17,7 +21,7 @@ function exportResponse(replayed = false, confirmed = true) {
   return {
     requestId: "export-1",
     artifactId: "artifact-1",
-    artifactVersionId: `sha256:${digest}`,
+    artifactVersionId: "av1_export_version_1",
     artifactDigest: digest,
     destinationId: "destination-1",
     status: confirmed ? "DESTINATION_CONFIRMED" : "SENT",
@@ -49,7 +53,7 @@ describe("MediaDevOnlyRenderExportClient", () => {
     const request = {
       requestId: "export-1",
       artifactId: "artifact-1",
-      artifactVersionId: `sha256:${digest}`,
+      artifactVersionId: "av1_export_version_1",
       destinationId: "destination-1",
     };
     const created = await client.createExport(request);
@@ -72,10 +76,28 @@ describe("MediaDevOnlyRenderExportClient", () => {
     await expect(client.createExport({
       requestId: "export-1",
       artifactId: "artifact-1",
-      artifactVersionId: `sha256:${digest}`,
+      artifactVersionId: "av1_export_version_1",
       destinationId: "destination-1",
     })).resolves.toMatchObject({
       scope: "DEV_ONLY", httpStatus: 202, destinationConfirmed: false, ackState: "UNKNOWN",
     });
+  });
+
+  it.each(digestVersionAliases)("rejects %s as an export version on request and response", async (_label, versionId) => {
+    let calls = 0;
+    const client = new MediaDevOnlyRenderExportClient(config(async () => {
+      calls++;
+      return new Response(JSON.stringify(exportResponse()), { status: 201, headers: { "Content-Type": "application/json" } });
+    }));
+    expect(() => client.createExport({
+      requestId: "export-1", artifactId: "artifact-1", artifactVersionId: versionId, destinationId: "destination-1",
+    })).toThrow(/request identities must be bounded opaque values/u);
+    expect(calls).toBe(0);
+
+    const invalidResponse = { ...exportResponse(), artifactVersionId: versionId, artifactDigest: "e".repeat(64) };
+    const readClient = new MediaDevOnlyRenderExportClient(config(async () => new Response(
+      JSON.stringify(invalidResponse), { status: 200, headers: { "Content-Type": "application/json" } },
+    )));
+    await expect(readClient.getExport("export-1")).rejects.toThrow(/does not match the requested export/u);
   });
 });

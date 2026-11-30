@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.FutureTask;
 
 import static com.ghatana.media.integration.MediaLauncherProcessFixtures.*;
+import static com.ghatana.media.integration.MediaDevLiveFixtures.storedArtifact;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
@@ -87,6 +88,7 @@ class MediaDevReviewRestartIT {
 
             byte[] red = solidPng(0xffff0000);
             String redId = uploadOwnedImageArtifact(port, tenant, principal, token, run + "-red", red);
+            String redVersion = storedArtifact(POSTGRES, tenant, principal, redId).versionId();
             String workspaceId = JSON.readTree(send(port, tenant, token, "GET", "/dev/v1/context", null).body())
                     .path("selectedAuthorizedWorkspaceId").asString();
             HttpResponse<String> created = send(port, tenant, token, "POST", "/dev/v1/projects",
@@ -106,7 +108,7 @@ class MediaDevReviewRestartIT {
                             Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                             Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main",
                                     "trackKind", "VIDEO", "order", 0),
-                            renderClip("clip-red", redId, sha256(red), 0)))));
+                            renderClip("clip-red", redId, redVersion, 0)))));
             assertThat(edited.statusCode()).as(edited.body()).isEqualTo(201);
             String revisionId = JSON.readTree(edited.body()).path("revision").path("revisionId").asString();
 
@@ -235,14 +237,15 @@ class MediaDevReviewRestartIT {
         }
     }
 
-    private static Map<String, Object> renderClip(String clipId, String artifactId, String digest, long startTicks) {
+    private static Map<String, Object> renderClip(String clipId, String artifactId, String artifactVersionId,
+                                                  long startTicks) {
         Map<String, Object> time0 = Map.of("ticks", "0", "rateNumerator", "24", "rateDenominator", "1",
                 "clock", "SOURCE_PRESENTATION");
         Map<String, Object> time1 = Map.of("ticks", "1", "rateNumerator", "24", "rateDenominator", "1",
                 "clock", "SOURCE_PRESENTATION");
         return Map.of("type", "putClip", "clip", Map.of(
                 "clipId", clipId, "sceneId", "scene-main", "trackId", "video-main",
-                "source", Map.of("artifactId", artifactId, "artifactVersionId", "sha256:" + digest),
+                "source", Map.of("artifactId", artifactId, "artifactVersionId", artifactVersionId),
                 "sourceIn", time0, "sourceOut", time1,
                 "storyStart", Map.of("ticks", Long.toString(startTicks), "rateNumerator", "24",
                         "rateDenominator", "1", "clock", "STORY"),

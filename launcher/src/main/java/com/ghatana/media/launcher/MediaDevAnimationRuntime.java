@@ -230,7 +230,7 @@ final class MediaDevAnimationRuntime {
                 || !(videoRef.get("artifactId") instanceof String videoId)
                 || !(videoRef.get("artifactVersionId") instanceof String videoVersion)) return Optional.empty();
         Optional<MediaArtifact> video = runtime.artifact(tenantId, principalId, videoId)
-                .filter(artifact -> artifact.version().value().equals(videoVersion)
+                .filter(artifact -> artifact.versionId().equals(videoVersion)
                         && KIND_VIDEO.equals(artifact.metadata().get("kind")));
         if (video.isEmpty()) return Optional.empty();
         return Optional.of(new Render(video.get(), manifest.get(), readManifest(tenantId, principalId, manifest.get()),
@@ -280,13 +280,13 @@ final class MediaDevAnimationRuntime {
         StringBuilder assetDigests = new StringBuilder();
         for (ResolvedAsset asset : assets) {
             assetDigests.append(asset.ref().id()).append('=').append(asset.artifact().artifactId()).append('@')
-                    .append(asset.artifact().version().value()).append(';');
+                    .append(asset.artifact().versionId()).append(';');
         }
         String fingerprint = request.anchor() == null
                 ? MediaDevRequestLedger.fingerprint("media.dev.animation.render.v1", specSha, request.crf(),
                         assetDigests.toString())
                 : MediaDevRequestLedger.fingerprint("media.dev.animation.render.v1", specSha, request.crf(),
-                        assetDigests.toString(), request.anchor().artifactId() + "@" + request.anchor().version().value());
+                        assetDigests.toString(), request.anchor().artifactId() + "@" + request.anchor().versionId());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs),
                 () -> produce(tenantId, principalId, request, parsed, specSha, assets),
@@ -309,7 +309,7 @@ final class MediaDevAnimationRuntime {
         List<ResolvedAsset> resolved = new ArrayList<>();
         for (MediaDevAnimationSpec.AssetRef ref : parsed.assets()) {
             MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
-                    .filter(found -> found.version().value().equals(ref.artifactVersionId()))
+                    .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
             String type = artifact.contentType().toLowerCase(Locale.ROOT);
             if (!type.equals("image/png") && !type.equals("image/jpeg")) {
@@ -328,7 +328,7 @@ final class MediaDevAnimationRuntime {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
-                    artifact.version().value(), artifact.sha256(), Scope.PROCESSING));
+                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }

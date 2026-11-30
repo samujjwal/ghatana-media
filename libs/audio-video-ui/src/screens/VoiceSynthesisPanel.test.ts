@@ -225,6 +225,7 @@ describe("VoiceSynthesisPanel", () => {
   it("locks every control while the host is locked", async () => {
     await mounted(fakePort(), true);
     for (const name of ["Voice", "Locale", "Text to speak"]) expect((screen.getByLabelText(name) as HTMLElement).hasAttribute("disabled")).toBe(true);
+    expect((screen.getByLabelText(/Speaking rate/u) as HTMLElement).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "Synthesize" }).hasAttribute("disabled")).toBe(true);
   });
 });

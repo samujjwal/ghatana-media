@@ -60,6 +60,10 @@ class PostgresqlMediaTerminalOutputManifestTest {
     private static final String VISION_CLASSIFY_V1 = "media.operation.capability.media-vision-classify";
     private static final String VISION_ARTIFACT_BACKED_V1 =
             "media.operation.capability.media-vision-scene-text-region-track";
+    private static final String SCENE_TEXT_OBSERVATION_CREATE_V1 =
+            "media.operation.capability.media-vision-scene-text-observation-create";
+    private static final String SCENE_TEXT_OBSERVATION_MEDIA_TYPE =
+            "application/vnd.ghatana.media.scene-text-observation+json";
     private static final String MULTIMODAL_OBSERVE_SOURCE_GROUNDED_V1 =
             "media.operation.capability.media-multimodal-observe-source-grounded";
 
@@ -303,6 +307,62 @@ class PostgresqlMediaTerminalOutputManifestTest {
     }
 
     @Test
+    void persistsSceneTextObservationOutputAndRejectsWrongMediaTypeOrOversizeAtomically() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-scene-text-observation", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture valid = started(store, suffix + "-valid", true,
+                    JobType.VISION, SCENE_TEXT_OBSERVATION_CREATE_V1, 1L);
+            String validOutputId = "scene-text-observation-valid-" + suffix;
+            String validOutputVersion = insertArtifact(
+                    valid.tenantId(), valid.principalId(), validOutputId, sha256("valid:" + suffix), bucket);
+            setArtifactMediaTypeAndSize(valid.tenantId(), validOutputId, SCENE_TEXT_OBSERVATION_MEDIA_TYPE, 128);
+            String validOutputRef = reference(validOutputId, validOutputVersion);
+            ProcessingJob completed = terminal(valid.running(), JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of(validOutputRef)), "");
+
+            store.commitFinalOutcome(valid.running(), valid.attempt(), completed,
+                    emptyResultObservation(valid), terminalEvent(completed, "media.job.completed"));
+
+            String attemptId = MediaAttemptId.fromPersistedKey(
+                    valid.tenantId(), valid.jobId(), valid.attempt().attemptNumber());
+            assertThat(readOutputRows(valid.tenantId(), valid.jobId())).containsExactly(
+                    validOutputId + ":" + validOutputVersion);
+            assertThat(readOutputsRecorded(valid.tenantId(), valid.jobId())).isTrue();
+            assertThat(store.findProcessingAttempt(valid.tenantId(), valid.jobId(), 1).orElseThrow().finality())
+                    .isEqualTo(AttemptFinality.SUCCEEDED);
+            assertThat(countNativeTerminalEvents(valid.tenantId(), valid.jobId())).isEqualTo(1);
+            assertThat(readEvent(valid.tenantId(), valid.jobId()).get("attributes")).isEqualTo(Map.of(
+                    "jobId", valid.jobId(), "attemptId", attemptId, "jobState", "COMPLETED",
+                    "outputVersionRefs", List.of(validOutputRef)));
+
+            for (String invalidCase : List.of("wrong-media-type", "oversize")) {
+                Fixture invalid = started(store, suffix + "-" + invalidCase, true,
+                        JobType.VISION, SCENE_TEXT_OBSERVATION_CREATE_V1, 1L);
+                String outputId = "scene-text-observation-" + invalidCase + "-" + suffix;
+                String outputVersion = insertArtifact(
+                        invalid.tenantId(), invalid.principalId(), outputId, sha256(invalidCase + ":" + suffix), bucket);
+                setArtifactMediaTypeAndSize(invalid.tenantId(), outputId,
+                        "wrong-media-type".equals(invalidCase) ? "application/octet-stream"
+                                : SCENE_TEXT_OBSERVATION_MEDIA_TYPE,
+                        "oversize".equals(invalidCase) ? 65_537 : 128);
+                ProcessingJob invalidTerminal = terminal(invalid.running(), JobStatus.COMPLETED,
+                        Map.of("outputVersionRefs", List.of(reference(outputId, outputVersion))), "");
+
+                assertThatThrownBy(() -> store.commitFinalOutcome(
+                        invalid.running(), invalid.attempt(), invalidTerminal,
+                        emptyResultObservation(invalid), terminalEvent(invalidTerminal, "media.job.completed")))
+                        .isInstanceOf(RuntimeException.class)
+                        .satisfies(failure -> assertThat(failure.getCause())
+                                .hasMessageContaining("source-defined media type and byte bound"));
+                assertFinalizationWasRejectedWithoutWrites(store, invalid);
+            }
+        }
+    }
+
+    @Test
     void mappedOperationRegistryMatchesP1TerminalOutputMappings() throws Exception {
         Path repositoryRoot = mediaRepositoryRoot();
         String source = Files.readString(repositoryRoot.resolve(".product-experience/pdp-1-domain-data/events.yaml"));
@@ -338,6 +398,9 @@ class PostgresqlMediaTerminalOutputManifestTest {
                         VISION_ARTIFACT_BACKED_V1,
                         "media.operation.capability.media-vision-scene-text-observation-create",
                         "media.operation.vision-analysis");
+        assertThat(PostgresqlMediaJobStore.locallyImplementedVisionArtifactOutputOperationRefs())
+                .containsExactly(SCENE_TEXT_OBSERVATION_CREATE_V1)
+                .doesNotContain(VISION_ARTIFACT_BACKED_V1);
         assertThat(PostgresqlMediaJobStore.mappedTerminalOutputOperationRefs(JobType.VISION))
                 .containsExactlyInAnyOrderElementsOf(sourceVisionRefs);
         assertThat(PostgresqlMediaJobStore.mappedTerminalOutputOperationRefs(JobType.MULTIMODAL))
@@ -354,9 +417,11 @@ class PostgresqlMediaTerminalOutputManifestTest {
             List<OperationBinding> mappedOperations = List.of(
                     new OperationBinding(JobType.MULTIMODAL,
                             "media.operation.capability.media-multimodal-observe-source-grounded", 1L),
-                    new OperationBinding(JobType.VISION, VISION_DETECT_V1, 1L));
+                    new OperationBinding(JobType.VISION, VISION_DETECT_V1, 1L),
+                    new OperationBinding(JobType.VISION, SCENE_TEXT_OBSERVATION_CREATE_V1, 1L));
+            int mappedOperationIndex = 0;
             for (OperationBinding binding : mappedOperations) {
-                Fixture fixture = started(store, suffix + "-mapped-" + binding.jobType(), true,
+                Fixture fixture = started(store, suffix + "-mapped-" + binding.jobType() + "-" + mappedOperationIndex++, true,
                         binding.jobType(), binding.operationRef(), binding.operationVersion());
                 ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
                         Map.of("providerResult", "source-succeeded-without-output-manifest"), "");
@@ -1181,6 +1246,20 @@ class PostgresqlMediaTerminalOutputManifestTest {
             insert.executeUpdate();
         }
         return versionId;
+    }
+
+    private static void setArtifactMediaTypeAndSize(
+            String tenantId, String artifactId, String mediaType, long sizeBytes) throws SQLException {
+        try (Connection connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             PreparedStatement update = connection.prepareStatement(
+                     "UPDATE media_artifacts SET content_type=?,size_bytes=? WHERE tenant_id=? AND artifact_id=?")) {
+            update.setString(1, mediaType);
+            update.setLong(2, sizeBytes);
+            update.setString(3, tenantId);
+            update.setString(4, artifactId);
+            assertThat(update.executeUpdate()).isEqualTo(1);
+        }
     }
 
     private static void expireArtifact(String tenantId, String artifactId) throws SQLException {

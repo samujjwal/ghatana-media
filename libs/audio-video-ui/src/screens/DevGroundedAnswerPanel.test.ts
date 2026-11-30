@@ -13,6 +13,7 @@ afterEach(cleanup);
 
 const SOURCE_BYTES = new TextEncoder().encode("fixture video bytes");
 let SOURCE_SHA = "";
+const SOURCE_VERSION = "av1-grounded-source-1";
 const CONTAINER_START = 4_957_000;
 const frame = { ptsTicks: 51200, timebase: "1/10240", frameNumber: 0, width: 640, height: 360 };
 const evidence = () => [
@@ -22,10 +23,10 @@ const evidence = () => [
 ];
 const body = (over: { replayed?: boolean; claims?: unknown[]; flagged?: unknown[]; evidence?: unknown[]; status?: string } = {}): unknown => ({
   schema: "media.dev.grounded-answer.v1", scope: "DEV_ONLY", outputId: "out-1", replayed: over.replayed ?? false,
-  artifact: { artifactId: "out-1", artifactVersionId: `sha256:${"c".repeat(64)}`, contentType: "application/json", sizeBytes: 100, sha256: "c".repeat(64) },
+  artifact: { artifactId: "out-1", artifactVersionId: "av1-grounded-output-1", contentType: "application/json", sizeBytes: 100, sha256: "c".repeat(64) },
   document: {
     schema: "media.dev.grounded-answer.v1", requestId: "req-1", question: "What is said and shown?",
-    source: { artifactId: "src-1", artifactVersionId: `sha256:${SOURCE_SHA}`, sha256: SOURCE_SHA, contentType: "video/mp4" },
+    source: { artifactId: "src-1", artifactVersionId: SOURCE_VERSION, sha256: SOURCE_SHA, contentType: "video/mp4" },
     sourceClock: { clockId: "container-clock:abc", containerStartMicros: CONTAINER_START, containerDurationMicros: 6_000_000 },
     children: [{ kind: "STT", status: "COMPLETED", evidenceCount: 1 }, { kind: "VISION", status: "COMPLETED", evidenceCount: 2 },
       { kind: "DOCUMENT_INTELLIGENCE", status: "UNAVAILABLE", reason: "no DI gateway", evidenceCount: 0 }],
@@ -56,7 +57,7 @@ beforeEach(async () => {
 async function ask(p = port()) {
   render(React.createElement(DevGroundedAnswerPanel, { answers: p as never, newRequestId: () => "req-ui-1" }));
   fireEvent.change(screen.getByLabelText("Source video artifact ID"), { target: { value: "src-1" } });
-  fireEvent.change(screen.getByLabelText(/Exact source version/u), { target: { value: `sha256:${SOURCE_SHA}` } });
+  fireEvent.change(screen.getByLabelText(/Opaque source artifact version ID/u), { target: { value: SOURCE_VERSION } });
   fireEvent.change(screen.getByLabelText(/Question about the video/u), { target: { value: "What is said and shown?" } });
   fireEvent.click(screen.getByRole("button", { name: "Ask with citations" }));
   await screen.findByRole("heading", { name: /Answer to/u });
@@ -82,6 +83,14 @@ describe("grounded answer parsing", () => {
     expect(() => parseGroundedAnswerView(body({ evidence: [{ ...evidence()[0], endMicros: 1 }] }))).toThrow(/ends before/u);
     expect(() => parseGroundedAnswerView(body(), { outputId: "other" })).toThrow(/does not match/u);
     expect(() => parseGroundedAnswerView(null)).toThrow(DevGroundedHostError);
+    for (const alias of [`sha256:${"d".repeat(64)}`, "e".repeat(64)]) {
+      const invalidSource = body() as { document: { source: Record<string, unknown> } };
+      invalidSource.document.source.artifactVersionId = alias;
+      expect(() => parseGroundedAnswerView(invalidSource)).toThrow(/opaque artifact version ID/u);
+      const invalidOutput = body() as { artifact: Record<string, unknown> };
+      invalidOutput.artifact.artifactVersionId = alias;
+      expect(() => parseGroundedAnswerView(invalidOutput)).toThrow(/opaque artifact version ID/u);
+    }
   });
 
   it("computes player time on the container clock and box percentages from the frame", () => {
@@ -120,7 +129,7 @@ describe("grounded answer panel", () => {
   it("verifies the exact source bytes before offering the player", async () => {
     const p = await ask();
     await waitFor(() => expect(document.querySelector("video")).not.toBeNull());
-    expect(p.readArtifactContent).toHaveBeenCalledWith(expect.objectContaining({ artifactId: "src-1", artifactVersionId: `sha256:${SOURCE_SHA}` }));
+    expect(p.readArtifactContent).toHaveBeenCalledWith(expect.objectContaining({ artifactId: "src-1", artifactVersionId: SOURCE_VERSION, sha256: SOURCE_SHA }));
     expect(document.querySelector("video")?.getAttribute("aria-label")).toBe("Source video for the grounded answer");
   });
 
@@ -198,7 +207,7 @@ describe("grounded answer panel", () => {
       return calls.length === 1 ? Promise.reject(new DevGroundedHostError("OUTCOME_UNKNOWN", 0, "no response")) : Promise.resolve({ status: 201, body: body() }); }) as never });
     render(React.createElement(DevGroundedAnswerPanel, { answers: p as never }));
     fireEvent.change(screen.getByLabelText("Source video artifact ID"), { target: { value: "src-1" } });
-    fireEvent.change(screen.getByLabelText(/Exact source version/u), { target: { value: `sha256:${SOURCE_SHA}` } });
+    fireEvent.change(screen.getByLabelText(/Opaque source artifact version ID/u), { target: { value: SOURCE_VERSION } });
     fireEvent.change(screen.getByLabelText(/Question about the video/u), { target: { value: "q?" } });
     fireEvent.click(screen.getByRole("button", { name: "Ask with citations" }));
     const alert = await screen.findByRole("alert");
@@ -213,7 +222,7 @@ describe("grounded answer panel", () => {
     const p = port({ ask: vi.fn(() => Promise.reject(new DevGroundedHostError("RIGHTS_REVOKED", 403, "revoked"))) as never });
     render(React.createElement(DevGroundedAnswerPanel, { answers: p as never }));
     fireEvent.change(screen.getByLabelText("Source video artifact ID"), { target: { value: "src-1" } });
-    fireEvent.change(screen.getByLabelText(/Exact source version/u), { target: { value: `sha256:${SOURCE_SHA}` } });
+    fireEvent.change(screen.getByLabelText(/Opaque source artifact version ID/u), { target: { value: SOURCE_VERSION } });
     fireEvent.change(screen.getByLabelText(/Question about the video/u), { target: { value: "q?" } });
     fireEvent.click(screen.getByRole("button", { name: "Ask with citations" }));
     const alert = await screen.findByRole("alert");
@@ -226,7 +235,7 @@ describe("grounded answer panel", () => {
     const p = port({ ask: vi.fn(() => Promise.resolve({ status: 200, body: body({ replayed: false }) })) as never });
     render(React.createElement(DevGroundedAnswerPanel, { answers: p as never }));
     fireEvent.change(screen.getByLabelText("Source video artifact ID"), { target: { value: "src-1" } });
-    fireEvent.change(screen.getByLabelText(/Exact source version/u), { target: { value: `sha256:${SOURCE_SHA}` } });
+    fireEvent.change(screen.getByLabelText(/Opaque source artifact version ID/u), { target: { value: SOURCE_VERSION } });
     fireEvent.change(screen.getByLabelText(/Question about the video/u), { target: { value: "q?" } });
     fireEvent.click(screen.getByRole("button", { name: "Ask with citations" }));
     expect((await screen.findByRole("alert")).textContent).toContain("INVALID_RESPONSE");

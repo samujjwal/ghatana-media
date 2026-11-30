@@ -100,8 +100,14 @@ export interface AudioRestorationView {
   readonly note: string | null;
 }
 
-const VERSION = /^sha256:[0-9a-f]{64}$/u;
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const VERSION_DIGEST = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const SHA = /^[0-9a-f]{64}$/u;
+
+/** Artifact version coordinates are opaque owner IDs; their content digest is a separate field. */
+export function isOpaqueArtifactVersionId(value: string): boolean {
+  return OPAQUE_ID.test(value) && !VERSION_DIGEST.test(value);
+}
 
 export function parseAudioRestorationView(response: DevAudioHostResponse): AudioRestorationView {
   const bad = (): never => { throw new DevAudioHostError("INVALID_RESPONSE", response.status, "The host returned an invalid restoration view."); };
@@ -119,7 +125,7 @@ export function parseAudioRestorationView(response: DevAudioHostResponse): Audio
   const sourceVersion = source ? str(source.artifactVersionId) : null;
   const graph = str(lineage.filterGraph);
   if (!artifactId || !version || !sha || !contentType || !sourceSha || !sourceVersion || !graph
-    || !VERSION.test(version) || !SHA.test(sha) || version !== `sha256:${sha}` || !SHA.test(sourceSha)
+    || !isOpaqueArtifactVersionId(version) || !SHA.test(sha) || !SHA.test(sourceSha) || !isOpaqueArtifactVersionId(sourceVersion)
     || lineage.kind !== "LOCAL_AUDIO_RESTORED") return bad();
   return {
     outputId: str(body.outputId) ?? artifactId,

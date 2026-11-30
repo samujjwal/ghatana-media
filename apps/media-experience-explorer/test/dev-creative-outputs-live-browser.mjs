@@ -13,6 +13,7 @@ const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
 const token = requiredEnv("MEDIA_DEV_CREATIVE_BROWSER_TOKEN");
 const wavId = requiredEnv("MEDIA_DEV_CREATIVE_BROWSER_WAV_ID");
+const wavVersionId = requiredEnv("MEDIA_DEV_CREATIVE_BROWSER_WAV_VERSION_ID");
 const wavSha256 = requiredEnv("MEDIA_DEV_CREATIVE_BROWSER_WAV_SHA256");
 const sourceRigJson = requiredEnv("MEDIA_DEV_CREATIVE_BROWSER_RIG_JSON");
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
@@ -39,11 +40,6 @@ const { MediaDevProjectTimelineClient } = projectTimelineModule;
 assert.equal(typeof MediaDevProjectTimelineClient, "function", "the installed project timeline client export must be available");
 assert.match(import.meta.resolve("@audio-video/client/dev-project-timeline"), /\/libs\/audio-video-client\/dist\/dev-project-timeline\.js$/u,
   "project lineage must use the compiled installed project timeline client");
-const projectRenderModule = await import("@audio-video/client/dev-project-render");
-const { MediaDevOnlyProjectRenderClient } = projectRenderModule;
-assert.equal(typeof MediaDevOnlyProjectRenderClient, "function", "the installed project render client export must be available");
-assert.match(import.meta.resolve("@audio-video/client/dev-project-render"), /\/libs\/audio-video-client\/dist\/dev-project-render\.js$/u,
-  "GIF output must use the compiled installed project render client");
 const require = createRequire(import.meta.url);
 const validator = require("gltf-validator");
 const validatorPackage = JSON.parse(await readFile(resolve(dirname(require.resolve("gltf-validator")), "package.json"), "utf8"));
@@ -259,18 +255,7 @@ async function createSourceProjectRevision() {
   assert.equal(context.tenantId, tenantId);
   assert.equal(context.principalId, principalId);
   assert.equal(context.capabilities.artifactRead, true,
-    "project source binding requires the verified artifact-read capability");
-
-  const sourceVersions = [];
-  for (const requested of baseRig.sourceVersions) {
-    const ownerArtifact = await projectTimelineClient.getOwnedArtifact(requested.artifactId);
-    assert.equal(ownerArtifact.tenantId, tenantId);
-    assert.equal(ownerArtifact.principalId, principalId);
-    assert.equal(ownerArtifact.contentType, "image/png");
-    assert.equal(ownerArtifact.artifactVersionId, requested.artifactVersionId,
-      "each project clip must pin the exact owner-read PNG artifact version");
-    sourceVersions.push({ artifactId: ownerArtifact.artifactId, artifactVersionId: ownerArtifact.artifactVersionId });
-  }
+    "project timeline source binding requires the verified artifact-read capability");
 
   const projectCreated = await projectTimelineClient.createProject({
     selectedAuthorizedWorkspaceId: context.selectedAuthorizedWorkspaceId,
@@ -282,6 +267,18 @@ async function createSourceProjectRevision() {
   assert.equal(projectCreated.initialRevision.timelines.length, 0,
     "the owner-created project begins with an empty revision");
   const projectId = projectCreated.project.projectId;
+
+  const sourceVersions = baseRig.sourceVersions.map(({ artifactId, artifactVersionId }) => {
+    assert.match(artifactId, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u,
+      "the seeded PNG artifact ID is bounded");
+    assert.match(artifactVersionId, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u,
+      "the seeded PNG version ID is bounded and opaque");
+    assert.doesNotMatch(artifactVersionId, /^(?:sha256:)?[0-9a-f]{64}$/u,
+      "the seeded PNG version ID is not a digest alias");
+    return { artifactId, artifactVersionId };
+  });
+  assert.deepEqual(sourceVersions, baseRig.sourceVersions,
+    "the project timeline uses the exact PNG artifact version IDs seeded by the host fixture");
   const timelineId = `m06-timeline-${crypto.randomUUID()}`;
   const timelineCreated = await projectTimelineClient.createTimeline(projectId, {
     expectedHeadRevisionId: projectCreated.initialRevision.revisionId,
@@ -345,12 +342,6 @@ const simulationClient = new MediaDevOnlySimulationClient({
 const projectTimelineClient = new MediaDevProjectTimelineClient({
   baseUrl: `http://127.0.0.1:${proxyPort}`,
   bearerToken: () => activeToken,
-});
-const projectRenderClient = new MediaDevOnlyProjectRenderClient({
-  baseUrl: `http://127.0.0.1:${proxyPort}`,
-  tenantId,
-  getAccessToken: () => activeToken,
-  defaultHeaders: { "X-Principal-Id": principalId },
 });
 const browserDiagnostics = {
   pageErrors: [],
@@ -576,7 +567,7 @@ try {
 
   // ---- Audio repair of the seeded clipped WAV ----
   await page.getByLabel("Source artifact ID").fill(wavId);
-  await page.getByLabel("Exact source artifact version").fill(`sha256:${wavSha256}`);
+  await page.getByLabel("Exact source artifact version").fill(wavVersionId);
   await page.getByLabel(/Clipping threshold/u).fill("0.94");
   await page.getByLabel(/Maximum clipped run/u).fill("64");
   await page.getByRole("button", { name: "Repair exact source version" }).click();
@@ -587,7 +578,11 @@ try {
   const audioSha = await ddOf(result, "SHA-256");
   assert.match(audioSha, /^[0-9a-f]{64}$/u);
   assert.notEqual(audioSha, wavSha256, "the repaired bytes must differ from the clipped source");
-  assert.equal(await ddOf(result, "Artifact version"), `sha256:${audioSha}`);
+  const audioVersionId = await ddOf(result, "Artifact version");
+  assert.match(audioVersionId, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u,
+    "the displayed audio artifact version is a bounded opaque ID");
+  assert.notEqual(audioVersionId, audioSha, "the artifact version ID is distinct from the content SHA-256");
+  assert.notEqual(audioVersionId, `sha256:${audioSha}`, "the artifact version ID is not a SHA-256 alias");
   assert.match(await ddOf(result, "Content type and size"), /^audio\/wav · \d+ bytes$/u);
   assert.equal(await ddOf(result.getByLabel("Audio repair lineage"), "Source artifact"), wavId);
   assert.equal(await ddOf(result.getByLabel("Audio repair lineage"), "Source SHA-256"), wavSha256);
@@ -626,7 +621,11 @@ try {
   assert.equal(await ddOf(result.getByLabel("Simulation lineage"), "Validation disposition"), "VALID");
   const simId = await result.getAttribute("data-output-id");
   const simSha = await ddOf(result, "SHA-256");
-  assert.equal(await ddOf(result, "Artifact version"), `sha256:${simSha}`);
+  const simVersionId = await ddOf(result, "Artifact version");
+  assert.match(simVersionId, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u,
+    "the displayed simulation artifact version is a bounded opaque ID");
+  assert.notEqual(simVersionId, simSha, "the simulation artifact version ID is distinct from its content SHA-256");
+  assert.notEqual(simVersionId, `sha256:${simSha}`, "the simulation artifact version ID is not a SHA-256 alias");
   const simRows = await readSimulationTable("created simulation", simSha);
   assert.doesNotMatch(await result.textContent(), /no DEV_ONLY content route/u);
 
@@ -650,38 +649,21 @@ try {
   const pngBytes = Buffer.from(await simulationClient.readPlotContent(scientificSimulation));
   const pngSha = sha256Of(pngBytes);
   assert.equal(pngArtifact.contentType, "image/png");
-  assert.equal(pngArtifact.artifactVersionId, `sha256:${pngSha}`);
+  const pngVersionId = pngArtifact.artifactVersionId;
+  assert.match(pngVersionId, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u,
+    "the scientific plot artifact version is a bounded opaque ID");
+  assert.notEqual(pngVersionId, pngSha, "the scientific plot version ID is distinct from its content SHA-256");
+  assert.notEqual(pngVersionId, `sha256:${pngSha}`, "the scientific plot version ID is not a SHA-256 alias");
+  assert.equal(pngArtifact.sha256, pngSha, "the plot SHA-256 is checked separately from its opaque version ID");
   assert.deepEqual(scientificSimulation.lineage.siblings.plot, {
     artifactId: pngArtifact.artifactId,
-    artifactVersionId: pngArtifact.artifactVersionId,
+    artifactVersionId: pngVersionId,
     sha256: pngSha,
   });
   const pngDecode = await decodeBrowserImage(pngBytes, "image/png", 800, 400, "created scientific simulation plot");
 
   // ---- Spatial GLB from seeded source artifacts ----
   const projectLineage = await createSourceProjectRevision();
-  const gifRender = await projectRenderClient.renderProject(projectLineage.projectId, {
-    requestId: `m06-gif-${crypto.randomUUID()}`,
-    revisionId: projectLineage.revisionId,
-    timelineId: projectLineage.timelineId,
-    width: 64,
-    height: 64,
-    framesPerSecond: 20,
-    format: "gif",
-  });
-  assert.equal(gifRender.lineage.scope, "DEV_ONLY");
-  assert.equal(gifRender.lineage.projectId, projectLineage.projectId);
-  assert.equal(gifRender.lineage.revisionId, projectLineage.revisionId);
-  assert.equal(gifRender.lineage.timelineId, projectLineage.timelineId);
-  assert.equal(gifRender.lineage.format, "gif");
-  assert.equal(gifRender.artifact.contentType, "image/gif");
-  assert.deepEqual(gifRender.lineage.sources.map(({ artifactId, artifactVersionId }) => ({ artifactId, artifactVersionId })),
-    projectLineage.sourceVersions, "GIF lineage must pin the same source artifact versions in the exact project revision");
-  const gifBytes = Buffer.from(await projectRenderClient.readRenderContent(gifRender));
-  const gifSha = sha256Of(gifBytes);
-  assert.equal(gifRender.artifact.sha256, gifSha);
-  assert.equal(gifRender.artifact.artifactVersionId, `sha256:${gifSha}`);
-  const gifDecode = await decodeBrowserImage(gifBytes, "image/gif", 64, 64, "created project GIF render");
   await page.getByLabel("Rig JSON").fill(projectLineage.rigJson);
   await page.getByRole("button", { name: "Export GLB" }).click();
   await page.locator("#spatial-status", { hasText: "Created (HTTP 201)" }).waitFor({ timeout: 60_000 });
@@ -702,7 +684,7 @@ try {
   const installedClientBytes = new Map();
   const clientAudioBytes = await readWithInstalledClient(creativeOutputClient, audioId,
     "AUDIO_REPAIR_CANDIDATE", audioSha, "created audio", undefined, undefined,
-    { artifactId: wavId, artifactVersionId: `sha256:${wavSha256}`, sha256: wavSha256 });
+    { artifactId: wavId, artifactVersionId: wavVersionId, sha256: wavSha256 });
   installedClientBytes.set(audioId, clientAudioBytes);
   const wavDecode = await decodeBrowserWav(clientAudioBytes, "created repaired WAV");
   installedClientBytes.set(simId, await readWithInstalledClient(creativeOutputClient, simId,
@@ -713,19 +695,22 @@ try {
   installedClientBytes.set(glbId, clientGlbBytes);
   const glbValidation = await validateInstalledGlb(clientGlbBytes, glbSha, "created spatial GLB");
   installedClientBytes.set(pngArtifact.artifactId, pngBytes);
-  installedClientBytes.set(gifRender.renderId, gifBytes);
 
-  // Content reads never carry the token or the version in a URL and never use Range.
+  // Content reads carry only the opaque version ID in the URL, keep the token in Authorization, and never use Range.
   assert.ok(contentRequests.length >= 3);
   for (const entry of contentRequests) {
-    assert.ok(!entry.url.includes("?") && !entry.url.includes("Bearer") && !entry.url.includes(token), `token/version must not be in the URL: ${entry.url}`);
+    const url = new URL(entry.url);
+    assert.equal([...url.searchParams.keys()].join(","), "versionId", `only the versionId query is allowed: ${entry.url}`);
+    assert.match(url.searchParams.get("versionId") ?? "", /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u,
+      `content reads name a bounded opaque version ID: ${entry.url}`);
+    assert.ok(!entry.url.includes("Bearer") && !entry.url.includes(token), `the bearer token must not be in the URL: ${entry.url}`);
     assert.match(entry.headers["if-match"], /^sha256:[0-9a-f]{64}$/u);
     assert.equal(entry.headers.range, undefined);
   }
 
   process.stdout.write(`${JSON.stringify({ event: "created", audioId, audioSha, simId, simSha, scientificSimulationId,
     scientificResultSha, scientificScenarioSha,
-    pngArtifactId: pngArtifact.artifactId, pngSha, pngDecode, gifId: gifRender.renderId, gifSha, gifDecode,
+    pngArtifactId: pngArtifact.artifactId, pngSha, pngDecode,
     wavDecode, glbId, glbSha, simRows, rejectedFindings, installedClient: true, glbValidation,
     projectId: projectLineage.projectId, projectRevisionId: projectLineage.revisionId,
     sourceProjectRevisionRef: projectLineage.sourceProjectRevisionRef })}\n`);
@@ -752,11 +737,15 @@ try {
   }
   await reopenById(audioId, "AUDIO_REPAIR_CANDIDATE");
   assert.equal(await ddOf(result, "SHA-256"), audioSha);
+  assert.equal(await ddOf(result, "Artifact version"), audioVersionId,
+    "reopening preserves the same opaque artifact version ID");
   assert.equal(await ddOf(result.getByLabel("Audio repair lineage"), "Source SHA-256"), wavSha256);
   await assertVerifiedContent(audioId, "wav", audioSha, "reopened audio output");
   assert.deepEqual(await readWithInstalledClient(creativeOutputClient, audioId,
     "AUDIO_REPAIR_CANDIDATE", audioSha, "restarted audio"), installedClientBytes.get(audioId));
   await reopenById(simId, "SIMULATED_OUTPUT_NOT_MEASUREMENT");
+  assert.equal(await ddOf(result, "Artifact version"), simVersionId,
+    "reopening preserves the same opaque simulation artifact version ID");
   assert.equal(await readSimulationTable("reopened simulation", simSha), simRows);
   assert.deepEqual(await readWithInstalledClient(creativeOutputClient, simId,
     "SIMULATED_OUTPUT_NOT_MEASUREMENT", simSha, "restarted simulation"), installedClientBytes.get(simId));
@@ -772,17 +761,6 @@ try {
     "installed client PNG readback after restart must preserve the exact source-bound plot bytes");
   const restartedPngDecode = await decodeBrowserImage(restartedPngBytes, "image/png", 800, 400, "restarted scientific simulation plot");
   assert.deepEqual(restartedPngDecode, pngDecode);
-  const restartedGif = await projectRenderClient.getRender(projectLineage.projectId, gifRender.renderId);
-  assert.equal(restartedGif.lineage.projectId, projectLineage.projectId);
-  assert.equal(restartedGif.lineage.revisionId, projectLineage.revisionId);
-  assert.equal(restartedGif.lineage.timelineId, projectLineage.timelineId);
-  assert.deepEqual(restartedGif.lineage.sources.map(({ artifactId, artifactVersionId }) => ({ artifactId, artifactVersionId })),
-    projectLineage.sourceVersions);
-  const restartedGifBytes = Buffer.from(await projectRenderClient.readRenderContent(restartedGif));
-  assert.deepEqual(restartedGifBytes, installedClientBytes.get(gifRender.renderId),
-    "installed client GIF readback after restart must preserve the exact project-revision render bytes");
-  const restartedGifDecode = await decodeBrowserImage(restartedGifBytes, "image/gif", 64, 64, "restarted project GIF render");
-  assert.deepEqual(restartedGifDecode, gifDecode);
   await reopenById(glbId, "SPATIAL_GLB_EXPORT");
   assert.equal(await ddOf(result, "SHA-256"), glbSha);
   await assertVerifiedContent(glbId, "glb", glbSha, "reopened spatial GLB");
@@ -812,14 +790,14 @@ try {
   assert.ok(!stored.includes(token) && !stored.includes(freshToken), "token must never be persisted");
   const restartedAudioBytes = await readWithInstalledClient(creativeOutputClient, audioId,
     "AUDIO_REPAIR_CANDIDATE", audioSha, "restarted audio", undefined, undefined,
-    { artifactId: wavId, artifactVersionId: `sha256:${wavSha256}`, sha256: wavSha256 });
+    { artifactId: wavId, artifactVersionId: wavVersionId, sha256: wavSha256 });
   assert.deepEqual(restartedAudioBytes, installedClientBytes.get(audioId));
   const restartedWavDecode = await decodeBrowserWav(restartedAudioBytes, "restarted repaired WAV");
   assert.deepEqual(restartedWavDecode, wavDecode);
   process.stdout.write(`${JSON.stringify({ event: "readback", audioId, simId, scientificSimulationId,
     scientificResultSha, scientificScenarioSha,
-    pngArtifactId: pngArtifact.artifactId, pngSha, pngDecode: restartedPngDecode, gifId: gifRender.renderId, gifSha,
-    gifDecode: restartedGifDecode, wavDecode: restartedWavDecode, glbId, audioSha, simSha, glbSha,
+    pngArtifactId: pngArtifact.artifactId, pngSha, pngDecode: restartedPngDecode,
+    wavDecode: restartedWavDecode, glbId, audioSha, simSha, glbSha,
     installedClient: true, glbValidation: restartedGlbValidation, projectId: projectLineage.projectId,
     projectRevisionId: projectLineage.revisionId, sourceProjectRevisionRef: projectLineage.sourceProjectRevisionRef })}\n`);
 } catch (error) {

@@ -317,7 +317,7 @@ final class MediaDevReviewRoutes {
         }
         var access = reviews.contentAccess(tenantId, principalId, reviewCase);
         routes.serve(exchange, tenantId, access.ownerPrincipalId(), access.subject().objectId(),
-                new com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion(access.subject().versionId()),
+                access.subject().versionId(),
                 new MediaDevCreativeOutputRoutes.Responder() {
                     @Override public void json(HttpExchange e, int status, Object body) throws IOException {
                         out.json(e, status, body);

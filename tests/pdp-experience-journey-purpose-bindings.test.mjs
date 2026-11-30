@@ -60,13 +60,13 @@ const purposeContext = {
   operationsById,
 };
 
-test("all 130 step-purpose records resolve exact PDP-0 purpose and PDP-3 bindings", () => {
-  assert.equal(purpose.recordCount, 130);
-  assert.equal(purpose.records.length, 130);
-  assert.equal(new Set(purpose.records.map((record) => record.id)).size, 130);
-  assert.equal(new Set(purpose.records.map((record) => record.stepRef)).size, 130);
+test("all 132 step-purpose records resolve exact PDP-0 purpose and PDP-3 bindings", () => {
+  assert.equal(purpose.recordCount, 132);
+  assert.equal(purpose.records.length, 132);
+  assert.equal(new Set(purpose.records.map((record) => record.id)).size, 132);
+  assert.equal(new Set(purpose.records.map((record) => record.stepRef)).size, 132);
   assert.ok(purpose.records.every((record) => typeof record.purposeClass === "string" && record.purposeClass.length > 0));
-  assert.equal(stepByRef.size, 130);
+  assert.equal(stepByRef.size, 132);
   for (const record of purpose.records) {
     const step = stepByRef.get(record.stepRef);
     const p0Journey = p0ById.get(record.journeyRef);

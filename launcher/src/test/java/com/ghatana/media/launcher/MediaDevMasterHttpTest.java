@@ -473,7 +473,7 @@ class MediaDevMasterHttpTest {
     }
 
     private static Map<String, Object> placementOf(MediaArtifact artifact, double gainDb, double pan, int start, int fadeIn, int fadeOut) {
-        return placement(Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.version().value()), gainDb, pan, start, fadeIn, fadeOut);
+        return placement(Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId()), gainDb, pan, start, fadeIn, fadeOut);
     }
 
     private static Map<String, Object> withPlacement(Map<String, Object> stem, String key, Object value) {

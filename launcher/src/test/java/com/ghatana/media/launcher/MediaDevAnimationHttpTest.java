@@ -309,7 +309,7 @@ class MediaDevAnimationHttpTest {
     private static Map<String, Object> withAsset(MediaArtifact asset) {
         Map<String, Object> spec = baseSpec();
         spec.put("assets", new ArrayList<>(List.of(new LinkedHashMap<>(Map.of("id", "sticker",
-                "artifactId", asset.artifactId(), "artifactVersionId", asset.version().value())))));
+                "artifactId", asset.artifactId(), "artifactVersionId", asset.versionId())))));
         ((List<Object>) spec.get("shapes")).add(new LinkedHashMap<>(Map.of("id", "pic", "primitive", "RASTER_ASSET",
                 "assetId", "sticker", "x", 100, "y", 100, "width", 32, "height", 32)));
         return spec;

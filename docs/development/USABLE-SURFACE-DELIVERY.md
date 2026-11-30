@@ -2,18 +2,18 @@
 
 **Engineering source:** [`main@9b0fd9683fa5`](https://github.com/samujjwal/ghatana-media/commit/9b0fd9683fa5c516b9791a4bf4655f21d938f420) · **Scope:** Media features, public APIs, tests, real usable artifacts and permanent surface documentation only. This is **not** gtool, lifecycle closure, formal evidence or release.
 
-This is the **implementation selector**. The structured map stores task references and area-level delivery requirements only; it deliberately does **not** duplicate the 72 tasks' mutable what/how/where/acceptance fields from `remaining-work.json`. The single optional/deferred task in the actual register is `media.dev.optional-data-cloud-adapter`, **not** the FLEURS evaluation corpus; the dated November 8 handoff incorrectly conflates them. FLEURS/Hindi remain separate scope decisions and Data Cloud remains optional. Keep [the 103-task source register](remaining-work.json) for one authoritative task definition and [the 72-task November 8 snapshot](EXECUTION-HANDOFF-2026-11-08.md) as historical status input. [Structured delivery map](surface-delivery.json) binds each of the **72 currently OPEN tasks exactly once** to an outcome-oriented area; it does not change status or create new task IDs.
+This is the **implementation selector**. The structured map stores task references and area-level delivery requirements only; it deliberately does **not** duplicate the task register's mutable what/how/where/acceptance fields from `remaining-work.json`. The single optional/deferred task in the actual register is `media.dev.optional-data-cloud-adapter`, **not** the FLEURS evaluation corpus; the dated November 8 handoff incorrectly conflates them. FLEURS/Hindi remain separate scope decisions and Data Cloud remains optional. Keep [the 103-task source register](remaining-work.json) for one authoritative task definition and [the 72-task November 8 snapshot](EXECUTION-HANDOFF-2026-11-08.md) as historical status input. [Structured delivery map](surface-delivery.json) binds each of the **73 currently OPEN tasks exactly once** to an outcome-oriented area; it does not change status or create new task IDs.
 
 ## Product rule: deliver something actually usable
 
-Each area has two different exits: **usable locally** (real executable output with exact limitations), then **integrated development complete** (correct source/identity/rights/version/job, all advertised positive/negative/restart outcomes, public client and hosted consumer where applicable). Passing an in-memory unit test alone is insufficient for integrated completion. A missing external model/authority may block only that exact positive outcome—not unrelated local algorithms, code, fault tests or packages. Preserve the 30 VERIFIED task units without reimplementing them.
+Each area has two different exits: **usable locally** (real executable output with exact limitations), then **integrated development complete** (correct source/identity/rights/version/job, all advertised positive/negative/restart outcomes, public client and hosted consumer where applicable). Passing an in-memory unit test alone is insufficient for integrated completion. A missing external model/authority may block only that exact positive outcome—not unrelated local algorithms, code, fault tests or packages. Preserve all currently VERIFIED task units without reimplementing them.
 
 ## Priority portfolio
 
 | Area | Open units | Immediate usable deliverable | Strategy |
 | --- | ---: | --- | --- |
 | [Playable creative preview libraries](#creative-preview) | 11 | One documented, runnable local consumer produces decoded PNG/GIF frame animation, valid WAV from original PCM, supported GLB and numeric simulati | START_NOW_PARALLEL |
-| [Usable headless artifact and job API](#headless-media) | 11 | Authenticated development-host workflow: begin upload -> send chunks -> complete -> inspect immutable artifact -> submit supported processing job | START_NOW_PARALLEL |
+| [Usable headless artifact and job API](#headless-media) | 12 | Authenticated development-host workflow: begin upload -> send chunks -> complete -> inspect immutable artifact -> submit supported processing job | START_NOW_PARALLEL |
 | [Project, timeline, review and usable browser shell](#workspace-project) | 8 | A development-host browser can create a tenant-scoped owner project, persist an exact timeline revision, reopen it, display durable artifacts and | START_WITH_PARALLEL_IMPLEMENTATION |
 | [Actual capture, live streams and playable narrated recording](#recorder-live) | 5 | A source-authorized recording from browser/file/terminal/desktop/camera or gRPC yields actual frame bytes, approved narration, timed VTT/TTML, a  | START_NOW_PARALLEL |
 | [Real speech, captions, voice and translation](#speech-voice) | 10 | A source-free client can transcribe lawful supported audio into an immutable transcript/caption version and synthesize actual playable lawful voi | CODE_START_READY_POSITIVE_MODELS_GATED |
@@ -67,7 +67,7 @@ Each area has two different exits: **usable locally** (real executable output wi
 3. **Make preview player usable.** Owner: `libs/audio-video-ui/src/player`. Exercise browser embedded deterministic branches, caption seek, keyboard and safe origins on real preview media, without claiming a deployed host or GLB playback.
 4. **Separate local outputs from journey completion.** Owner: `modules/integration-tests; docs/surfaces`. Export a reusable library example with a deterministic input, output and error contract. J12/J13/J14/J15/J17/J28 remain OPEN until the actual source/project/job/rights/readback requirements pass.
 
-### Exact 72-task handoff mapping (no duplicate tasks)
+### Current source task mapping (no duplicate tasks)
 
 | Existing task | Exact next execution step |
 | --- | --- |
@@ -111,12 +111,13 @@ Each area has two different exits: **usable locally** (real executable output wi
 3. **Complete negative execution and event semantics.** Owner: `modules/infrastructure/messaging; modules/infrastructure/cache; audio-video-observability`. Make Event Plane append vs consumer ACK explicit, source-rights epoch cache invalidation, provider missing/UNKNOWN, and scrape readiness under missing observations.
 4. **Use the same exact public API from CLI and SDK.** Owner: `contracts/openapi/media.yaml; config/route-manifest.json; libs/audio-video-client`. Extend only admitted routes with stable response/error schemas, idempotency and no-effect proof; test source-free packaged consumer.
 
-### Exact 72-task handoff mapping (no duplicate tasks)
+### Current source task mapping (no duplicate tasks)
 
 | Existing task | Exact next execution step |
 | --- | --- |
 | `transactional-event-outbox` | bind the approved fingerprint/ACK contract, then prove crash/restart reconciliation without duplicate publication. The consumer rejects envelope timestamps that differ from payload `occurredAt` before projection; FULL source-composite PostgreSQL outbox 13/13, relay/consumer 22/22, and public lifecycle event contract 10/10 all pass (45/45). Event Plane receipts and V011/V016 event-family/drain ownership remain unresolved, so no event remapping or finality claim is made. 2026-11-10 serial re-verification passes V016 source 4/4, V011 publication 9/9, and messaging relay/consumer 22/22 (35 total, zero skips/failures/errors); persisted `created_at` mismatch is rejected before publish and retried. Event-family/safe-drain ownership, durable Event Plane receipt, and production broker qualification remain open. |
 | `rights-aware-cache` | the protected cache requires a current authority lease with absolute `validUntil` and rejects results expiring before lookup or during source work. A typed `ScopedTranscriptionSnapshot` now binds protected writes to all 12 requested scope dimensions, transcript identity, and persisted entity version; legacy format-1 envelopes refresh and the entity-only overload fails closed. FULL DEV_SOURCE_COMPOSITE cache selectors pass 126/126 unit and 11/11 Redis integration tests, with zero skips/failures/errors. The public callback contract cannot prove source provenance: a production loader must derive scope from independently fetched immutable source and rights facts. Connect the owner-backed provider/runtime caller and replayable exact-key invalidation contract before production use.  2026-11-10 root rerun: full forced cache unit/Redis integration selectors pass 126/126 + 11/11 with zero skips. The authority-timeout regression waits for async best-effort invalidation dispatch, while retaining no-read/no-write assertions. This improves verification determinism only; production rights authority, runtime caller, and replayable invalidation ownership remain open. |
+| `rights-and-policy` | The V056 exact opaque source-version repair and focused local selectors are current; old digest-only rights rows remain unmapped and fail closed. Next: obtain workspace-scoped source-use authority/readback and owner provenance before enabling source effects. Do not synthesize rights or source approvals. |
 | `service-observability` | The test-only resource-profile TSV identifies periodic heap, RSS, and thread maxima as sampled peaks (10 ms JVM / 250 ms RSS sampling); `MediaResourceProfileHarnessTest` passes 18/18. `AudioVideoHealthService.isServing()` rechecks lifecycle after dependency evaluation and now honors gRPC `HealthCheckRequest.service`: empty checks overall readiness, configured name checks the service, unknown Check returns `NOT_FOUND`, and unknown Watch stays `SERVICE_UNKNOWN` without retaining the caller string. The full module passes 176/176 across 31 suites, zero skips/failures/errors; focused health service/public probe are 24/24 and 5/5. On 2026-11-10, digest-pinned promtool 3.15.1 validates 6 Media and 49 shared rules, and the isolated Docker Prometheus→Alertmanager test-exporter webhook fires and resolves. It leaves quality freshness `NaN` and proves test-only HTTP alert transport, not deployed pager delivery. Bind admitted render/provider producers and verify deployed scrape/alerts plus measured runtime 1/16/64 budgets.  2026-11-10 root-verified `MediaRuntimeCapacityProfileTest` passes 1/1 and completes 96/96 local jobs at each concurrency 1/16/64; measured throughput is 691.5/5,045.4/4,891.0 jobs/s, with sampled heap/thread peaks 194.7 MiB/14, 35.6 MiB/29, and 71.6 MiB/77. This is the canonical job lifecycle with a deterministic DEV_ONLY completion provider, not model or production quota qualification. The bounded pinned Prometheus→Alertmanager→webhook smoke also passes firing/resolved with freshness NaN and removes its containers/network. Deployed pager, actual provider/render metrics and production capacity qualification remain open. |
 | `http-operation-parity` | All 30 manifest routes remain bound to OpenAPI/handlers. `MediaCanonicalClient.openStream` now matches the non-replayable route: no idempotency key is sent, and ambiguous post-dispatch acknowledgements remain UNKNOWN. Client unit 50/50, loopback HTTP integration 10/10, typecheck, and packed ESM/CJS/types consumer checks pass. Consent authority receipts and durable stream-open replay semantics remain owner-bound; task stays OPEN. |
 | `structured-cli` | The separate loopback-only `ghatanamedia-api-dev` registry defines and implements local artifact upload/inspect and job get/cancel. Its installed package consumer now also verifies DEV_ONLY job submit through an injected loopback fetch, with stable body/idempotency request identity and a separate generated transport trace ID. Production supports source-bound artifact inspect and scoped job get/list reads; `job submit` and `job cancel` remain `NOT_ADMITTED` and return typed errors before auth/fetch. The focused `cli.test.ts` passes 77/77, the client build passes, and `pnpm --filter @audio-video/client test:package` passes. Hosted authority/finality, capture/recorder, J-24 batch and full task acceptance remain open. DEV_ONLY runtime and PostgreSQL restart/finality evidence remains local/test-provider only. |
@@ -166,7 +167,7 @@ Each area has two different exits: **usable locally** (real executable output wi
 3. **Make browser actions real one by one.** Owner: `libs/audio-video-ui/src/screens/FirstUseProjectScreen.tsx; ArtifactIntakeScreen.tsx; JobRecoveryScreen.tsx`. Use canonical SDK ports with real backend; every action displays accepted/running/denied/unknown/final and no simulation badge on actual effects. Keep remaining defined screens as truthful previews until supported.
 4. **Keep human review as an authority-bound operation.** Owner: `modules/production/review; libs/audio-video-client/src/offline-reconnect.ts`. Persist review statements and invalidation on edited material; only owner-issued reviewer/case authority may claim approval. Offline edits must reauthorize against current version and key on reconnect.
 
-### Exact 72-task handoff mapping (no duplicate tasks)
+### Current source task mapping (no duplicate tasks)
 
 | Existing task | Exact next execution step |
 | --- | --- |
@@ -210,7 +211,7 @@ Each area has two different exits: **usable locally** (real executable output wi
 3. **Select one real developer codec profile.** Owner: `modules/production/rendering; libs/audio-video-client/src/recorder-orchestrator.ts`. Use a pinned local FFmpeg/ffprobe distribution/profile for a genuine WebM/MP4 depending on licensed capabilities; validate decoded video/audio/captions and output checksum. When absent return CODEC_UNAVAILABLE; GIF/no-audio preview is not a narrated recording.
 4. **Reopen exact recorded output.** Owner: `launcher; providers/aws-postgresql; apps/media-experience-explorer`. Persist immutable artifact/version and narration/caption/source time mapping. Exercise the same curated semantic beats against the actual host, clearly distinguishing Explorer simulation.
 
-### Exact 72-task handoff mapping (no duplicate tasks)
+### Current source task mapping (no duplicate tasks)
 
 | Existing task | Exact next execution step |
 | --- | --- |
@@ -249,7 +250,7 @@ Each area has two different exits: **usable locally** (real executable output wi
 3. **Connect voice UI and dubbing only to admitted effects.** Owner: `modules/intelligence/ai-voice/libs/ai-voice-ui-react; modules/production/dubbing`. Align source transcript, authorized translation and legal voice timing. Keep unsupported locale/forced alignment typed and leave honest unfinished state.
 4. **Qualify at feature level.** Owner: `integration-tests; modules/integration-tests`. Run English/Nepali rights-cleared independent references and per-host resource/accuracy tests once per pinned profile; never rerun known unsuccessful/lawful-input-absent inference automatically.
 
-### Exact 72-task handoff mapping (no duplicate tasks)
+### Current source task mapping (no duplicate tasks)
 
 | Existing task | Exact next execution step |
 | --- | --- |
@@ -290,7 +291,7 @@ Each area has two different exits: **usable locally** (real executable output wi
 3. **Run real detector and tracker.** Owner: `modules/vision/vision-service; libs/java/common`. Select lawful pinned weights and independent labeled frames, verify RGB/BGR/letterbox/EXIF/VFR tracking and native OCI cgroup/deadline/kill on supported host.
 4. **Fuse only matched children.** Owner: `modules/intelligence/multimodal-service; launcher`. Bind each child exact source version+clock+rights; durable child attempts, partial/UNKNOWN and recovery; return typed confidence provenance or SYNC_UNDETERMINED.
 
-### Exact 72-task handoff mapping (no duplicate tasks)
+### Current source task mapping (no duplicate tasks)
 
 | Existing task | Exact next execution step |
 | --- | --- |
@@ -330,7 +331,7 @@ Each area has two different exits: **usable locally** (real executable output wi
 3. **Connect Studio surface.** Owner: `libs/audio-video-ui/src/screens; libs/audio-video-client`. Replace preview-only actions one route at a time with real project/render/review SDK, keyboard/a11y, progress, cancellation, re-open and visual parity. Reuse existing ProductRenderer, not a second app shell.
 4. **Make quality and generation claims truthful.** Owner: `modules/production/rendering; modules/production/timeline`. Compare with independently authorized aligned reference; SSIM/PSNR describe the selected metric only. J10 continuity requires an exact candidate-to-version/quality join, not a shape-valid generated placeholder.
 
-### Exact 72-task handoff mapping (no duplicate tasks)
+### Current source task mapping (no duplicate tasks)
 
 | Existing task | Exact next execution step |
 | --- | --- |
@@ -373,7 +374,7 @@ Each area has two different exits: **usable locally** (real executable output wi
 3. **Make retention lifecycle explicit.** Owner: `providers/aws-postgresql; modules/infrastructure/cache; launcher`. Inventorize copies in object/DB/cache/derivatives/exports/backups and external projections. Prove current rights and no disclosure post-erasure; coordinate authentic store deletion only when policy permits.
 4. **Expose status to actual consumer.** Owner: `libs/audio-video-client; modules/integration-tests`. Provide typed status and destination ack via supported API/client, with source-free fault/restart test and no unadmitted auto retry.
 
-### Exact 72-task handoff mapping (no duplicate tasks)
+### Current source task mapping (no duplicate tasks)
 
 | Existing task | Exact next execution step |
 | --- | --- |
@@ -408,7 +409,7 @@ Each area has two different exits: **usable locally** (real executable output wi
 2. **Archive only after real proof of byte preservation.** Owner: `docs/development/historical-content-preservation.json`. Use an independently immutable destination with per-object SHA-256, retention policy, tested read-after-write restore and source-reference migration; then delete only selected candidate bytes.
 3. **Protect public/semantic identity.** Owner: `docs/surfaces; scripts/check-surface-docs.mjs`. Name internals by intent; retain public audio-video ABI and migration/PDP stable identifiers until compatible consumers migrate.
 
-### Exact 72-task handoff mapping (no duplicate tasks)
+### Current source task mapping (no duplicate tasks)
 
 | Existing task | Exact next execution step |
 | --- | --- |
@@ -427,7 +428,7 @@ All 56 source-defined physical/logical/composition identities are retained in th
 
 ## Final dev-complete standard (without gtool)
 
-Every advertised surface API and input has a real bounded implementation or a truthful source-authorized exclusion; all supported app/library outputs are usable by source-free clients; permanent docs and naming are clean; negative/unknown/restart/tenant/rights tests pass; true media results are independently decoded and persisted; every applicable J01–J30 end-to-end terminal outcome is actually reproduced at its supported scope. Tests and accepted local outputs may be reused when inputs are unchanged. Do **not** call 72 tasks complete, formal closure complete, or production provider admitted merely because this plan is published.
+Every advertised surface API and input has a real bounded implementation or a truthful source-authorized exclusion; all supported app/library outputs are usable by source-free clients; permanent docs and naming are clean; negative/unknown/restart/tenant/rights tests pass; true media results are independently decoded and persisted; every applicable J01–J30 end-to-end terminal outcome is actually reproduced at its supported scope. Tests and accepted local outputs may be reused when inputs are unchanged. Do **not** call the current open task set complete, formal closure complete, or production provider admitted merely because this plan is published.
 
 
 **2026-11-10 fresh recorder integration verification:** The source-pinned FFmpeg/FFprobe 8.1.2 pair, provisioned from a cached archive with digest verification, drives the public-SDK DEV_ONLY recorder upload and PostgreSQL/S3 launcher-restart selector; `MediaDevIssuerHeadlessRestartIT.pinnedRecorderMuxPreviewUploadsThroughPublicSdkAndSurvivesHostRestart` passes. This is synthetic local preview media, not lawful capture, narration/credit rights, production codec qualification, or J-29 completion.

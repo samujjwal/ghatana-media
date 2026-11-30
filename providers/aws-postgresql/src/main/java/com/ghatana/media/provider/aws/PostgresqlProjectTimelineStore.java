@@ -15,6 +15,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RevisionConflictException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
+import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
 import tools.jackson.core.type.TypeReference;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -32,7 +33,8 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Durable tenant/principal-scoped project revisions. Canonical V030 stays test-only; dev wiring uses an isolated schema. */
-public final class PostgresqlProjectTimelineStore implements ManagedProjectTimelineStore {
+public final class PostgresqlProjectTimelineStore
+        implements ManagedProjectTimelineStore, StoryboardSceneGraphResolver.Authority {
     private static final String PROJECT_LIST_OPERATION = "media.operation-slice.list-projects";
     private static final int PROJECT_LIST_PAGE_SIZE = 50;
     private static final int PROJECT_LIST_MAX_SNAPSHOT_ROWS = 5_000;
@@ -40,12 +42,20 @@ public final class PostgresqlProjectTimelineStore implements ManagedProjectTimel
     private static final int PROJECT_LIST_EXPIRED_CLEANUP_BATCH = 4;
     private static final int PROJECT_LIST_TTL_MINUTES = 15;
     private final ProjectTimelinePersistenceState state;
+    private final PostgresqlStoryboardPlanAuthority sceneGraphAuthority;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     public PostgresqlProjectTimelineStore() { this(MediaAwsPostgresqlRuntimeState.acquire()); }
 
     PostgresqlProjectTimelineStore(ProjectTimelinePersistenceState state) {
         this.state = Objects.requireNonNull(state, "state");
+        this.sceneGraphAuthority = new PostgresqlStoryboardPlanAuthority(state);
+    }
+
+    @Override
+    public StoryboardSceneGraphResolver.Result resolve(Actor actor, StoryboardSceneGraphResolver.Request request) {
+        ensureOpen();
+        return sceneGraphAuthority.resolveSceneGraphs(actor, request);
     }
 
     @Override
@@ -722,5 +732,9 @@ public final class PostgresqlProjectTimelineStore implements ManagedProjectTimel
         if (closed.get()) throw new IllegalStateException("project timeline store is closed");
     }
 
-    @Override public void close() { if (closed.compareAndSet(false, true)) state.release(); }
+    @Override public void close() {
+        if (closed.compareAndSet(false, true)) {
+            try { sceneGraphAuthority.close(); } finally { state.release(); }
+        }
+    }
 }

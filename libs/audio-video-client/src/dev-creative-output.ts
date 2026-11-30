@@ -6,6 +6,7 @@ import {
 } from "./http-core.js";
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 const OUTPUT_CONTENT_TYPES = new Set(["audio/wav", "application/json", "model/gltf-binary"]);
 const OUTPUT_KIND_CONTENT_TYPES = {
@@ -15,6 +16,10 @@ const OUTPUT_KIND_CONTENT_TYPES = {
 } as const;
 const DEFAULT_MAX_CONTENT_BYTES = 64 * 1024 * 1024;
 const ABSOLUTE_MAX_CONTENT_BYTES = 512 * 1024 * 1024;
+
+function isOpaqueArtifactVersionId(value: string): boolean {
+  return OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
+}
 
 export type DevCreativeOutputKind = keyof typeof OUTPUT_KIND_CONTENT_TYPES;
 
@@ -71,12 +76,12 @@ function text(value: unknown, field: string, max = 512): string {
 function parseSourceVersion(input: unknown, field: string): DevCreativeOutputSourceVersion {
   const value = record(input, field);
   const artifactId = text(value.artifactId, `${field}.artifactId`, 128);
-  const artifactVersionId = text(value.artifactVersionId, `${field}.artifactVersionId`, 71);
+  const artifactVersionId = text(value.artifactVersionId, `${field}.artifactVersionId`, 128);
   const sha256 = text(value.sha256, `${field}.sha256`, 64);
   const tenantId = value.tenantId === undefined ? undefined : text(value.tenantId, `${field}.tenantId`, 255);
   const contentType = value.contentType === undefined ? undefined : text(value.contentType, `${field}.contentType`, 128);
-  if (!OPAQUE_ID.test(artifactId) || !SHA256.test(sha256) || artifactVersionId !== `sha256:${sha256}`) {
-    throw new TypeError(`Canonical Media DEV_ONLY creative output ${field} does not bind an exact artifact version and digest.`);
+  if (!OPAQUE_ID.test(artifactId) || !isOpaqueArtifactVersionId(artifactVersionId) || !SHA256.test(sha256)) {
+    throw new TypeError(`Canonical Media DEV_ONLY creative output ${field} does not contain a valid opaque artifact identity and SHA-256 digest.`);
   }
   return {
     ...(tenantId === undefined ? {} : { tenantId }),
@@ -121,7 +126,7 @@ function parseOutput(input: unknown, expectedId?: string): DevCreativeOutput {
   const outputId = text(value.outputId, "outputId", 128);
   const artifactValue = record(value.artifact, "artifact");
   const artifactId = text(artifactValue.artifactId, "artifact.artifactId", 128);
-  const artifactVersionId = text(artifactValue.artifactVersionId, "artifact.artifactVersionId", 71);
+  const artifactVersionId = text(artifactValue.artifactVersionId, "artifact.artifactVersionId", 128);
   const contentType = text(artifactValue.contentType, "artifact.contentType", 128).toLowerCase();
   const sizeBytes = artifactValue.sizeBytes;
   const sha256 = text(artifactValue.sha256, "artifact.sha256", 64);
@@ -130,8 +135,8 @@ function parseOutput(input: unknown, expectedId?: string): DevCreativeOutput {
 
   if (schema !== "media.dev.creative-output.v1" || !OPAQUE_ID.test(outputId)
     || (expectedId !== undefined && outputId !== expectedId) || artifactId !== outputId
-    || !OPAQUE_ID.test(artifactId) || !SHA256.test(sha256)
-    || artifactVersionId !== `sha256:${sha256}` || !OUTPUT_CONTENT_TYPES.has(contentType)
+    || !OPAQUE_ID.test(artifactId) || !isOpaqueArtifactVersionId(artifactVersionId) || !SHA256.test(sha256)
+    || !OUTPUT_CONTENT_TYPES.has(contentType)
     || !Number.isSafeInteger(sizeBytes) || (sizeBytes as number) < 1
     || artifactPath !== `/api/v1/artifacts/${artifactId}` || typeof value.replayed !== "boolean"
     || value.scope !== "DEV_ONLY") {
@@ -192,10 +197,11 @@ export class MediaDevOnlyCreativeOutputClient {
     if (artifact.sizeBytes > maxBytes) {
       throw new TypeError(`Creative output is ${artifact.sizeBytes} bytes, over the ${maxBytes}-byte client limit.`);
     }
-    const path = `/dev/v1/artifacts/${encodeURIComponent(artifact.artifactId)}/content`;
+    const path = `/dev/v1/artifacts/${encodeURIComponent(artifact.artifactId)}/content`
+      + `?versionId=${encodeURIComponent(artifact.artifactVersionId)}`;
     const response = await this.transport.fetchRaw(path, {
       method: "GET",
-      headers: { Accept: artifact.contentType, "If-Match": artifact.artifactVersionId },
+      headers: { Accept: artifact.contentType, "If-Match": `sha256:${artifact.sha256}` },
     }, signal);
     if (!response.ok) throw await this.transport.errorFromResponse(response);
     if (response.status !== 200) {

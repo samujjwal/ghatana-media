@@ -7934,7 +7934,7 @@ individualOperationContracts:
         scopeStatus: OWNER_DEFINED_SOURCE_OPERATION_SCHEMA; implementation, transport
           binding and independent qualification remain NOT_ADMITTED
 actionOperationDispositionInventory:
-  status: complete-147-source-identities; exact-bindings-only-where-explicit;
+  status: complete-150-source-identities; exact-bindings-only-where-explicit;
     remaining-unresolved-by-disposition
   sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#/actions
   semanticOwner: media
@@ -7944,7 +7944,7 @@ actionOperationDispositionInventory:
   acceptanceBoundary: This inventory classifies operation identity and
     source-backed non-operation roles; it does not establish UI/API parity,
     runtime admission, accessibility conformance, or independent acceptance.
-  exactSourceActionCount: 147
+  exactSourceActionCount: 150
   records:
     - actionId: media.action.select-artifact-source
       sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#media.action.select-artifact-source
@@ -8139,6 +8139,37 @@ actionOperationDispositionInventory:
         availability, or rights proof.
       ownerDefinitionStatus: Media-owner-definition-recorded;
         independent-PDP1-review-open; transport-and-runtime-not-admitted
+    - actionId: media.action.select-project-source-version
+      sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#media.action.select-project-source-version
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs:
+        - media.operation-slice.inspect-project-source-metadata
+      sourceEvidence:
+        effect: observe-bounded-owner-source-metadata-and-pin-the-returned-opaque-version-and-separate-digest-for-review
+        finality: read-only-metadata-observation; no bytes or source-use authorization
+        preconditions:
+          - current-project-read-authority
+          - current-artifact-read-authority
+          - exact-owner-project-and-artifact-scope
+      classificationBasis: Owner-current project selector returns bounded metadata for one persisted owner artifact record with its opaque version and separate digest; it grants no source-use rights or effect authority.
+      ownerDefinitionStatus: Media-owner-definition-recorded;
+        independent-PDP1-review-open; DEV_ONLY-transport-and-runtime-NOT_ADMITTED
+    - actionId: media.action.restore-observed-project-revision
+      sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs:
+        - media.operation.capability.media-project-restore
+      sourceEvidence:
+        effect: restore-only-the-exact-previously-server-observed-immutable-project-revision-by-creating-one-new-successor-with-parent-equal-to-the-confirmed-current-head; preserve-all-prior-revisions-and-do-not-reverse-render-export-review-rights-or-delivery-effects
+        finality: DEV_ONLY-owner-revision-response-bound-to-the-same-project-target-expected-head-and-requestId-plus-exact-current-head-readback; DEV-revision-scope-response-is-not-the-P1-restoreReceipt
+        preconditions:
+          - exact-target-revision-was-previously-server-observed-and-retained-in-the-same-active-workspace-session
+          - reread-only-the-exact-project-and-revision-under-current-caller-scope
+          - current-project-read-and-write-authority-for-pre-read-command-and-post-readback
+          - exact-current-head-confirmed-as-expectedHeadRevisionId-before-compare-and-set
+          - stable-requestId-bound-to-the-exact-project-target-and-expected-head
+      classificationBasis: .product-experience/decision-log.md#PXD-280 binds the distinct committed restore action to the P1 v2 capability command; no P1 arbitrary-history query or production transport equivalence is implied.
+      ownerDefinitionStatus: PXD-280-definition-only; P1-command-definition-source-current; DEV_ONLY-transport-and-runtime-NOT_ADMITTED
     - actionId: media.action.play-source
       sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#media.action.play-source
       domainOperationDisposition: NO_DOMAIN_OPERATION_LOCAL_SELECTION_OR_SESSION_DRAFT
@@ -10103,6 +10134,21 @@ actionOperationDispositionInventory:
         wire/runtime admission is inferred.
       ownerDefinitionStatus: Media-owner-definition-recorded;
         independent-PDP1-and-PDP3-review-open; runtime-not-admitted
+    - actionId: media.action.run-dev-only-simulation
+      sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#media.action.run-dev-only-simulation
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs:
+        - media.operation-slice.run-dev-only-simulation
+      sourceEvidence:
+        effect: run-the-exact-PXD-244-source-free-J-15-DEV_ONLY-spring-example-and-register-only-its-local-result-output
+        finality: synchronous-DEV_ONLY-simulation-outcome; no-project-mutation-or-canonical-job-finality
+        preconditions:
+          - resolve-tenant-and-principal-from-the-authenticated-DEV_ONLY-host
+          - "require current DEV_ONLY permissions: media:project:dev:write, media:artifact:read, media:artifact:create"
+          - validate-the-closed-request-and-exact-scenario-before-solver-or-artifact-effects
+      classificationBasis: PXD-273 binds this planned action to its distinct source-free DEV_ONLY operation; PXD-244 remains the exact input and analytic-oracle authority, and canonical submit-simulation semantics are unchanged.
+      ownerDefinitionStatus: Media-owner-definition-recorded;
+        independent-PDP1-and-PDP3-review-open; DEV_ONLY-transport-and-runtime-NOT_ADMITTED
     - actionId: media.action.submit-validated-request
       sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#media.action.submit-validated-request
       domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
@@ -18498,6 +18544,178 @@ ownerDefinedOperationContracts:
         fingerprint: canonical validated action payload and exact target identities
         replay: same payload returns original receipt; different payload is
           IDEMPOTENCY_CONFLICT
+    - id: media.operation-slice.inspect-project-source-metadata
+      operationKind: QUERY
+      contractVersion: 1
+      sourceRefs:
+        - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.artifact.inspect
+        - .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.project
+        - .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.artifact-version
+        - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.select-project-source-version
+      actionIntentRefs:
+        - media.action.select-project-source-version
+      capabilityRefs:
+        - media.artifact.inspect
+      requestSchema:
+        additionalProperties: false
+        required: [projectId, artifactId]
+        properties:
+          projectId:
+            type: string
+            format: opaque-id
+            pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+            minLength: 1
+            maxLength: 128
+            objectRef: media.domain.project
+            tenantScoped: true
+          artifactId:
+            type: string
+            format: opaque-id
+            pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+            minLength: 1
+            maxLength: 128
+            objectRef: media.domain.artifact
+            tenantScoped: true
+      trustedContext:
+        tenantId: authenticated-host-only; caller-payload-override-rejected
+        principalId: authenticated-host-only; caller-payload-override-rejected
+        workspaceId: resolved-from-current-authorized-project-context; caller-payload-override-rejected
+      authority:
+        identity: tenantId and principalId are supplied by the verified host context
+        project: current media:project:dev:read at the DEV_ONLY route guard must resolve the exact project in the selected workspace and owner scope
+        artifactRead: current media:artifact:read must resolve the exact artifact in the same tenant and owning-principal scope on each call; project membership alone is insufficient
+        rights: this metadata observation does not establish source-use rights, current availability, consent, retention authority, or permission to process, render, or deliver; those checks remain at their exact effect boundaries
+      selectorSemantics:
+        artifactId: resolve one persisted owner artifact record at observedAt and return the opaque versionId and SHA-256 carried by that same record
+        currentness: each read is a fresh owner observation; its result is pinned to one exact immutable version and digest, and is never a reusable latest-version alias
+        projectScope: projectId scopes the read to the currently authorized project context; it does not grant artifact-read or source-use authority
+      resultSchema:
+        fields: [projectId, artifactId, artifactVersionId, fileName, contentType, sizeBytes, sha256, observedAt, scope]
+        semantics: Return the exact opaque artifactVersionId and SHA-256 from one owner-scoped persisted artifact record, with only the bounded metadata required by the timeline source selector. Version identity and digest remain separate. scope is DEV_ONLY. No bytes, objectReference, unrestricted metadata, rights decision, availability claim, or project mutation is returned.
+        freshness: observedAt bounds this observation only; a later read may observe another exact stored version and must be presented as a new observation
+      finality: read-only owner-scoped metadata observation; no byte retrieval, source-use authorization, attachment, or external effect
+      errors: [INVALID_REQUEST, ACCESS_DENIED, NOT_FOUND_IN_CALLER_SCOPE, UNAVAILABLE]
+      retry: repeat only the same projectId and artifactId under current project and artifact-read authority; compare the newly returned exact tuple rather than silently replacing a previously selected version
+      negativeCases:
+        - missing trusted identity
+        - project is absent or inaccessible in the selected tenant/workspace/owner scope
+        - artifact is absent or owned by another tenant or principal
+        - artifact-read permission is missing, stale, or denied
+        - project membership is treated as artifact-read or source-use authority
+        - SHA-256 is substituted for opaque artifactVersionId
+        - a later owner observation silently replaces the exact version already selected in the timeline
+        - metadata is treated as proof of availability, processing rights, consent, retention, or byte access
+        - objectReference is exposed as a public URL or capability
+      sourceOperationDisposition: DEV_ONLY supporting query for the J-18 timeline source selector; it does not add a PXD-232 candidate route/SDK pair or alter canonical getMediaArtifact
+      capabilityFulfillmentDisposition: SELECTOR_SUPPORT_ONLY; this query does not complete media.artifact.inspect or supply its required integrity-and-lifecycle disposition; the exact-version inspect-artifact-version binding remains unchanged
+      scopeStatus: Media-owner-definition-recorded; independent-PDP1-review-open; DEV_ONLY-transport-and-runtime-NOT_ADMITTED
+      ownerWireSchema:
+        id: media.operation-wire-schema.inspect-project-source-metadata.v1
+        operationRef: media.operation-slice.inspect-project-source-metadata
+        operationKind: QUERY
+        requestSchema:
+          type: object
+          additionalProperties: false
+          required: [projectId, artifactId]
+          properties:
+            projectId: {type: string, format: opaque-id, minLength: 1, maxLength: 128}
+            artifactId: {type: string, format: opaque-id, minLength: 1, maxLength: 128}
+        resultSchema:
+          type: object
+          additionalProperties: false
+          required: [projectId, artifactId, artifactVersionId, fileName, contentType, sizeBytes, sha256, observedAt, scope]
+          properties:
+            projectId: {type: string, format: opaque-id}
+            artifactId: {type: string, format: opaque-id}
+            artifactVersionId: {type: string, format: opaque-version-id}
+            fileName: {type: string, minLength: 1}
+            contentType: {type: string, minLength: 1}
+            sizeBytes: {type: integer, minimum: 1}
+            sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+            observedAt: {type: string, format: date-time}
+            scope: {const: DEV_ONLY}
+    - id: media.operation-slice.run-dev-only-simulation
+      operationKind: COMMAND
+      contractVersion: 1
+      sourceRefs:
+        - .product-experience/decision-log.md#PXD-244
+        - .product-experience/decision-log.md#PXD-273
+        - .product-experience/decision-log.md#PXD-274
+        - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.simulation.scientific-demo
+      actionIntentRefs:
+        - media.action.run-dev-only-simulation
+      capabilityRefs:
+        - media.simulation.scientific-demo
+      requestSchema:
+        type: object
+        additionalProperties: false
+        required: [requestId, scenario]
+        properties:
+          requestId:
+            type: string
+            format: opaque-id
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$'
+            minLength: 1
+            maxLength: 128
+            tenantPrincipalScoped: true
+          scenario:
+            type: object
+            additionalProperties: false
+            schemaRef: media.dev.simulation-scenario.v1
+            sourceRef: .product-experience/decision-log.md#PXD-244
+            requiredFields: [model, initial, solver]
+            optionalFields: [constraints, validation, render]
+            unknownFields: rejected-before-solver-or-artifact-effects
+            example: PXD-244 exact undamped-spring input; PXD-244 remains the authority for its quantities, units, solver tolerances, constraints, and analytic oracle
+      trustedContext:
+        tenantId: authenticated-DEV_ONLY-host-only; caller-payload-override-rejected
+        principalId: authenticated-DEV_ONLY-host-only; caller-payload-override-rejected
+      authority:
+        identity: tenantId and principalId are derived from the authenticated DEV_ONLY host context
+        permissions:
+          requiredCurrent: [media:project:dev:write, media:artifact:read, media:artifact:create]
+          appliesTo: each request, including an exact replay
+        boundary: the project-write check permits this scoped DEV_ONLY route only; it creates no project mutation, processing job, source-rights decision, or owner-membership claim
+      idempotency:
+        scope: trusted tenant and principal plus requestId
+        fingerprint: canonical validated request payload including the exact scenario
+        exactReplay: return the original stored output without a duplicate solver or output-registration effect
+        unknownReplay: reconcile or resume only with the same requestId and unchanged payload; never create a new identity after an unconfirmed outcome
+        changedPayload: same trusted scope and requestId with a different canonical payload returns a typed conflict
+      resultSchema:
+        scope: DEV_ONLY
+        outcomeValues: [COMPLETED, ABSTAINED]
+        fields: [requestId, scenarioSha256, simulationId, resultArtifact, evidenceClass, productionEligible]
+        exactResult: simulationId equals resultArtifact.artifactId; resultArtifact identifies the exact immutable stored result and its version/digest for reopen
+        optionalArtifacts: optional plot artifacts identify exact immutable PNG/MP4 siblings by version; no raw bytes are embedded and no latest-version alias is accepted
+        evidenceClass: DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
+        productionEligible: false
+        noJobFinality: output status/outcome does not create or finalize a canonical project, processing job, or simulation-world run
+      readback:
+        operationRef: media.operation.action.inspect-simulation-result
+        selector: exact simulationId/resultArtifact identity returned by this request
+        optionalPlotReadback: exact optional sibling artifact/version identity only; no implicit plot selection or substitution
+      errors:
+        - ARTIFACT_PERMISSION_REQUIRED
+        - SIMULATION_SCENARIO_INVALID
+        - SIMULATION_UNIT_MISMATCH
+        - SIMULATION_NON_FINITE_INPUT
+        - SIMULATION_BUDGET_EXCEEDED
+        - RENDER_CAPACITY_EXHAUSTED
+        - SIMULATION_REQUEST_ID_REUSED
+        - SIMULATION_OUTPUT_REGISTRATION_FAILED
+        - SIMULATION_OUTCOME_UNKNOWN
+      typedFailureBehavior: denial, malformed or unsupported scenario, constraint abstention, capacity exhaustion, registration failure, and unconfirmed solver outcomes remain typed; unknown or failed execution never becomes a successful simulation artifact
+      negativeCases:
+        - caller supplies tenant or principal identity
+        - either current DEV_ONLY project-write or artifact read/create permission is missing or stale
+        - request contains fields beyond requestId and scenario
+        - same requestId and trusted scope is replayed with a changed canonical payload
+        - PXD-244 0.01m maximum-amplitude constraint is violated; outcome is ABSTAINED with CONSTRAINT_VIOLATED and no trace or plot
+        - invalid or stale input, solver failure, output-registration failure, or ambiguous execution is represented as successful output
+        - model output is presented as measurement, scientific qualification, source-rights proof, or production result
+      canonicalOperationEquivalence: NOT_ESTABLISHED; canonical media.operation.action.submit-simulation remains the distinct versioned world/plan async command
+      scopeStatus: Media-owner-definition-recorded; independent-PDP1-and-PDP3-review-open; DEV_ONLY-transport-and-runtime-NOT_ADMITTED; J-15-OPEN
     - id: media.operation-slice.inspect-artifact-version
       operationKind: QUERY
       contractVersion: 1
@@ -18505,6 +18723,7 @@ ownerDefinedOperationContracts:
         - .product-experience/pdp-3-product-experience/action-registry.yaml#media.action.inspect-source
         - .product-experience/pdp-0-product-truth/capabilities.yaml#media.artifact.inspect
         - .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.artifact-version
+        - .product-experience/decision-log.md#PXD-276
       actionIntentRefs:
         - media.action.inspect-source
       capabilityRefs:
@@ -18554,6 +18773,10 @@ ownerDefinedOperationContracts:
           integrity/lifecycle disposition reports only recorded version state at
           observedAt and does not establish current source availability, rights,
           consent, retention authority, or permission to process or deliver.
+          If an integrity or lifecycle value has no source record bound to this
+          exact opaque version, report UNKNOWN rather than deriving a value from
+          artifact-row existence, scan status, format verification, or digest
+          equality.
         optionalFields:
           rights-retention-and-provenance-references-when-authorized: Emit only when
             current read policy authorizes those recorded references; this field
@@ -18577,8 +18800,9 @@ ownerDefinedOperationContracts:
         - treat metadata as proof of AVAILABLE or current rights
         - dereference opaque storage reference as a public URL
         - treat scoped absence as global nonexistence
-      sourceOperationDisposition: new logical Media query definition; no existing
-        transport binding is asserted
+      sourceOperationDisposition: new logical Media query definition; PXD-276 binds
+        only a DEV_ONLY exact-version metadata route; no canonical transport
+        binding is asserted
       scopeStatus: Media-owner-definition-recorded; independent-PDP1-review-open;
         transport-and-runtime-NOT_ADMITTED
       ownerWireSchema:
@@ -18705,7 +18929,7 @@ ownerDefinedOperationContracts:
                                 enum: [ VERIFIED, MISMATCH, NOT_CHECKED, UNKNOWN ]
                               lifecycleDisposition:
                                 type: string
-                                enum: [ REGISTERABLE, QUARANTINED, REJECTED, NOT_APPLICABLE ]
+                                enum: [ REGISTERABLE, QUARANTINED, REJECTED, NOT_APPLICABLE, UNKNOWN ]
                               expectedDigest:
                                 type: string
                                 pattern: ^sha256:[a-f0-9]{64}$
@@ -18840,6 +19064,265 @@ ownerDefinedOperationContracts:
           and does not claim runtime admission or independent qualification.
         scopeStatus: OWNER_DEFINED_SOURCE_OPERATION_SCHEMA; implementation, transport
           binding and independent qualification remain NOT_ADMITTED
+    - id: media.operation-slice.inspect-storyboard-scene-graphs
+      operationKind: QUERY
+      contractVersion: 1
+      sourceRefs:
+        - .product-experience/pdp-0-product-truth/domain-model.yaml#SceneGraph
+        - .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.scene-graph/versionedContentContract
+        - .product-experience/pdp-1-domain-data/relationships.yaml#media.rel.scene-plan-project-revision
+        - .product-experience/pdp-1-domain-data/relationships.yaml#media.rel.scene-plan-scene-graph
+        - .product-experience/pdp-1-domain-data/relationships.yaml#media.rel.scene-plan-timeline-snapshot
+        - .product-experience/pdp-1-domain-data/relationships.yaml#media.rel.scene-graph-media-asset
+        - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.compose.scene-storyboard-assemble
+        - .product-experience/decision-log.md#PXD-235
+        - .product-experience/decision-log.md#PXD-277
+      capabilityRefs:
+        - media.compose.scene-storyboard-assemble
+      capabilityFulfillmentDisposition: SUPPORTING_READ_ONLY_INPUT; this query supplies exact storyboard references only and does not assemble, mutate, render, or fulfill media.compose.scene-storyboard-assemble
+      requestSchema:
+        additionalProperties: false
+        required: [scenePlanRef, projectRevisionRef, timelineRef, sceneRefs]
+        properties:
+          scenePlanRef:
+            type: object
+            additionalProperties: false
+            objectRef: media.domain.scene-plan
+            required: [projectId, scenePlanId, semanticVersion]
+            canonicalIdentityTuple: [trustedTenantId, projectId, scenePlanId, semanticVersion]
+            properties:
+              projectId: {type: string, format: opaque-id}
+              scenePlanId: {type: string, format: opaque-id}
+              semanticVersion: {type: string, format: semantic-version-or-owner-version-id}
+            exactImmutableVersion: true
+          projectRevisionRef:
+            type: object
+            additionalProperties: false
+            objectRef: media.domain.project-revision
+            required: [projectId, revisionId]
+            canonicalIdentityTuple: [trustedTenantId, projectId, revisionId]
+            properties:
+              projectId: {type: string, format: opaque-id}
+              revisionId: {type: string, format: opaque-id}
+            exactImmutableVersion: true
+          timelineRef:
+            type: object
+            additionalProperties: false
+            objectRef: media.domain.timeline
+            required: [projectId, timelineId, semanticVersionId]
+            canonicalIdentityTuple: [trustedTenantId, projectId, timelineId, semanticVersionId]
+            properties:
+              projectId: {type: string, format: opaque-id}
+              timelineId: {type: string, format: opaque-id}
+              semanticVersionId: {type: string, format: semantic-version-or-owner-version-id}
+            exactImmutableVersion: true
+          sceneRefs:
+            type: array
+            minItems: 1
+            maxItems: 256
+            uniqueItems: true
+            ordering: array-position-is-the-exact-ScenePlan-scene-mapping; no time sort or implicit identity matching
+            items:
+              type: object
+              additionalProperties: false
+              objectRef: media.domain.scene-graph
+              required: [projectId, sceneGraphId, semanticVersion]
+              canonicalIdentityTuple: [trustedTenantId, projectId, sceneGraphId, semanticVersion]
+              properties:
+                projectId: {type: string, format: opaque-id}
+                sceneGraphId: {type: string, format: opaque-id}
+                semanticVersion: {type: string, format: semantic-version-or-owner-version-id}
+              exactImmutableVersion: true
+        trustedContext:
+          tenantId: authenticated-DEV_ONLY-host-only; caller-payload-override-rejected
+          principalId: authenticated-DEV_ONLY-host-only; caller-payload-override-rejected
+          workspaceId: current-authorized-project-context-only; caller-payload-override-rejected
+      authority:
+        identity: tenantId, principalId, and workspaceId are derived from verified current DEV_ONLY host context
+        projectRead: current media:project:dev:read must resolve the exact project, selected workspace, and requested ProjectRevision for the trusted principal
+        artifactMetadataRead: current media:artifact:read must authorize metadata observation for every exact ArtifactVersion reference; it does not authorize source-byte reads or use
+        rights: current source-use rights are not established by this query and remain UNKNOWN
+        review: no authoritative exact-version review-state source is bound; disposition remains UNKNOWN
+      resolutionSemantics:
+        identity: resolve SceneGraph only by exact trusted tenantId, projectId, sceneGraphId, and semanticVersion; tenantId is derived from host context and omitted from request selectors
+        projectRevision: the exact requested ProjectRevision is required; stale head or membership not in that exact revision returns STALE or UNKNOWN without substitution
+        timeline: the exact requested Timeline snapshot must be a member of the same ProjectRevision
+        orderedScenes: return one exact SceneGraph observation for each requested sceneRef in identical array order; never sort by interval or match by a similarly named sceneId
+        assetVersionRefs: each pair contains one exact project MediaAsset and the exact ArtifactVersion that the same asset record references; every asset must be a member of the requested ProjectRevision
+        contentDigest: SHA-256 integrity value for the exact immutable serialized SceneGraph content; it is never an identity, version selector, rights proof, or currentness proof
+        contentBytes: not-returned
+        enginePayload: remains adapter-private; this query defines no public transform, coordinate-frame, material, camera, light, or binding schema
+        rightsDisposition: always UNKNOWN until current source authority supplies an exact-version rights decision; this does not invalidate metadata-only identity resolution
+        reviewDisposition: always UNKNOWN until an authoritative exact-version review-state source is defined and joined; this does not invalidate metadata-only identity resolution
+        renderAdmission: NOT_ADMITTED while rights or review disposition is UNKNOWN
+      resultSchema:
+        fields: [resolution, observedAt, scenePlanRef, projectRevisionRef, timelineRef, sceneGraphs]
+        resolutionValues: [RESOLVED_EXACT, NOT_FOUND_IN_CALLER_SCOPE, STALE, UNKNOWN]
+        resolvedFields:
+          sceneGraphs: ordered array containing exact sceneGraphRef, contentDigest, and zero-or-more exact assetVersionRefs
+          assetVersionRefFields: [mediaAssetRef, artifactVersionRef]
+          sourceRightsDisposition: UNKNOWN
+          reviewDisposition: UNKNOWN
+          contentBytesReturned: false
+          renderAdmission: NOT_ADMITTED
+        negativeResult: NOT_FOUND_IN_CALLER_SCOPE, STALE, and UNKNOWN return no sceneGraphs; UNKNOWN is required if the exact source record, membership, or integrity cannot be established; sourceRightsDisposition and reviewDisposition remain UNKNOWN on RESOLVED_EXACT metadata results
+        freshness: observedAt bounds this owner-scoped observation only; no reusable latest-version alias is returned
+      finality: read-only exact-version metadata observation; no source bytes, mutation, approval, rendering, or external effect
+      errors: [INVALID_REQUEST, ACCESS_DENIED, NOT_FOUND_IN_CALLER_SCOPE, STALE, UNKNOWN, UNAVAILABLE]
+      retry: re-observe the same exact ScenePlan, ProjectRevision, Timeline, and ordered SceneGraph identities under current host authority; no newer reference is substituted
+      negativeCases:
+        - missing or caller-supplied trusted tenant, principal, or workspace
+        - missing, extra, duplicate, cross-tenant, cross-project, or reordered scene reference
+        - SceneGraph reference is absent, foreign, or has no exact immutable version
+        - requested Timeline snapshot is not contained in the exact ProjectRevision
+        - requested MediaAsset is absent from ProjectRevision membership
+        - asset's exact ArtifactVersion differs from the version embedded in the SceneGraph reference envelope
+        - revision head, current membership, or exact-version integrity check is stale or unknown
+        - project membership or artifact metadata-read authority is treated as current source-use rights
+        - review state is inferred from metadata, graph presence, or an adjacent version
+        - digest substitutes for identity or proves currentness
+        - source bytes, objectReference, or engine-specific content are returned
+        - partial sceneGraphs are returned when any requested exact reference is unresolved
+      sourceOperationDisposition: DEV_ONLY supporting storyboard inspection query; no canonical transport or production operation equivalence is asserted
+      scopeStatus: Media-owner-definition-recorded; independent-PDP1-review-open; source-rights-and-review-UNKNOWN; DEV_ONLY-transport-and-runtime-NOT_ADMITTED
+      ownerWireSchema:
+        id: media.operation-wire-schema.inspect-storyboard-scene-graphs.v1
+        operationRef: media.operation-slice.inspect-storyboard-scene-graphs
+        operationKind: QUERY
+        requestSchema:
+          type: object
+          additionalProperties: false
+          required: [scenePlanRef, projectRevisionRef, timelineRef, sceneRefs]
+          properties:
+            scenePlanRef:
+              type: object
+              additionalProperties: false
+              required: [projectId, scenePlanId, semanticVersion]
+              canonicalIdentityTuple: [trustedTenantId, projectId, scenePlanId, semanticVersion]
+              properties:
+                projectId: {type: string, format: opaque-id}
+                scenePlanId: {type: string, format: opaque-id}
+                semanticVersion: {type: string, format: semantic-version-or-owner-version-id}
+            projectRevisionRef:
+              type: object
+              additionalProperties: false
+              required: [projectId, revisionId]
+              canonicalIdentityTuple: [trustedTenantId, projectId, revisionId]
+              properties:
+                projectId: {type: string, format: opaque-id}
+                revisionId: {type: string, format: opaque-id}
+            timelineRef:
+              type: object
+              additionalProperties: false
+              required: [projectId, timelineId, semanticVersionId]
+              canonicalIdentityTuple: [trustedTenantId, projectId, timelineId, semanticVersionId]
+              properties:
+                projectId: {type: string, format: opaque-id}
+                timelineId: {type: string, format: opaque-id}
+                semanticVersionId: {type: string, format: semantic-version-or-owner-version-id}
+            sceneRefs:
+              type: array
+              minItems: 1
+              maxItems: 256
+              uniqueItems: true
+              items:
+                type: object
+                additionalProperties: false
+                required: [projectId, sceneGraphId, semanticVersion]
+                canonicalIdentityTuple: [trustedTenantId, projectId, sceneGraphId, semanticVersion]
+                properties:
+                  projectId: {type: string, format: opaque-id}
+                  sceneGraphId: {type: string, format: opaque-id}
+                  semanticVersion: {type: string, format: semantic-version-or-owner-version-id}
+        resultSchema:
+          type: object
+          additionalProperties: false
+          required: [resolution, observedAt, sceneGraphs, sourceRightsDisposition, reviewDisposition, contentBytesReturned, renderAdmission]
+          properties:
+            resolution: {type: string, enum: [RESOLVED_EXACT, NOT_FOUND_IN_CALLER_SCOPE, STALE, UNKNOWN]}
+            observedAt: {type: string, format: date-time}
+            scenePlanRef:
+              type: object
+              additionalProperties: false
+              required: [tenantId, projectId, scenePlanId, semanticVersion]
+              properties:
+                tenantId: {type: string, format: opaque-id}
+                projectId: {type: string, format: opaque-id}
+                scenePlanId: {type: string, format: opaque-id}
+                semanticVersion: {type: string, format: semantic-version-or-owner-version-id}
+            projectRevisionRef:
+              type: object
+              additionalProperties: false
+              required: [tenantId, projectId, revisionId]
+              properties:
+                tenantId: {type: string, format: opaque-id}
+                projectId: {type: string, format: opaque-id}
+                revisionId: {type: string, format: opaque-id}
+            timelineRef:
+              type: object
+              additionalProperties: false
+              required: [tenantId, projectId, timelineId, semanticVersionId]
+              properties:
+                tenantId: {type: string, format: opaque-id}
+                projectId: {type: string, format: opaque-id}
+                timelineId: {type: string, format: opaque-id}
+                semanticVersionId: {type: string, format: semantic-version-or-owner-version-id}
+            sceneGraphs:
+              type: array
+              minItems: 0
+              maxItems: 256
+              items:
+                type: object
+                additionalProperties: false
+                required: [sceneGraphRef, contentDigest, assetVersionRefs]
+                properties:
+                  sceneGraphRef:
+                    type: object
+                    additionalProperties: false
+                    required: [tenantId, projectId, sceneGraphId, semanticVersion]
+                    properties:
+                      tenantId: {type: string, format: opaque-id}
+                      projectId: {type: string, format: opaque-id}
+                      sceneGraphId: {type: string, format: opaque-id}
+                      semanticVersion: {type: string, format: semantic-version-or-owner-version-id}
+                  contentDigest: {type: string, pattern: '^sha256:[a-f0-9]{64}$', integrityOnly: true}
+                  assetVersionRefs:
+                    type: array
+                    uniqueItems: true
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [mediaAssetRef, artifactVersionRef]
+                      properties:
+                        mediaAssetRef:
+                          type: object
+                          additionalProperties: false
+                          required: [tenantId, projectId, assetId]
+                          properties:
+                            tenantId: {type: string, format: opaque-id}
+                            projectId: {type: string, format: opaque-id}
+                            assetId: {type: string, format: opaque-id}
+                        artifactVersionRef:
+                          type: object
+                          additionalProperties: false
+                          required: [tenantId, artifactId, versionId]
+                          properties:
+                            tenantId: {type: string, format: opaque-id}
+                            artifactId: {type: string, format: opaque-id}
+                            versionId: {type: string, format: opaque-version-id}
+            sourceRightsDisposition: {const: UNKNOWN}
+            reviewDisposition: {const: UNKNOWN}
+            contentBytesReturned: {const: false}
+            renderAdmission: {const: NOT_ADMITTED}
+          allOf:
+            - if: {properties: {resolution: {const: RESOLVED_EXACT}}, required: [resolution]}
+              then:
+                required: [scenePlanRef, projectRevisionRef, timelineRef]
+                properties: {sceneGraphs: {minItems: 1}}
+            - if: {properties: {resolution: {enum: [NOT_FOUND_IN_CALLER_SCOPE, STALE, UNKNOWN]}}, required: [resolution]}
+              then:
+                properties: {sceneGraphs: {maxItems: 0}}
+        scopeStatus: OWNER_DEFINED_QUERY_SCHEMA; independent-PDP1-review-open; DEV_ONLY-transport-and-runtime-NOT_ADMITTED
     - id: media.operation-slice.inspect-provenance
       operationKind: QUERY
       contractVersion: 1
@@ -29158,6 +29641,7 @@ ownerDefinedOperationContracts:
         - contracts/openapi/media.yaml#/components/schemas/StreamSession
         - .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.stream-session
         - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-stream-session
+        - .product-experience/decision-log.md#PXD-278
       domainObjectRefs: [ media.domain.stream-session ]
       stateRefs:
         [
@@ -29165,6 +29649,7 @@ ownerDefinedOperationContracts:
         ]
       authorityRefs:
         - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/identityScope
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/streamSessionStateRead
       trustedContext: { tenantId: host-attested, principalId: host-attested }
       requestSchema:
         type: object
@@ -29212,16 +29697,47 @@ ownerDefinedOperationContracts:
                               .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-stream-session/stateDefinitions/FAILED
                             ]
                         },
-                      stateAuthorityRef: { type: string, minLength: 1, maxLength: 256 },
-                      stateEvidenceRef: { type: string, minLength: 1, maxLength: 256 }
+                      stateAuthorityRef:
+                        {
+                          type: string,
+                          const: media.authority.stream-session-store.postgresql.v1
+                        },
+                      stateEvidenceRef:
+                        {
+                          type: string,
+                          minLength: 1,
+                          maxLength: 256,
+                          pattern: "^media.evidence.stream-session-row.v1:postgresql-stream-session-row-v1:[1-9][0-9]*$"
+                        }
                     }
                 }
           observedAt: { type: string, format: date-time }
-          readVersion: { type: string, minLength: 1, maxLength: 256 }
-      readSemantics: The observer reports an exact session state only when the stored
-        source state and issuer evidence are available; missing/unsupported
-        state is UNKNOWN. Read does not connect, reconnect, close, or
-        acknowledge a frame.
+          readVersion:
+            {
+              type: string,
+              minLength: 1,
+              maxLength: 64,
+              pattern: "^postgresql-stream-session-row-v1:[1-9][0-9]*$"
+            }
+      readSemantics: >-
+        The DEV_ONLY observation reads state, positive row version, and
+        PostgreSQL statement_timestamp() in one SELECT scoped by the
+        host-attested tenantId, request.sessionId, and host-attested principalId.
+        observedAt is that statement timestamp. readVersion is
+        postgresql-stream-session-row-v1:<decimal version>, scoped to the
+        registered PostgreSQL state authority plus trusted tenant/session; it
+        is a row revision, not a globally unique or future-currentness token.
+        stateAuthorityRef is media.authority.stream-session-store.postgresql.v1.
+        stateEvidenceRef is
+        media.evidence.stream-session-row.v1:<readVersion>, scoped to that same
+        tenant/session and generated by the trusted store adapter. OBSERVED
+        requires a recognized P1 state and this complete same-row receipt. A
+        readable row with a valid positive version and observedAt but missing or
+        unsupported state yields UNKNOWN. The evidence reference is an ephemeral
+        point-in-time receipt; it does not preserve old row versions or imply
+        currentness after the response. Persisted read history is not required
+        for this passive DEV_ONLY read. Read does not connect, reconnect, close,
+        acknowledge a frame, or authorize any later effect.
       errors:
         [
           ACCESS_DENIED,
@@ -29232,9 +29748,12 @@ ownerDefinedOperationContracts:
       implementationState: UNKNOWN
       qualificationState: NOT_EVALUATED
       executionAdmission: NOT_ADMITTED
-      sourceAdapterBoundary: Existing HTTP StreamSession response is open-ended and
-        carries no canonical state authority/currentness tuple; this exact query
-        is definition-only and has no admitted endpoint equivalence.
+      sourceAdapterBoundary: >-
+        DEV_ONLY GET /api/v2/streams/{sessionId} may return only this exact
+        owner result after the single-query principal-scoped PostgreSQL row
+        receipt is complete. The open-ended /api/v1 response remains legacy
+        observation only and is not equivalent to this owner query. Runtime
+        production admission remains NOT_ADMITTED.
       scopeStatus: OWNER_DEFINED_DEFINITION_ONLY; transport-and-runtime-NOT_ADMITTED
     - id: media.operation.stream-session.inspect-execution-recovery.v1
       operationKind: QUERY
@@ -31873,6 +32392,36 @@ ownerDefinedJourneyOperationBindings:
         - .product-experience/pdp-1-domain-data/operations.yaml#operations/@id=media.operation.caption-draft-write
       scopeStatus: OWNER_DEFINED_DEFINITION_ONLY; runtime-admission NOT_ADMITTED;
         qualification NOT_EVALUATED; independent PDP acceptance pending
+    - id: media.pdp1.journey-operation-binding.compose-and-render-reviewed-media.index-6
+      journeyStepRef: .product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#steps/6
+      operationRef: media.operation.capability.media-project-restore
+      operationDefinitionRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      operationKind: COMMAND
+      actionRef: media.action.restore-observed-project-revision
+      capabilityRefs:
+        - media.project.restore
+      domainObjectRefs:
+        - media.domain.project
+        - media.domain.project-revision
+      stateRefs: []
+      stateBindingDisposition: PROJECT_HEAD_ADVANCES_ONLY_TO_A_NEW_IMMUTABLE_SUCCESSOR_BY_EXPECTED_HEAD_COMPARE_AND_SET; all prior revisions and unrelated output/rights/delivery state remain unchanged.
+      authorityRefs:
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+      requirementRefs: []
+      supportingObservationOperationRefs: []
+      wireSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      ownerResultSemantics: The P1 capability command creates one new immutable successor for the exact project and target revision with parentRevisionId equal to expectedHeadRevisionId and a closed P1 restoreReceipt. The DEV_ONLY J-18 flow instead binds its exact {revision,scope} response to the same request inputs and requires exact current-head/snapshot readback; it never treats that DEV response as the P1 restoreReceipt.
+      failClosedCases:
+        - The target was not previously server-observed in the same active workspace session, exact target reread fails, or current project-read/write authority is missing or stale; do not dispatch.
+        - Current head changed, target/project scope mismatches, or compare-and-set rejects; preserve history and do not silently rebase or substitute a target.
+        - Response or exact head/snapshot readback is incomplete, mismatched, or unavailable; preserve UNKNOWN and reconcile the same requestId and exact inputs before retry.
+      sourceEvidenceRefs:
+        - .product-experience/decision-log.md#PXD-279
+        - .product-experience/decision-log.md#PXD-280
+        - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+        - .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes
+      scopeStatus: OWNER_DEFINED_DEFINITION_ONLY; runtime-admission NOT_ADMITTED; qualification NOT_EVALUATED; independent PDP acceptance pending
     - id: media.pdp1.journey-operation-binding.delete-or-revoke-media-with-visible-lifecycle.index-1
       journeyStepRef: .product-experience/pdp-3-product-experience/journey-contracts/delete-or-revoke-media-with-visible-lifecycle.yaml#steps/1
       operationRef: media.operation-slice.inspect-artifact
@@ -33006,7 +33555,7 @@ capabilityOperationContracts:
   profileCount: 38
   boundsCount: 462
   inputPayloadSchemaCount: 131
-  outputPayloadSchemaCount: 102
+  outputPayloadSchemaCount: 103
   requestEnvelope:
     id: media.capability-contract-envelope.request.v1
     schemaDialect: JSON Schema 2020-12 plus registered Media scalar formats
@@ -42275,6 +42824,7 @@ capabilityOperationContracts:
                       - QUARANTINED
                       - REJECTED
                       - NOT_APPLICABLE
+                      - UNKNOWN
                   expectedDigest: &a624_unique_8_scope_1_scope_1_scope_1_scope_1_scope_1
                     type: string
                     pattern: ^sha256:[a-f0-9]{64}$
@@ -57226,9 +57776,10 @@ capabilityOperationContracts:
       finality: success requires authoritative owner receipt and exact output version
         references; transport acknowledgement or dispatch is not completion;
         ambiguous finality is UNKNOWN_OUTCOME
-      idempotency: tenant+principal+operationRef+requestId+canonical-payload-fingerprint;
-        exact replay returns same receipt; key reuse with different payload
-        conflicts.
+      idempotency: tenant+principal+operationRef+requestId+canonical-effective-payload-fingerprint(input2,parameters);
+        input1 is non-operative intent context and is excluded from the fingerprint;
+        exact replay returns the same receipt; key reuse with a different project,
+        target revision, or expected head conflicts.
       recovery: After ambiguous response reconcile same requestId and payload
         fingerprint; no blind retry; retry only proven non-acceptance with same
         idempotency identity.
@@ -60421,9 +60972,16 @@ capabilityOperationContracts:
           parameters: &a169_scope_1_scope_1_scope_1_scope_1_scope_1
             type: object
             additionalProperties: false
-            required: []
-            properties: {}
-            emptyDisposition: NO_ADDITIONAL_PARAMETERS_REQUIRED_INPUTS_CARRY_THE_TYPED_INTENT_AND_REFERENCES
+            required:
+              - expectedHeadRevisionId
+            properties:
+              expectedHeadRevisionId:
+                type: string
+                format: opaque-version-id
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]*$
+                minLength: 1
+                maxLength: 128
+            emptyDisposition: NOT_EMPTY; EXACT_CURRENT_HEAD_IS_REQUIRED_FOR_COMPARE_AND_SET
           requestId:
             type: string
             format: opaque-idempotency-key
@@ -60494,6 +61052,7 @@ capabilityOperationContracts:
               - operationRef
               - observedAt
               - sourceRefs
+              - restoreReceipt
             properties:
               operationRef:
                 type: string
@@ -60523,6 +61082,48 @@ capabilityOperationContracts:
               qualificationRef:
                 type: string
                 maxLength: 384
+              restoreReceipt:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required:
+                      - projectId
+                      - targetRevisionId
+                      - expectedHeadRevisionId
+                      - parentRevisionId
+                      - newRevisionId
+                    properties:
+                      projectId:
+                        type: string
+                        format: opaque-id
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+                        minLength: 1
+                        maxLength: 128
+                      targetRevisionId:
+                        type: string
+                        format: opaque-version-id
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]*$
+                        minLength: 1
+                        maxLength: 128
+                      expectedHeadRevisionId:
+                        type: string
+                        format: opaque-version-id
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]*$
+                        minLength: 1
+                        maxLength: 128
+                      parentRevisionId:
+                        type: string
+                        format: opaque-version-id
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]*$
+                        minLength: 1
+                        maxLength: 128
+                      newRevisionId:
+                        type: string
+                        format: opaque-version-id
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]*$
+                        minLength: 1
+                        maxLength: 128
+                  - type: 'null'
           implementationState:
             const: UNKNOWN
           qualificationState:
@@ -60542,6 +61143,10 @@ capabilityOperationContracts:
                 - outcome
             then:
               properties:
+                provenance:
+                  properties:
+                    restoreReceipt:
+                      type: object
                 outputs:
                   minItems: 1
                   maxItems: 1
@@ -60594,6 +61199,10 @@ capabilityOperationContracts:
                 - outcome
             then:
               properties:
+                provenance:
+                  properties:
+                    restoreReceipt:
+                      type: 'null'
                 outputs:
                   maxItems: 0
           - if:
@@ -60604,6 +61213,10 @@ capabilityOperationContracts:
                 - outcome
             then:
               properties:
+                provenance:
+                  properties:
+                    restoreReceipt:
+                      type: 'null'
                 outputs:
                   maxItems: 0
       inputSlots:
@@ -60622,12 +61235,64 @@ capabilityOperationContracts:
         - artifactType: versioned-project-state
           payloadSchemaRef: media.typed-output.versioned-project-state
           requiredOnSuccess: true
+      resultBindings:
+        - whenOutcome: SUCCEEDED
+          bindings:
+            - {
+                id: media.operation-result-binding.project-restore.project,
+                leftRef: $.request.input2.payload.artifactId,
+                rightRef: $.result.provenance.restoreReceipt.projectId,
+                operator: EXACT_EQUAL
+              }
+            - {
+                id: media.operation-result-binding.project-restore.target-revision,
+                leftRef: $.request.input2.payload.versionId,
+                rightRef: $.result.provenance.restoreReceipt.targetRevisionId,
+                operator: EXACT_EQUAL
+              }
+            - {
+                id: media.operation-result-binding.project-restore.expected-head,
+                leftRef: $.request.parameters.expectedHeadRevisionId,
+                rightRef: $.result.provenance.restoreReceipt.expectedHeadRevisionId,
+                operator: EXACT_EQUAL
+              }
+            - {
+                id: media.operation-result-binding.project-restore.parent-head,
+                leftRef: $.request.parameters.expectedHeadRevisionId,
+                rightRef: $.result.provenance.restoreReceipt.parentRevisionId,
+                operator: EXACT_EQUAL
+              }
+            - {
+                id: media.operation-result-binding.project-restore.output-project,
+                leftRef: $.result.provenance.restoreReceipt.projectId,
+                rightRef: $.result.outputs.0.payload.projectId,
+                operator: EXACT_EQUAL
+              }
+            - {
+                id: media.operation-result-binding.project-restore.output-revision,
+                leftRef: $.result.provenance.restoreReceipt.newRevisionId,
+                rightRef: $.result.outputs.0.payload.revisionId,
+                operator: EXACT_EQUAL
+              }
+          distinctPairs:
+            - {
+                id: media.operation-result-binding.project-restore.new-version-vs-target,
+                leftRef: $.result.provenance.restoreReceipt.newRevisionId,
+                rightRef: $.request.input2.payload.versionId
+              }
+            - {
+                id: media.operation-result-binding.project-restore.new-version-vs-parent,
+                leftRef: $.result.provenance.restoreReceipt.newRevisionId,
+                rightRef: $.request.parameters.expectedHeadRevisionId
+              }
       nonSuccessOutputs:
         REJECTED: []
         UNKNOWN_OUTCOME: []
       guards:
         preconditions:
           - Verified actor/workspace and required delegated authority.
+          - input2 identifies one exact committed target ProjectRevision by the same project artifactId and opaque versionId; no latest alias or cross-project revision is accepted.
+          - parameters.expectedHeadRevisionId equals the exact current authorized project head when the owner commits the successor.
           - Inputs and references are available, validated, rights/consent
             eligible, and within declared bounds.
           - Capability, profile, license, policy, resource, and deployment
@@ -60648,9 +61313,11 @@ capabilityOperationContracts:
           - Any unsupported parameter value or combination; do not substitute
             silently.
       effect:
-        semanticOutcome: A caller can restore project with explicit preconditions,
-          effect, provenance, and recovery semantics.
+        semanticOutcome: Restore the exact committed target ProjectRevision by creating one distinct immutable successor whose parentRevisionId equals parameters.expectedHeadRevisionId and whose new revisionId becomes the project head only through atomic compare-and-set. The target and every existing revision remain unchanged; current policy and membership are evaluated at effect time and are not restored from historical content.
         sourceConstraints:
+          - input2.payload.artifactId is the exact project identity and input2.payload.versionId is the exact committed target revision identity; parameters.expectedHeadRevisionId is the separate current-head precondition.
+          - The operation preserves the target's project content and source lineage but grants no source-use right, consent, availability, or downstream effect authority.
+          - A target equal to the current head still creates a distinct successor with that content; never reuse a revision identity or rewind the head.
           - No product default/model/provider is inferred from names, package
             presence, tests, or source documentation.
           - Unsupported combinations remain explicit; no silent substitution.
@@ -60660,15 +61327,11 @@ capabilityOperationContracts:
         noSilentFallback: true
         mutationBoundary: no effect until all admission guards pass; authoritative state
           receipt required
-      finality: success requires authoritative owner receipt and exact output version
-        references; transport acknowledgement or dispatch is not completion;
-        ambiguous finality is UNKNOWN_OUTCOME
+      finality: success requires the authoritative immutable successor receipt, with returned projectId and revisionId and provenance bound to the exact target revision and expected current head; the successor parent equals expectedHeadRevisionId. Transport acknowledgement or dispatch is not completion; ambiguous finality is UNKNOWN_OUTCOME.
       idempotency: tenant+principal+operationRef+requestId+canonical-payload-fingerprint;
         exact replay returns same receipt; key reuse with different payload
         conflicts.
-      recovery: After ambiguous response reconcile same requestId and payload
-        fingerprint; no blind retry; retry only proven non-acceptance with same
-        idempotency identity.
+      recovery: After an ambiguous response, reconcile the same requestId and canonical fingerprint; an exact replay returns the same successor receipt, while reuse of the key with a different target or expected head conflicts. Never blindly retry with a new requestId or substitute another revision.
       errors:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -60699,8 +61362,9 @@ capabilityOperationContracts:
           sourceRefs:
             - .product-experience/pdp-0-product-truth/capabilities.yaml#media.project.restore
             - .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
-      operationVersion: 1
+      operationVersion: 2
       asyncSubmissionDisposition: NOT_SUBMITTABLE_DIRECT_OWNER_COMMAND
+      sourceDecisionRef: .product-experience/decision-log.md#PXD-279
     - id: media.capability-binding.media-project-source-asset-attach
       recordKind: CAPABILITY_TO_EXISTING_OPERATION_BINDING
       capabilityRef: media.project.source-asset.attach
@@ -63162,6 +63826,22 @@ capabilityOperationContracts:
                 pointer: /rightsEvidenceRefs
                 role: RECEIPT_FIELD
         deferredP0Outputs: []
+      supportingSelectorQueries:
+        - operationRef: media.operation-slice.inspect-project-source-metadata
+          bindingStatus: OWNER_CURRENT_SELECTOR_OBSERVATION_ONLY; NOT_A_FULL_CAPABILITY_RESULT
+          sourceOperationRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-project-source-metadata
+          requestMapping:
+            projectId: exact selected project resolved under current project-read authority; never caller identity or workspace authority
+            artifactId: exact artifact identity supplied for selection
+            trustedContext: verified host tenant and principal; current project-read and artifact-read permissions
+          outputMapping:
+            sourceSelectorContractRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.artifact.inspect/ownerDefinition/currentVersionSelectorObservation
+            fields: [projectId, artifactId, artifactVersionId, fileName, contentType, sizeBytes, sha256, observedAt]
+            identityRule: opaque artifactVersionId and SHA-256 are separate fields from the same persisted owner record
+            fullCapabilityCompletion: false
+            doesNotSatisfyRequiredOutputs: [authorized-artifact-version-summary, integrity-and-lifecycle-disposition]
+            rightsOrAvailabilityClaim: none
+          runtimeAdmission: NOT_ADMITTED
       canonicalSourceContractRefs:
         - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-artifact-version
       effectSubset:

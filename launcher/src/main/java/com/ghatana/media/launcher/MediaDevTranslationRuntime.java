@@ -239,7 +239,7 @@ final class MediaDevTranslationRuntime {
                     "no verified local translation model is available for this server");
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.translation.translate.v1", source.artifactId(),
-                source.version().value(), source.sha256(), request.sourceLanguage(), request.targetLanguage());
+                source.versionId(), source.sha256(), request.sourceLanguage(), request.targetLanguage());
         return ledger.run(tenantId, principalId, LANE_TRANSLATE, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs, LANE_TRANSLATE),
                 () -> produceTranslation(tenantId, principalId, request, source, segments, rights),
@@ -415,7 +415,7 @@ final class MediaDevTranslationRuntime {
         StringBuilder texts = new StringBuilder();
         for (Segment segment : revised) texts.append(segment.segmentId()).append('=').append(segment.text()).append('\n');
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.translation.revise.v1", base.artifactId(),
-                base.version().value(), base.sha256(), MediaDevProjectRenderRuntime.sha256Hex(texts.toString()));
+                base.versionId(), base.sha256(), MediaDevProjectRenderRuntime.sha256Hex(texts.toString()));
         final int changedSegments = changed;
         return ledger.run(tenantId, principalId, LANE_REVISE, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs, LANE_REVISE),

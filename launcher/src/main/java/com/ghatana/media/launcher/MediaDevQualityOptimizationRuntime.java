@@ -359,7 +359,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         }
         Target target = request.target();
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.quality.optimize.v1", request.lineageId(),
-                source.artifactId(), source.version().value(), source.sha256(), target.goal(), target.metric(),
+                source.artifactId(), source.versionId(), source.sha256(), target.goal(), target.metric(),
                 target.goal() == MediaDevQualitySearch.Goal.MIN_BYTES_AT_QUALITY ? target.minQuality() : target.maxBytes(),
                 request.crfMin(), request.crfMax(), request.maxAttempts());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
@@ -455,7 +455,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         List<Event> log = readEvents(tenantId, principalId, request.lineageId());
         if (log.isEmpty()) return;
         Event head = HeadState.of(log).head().orElseThrow();
-        if (!head.artifactVersionId().equals(source.version().value())) throw headMoved(head);
+        if (!head.artifactVersionId().equals(source.versionId())) throw headMoved(head);
     }
 
     private static QualityRefusedException headMoved(Event head) {
@@ -633,7 +633,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         document.put("method", method);
         Map<String, Object> src = new LinkedHashMap<>();
         src.put("artifactId", source.artifactId());
-        src.put("artifactVersionId", source.version().value());
+        src.put("artifactVersionId", source.versionId());
         src.put("sha256", source.sha256());
         src.put("sizeBytes", source.sizeBytes());
         src.put("width", before.width);
@@ -738,7 +738,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                             MediaArtifact chosen, MediaArtifact report) {
         try {
             Applied applied = heads.apply(tenantId, principalId, request.lineageId(), request.requestId(),
-                    source.artifactId(), source.version().value(), chosen.artifactId(), chosen.version().value(),
+                    source.artifactId(), source.versionId(), chosen.artifactId(), chosen.versionId(),
                     report.artifactId());
             return applied.event();
         } catch (HeadMovedException moved) {
@@ -771,7 +771,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
             if (state.undoable()) {
                 Event previous = state.stack().get(state.stack().size() - 2);
                 boolean readable = runtime.artifact(tenantId, principalId, previous.artifactId())
-                        .filter(a -> a.version().value().equals(previous.artifactVersionId())).isPresent();
+                        .filter(a -> a.versionId().equals(previous.artifactVersionId())).isPresent();
                 if (!readable) {
                     throw new QualityRefusedException(409, "HEAD_VERSION_UNAVAILABLE",
                             "the version that undo would restore is no longer readable; the head was not changed",

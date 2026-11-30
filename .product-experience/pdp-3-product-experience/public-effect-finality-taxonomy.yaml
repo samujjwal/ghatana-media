@@ -10151,3 +10151,216 @@ records:
       operationRef: null
       publicEffectId: null
       publicFinalityId: null
+
+  - id: media.public-taxonomy.select-project-source-version
+    actionRef: media.action.select-project-source-version
+    semanticRole: DOMAIN_OPERATION
+    domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+    operationRefs:
+      - media.operation-slice.inspect-project-source-metadata
+    canonicalOperationFacts:
+      - operationRef: media.operation-slice.inspect-project-source-metadata
+        operationKind: QUERY
+    sourceEffect: observe-bounded-owner-source-metadata-and-pin-the-returned-opaque-version-and-separate-digest-for-review
+    sourceFinality: read-only-metadata-observation
+    reversibilityDisposition: REVERSIBLE
+    confirmationDisposition: NOT_REQUIRED
+    publicEffectCandidate:
+      kind: external-call
+      reversibilityDisposition: REVERSIBLE
+    publicFinalityCandidate:
+      confirmationDisposition: NOT_REQUIRED
+      undoabilityDisposition: REVERSIBLE
+    publicTaxonomyDisposition: OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW
+    reason: PXD-281 maps only the bounded metadata QUERY boundary; no source-use
+      right, operation success, or runtime admission is inferred.
+    runtimeAdmission: NOT_ADMITTED
+    sourceReversibilityDeclaration: true
+    mappingReviewStatus: BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED
+    mappingDecisionRef: .product-experience/decision-log.md#PXD-281
+    sourceEnvelopeRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.select-project-source-version/actionDefinitionSemantics/sourceEnvelope
+    sourceEnvelopeSha256: 32b7ce8a90890c3c93922ee00db2a810555a540d3b9d611c9bec37c9c8e158b5
+    sourceEnvelopeOperationRefs: &a1
+      - media.operation-slice.inspect-project-source-metadata
+    sourceEnvelopeCanonicalBindings:
+      sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-project-source-metadata
+      operations:
+        - operationRef: media.operation-slice.inspect-project-source-metadata
+          operationKind: QUERY
+          domainObjectRefs:
+            - media.domain.project
+            - media.domain.artifact-version
+          stateRefs: []
+          authorityRefs:
+            - current-project-read-authority
+            - current-artifact-read-authority
+          profileRef: null
+          transitionRefs: []
+          stateApplicabilitySource: null
+          stateApplicability: null
+          status: null
+          executionAdmission: NOT_ADMITTED
+      runtimeAdmission: NOT_ADMITTED
+    sourceEnvelopeFacts:
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      operationRefs: *a1
+      operationKindFacts:
+        - operationRef: media.operation-slice.inspect-project-source-metadata
+          operationKind: QUERY
+      domainObjectRefs:
+        - media.domain.project
+        - media.domain.artifact-version
+      stateRefs: []
+      authorityRefs:
+        - current-project-read-authority
+        - current-artifact-read-authority
+      requirementRefs: []
+      profileRef: null
+      scopeStatus: Media-owner-definition-recorded; independent-PDP1-review-open;
+        runtime-not-admitted
+      runtimeAdmission: NOT_ADMITTED
+    sourceHistoricalPublicBinding:
+      sourceDecisionRef: null
+      grammarDecisionRef: null
+      reviewDecisionRef: null
+      operationRef: media.operation-slice.inspect-project-source-metadata
+      publicEffectId: null
+      publicFinalityId: null
+  - id: media.public-taxonomy.run-dev-only-simulation
+    actionRef: media.action.run-dev-only-simulation
+    semanticRole: DOMAIN_OPERATION
+    domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+    operationRefs:
+      - media.operation-slice.run-dev-only-simulation
+    canonicalOperationFacts:
+      - operationRef: media.operation-slice.run-dev-only-simulation
+        operationKind: COMMAND
+    sourceEffect: Run the exact bounded scenario once and register its immutable
+      DEV_ONLY result artifact and any optional exact-version media siblings.
+    sourceFinality: Stored DEV_ONLY model output only; no project, processing-job,
+      provider, or scientific finality is implied.
+    reversibilityDisposition: NOT_REVERSIBLE
+    confirmationDisposition: NOT_REQUIRED
+    publicEffectCandidate:
+      kind: external-call
+      reversibilityDisposition: NOT_REVERSIBLE
+    publicFinalityCandidate:
+      confirmationDisposition: NOT_REQUIRED
+      undoabilityDisposition: NOT_REVERSIBLE
+    publicTaxonomyDisposition: OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW
+    reason: PXD-281 maps only the exact DEV_ONLY COMMAND boundary; no scientific
+      result, operation success, or runtime admission is inferred.
+    runtimeAdmission: NOT_ADMITTED
+    sourceReversibilityDeclaration: false
+    mappingReviewStatus: BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED
+    mappingDecisionRef: .product-experience/decision-log.md#PXD-281
+    sourceEnvelopeRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.run-dev-only-simulation/actionDefinitionSemantics/sourceEnvelope
+    sourceEnvelopeSha256: b627ad00b1cfc17f70f255a9e7f982c8c8d93eca9732259163546dbac1ffdd6f
+    sourceEnvelopeOperationRefs: &a2
+      - media.operation-slice.run-dev-only-simulation
+    sourceEnvelopeCanonicalBindings: null
+    sourceEnvelopeFacts:
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      operationRefs: *a2
+      operationKindFacts:
+        - operationRef: media.operation-slice.run-dev-only-simulation
+          operationKind: COMMAND
+      domainObjectRefs: []
+      stateRefs: []
+      authorityRefs: []
+      requirementRefs: []
+      profileRef: null
+      scopeStatus: PXD-273 source-defined binding;
+        independent-PDP3-and-PDP1-review-open; runtime-not-admitted
+      runtimeAdmission: NOT_ADMITTED
+    sourceHistoricalPublicBinding:
+      sourceDecisionRef: null
+      grammarDecisionRef: null
+      reviewDecisionRef: null
+      operationRef: media.operation-slice.run-dev-only-simulation
+      publicEffectId: null
+      publicFinalityId: null
+  - id: media.public-taxonomy.restore-observed-project-revision
+    actionRef: media.action.restore-observed-project-revision
+    semanticRole: DOMAIN_OPERATION
+    domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+    operationRefs:
+      - media.operation.capability.media-project-restore
+    canonicalOperationFacts:
+      - operationRef: media.operation.capability.media-project-restore
+        operationKind: COMMAND
+    sourceEffect: Restore only the exact previously server-observed immutable target
+      revision by creating one new immutable ProjectRevision containing the
+      selected target content. Set its parentRevisionId to the exact
+      expectedHeadRevisionId and advance the project head only by atomic
+      compare-and-set; preserve every prior revision and do not reverse render,
+      export, review, rights, or delivery effects.
+    sourceFinality: For the DEV_ONLY flow, join the exact owner revision response
+      with the original request tuple (projectId, targetRevisionId,
+      expectedHeadRevisionId, requestId), then read back the current head and
+      verify project identity, the new revision, parentRevisionId equal to
+      expectedHeadRevisionId, new revision identity distinct from target and prior
+      head, and immutable content equal to the selected target snapshot. The DEV
+      {revision,scope} response is not the P1 restoreReceipt and does not
+      establish success by itself; transport acknowledgement alone is not success.
+    reversibilityDisposition: NOT_REVERSIBLE
+    confirmationDisposition: REQUIRED
+    publicEffectCandidate:
+      kind: external-call
+      reversibilityDisposition: NOT_REVERSIBLE
+    publicFinalityCandidate:
+      confirmationDisposition: REQUIRED
+      undoabilityDisposition: NOT_REVERSIBLE
+    publicTaxonomyDisposition: OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW
+    reason: PXD-281 maps only the exact DEV_ONLY restore COMMAND boundary; no P1
+      receipt, operation success, or runtime admission is inferred.
+    runtimeAdmission: NOT_ADMITTED
+    sourceReversibilityDeclaration: false
+    mappingReviewStatus: BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED
+    mappingDecisionRef: .product-experience/decision-log.md#PXD-281
+    sourceEnvelopeRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/sourceEnvelope
+    sourceEnvelopeSha256: c1ba1813a86cd86b56b8270308d07a3f22486b452421b0137c7dbc4c5e7b0637
+    sourceEnvelopeOperationRefs: &a3
+      - media.operation.capability.media-project-restore
+    sourceEnvelopeCanonicalBindings:
+      sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      operationRef: media.operation.capability.media-project-restore
+      operationKind: COMMAND
+      capabilityRef: media.project.restore
+      domainObjectRefs:
+        - media.domain.project
+        - media.domain.project-revision
+      stateRefs: []
+      authorityRefs:
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+      scopeStatus: P1 capability operation source-bound; DEV_ONLY {revision,scope} is
+        not its P1 result envelope or restoreReceipt; transport/runtime
+        NOT_ADMITTED
+      runtimeAdmission: NOT_ADMITTED
+    sourceEnvelopeFacts:
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      operationRefs: *a3
+      operationKindFacts:
+        - operationRef: media.operation.capability.media-project-restore
+          operationKind: COMMAND
+      domainObjectRefs:
+        - media.domain.project
+        - media.domain.project-revision
+      stateRefs: []
+      authorityRefs:
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+      requirementRefs: []
+      profileRef: null
+      scopeStatus: PXD-280 definition-only; P1 command binding source-current;
+        DEV_ONLY response is not the P1 result envelope or restoreReceipt; runtime
+        NOT_ADMITTED
+      runtimeAdmission: NOT_ADMITTED
+    sourceHistoricalPublicBinding:
+      sourceDecisionRef: null
+      grammarDecisionRef: null
+      reviewDecisionRef: null
+      operationRef: null
+      publicEffectId: null
+      publicFinalityId: null

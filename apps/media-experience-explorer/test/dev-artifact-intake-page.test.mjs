@@ -156,6 +156,7 @@ test("DEV_ONLY project proxy admits only exact context, policy, project, timelin
     ["POST", "/dev/v1/rights/attestations/att-1/revoke"],
     ["GET", `/dev/v1/rights/artifacts/art-render-1/versions/sha256:${"a".repeat(64)}/attestations`],
     ["GET", "/dev/v1/artifacts/art-render-1/content"],
+    ["GET", "/dev/v1/artifacts/art-render-1/content?versionId=av1_render_version_1"],
     ["GET", "/dev/v1/artifacts/0f8fad5b-d9cb-469f-a165-70867728950e/content"],
   ];
   for (const [method, path] of allowed) assert.equal(isAllowedDevProjectProxyRequest(method, path), true, `${method} ${path}`);
@@ -216,6 +217,12 @@ test("DEV_ONLY project proxy admits only exact context, policy, project, timelin
     ["GET", "/dev/v1/artifacts/art-1/content/extra"],
     ["GET", "/dev/v1/artifacts/art-1/other"],
     ["GET", "/dev/v1/artifacts/art-1/content?version=sha256:abc"],
+    ["GET", "/dev/v1/artifacts/art-1/content?other=x"],
+    ["GET", "/dev/v1/artifacts/art-1/content?versionId=av1_one&versionId=av1_two"],
+    ["GET", "/dev/v1/artifacts/art-1/content?versionId=av1_one&other=x"],
+    ["GET", `/dev/v1/artifacts/art-1/content?versionId=sha256:${"a".repeat(64)}`],
+    ["GET", `/dev/v1/artifacts/art-1/content?versionId=${"b".repeat(64)}`],
+    ["GET", "/dev/v1/artifacts/art-1/content?versionId=bad%2fid"],
     ["GET", "/dev/v1/artifacts/bad%2fid/content"],
     ["GET", "/dev/v1/artifacts/../context/content"],
     ["GET", "/dev/v1/artifacts//content"],

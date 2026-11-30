@@ -1214,6 +1214,84 @@ actions:
     - sourceRef: .product-experience/pdp-3-product-experience/screen-contracts/select-source.yaml
       capabilityRefs: [media.artifact.inspect]
       requirementRefs: [MEDIA-REQ-CAP-ARTIFACT]
+- id: media.action.select-project-source-version
+  label: Select a source version from this project
+  actorRefs:
+    - media.editor
+  capabilityRefs: [media.artifact.inspect]
+  preconditions:
+    - current-project-read-authority
+    - current-artifact-read-authority
+    - exact-owner-project-and-artifact-scope
+  effect: observe-bounded-owner-source-metadata-and-pin-the-returned-opaque-version-and-separate-digest-for-review
+  reversible: true
+  finality: read-only-metadata-observation
+  failure: retain-prior-selection-and-explain-denied-unavailable-or-unknown-without-substitution
+  actionDefinitionSemantics:
+    actionRef: media.action.select-project-source-version
+    operationRef: media.operation-slice.inspect-project-source-metadata
+    typedDefinition:
+      ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-272
+      semanticRole: DOMAIN_OPERATION
+      effectKind: domain-operation
+      reversibilityDisposition: REVERSIBLE
+      confirmationDisposition: NOT_REQUIRED
+      confirmationRequirement: null
+      actorRefs:
+        - media.editor
+      applicabilityGuards:
+        - current-project-read-authority
+        - current-artifact-read-authority
+        - exact-owner-project-and-artifact-scope
+      effect: observe-bounded-owner-source-metadata-and-pin-the-returned-opaque-version-and-separate-digest-for-review
+      sourceReversibleValue: true
+      finality: read-only-metadata-observation
+      failureRecovery: retain-prior-selection-and-explain-denied-unavailable-or-unknown-without-substitution
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs:
+        - media.operation-slice.inspect-project-source-metadata
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceLimit: Project-scoped source metadata observation only; it does not establish source-use rights, availability, consent, or permission for any effect.
+      operationRef: media.operation-slice.inspect-project-source-metadata
+      orderedOperationRefs: []
+      canonicalOperationBindings:
+        sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-project-source-metadata
+        operations:
+          - operationRef: media.operation-slice.inspect-project-source-metadata
+            operationKind: QUERY
+            domainObjectRefs: [media.domain.project, media.domain.artifact-version]
+            stateRefs: []
+            authorityRefs: [current-project-read-authority, current-artifact-read-authority]
+            profileRef: null
+            transitionRefs: []
+            stateApplicabilitySource: null
+            stateApplicability: null
+            status: null
+            executionAdmission: NOT_ADMITTED
+        runtimeAdmission: NOT_ADMITTED
+    sourceEnvelope:
+      actorRefs:
+        - media.editor
+      preconditions:
+        - current-project-read-authority
+        - current-artifact-read-authority
+        - exact-owner-project-and-artifact-scope
+      effect: observe-bounded-owner-source-metadata-and-pin-the-returned-opaque-version-and-separate-digest-for-review
+      reversible: true
+      finality: read-only-metadata-observation
+      failure: retain-prior-selection-and-explain-denied-unavailable-or-unknown-without-substitution
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs:
+        - media.operation-slice.inspect-project-source-metadata
+      ownerDefinitionStatus: Media-owner-definition-recorded; independent-PDP1-review-open; runtime-not-admitted
+      classificationBasis: Owner-current selector resolves one persisted owner artifact record to its exact opaque version and separate digest; no bytes or source-use rights are returned.
+      runtimeAdmission: NOT_ADMITTED
+  requirementRefs: [MEDIA-REQ-CAP-ARTIFACT]
+  capabilityBindingStatus: EXACT_SCREEN_ACTION_CONSEQUENCE_CROSSWALK; PROPOSAL_AND_REVIEW_STATUS_PRESERVED
+  capabilityCrosswalkSources:
+    - sourceRef: .product-experience/pdp-3-product-experience/screen-contracts/compose-media.yaml
+      capabilityRefs: [media.artifact.inspect]
+      requirementRefs: [MEDIA-REQ-CAP-ARTIFACT]
 - id: media.action.play-source
   label: Play this recording
   actorRefs:
@@ -13674,6 +13752,92 @@ actions:
     - sourceRef: .product-experience/pdp-3-product-experience/screen-contracts/prepare-render.yaml
       capabilityRefs: []
       requirementRefs: []
+- id: media.action.run-dev-only-simulation
+  label: Run the DEV_ONLY spring simulation
+  intentTexts:
+    - run the exact PXD-244 hosted undamped-spring example in a DEV_ONLY host
+  actorRefs:
+    - media.creator
+    - media.editor
+  capabilityRefs:
+    - media.simulation.scientific-demo
+  viewRefs:
+    - media.view.explore-simulation
+  journeyRefs:
+    - J-15
+  scenarioRefs:
+    - media.declarative.p3.scenario.j15-hosted-simulation-output.v1
+  preconditions:
+    - exact-PXD-244-undamped-spring-scenario
+    - authenticated-DEV_ONLY-host-tenant-and-principal
+    - current-media-project-dev-write-and-artifact-read-create-permissions
+    - bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario
+  effect: Run the exact bounded scenario once and register its immutable DEV_ONLY result artifact and any optional exact-version media siblings.
+  affectedObjects: exact DEV_ONLY result artifact and optional exact-version PNG or MP4 siblings; no project, processing-job, or canonical simulation-world state is changed.
+  reversible: false
+  finality: Stored DEV_ONLY model output only; no project, processing-job, provider, or scientific finality is implied.
+  outcomes:
+    - COMPLETED
+    - ABSTAINED
+    - OUTCOME_UNKNOWN
+  failure: deny missing authority or invalid scenario before solver/artifact effects; preserve typed refusal, abstention, registration failure, and unknown outcome.
+  retry: reuse only the same trusted tenant/principal, requestId, and canonical scenario; never create a new identity after an ambiguous outcome.
+  recovery: reconcile only with the same scoped requestId and unchanged scenario; never infer success from local state.
+  actionDefinitionSemantics:
+    actionRef: media.action.run-dev-only-simulation
+    operationRef: media.operation-slice.run-dev-only-simulation
+    typedDefinition:
+      ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-273
+      semanticRole: DOMAIN_OPERATION
+      effectKind: DEV_ONLY_MODEL_OUTPUT_CREATION
+      reversibilityDisposition: NOT_REVERSIBLE
+      confirmationDisposition: NOT_REQUIRED
+      confirmationRequirement: null
+      actorRefs:
+        - media.creator
+        - media.editor
+      applicabilityGuards:
+        - exact-PXD-244-undamped-spring-scenario
+        - authenticated-DEV_ONLY-host-tenant-and-principal
+        - current-media-project-dev-write-and-artifact-read-create-permissions
+        - bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario
+      effect: Run the exact bounded scenario once and register its immutable DEV_ONLY result artifact and any optional exact-version media siblings.
+      sourceReversibleValue: false
+      finality: Stored DEV_ONLY model output only; no project, processing-job, provider, or scientific finality is implied.
+      failureRecovery: deny missing authority or invalid scenario before solver/artifact effects; preserve typed refusal, abstention, registration failure, and unknown outcome.
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs:
+        - media.operation-slice.run-dev-only-simulation
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceLimit: PXD-244 deterministic-model output only; no source rights, Shared membership, project/job finality, measurement, qualification, production eligibility, or runtime admission is established.
+    sourceEnvelope:
+      actorRefs:
+        - media.creator
+        - media.editor
+      preconditions:
+        - exact-PXD-244-undamped-spring-scenario
+        - authenticated-DEV_ONLY-host-tenant-and-principal
+        - current-media-project-dev-write-and-artifact-read-create-permissions
+        - bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario
+      effect: Run the exact bounded scenario once and register its immutable DEV_ONLY result artifact and any optional exact-version media siblings.
+      reversible: false
+      finality: Stored DEV_ONLY model output only; no project, processing-job, provider, or scientific finality is implied.
+      failure: deny missing authority or invalid scenario before solver/artifact effects; preserve typed refusal, abstention, registration failure, and unknown outcome.
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs:
+        - media.operation-slice.run-dev-only-simulation
+      ownerDefinitionStatus: PXD-273 source-defined binding; independent-PDP3-and-PDP1-review-open; runtime-not-admitted
+      classificationBasis: This is a distinct DEV_ONLY source-free simulation action; the canonical versioned-world submit-simulation operation remains unchanged and NOT_ESTABLISHED as equivalent.
+      runtimeAdmission: NOT_ADMITTED
+  requirementRefs:
+    - MEDIA-REQ-CAP-SIMULATION
+  capabilityBindingStatus: EXACT_SCREEN_ACTION_CONSEQUENCE_CROSSWALK; PROPOSAL_AND_REVIEW_STATUS_PRESERVED
+  capabilityCrosswalkSources:
+    - sourceRef: .product-experience/pdp-3-product-experience/screen-contracts/explore-simulation.yaml
+      capabilityRefs:
+        - media.simulation.scientific-demo
+      requirementRefs:
+        - MEDIA-REQ-CAP-SIMULATION
 - id: media.action.submit-simulation
   label: Submit simulation
   intentTexts:
@@ -14121,6 +14285,180 @@ actions:
   capabilityCrosswalkSources:
     - sourceRef: .product-experience/pdp-3-product-experience/screen-contracts/edit-media.yaml
       capabilityRefs: []
+      requirementRefs: []
+- id: media.action.restore-observed-project-revision
+  label: Restore an observed project revision
+  intentTexts:
+    - restore an observed project revision
+    - restore this exact project revision
+  actorRefs:
+    - media.creator
+    - media.editor
+  capabilityRefs:
+    - media.project.restore
+  capabilityBindingState: P1_CAPABILITY_OPERATION_SOURCE_BOUND; SCREEN_AND_RUNTIME_NOT_ADMITTED
+  handoffRefs: []
+  viewRefs:
+    - media.view.edit-media
+  journeyRefs:
+    - J-18
+  preconditions:
+    - retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session
+    - reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore
+    - require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence
+    - confirm-current-project-restore-capability-at-effect-time
+    - read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set
+    - map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId
+    - map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision
+  effect: Restore only the exact previously server-observed immutable target revision by creating one
+    new immutable ProjectRevision containing the selected target content. Set its parentRevisionId
+    to the exact expectedHeadRevisionId and advance the project head only by atomic compare-and-set;
+    preserve every prior revision and do not reverse render, export, review, rights, or delivery effects.
+  affectedObjects: Exact project, session-observed target ProjectRevision, prior head, and newly created successor
+  reversible: false
+  finality: For the DEV_ONLY flow, join the exact owner revision response with the original request
+    tuple (projectId, targetRevisionId, expectedHeadRevisionId, requestId), then read back the current head and
+    verify project identity, the new revision, parentRevisionId equal to expectedHeadRevisionId,
+    new revision identity distinct from target and prior head, and immutable content equal to the
+    selected target snapshot. The DEV {revision,scope} response is not the P1 restoreReceipt and
+    does not establish success by itself; transport acknowledgement alone is not success.
+  outcomes:
+    - success
+    - failure
+    - outcome-unknown
+  failure: Preserve the exact target, expected head, and request identity. A stale head or inaccessible
+    target fails without head mutation or global-existence disclosure; unknown owner response or readback
+    remains UNKNOWN and cannot be reported as success.
+  retry: Reconcile the same DEV_ONLY request tuple (trusted tenant/principal, projectId, targetRevisionId,
+    expectedHeadRevisionId, and requestId); retry only after authoritative readback establishes
+    non-acceptance and with every input unchanged.
+  cancellation: No remote cancellation is implied after dispatch; establish finality by the exact owner revision response and readback.
+  recovery: On UNKNOWN, hold further writes and reconcile the same requestId, target revision, and
+    expected head. Never issue a new request identity, silently rebase, enumerate history, or select
+    a substitute revision.
+  provenance: Record actor, trusted tenant/principal scope, projectId, exact targetRevisionId,
+    expectedHeadRevisionId, requestId, capability decision, exact owner revision response, and readback.
+  nextSafeAction: Re-read the exact target and current head, then reconcile the same request identity;
+    do not dispatch another restore while finality is unknown.
+  confirmation: Show the exact target revision and current expected head, explain that restore creates
+    a new immutable successor, and require explicit confirmation before dispatch.
+  contractState: PXD-280 definition-only action; owner and independent acceptance pending; runtime NOT_ADMITTED
+  componentRefs:
+    - media.component.timeline-keyframe-editor
+  componentBindingState: component-use-proposed; interaction-and-owner-binding-pending
+  actionDefinitionSemantics:
+    actionRef: media.action.restore-observed-project-revision
+    typedDefinition:
+      ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-280
+      semanticRole: DOMAIN_OPERATION
+      effectKind: immutable-project-revision-restore
+      reversibilityDisposition: NOT_REVERSIBLE
+      confirmationDisposition: REQUIRED
+      confirmationRequirement: Show the exact target revision and current expected head, explain that
+        restore creates a new immutable successor, and require explicit confirmation before dispatch.
+      actorRefs:
+        - media.creator
+        - media.editor
+      applicabilityGuards:
+        - retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session
+        - reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore
+        - require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence
+        - confirm-current-project-restore-capability-at-effect-time
+        - read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set
+        - map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId
+        - map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision
+      effect: Restore only the exact previously server-observed immutable target revision by creating
+        one new immutable ProjectRevision containing the selected target content. Set its
+        parentRevisionId to the exact expectedHeadRevisionId and advance the project head only by
+        atomic compare-and-set; preserve every prior revision and do not reverse render, export,
+        review, rights, or delivery effects.
+      sourceReversibleValue: false
+      finality: For the DEV_ONLY flow, join the exact owner revision response with the original request
+        tuple (projectId, targetRevisionId, expectedHeadRevisionId, requestId), then read back the current head and
+        verify project identity, the new revision, parentRevisionId equal to expectedHeadRevisionId,
+        new revision identity distinct from target and prior head, and immutable content equal to the
+        selected target snapshot. The DEV {revision,scope} response is not the P1 restoreReceipt and
+        does not establish success by itself; transport acknowledgement alone is not success.
+      failureRecovery: On UNKNOWN, hold further writes and reconcile the same requestId, target
+        revision, and expected head. Never issue a new request identity, silently rebase, enumerate
+        history, or select a substitute revision.
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs:
+        - media.operation.capability.media-project-restore
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceLimit: PXD-280 source definition only; the DEV_ONLY {revision,scope} response is not
+        the P1 restoreReceipt or P1 result envelope. Exact transport, independent review, owner
+        acceptance, runtime admission, and journey acceptance remain separate and OPEN.
+      canonicalOperationBindings:
+        sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+        operationRef: media.operation.capability.media-project-restore
+        operationKind: COMMAND
+        capabilityRef: media.project.restore
+        domainObjectRefs:
+          - media.domain.project
+          - media.domain.project-revision
+        stateRefs: []
+        authorityRefs:
+          - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+          - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+        scopeStatus: P1 capability operation source-bound; DEV_ONLY {revision,scope} is not its P1
+          result envelope or restoreReceipt; transport/runtime NOT_ADMITTED
+        runtimeAdmission: NOT_ADMITTED
+      operationRef: media.operation.capability.media-project-restore
+      orderedOperationRefs: []
+    sourceEnvelope:
+      operationContractRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+      operationRef: media.operation.capability.media-project-restore
+      operationKind: COMMAND
+      capabilityRef: media.project.restore
+      domainObjectRefs:
+        - media.domain.project
+        - media.domain.project-revision
+      stateRefs: []
+      authorityRefs:
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+      requirementRefs: []
+      scopeStatus: PXD-280 definition-only; P1 command binding source-current; DEV_ONLY response is
+        not the P1 result envelope or restoreReceipt; runtime NOT_ADMITTED
+      implementationState: UNKNOWN
+      qualificationState: NOT_EVALUATED
+      runtimeAdmission: NOT_ADMITTED
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs:
+        - media.operation.capability.media-project-restore
+      actorRefs:
+        - media.creator
+        - media.editor
+      preconditions:
+        - retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session
+        - reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore
+        - require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence
+        - confirm-current-project-restore-capability-at-effect-time
+        - read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set
+        - map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId
+        - map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision
+      effect: Restore only the exact previously server-observed immutable target revision by creating
+        one new immutable ProjectRevision containing the selected target content. Set its
+        parentRevisionId to the exact expectedHeadRevisionId and advance the project head only by
+        atomic compare-and-set; preserve every prior revision and do not reverse render, export,
+        review, rights, or delivery effects.
+      finality: For the DEV_ONLY flow, join the exact owner revision response with the original request
+        tuple (projectId, targetRevisionId, expectedHeadRevisionId, requestId), then read back the current head and
+        verify project identity, the new revision, parentRevisionId equal to expectedHeadRevisionId,
+        new revision identity distinct from target and prior head, and immutable content equal to the
+        selected target snapshot. The DEV {revision,scope} response is not the P1 restoreReceipt and
+        does not establish success by itself; transport acknowledgement alone is not success.
+      failure: On UNKNOWN, hold further writes and reconcile the same requestId, target revision, and
+        expected head. Never issue a new request identity, silently rebase, enumerate history, or
+        select a substitute revision.
+      reversible: false
+  requirementRefs: []
+  capabilityBindingStatus: EXACT_SCREEN_ACTION_CONSEQUENCE_CROSSWALK; PXD-280_DEFINITION_ONLY; RUNTIME_NOT_ADMITTED
+  capabilityCrosswalkSources:
+    - sourceRef: .product-experience/pdp-3-product-experience/screen-contracts/edit-media.yaml
+      capabilityRefs:
+        - media.project.restore
       requirementRefs: []
 - id: media.action.update-repair-bounds
   label: Update repair bounds

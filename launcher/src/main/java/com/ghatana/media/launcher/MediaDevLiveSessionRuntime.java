@@ -326,10 +326,10 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
             return view;
         }
         MediaArtifact consent = runtime.artifact(tenantId, principalId, request.consentArtifactId())
-                .filter(found -> found.version().value().equals(request.consentVersionId()))
+                .filter(found -> found.versionId().equals(request.consentVersionId()))
                 .orElseThrow(() -> new LiveException(404, "CONSENT_SUBJECT_NOT_FOUND",
                         "the exact consent artifact version is not available to this DEV_ONLY principal", Map.of()));
-        Resolution resolution = resolve(tenantId, consent.artifactId(), consent.version().value(), consent.sha256(), request.scope(), 0);
+        Resolution resolution = resolve(tenantId, consent.artifactId(), consent.versionId(), consent.sha256(), request.scope(), 0);
         if (!resolution.admitted()) throw notAdmitted(resolution, request.scope());
         long open = sessions.values().stream().filter(s -> !s.state.terminal()).count();
         if (open >= config.maxOpenSessions()) {
@@ -775,7 +775,7 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
     }
 
     private static Map<String, Object> artifactView(MediaArtifact artifact) {
-        return Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.version().value(),
+        return Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
                 "contentType", artifact.contentType(), "sizeBytes", artifact.sizeBytes(), "sha256", artifact.sha256(),
                 "artifactPath", "/api/v1/artifacts/" + artifact.artifactId(),
                 "contentPath", "/dev/v1/artifacts/" + artifact.artifactId() + "/content");

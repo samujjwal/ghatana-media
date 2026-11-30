@@ -1,8 +1,9 @@
 /**
  * DEV_ONLY verified artifact-content boundary shared by the render and creative-output panels.
  *
- * A host adapter reads `GET /dev/v1/artifacts/{artifactId}/content` for ONE exact artifact version with the bearer
- * token in a header (never in a URL) and resolves with the raw bytes or rejects with {@link DevContentError}.
+ * A host adapter reads `GET /dev/v1/artifacts/{artifactId}/content` for ONE exact artifact version, naming the opaque
+ * version ID separately from its SHA-256 ETag. The bearer token travels in a header (never in a URL); the adapter
+ * resolves with raw bytes or rejects with {@link DevContentError}.
  * Nothing is shown or saved until the bytes' SHA-256 equals the registered sha256, the byte count equals the
  * registered size (when known) and the content type equals the registered content type.
  */
@@ -12,8 +13,10 @@ export const DEV_CONTENT_MAX_BYTES = 8 * 1024 * 1024;
 
 export interface DevArtifactContentRequest {
   readonly artifactId: string;
-  /** Exact version, `sha256:<64 hex>`. */
+  /** Owner-issued opaque version identity, sent as the `versionId` query parameter. */
   readonly artifactVersionId: string;
+  /** Registered content SHA-256, sent as a strong `If-Match: sha256:<hex>` ETag. */
+  readonly sha256: string;
   /** The adapter must stop reading and reject with CONTENT_TOO_LARGE once this many bytes would be exceeded. */
   readonly maxBytes: number;
 }
@@ -67,7 +70,12 @@ export async function readVerifiedContent(
   if (artifact.sizeBytes !== null && artifact.sizeBytes > maxBytes) {
     throw new DevContentError("CONTENT_TOO_LARGE", 0, `The registered size is ${artifact.sizeBytes} bytes, over the ${maxBytes}-byte limit for this page. Nothing was fetched.`);
   }
-  const response = await reader.readArtifactContent({ artifactId: artifact.artifactId, artifactVersionId: artifact.artifactVersionId, maxBytes });
+  const response = await reader.readArtifactContent({
+    artifactId: artifact.artifactId,
+    artifactVersionId: artifact.artifactVersionId,
+    sha256: artifact.sha256,
+    maxBytes,
+  });
   if (response.status !== 200) throw new DevContentError("INVALID_RESPONSE", response.status, `Unexpected content status ${response.status}.`);
   if (response.bytes.byteLength > maxBytes) {
     throw new DevContentError("CONTENT_TOO_LARGE", 200, `The host returned more than ${maxBytes} bytes. The body was refused.`);

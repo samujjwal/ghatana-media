@@ -119,7 +119,7 @@ class MediaDevVisionHttpTest {
             MediaArtifact source = upload(runtime, "scene.png", "image/png", png);
 
             Map<String, Object> body = Map.of("requestId", "analysis-1", "artifactId", source.artifactId(),
-                    "artifactVersionId", source.version().value(), "tasks", List.of("caption", "detect"));
+                    "artifactVersionId", source.versionId(), "tasks", List.of("caption", "detect"));
             HttpResponse<byte[]> created = post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, body);
             assertThat(created.statusCode()).as(new String(created.body())).isEqualTo(201);
             Map<String, Object> view = map(created);
@@ -129,7 +129,7 @@ class MediaDevVisionHttpTest {
             @SuppressWarnings("unchecked") var lineage = (Map<String, Object>) view.get("lineage");
             @SuppressWarnings("unchecked") var src = (Map<String, Object>) lineage.get("source");
             assertThat(src).containsEntry("artifactId", source.artifactId())
-                    .containsEntry("artifactVersionId", source.version().value())
+                    .containsEntry("artifactVersionId", source.versionId())
                     .containsEntry("sha256", source.sha256());
             @SuppressWarnings("unchecked") var rightsDecision = (Map<String, Object>) lineage.get("rightsDecision");
             assertThat(rightsDecision).containsEntry("kind", "RIGHTS_CONSENT_ATTESTATION")
@@ -162,7 +162,7 @@ class MediaDevVisionHttpTest {
 
             // Reusing the requestId for a different request is refused.
             Map<String, Object> different = Map.of("requestId", "analysis-1", "artifactId", source.artifactId(),
-                    "artifactVersionId", source.version().value(), "tasks", List.of("caption"));
+                    "artifactVersionId", source.versionId(), "tasks", List.of("caption"));
             assertThat(post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, different).statusCode()).isEqualTo(409);
         } finally {
             server.stop(0);
@@ -183,7 +183,7 @@ class MediaDevVisionHttpTest {
             MediaArtifact source = upload(runtime, "scene2.png", "image/png", png);
             HttpResponse<byte[]> answered = post(server, "/dev/v1/vision/questions", PRINCIPAL, ALL, Map.of(
                     "requestId", "question-1", "artifactId", source.artifactId(),
-                    "artifactVersionId", source.version().value(),
+                    "artifactVersionId", source.versionId(),
                     "question", "What color is the circle on the right side of the image?"));
             assertThat(answered.statusCode()).as(new String(answered.body())).isEqualTo(201);
             String id = (String) map(answered).get("outputId");
@@ -207,7 +207,7 @@ class MediaDevVisionHttpTest {
             MediaArtifact video = upload(runtime, "clip.mp4", "video/mp4", Files.readAllBytes(mp4));
             HttpResponse<byte[]> frameAnswer = post(server, "/dev/v1/vision/questions", PRINCIPAL, ALL, Map.of(
                     "requestId", "question-video-1", "artifactId", video.artifactId(),
-                    "artifactVersionId", video.version().value(), "frameTimeMs", 1000,
+                    "artifactVersionId", video.versionId(), "frameTimeMs", 1000,
                     "question", "What color is the square?"));
             assertThat(frameAnswer.statusCode()).as(new String(frameAnswer.body())).isEqualTo(201);
             @SuppressWarnings("unchecked") var lineage = (Map<String, Object>) map(frameAnswer).get("lineage");
@@ -215,7 +215,7 @@ class MediaDevVisionHttpTest {
             assertThat(frame).containsEntry("timeMillis", 1000);
             assertThat((String) frame.get("frameSha256")).matches("[0-9a-f]{64}");
             @SuppressWarnings("unchecked") var videoSource = (Map<String, Object>) lineage.get("source");
-            assertThat(videoSource).containsEntry("artifactVersionId", video.version().value())
+            assertThat(videoSource).containsEntry("artifactVersionId", video.versionId())
                     .containsEntry("contentType", "video/mp4");
         } finally {
             server.stop(0);
@@ -231,7 +231,7 @@ class MediaDevVisionHttpTest {
         try {
             MediaArtifact source = upload(runtime, "scene3.png", "image/png", testImage());
             Map<String, Object> ok = Map.of("requestId", "deny-1", "artifactId", source.artifactId(),
-                    "artifactVersionId", source.version().value(), "tasks", List.of("caption"));
+                    "artifactVersionId", source.versionId(), "tasks", List.of("caption"));
             Map<String, Object> stale = Map.of("requestId", "deny-2", "artifactId", source.artifactId(),
                     "artifactVersionId", "sha256:" + "0".repeat(64), "tasks", List.of("caption"));
             assertThat(post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, stale).statusCode()).isEqualTo(404);
@@ -241,15 +241,15 @@ class MediaDevVisionHttpTest {
             assertThat(post(server, "/dev/v1/vision/analyses", PRINCIPAL, Set.of("media:artifact:read"), ok).statusCode())
                     .isEqualTo(403);
             assertThat(post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, Map.of("requestId", "deny-3",
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(),
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
                     "tasks", List.of("segment"))).statusCode()).isEqualTo(400);
             assertThat(post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, Map.of("requestId", "deny-4",
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(),
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
                     "tasks", List.of("caption"), "extra", 1)).statusCode()).isEqualTo(400);
             // Non-image, non-video source.
             MediaArtifact text = upload(runtime, "note.txt", "text/plain", "hello".getBytes(StandardCharsets.UTF_8));
             HttpResponse<byte[]> unsupported = post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, Map.of(
-                    "requestId", "deny-5", "artifactId", text.artifactId(), "artifactVersionId", text.version().value(),
+                    "requestId", "deny-5", "artifactId", text.artifactId(), "artifactVersionId", text.versionId(),
                     "tasks", List.of("caption")));
             assertThat(unsupported.statusCode()).isEqualTo(422);
             assertThat(map(unsupported).toString()).contains("SOURCE_FORMAT_NOT_SUPPORTED");
@@ -285,7 +285,7 @@ class MediaDevVisionHttpTest {
             MediaArtifact source = upload(runtime, "scene4.png", "image/png", testImage());
             HttpResponse<byte[]> refused = post(server, "/dev/v1/vision/questions", PRINCIPAL, ALL, Map.of(
                     "requestId", "na-1", "artifactId", source.artifactId(),
-                    "artifactVersionId", source.version().value(), "question", "What is shown?"));
+                    "artifactVersionId", source.versionId(), "question", "What is shown?"));
             assertThat(refused.statusCode()).isEqualTo(503);
             assertThat(map(refused).toString()).contains("LOCAL_MODEL_NOT_ADMITTED").contains("MODEL_MANIFEST_MISSING_OR_INVALID");
             Map<String, Object> status = map(get(server, "/dev/v1/vision/status", PRINCIPAL, ALL));
@@ -307,7 +307,7 @@ class MediaDevVisionHttpTest {
                 LocalVisionRightsAuthority.unavailable());
         MediaArtifact source = upload(runtime, "r.png", "image/png", testImage());
         Map<String, Object> body = Map.of("requestId", "rights-1", "artifactId", source.artifactId(),
-                "artifactVersionId", source.version().value(), "tasks", List.of("caption"));
+                "artifactVersionId", source.versionId(), "tasks", List.of("caption"));
         for (var entry : Map.of(Verdict.UNAVAILABLE, 503, Verdict.DENIED, 403, Verdict.REVOKED, 403,
                 Verdict.STALE, 403, Verdict.MISMATCH, 403).entrySet()) {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -375,7 +375,7 @@ class MediaDevVisionHttpTest {
             MediaArtifact source = upload(runtime, "ocr.png", "image/png", testImage());
             HttpResponse<byte[]> refused = post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, Map.of(
                     "requestId", "ocr-not-admitted", "artifactId", source.artifactId(),
-                    "artifactVersionId", source.version().value(), "tasks", List.of("ocr")));
+                    "artifactVersionId", source.versionId(), "tasks", List.of("ocr")));
             assertThat(refused.statusCode()).as(new String(refused.body(), StandardCharsets.UTF_8)).isEqualTo(422);
             Map<String, Object> response = map(refused);
             @SuppressWarnings("unchecked") Map<String, Object> error = (Map<String, Object>) response.get("error");
@@ -433,7 +433,7 @@ class MediaDevVisionHttpTest {
         try {
             MediaArtifact source = upload(runtime, "sidecar-failure.png", "image/png", testImage());
             Map<String, Object> body = Map.of("requestId", "sidecar-failure-500", "artifactId", source.artifactId(),
-                    "artifactVersionId", source.version().value(), "tasks", List.of("caption"));
+                    "artifactVersionId", source.versionId(), "tasks", List.of("caption"));
 
             HttpResponse<byte[]> unavailable = post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, body);
             assertThat(unavailable.statusCode()).as(new String(unavailable.body(), StandardCharsets.UTF_8)).isEqualTo(503);
@@ -450,7 +450,7 @@ class MediaDevVisionHttpTest {
 
             sidecarStatus.set(400);
             Map<String, Object> badInputBody = Map.of("requestId", "sidecar-failure-400", "artifactId", source.artifactId(),
-                    "artifactVersionId", source.version().value(), "tasks", List.of("caption"));
+                    "artifactVersionId", source.versionId(), "tasks", List.of("caption"));
             HttpResponse<byte[]> rejected = post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, badInputBody);
             assertThat(rejected.statusCode()).as(new String(rejected.body(), StandardCharsets.UTF_8)).isEqualTo(422);
             @SuppressWarnings("unchecked") Map<String, Object> rejectedError = (Map<String, Object>) map(rejected).get("error");
@@ -463,7 +463,7 @@ class MediaDevVisionHttpTest {
             assertThat(outageLines).singleElement().satisfies(line -> {
                 assertThat(line).contains("lane=\"vision\"").contains("outcome=\"unavailable\"")
                         .endsWith(" 1.0");
-                assertThat(line).doesNotContain(TENANT, PRINCIPAL, source.artifactId(), source.version().value());
+                assertThat(line).doesNotContain(TENANT, PRINCIPAL, source.artifactId(), source.versionId());
             });
         } finally {
             server.stop(0);

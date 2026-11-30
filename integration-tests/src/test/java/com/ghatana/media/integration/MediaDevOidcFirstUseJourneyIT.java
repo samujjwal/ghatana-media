@@ -573,6 +573,10 @@ class MediaDevOidcFirstUseJourneyIT {
         env.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_SECRET");
         env.put("MEDIA_LAUNCHER_ACCESS", LOCALSTACK.getAccessKey());
         env.put("MEDIA_LAUNCHER_SECRET", LOCALSTACK.getSecretKey());
+        env.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_OIDC_FIRST_USE_FEED_TOKEN_KEY");
+        env.put("MEDIA_OIDC_FIRST_USE_FEED_TOKEN_KEY", "media-oidc-first-use-feed-token-key-" + schema);
+        env.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_OIDC_FIRST_USE_REDACTION_KEY");
+        env.put("MEDIA_OIDC_FIRST_USE_REDACTION_KEY", "media-oidc-first-use-redaction-key-" + schema);
         env.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
         env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
         env.put("MEDIA_PROJECT_TIMELINE_SCHEMA", schema);

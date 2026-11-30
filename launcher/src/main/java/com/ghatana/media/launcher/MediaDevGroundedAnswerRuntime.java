@@ -222,7 +222,7 @@ public final class MediaDevGroundedAnswerRuntime {
 
     private GroundedResult execute(String tenantId, String principalId, AskRequest request) {
         MediaArtifact artifact = runtime.artifact(tenantId, principalId, request.artifactId())
-                .filter(found -> found.version().value().equals(request.artifactVersionId()))
+                .filter(found -> found.versionId().equals(request.artifactVersionId()))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
         Resolution admission = requireRights(tenantId, artifact);
         if (!artifact.contentType().toLowerCase(Locale.ROOT).startsWith("video/")) {
@@ -236,7 +236,7 @@ public final class MediaDevGroundedAnswerRuntime {
         // requestId to its registered answer, so the (nondeterministic) children and answering model run at most
         // once per request.
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.grounded.answer.v1", artifact.artifactId(),
-                artifact.version().value(), artifact.sha256(), request.question(), request.language(),
+                artifact.versionId(), artifact.sha256(), request.question(), request.language(),
                 request.allowPartial());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> {
@@ -324,7 +324,7 @@ public final class MediaDevGroundedAnswerRuntime {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
-                    artifact.version().value(), artifact.sha256(), Scope.PROCESSING));
+                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }
@@ -353,7 +353,7 @@ public final class MediaDevGroundedAnswerRuntime {
             throw new GroundedRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED",
                     "a grounded answer requires a video stream to answer from");
         }
-        MediaDevGroundedClock.Pin pin = clock.pin(artifact.version().value(), artifact.sha256());
+        MediaDevGroundedClock.Pin pin = clock.pin(artifact.versionId(), artifact.sha256());
 
         // Independent child attempts. A child that throws is recorded as FAILED; it never aborts its sibling.
         ChildResult speech = attempt("STT", () -> children.speech(source, clock, pin, request.language()));
@@ -440,7 +440,7 @@ public final class MediaDevGroundedAnswerRuntime {
 
         Map<String, Object> sourceRef = new LinkedHashMap<>();
         sourceRef.put("artifactId", artifact.artifactId());
-        sourceRef.put("artifactVersionId", artifact.version().value());
+        sourceRef.put("artifactVersionId", artifact.versionId());
         sourceRef.put("sha256", artifact.sha256());
         sourceRef.put("contentType", artifact.contentType());
         List<Map<String, Object>> childViews = childViews(results, evidence);

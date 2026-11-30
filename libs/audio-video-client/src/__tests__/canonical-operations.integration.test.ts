@@ -42,6 +42,7 @@ function session(overrides: Record<string, unknown> = {}) {
 function artifact() {
   return {
     tenantId: 'tenant-1', principalId: 'principal-1', artifactId: 'art-1',
+    artifactVersionId: 'av1_integration_fixture_1',
     fileName: 'fixture.wav', contentType: 'audio/wav', sizeBytes: 16,
     sha256: 'a'.repeat(64), objectReference: 'opaque-fixture-reference',
     classification: 'INTERNAL', createdAt: timestamp,

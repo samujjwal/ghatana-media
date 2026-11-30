@@ -7,7 +7,7 @@ type Mode = "TEMPLATE" | "MODEL";
 type Template = "reference-stage" | "product-spotlight";
 
 export interface ReadContent {
-  (request: { artifactId: string; artifactVersionId: string; maxBytes: number }): Promise<{ status: number; contentType: string | null; bytes: Uint8Array }>;
+  (request: { artifactId: string; artifactVersionId: string; sha256: string; maxBytes: number }): Promise<{ status: number; contentType: string | null; bytes: Uint8Array }>;
 }
 
 interface RefRow { referenceId: string; artifactId: string; artifactVersionId: string }
@@ -143,7 +143,7 @@ export function ReferenceScenesPanel({ scenes, readContent }: { scenes: Referenc
       const verified: { url: string; verified: boolean; index: number }[] = [];
       for (let index = 0; index < view.scenes.length; index += 1) {
         const scene = view.scenes[index] as Json;
-        const content = await readContent({ artifactId: scene.artifactId, artifactVersionId: scene.artifactVersionId, maxBytes: MAX_SCENE_BYTES });
+        const content = await readContent({ artifactId: scene.artifactId, artifactVersionId: scene.artifactVersionId, sha256: scene.sha256, maxBytes: MAX_SCENE_BYTES });
         const ok = (await sha256Hex(content.bytes)) === scene.sha256;
         if (ok) verified.push({ url: URL.createObjectURL(new Blob([content.bytes as unknown as ArrayBuffer], { type: "image/png" })), verified: true, index });
       }
@@ -188,7 +188,7 @@ export function ReferenceScenesPanel({ scenes, readContent }: { scenes: Referenc
             <legend>Reference {i + 1}</legend>
             <label>Reference name<input data-path={`$.references[${i}].referenceId`} value={row.referenceId} onChange={(e) => updateRef(i, { referenceId: e.target.value })} /></label>
             <label>Artifact id<input data-path={`$.references[${i}].artifactId`} value={row.artifactId} onChange={(e) => updateRef(i, { artifactId: e.target.value })} /></label>
-            <label>Exact version (sha256:…)<input data-path={`$.references[${i}].artifactVersionId`} value={row.artifactVersionId} onChange={(e) => updateRef(i, { artifactVersionId: e.target.value })} /></label>
+            <label>Opaque artifact version ID<input data-path={`$.references[${i}].artifactVersionId`} value={row.artifactVersionId} onChange={(e) => updateRef(i, { artifactVersionId: e.target.value })} /></label>
             {refs.length > 1 && <button type="button" onClick={() => setRefs((rows) => rows.filter((_, j) => j !== i))}>Remove reference {i + 1}</button>}
           </fieldset>
         ))}

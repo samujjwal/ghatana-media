@@ -170,9 +170,10 @@ sourceBoundScenarios:
       springOracleImplementation: MediaDevSimulationIT.spring(...) in the referenced integration test
       evidenceRefs:
         - integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSimulationIT.java
+        - .product-experience/decision-log.md#PXD-274
       currentness: SYNTHETIC_TEST_TENANT_PRINCIPAL_AND_DEV_TOKEN_ONLY
       storedOutputAndRestart: POSTGRESQL_S3_TESTCONTAINERS_DIGEST_SCENARIO_REQUEST_TRACE_REOPEN_AND_IDEMPOTENT_REPLAY
-      evidenceClass: SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
+      evidenceClass: DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
       productionEligible: false
       independentScientificQualification: NOT_ESTABLISHED
       journeyAcceptance: OPEN
@@ -237,6 +238,32 @@ sourceBoundScenarios:
     then: preserve source conditions, decline quantitative pass, show bounded residual and recovery
     denial: no-silent-parameter-or-solver-substitution
     evidence: SOURCE_REUSE_CONTRACT_ONLY
+  - id: media.declarative.p3.scenario.j18-project-source-version-selector.v1
+    journeyRef: J-18
+    screenRef: media.view.compose-media
+    given: an editor explicitly selects a source artifact for the existing project timeline
+    then: read bounded metadata under the current project and artifact permissions, show the opaque version ID separately from the SHA-256, and retain the exact selected tuple until an explicit reselection
+    denial: foreign-project-is-403; absent-or-foreign-owner-artifact-is-404; stale-permission-or-incomplete-version-metadata-remains-unavailable-without-substitution
+    evidence: SOURCE_CONTRACT_ONLY
+    developmentOnlyExample:
+      decisionRef: PXD-272
+      p0BindingSource: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-18/developmentOnlyExample
+      p1OperationSource: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-project-source-metadata
+      p2TransportSource: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/@path=/dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata/ownerDefinedConsumerBindings/@id=media.dev.http-support.j18-project-source-metadata.v1
+      actionRef: media.action.select-project-source-version
+      operationRef: media.operation-slice.inspect-project-source-metadata
+      method: GET
+      path: /dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata
+      clientSource: libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient.getProjectSourceArtifact
+      trustedIdentity: current tenant and principal from the verified DEV_ONLY host only
+      currentPermissions: [media:project:dev:read, media:artifact:read]
+      responseFields: [projectId, artifactId, artifactVersionId, fileName, contentType, sizeBytes, sha256, observedAt, scope]
+      versionAndDigest: exact opaque artifactVersionId and SHA-256 from one owner artifact record; neither substitutes for the other
+      selectionRule: a fresh read is a new observation; preserve the current selection until the user explicitly reselects
+      boundary: no bytes, objectReference, source-use rights, availability, consent, or effect authorization is returned or implied
+      canonicalApi: unchanged; no route or response field is added to /api/v1
+      runtimeAdmission: NOT_ADMITTED
+      journeyAcceptance: OPEN
   - id: media.declarative.p3.scenario.manual-locked-scene-selective-recapture.v1
     journeyRef: J-18
     screenRef: media.view.compose-media
@@ -307,7 +334,7 @@ caseExperiences:
       externalDeliveryReceipt: NOT_ESTABLISHED
       productionRendererQualification: NOT_ESTABLISHED
       previewReadbackActionBinding:
-        decisionRef: PXD-265
+        decisionRef: PXD-271
         p0BindingSource: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-12/developmentOnlyExample/previewReadbackActionBinding
         p2TransportSource: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/@path=/dev/v1/artifacts/{artifactId}/content/ownerDefinedConsumerBindings/@id=media.dev.http-support.j12-animation-preview.v1
         actionRef: media.action.inspect-output-preview-and-version
@@ -318,7 +345,7 @@ caseExperiences:
         explorerAction: Load the video (verify bytes first)
         clientSource: apps/media-experience-explorer/src/dev-animation-client.ts#readArtifactContent
         hostSource: launcher/src/main/java/com/ghatana/media/launcher/MediaDevArtifactContentRoutes.java
-        exactVersion: If-Match=registered video artifactVersionId from the same render response
+        exactVersion: Opaque artifactVersionId from the same render response is the versionId query value; registered content SHA-256 is the If-Match sha256:<hex> validator
         acceptanceEvidence: MediaDevExplorerAnimationLiveIT decodes the <video> only after byte verification
         pxd232RoutePairCount: unchanged; supporting exact-version byte read, not a new candidate pair
         runtimeAdmission: NOT_ADMITTED
@@ -356,8 +383,9 @@ caseExperiences:
       independentCoordinateQualification: NOT_ESTABLISHED
       productionEligible: false
       verifiedDownloadReadbackBinding:
-        decisionRef: PXD-267
+        decisionRef: PXD-271
         p0BindingSource: ".product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-13/developmentOnlyExample/verifiedDownloadReadbackBinding"
+        p2TransportSource: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/@path=/dev/v1/artifacts/{artifactId}/content/ownerDefinedConsumerBindings/@id=media.dev.http-support.j13-spatial-download.v1
         actionRef: media.action.inspect-output-preview-and-version
         operationRef: media.operation.action.inspect-output-preview-and-version
         channelRef: media.channel.web
@@ -365,7 +393,7 @@ caseExperiences:
         metadataRoute: GET /dev/v1/creative-outputs/{outputId}
         contentRoute: GET /dev/v1/artifacts/{artifactId}/content
         selector: outputId returned by the same PXD-253 local GLB export; reopened artifactId must equal that outputId
-        exactVersion: If-Match uses the immutable sha256 artifactVersionId returned by the reopened output metadata
+        exactVersion: Opaque artifactVersionId from reopened output metadata is the versionId query value; its registered content SHA-256 is the If-Match sha256:<hex> validator
         consumer: Verified GLB download/readback after checking registered byte count, Content-Type, and SHA-256
         hostScope: authenticated DEV_ONLY host tenant and principal
         p1MachineState: NONE; read-only query

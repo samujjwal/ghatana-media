@@ -10,6 +10,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaChildJobDispatcher;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStoreConflictException;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ParentCancellationContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
@@ -602,14 +603,19 @@ class DelegatingMultimodalProviderTest {
                     .with(JobType.SPEECH_TO_TEXT, JobStatus.RUNNING, Map.of())
                     .with(JobType.VISION, JobStatus.RUNNING, Map.of());
             var cancellation = new Cancellation();
+            var parentCancellation = new ParentCancellationContext(
+                    "tenant-a", "job-1", "cancel-req-1", "corr-1", "cancel-event-1", "USER_REQUEST");
             var future = provider.processAttempt(
                     context(cancellation, dispatcher, twoChildRequest()), attempt());
             assertThat(dispatcher.submits.get()).isEqualTo(2);
-            cancellation.cancel();
+            cancellation.cancel(parentCancellation);
             var submission = future.get(10, TimeUnit.SECONDS);
             assertThat(submission.finality()).isEqualTo(AttemptFinality.UNKNOWN);
             assertThat(dispatcher.cancelledJobIds()).containsExactlyInAnyOrder(
                     "job-req-1:stt", "job-req-1:vision");
+            assertThat(dispatcher.parentCancellations()).containsOnlyKeys(
+                    "job-req-1:stt", "job-req-1:vision").allSatisfy((childId, propagated) ->
+                            assertThat(propagated).isEqualTo(parentCancellation));
         } finally {
             scheduler.shutdownNow();
         }
@@ -1058,6 +1064,7 @@ class DelegatingMultimodalProviderTest {
         private final Map<JobType, JobStatus> statuses = new ConcurrentHashMap<>();
         private final Map<JobType, Map<String, Object>> results = new ConcurrentHashMap<>();
         private final Map<JobType, RuntimeException> failures = new ConcurrentHashMap<>();
+        private final Map<String, ParentCancellationContext> parentCancellations = new ConcurrentHashMap<>();
         private final java.util.Set<String> cancelled = ConcurrentHashMap.newKeySet();
         private final AtomicInteger submits = new AtomicInteger();
         private JobStatus defaultStatus = JobStatus.COMPLETED;
@@ -1082,6 +1089,10 @@ class DelegatingMultimodalProviderTest {
 
         java.util.Set<String> cancelledJobIds() {
             return cancelled;
+        }
+
+        Map<String, ParentCancellationContext> parentCancellations() {
+            return parentCancellations;
         }
 
         @Override public ProcessingJob submitChild(ProcessingJobRequest childRequest) {
@@ -1131,6 +1142,11 @@ class DelegatingMultimodalProviderTest {
             if (jobs.values().stream().anyMatch(job -> job.jobId().equals(jobId)
                     && job.status() == JobStatus.CANCELLED)) cancelled.add(jobId);
             return CancellationOutcome.CONFIRMED;
+        }
+
+        @Override public CancellationOutcome cancelChild(String jobId, ParentCancellationContext parentRequest) {
+            parentCancellations.put(jobId, parentRequest);
+            return cancelChild(jobId);
         }
     }
 }

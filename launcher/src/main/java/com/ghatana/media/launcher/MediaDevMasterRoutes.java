@@ -181,7 +181,7 @@ final class MediaDevMasterRoutes {
     private static Map<String, Object> artifactView(MediaArtifact artifact) {
         return Map.of(
                 "artifactId", artifact.artifactId(),
-                "artifactVersionId", artifact.version().value(),
+                "artifactVersionId", artifact.versionId(),
                 "contentType", artifact.contentType(),
                 "sizeBytes", artifact.sizeBytes(),
                 "sha256", artifact.sha256(),

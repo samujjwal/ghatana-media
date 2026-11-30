@@ -107,8 +107,10 @@ class MediaDevSimulationIT {
             assertThat(status.path("productionEligible").asBoolean()).isFalse();
 
             // ---------------------------------------------------------------- Newton vector (mixed units)
-            JsonNode newton = solve("newton-" + run, scenario(m("type", "NEWTON_CONSTANT_FORCE", "mass", q(2000, "g"), "force", q(6000, "mN")),
-                    m("position", q(0, "m"), "velocity", q(0, "m/s")), solverPolicy(2000, "ms", 0.5, 1e-4, 1000, "ADAPTIVE")), 201);
+            String newtonRequestId = "j14-sdk-newton-" + run;
+            JsonNode newton = solveThroughInstalledClient(newtonRequestId,
+                    scenario(m("type", "NEWTON_CONSTANT_FORCE", "mass", q(2000, "g"), "force", q(6000, "mN")),
+                            m("position", q(0, "m"), "velocity", q(0, "m/s")), solverPolicy(2000, "ms", 0.5, 1e-4, 1000, "ADAPTIVE")));
             JsonNode newtonDoc = stored(newton);
             JsonNode newtonLast = lastRow(newtonDoc);
             assertThat(newtonLast.get(0).asDouble()).isEqualTo(2.0);
@@ -329,13 +331,13 @@ class MediaDevSimulationIT {
             satisfied.put("constraints", List.of(m("id", "amplitude", "observable", "POSITION_X", "aggregate", "MAX", "op", "LE", "limit", q(0.2, "m")),
                     m("id", "energy", "observable", "TOTAL_ENERGY", "aggregate", "FINAL", "op", "GE", "limit", q(0.01, "J"))));
             String passed15RequestId = "validated-" + run;
-            JsonNode passed15 = solve(passed15RequestId, satisfied, 201);
+            JsonNode passed15 = solveThroughInstalledClient(passed15RequestId, satisfied);
             assertThat(passed15.path("outcome").asString()).isEqualTo("COMPLETED");
             String passed15SimulationId = passed15.path("simulationId").asString();
             String passed15ArtifactSha = passed15.path("resultArtifact").path("sha256").asString();
             JsonNode passed15Doc = stored(passed15);
             assertThat(passed15Doc.path("scope").asString()).isEqualTo("DEV_ONLY");
-            assertThat(passed15Doc.path("evidenceClass").asString()).isEqualTo("SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE");
+            assertThat(passed15Doc.path("evidenceClass").asString()).isEqualTo("DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE");
             assertThat(passed15Doc.path("productionEligible").asBoolean()).isFalse();
             assertThat(passed15Doc.path("requestId").asString()).isEqualTo(passed15RequestId);
             String passed15ScenarioSha = passed15Doc.path("scenarioSha256").asString();
@@ -364,18 +366,20 @@ class MediaDevSimulationIT {
             assertThat(send(port, tenant, issueDevToken(tenant, "someone-else-" + run), "GET", SIMS + "/" + simId, null).statusCode()).isEqualTo(404);
             assertThat(send(port, tenant, token, "GET", SIMS + "/" + anim.path("plotArtifact").path("artifactId").asString(), null).statusCode())
                     .as("a plot artifact id is not a simulation id").isEqualTo(404);
-            HttpResponse<String> foreignRun = send(port, otherTenant, otherToken, "POST", SIMS, body("newton-" + run, newtonScenario()));
+            HttpResponse<String> foreignRun = send(port, otherTenant, otherToken, "POST", SIMS, body(newtonRequestId, newtonScenario()));
             assertThat(foreignRun.statusCode()).as("the same requestId in another tenant is its own request").isEqualTo(201);
             assertThat(JSON.readTree(foreignRun.body()).path("simulationId").asString()).isNotEqualTo(simId);
             assertThat(rows(otherTenant, principal, "SIMULATION")).isPositive();
             int rowsBeforeReplay = rows(tenant, principal, "SIMULATION");
-            JsonNode replay = solve("newton-" + run, newtonScenario(), 200);
+            JsonNode replay = solve(newtonRequestId, newtonScenario(), 200);
             assertThat(replay.path("replayed").asBoolean()).isTrue();
             assertThat(replay.path("simulationId").asString()).isEqualTo(simId);
-            assertThat(replay.path("result").path("trace").toString()).isEqualTo(newton.path("result").path("trace").toString());
+            assertThat(replay.path("resultArtifact").path("sha256").asString())
+                    .as("idempotent replay returns the exact stored scientific result")
+                    .isEqualTo(newton.path("resultArtifact").path("sha256").asString());
             Map<String, Object> changed = newtonScenario();
             ((Map<String, Object>) ((Map<String, Object>) changed.get("model")).get("force")).put("value", 7000);
-            JsonNode reused = expect("newton-" + run, changed, 409, "SIMULATION_REQUEST_ID_REUSED");
+            JsonNode reused = expect(newtonRequestId, changed, 409, "SIMULATION_REQUEST_ID_REUSED");
             assertThat(reused.path("error").path("message").asString()).contains("different scenario");
             assertThat(rows(tenant, principal, "SIMULATION")).as("replay and the 409 registered nothing").isEqualTo(rowsBeforeReplay);
 
@@ -444,17 +448,21 @@ class MediaDevSimulationIT {
             assertThat(passed15RequestReplay.path("simulationId").asString()).isEqualTo(passed15SimulationId);
             assertThat(passed15RequestReplay.path("resultArtifact").path("sha256").asString()).isEqualTo(passed15ArtifactSha);
             JsonNode newtonAfter = get(port, tenant, token, SIMS + "/" + simId, 200);
-            assertThat(newtonAfter.path("result").path("trace").toString()).isEqualTo(newton.path("result").path("trace").toString());
+            assertThat(newtonAfter.path("resultArtifact").path("sha256").asString())
+                    .isEqualTo(newton.path("resultArtifact").path("sha256").asString());
             for (Map.Entry<String, String> entry : abstainedIds.entrySet()) {
                 JsonNode reopened = get(port, tenant, token, SIMS + "/" + entry.getValue(), 200);
                 assertThat(reopened.path("outcome").asString()).isEqualTo("ABSTAINED");
                 assertThat(reopened.path("result").path("reasons").get(0).path("code").asString()).isEqualTo(entry.getKey());
             }
-            JsonNode replayAfterRestart = solve("newton-" + run, newtonScenario(), 200);
+            JsonNode replayAfterRestart = solve(newtonRequestId, newtonScenario(), 200);
             assertThat(replayAfterRestart.path("simulationId").asString()).isEqualTo(simId);
+            assertThat(replayAfterRestart.path("resultArtifact").path("sha256").asString())
+                    .isEqualTo(newton.path("resultArtifact").path("sha256").asString());
             JsonNode again = solve("newton-again-" + run, newtonScenario(), 201);
-            assertThat(again.path("result").path("trace").toString()).as("a new run after a restart reproduces the trace bit for bit")
-                    .isEqualTo(newton.path("result").path("trace").toString());
+            assertThat(stored(again).path("trace").toString())
+                    .as("a new run after a restart reproduces the stored trace bit for bit")
+                    .isEqualTo(newtonDoc.path("trace").toString());
             JsonNode springAgain = solve("spring-restart-" + run, scenario(m("type", "DAMPED_SPRING", "mass", q(mass, "kg"),
                     "springConstant", q(k, "N/m"), "damping", q(1.2, "kg/s")), m("position", q(0.1, "m"), "velocity", q(0.3, "m/s")),
                     solverPolicy(3.0, "s", 0.05, 1e-5, 10_000, "ADAPTIVE")), 201);
@@ -601,6 +609,69 @@ class MediaDevSimulationIT {
         HttpResponse<String> response = send(port, tenant, token, "POST", SIMS, body(requestId, scenario));
         assertThat(response.statusCode()).as(response.body().length() > 2000 ? response.body().substring(0, 2000) : response.body()).isEqualTo(status);
         return JSON.readTree(response.body());
+    }
+
+    /** Drives the exact PXD-252 request through the built public SDK and reads it back from the real launcher. */
+    private JsonNode solveThroughInstalledClient(String requestId, Map<String, Object> scenario) throws Exception {
+        Path repoRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
+        while (!Files.isRegularFile(repoRoot.resolve("settings.gradle.kts"))) {
+            repoRoot = repoRoot.getParent();
+            assertThat(repoRoot).as("Media standalone repository root").isNotNull();
+        }
+        Path clientPackage = repoRoot.resolve("libs/audio-video-client");
+        Path consumer = clientPackage.resolve("scripts/j14-simulation-sdk-consumer.mjs");
+        assertThat(Files.isRegularFile(clientPackage.resolve("dist/dev-simulation.js")))
+                .as("built public SDK; run pnpm --filter @audio-video/client build before the host selector")
+                .isTrue();
+        assertThat(Files.isRegularFile(consumer)).as("source-free SDK integration consumer").isTrue();
+        Path output = Files.createTempFile("media-j14-sdk-consumer-", ".json");
+        Process process = null;
+        try {
+            ProcessBuilder builder = new ProcessBuilder("node", consumer.toString());
+            builder.directory(clientPackage.toFile());
+            builder.redirectErrorStream(true);
+            builder.redirectOutput(output.toFile());
+            builder.environment().put("MEDIA_DEV_SIMULATION_BASE_URL", "http://127.0.0.1:" + port);
+            builder.environment().put("MEDIA_DEV_SIMULATION_TENANT_ID", tenant);
+            builder.environment().put("MEDIA_DEV_SIMULATION_PRINCIPAL_ID", principal);
+            builder.environment().put("MEDIA_DEV_SIMULATION_TOKEN", token);
+            process = builder.start();
+            try (var stdin = process.getOutputStream()) {
+                stdin.write(body(requestId, scenario).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            assertThat(process.waitFor(60, TimeUnit.SECONDS)).as("installed SDK host call completes").isTrue();
+            String outputText = Files.readString(output);
+            assertThat(process.exitValue()).as(outputText).isZero();
+            JsonNode envelope = JSON.readTree(outputText);
+            JsonNode run = envelope.path("run");
+            assertThat(run.path("outcome").asString()).isEqualTo("COMPLETED");
+            assertThat(run.path("replayed").asBoolean()).isFalse();
+            assertThat(run.path("lineage").path("requestId").asString()).isEqualTo(requestId);
+            assertThat(run.path("lineage").path("evidenceClass").asString())
+                    .isEqualTo("DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE");
+            assertThat(run.path("lineage").path("productionEligible").asBoolean()).isFalse();
+            assertThat(envelope.path("readback").path("simulationId").asString()).isEqualTo(run.path("simulationId").asString());
+            assertThat(envelope.path("readback").path("replayed").asBoolean()).isTrue();
+            String resultVersionId = run.path("resultArtifact").path("artifactVersionId").asString();
+            String resultSha256 = run.path("resultArtifact").path("sha256").asString();
+            String plotVersionId = run.path("plotArtifact").path("artifactVersionId").asString();
+            String plotSha256 = run.path("plotArtifact").path("sha256").asString();
+            JsonNode readback = envelope.path("readback");
+            assertThat(resultVersionId).isNotBlank().isNotEqualTo("sha256:" + resultSha256);
+            assertThat(plotVersionId).isNotBlank().isNotEqualTo("sha256:" + plotSha256);
+            assertThat(readback.path("resultArtifact").path("artifactVersionId").asString()).isEqualTo(resultVersionId);
+            assertThat(readback.path("resultArtifact").path("sha256").asString()).isEqualTo(resultSha256);
+            assertThat(readback.path("plotArtifact").path("artifactVersionId").asString()).isEqualTo(plotVersionId);
+            assertThat(readback.path("plotArtifact").path("sha256").asString()).isEqualTo(plotSha256);
+            assertThat(readback.path("lineage").path("siblings").path("plot").path("artifactVersionId").asString())
+                    .isEqualTo(plotVersionId);
+            assertThat(envelope.path("plotReadbackSha256").asString())
+                    .isEqualTo(plotSha256);
+            return run;
+        } finally {
+            if (process != null && process.isAlive()) process.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+            Files.deleteIfExists(output);
+        }
     }
 
     private JsonNode expect(String requestId, Map<String, Object> scenario, int status, String code) throws Exception {

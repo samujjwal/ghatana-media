@@ -408,6 +408,16 @@ records:
     sourceProjection:
       path: { sessionId: { canonical: ownerRequest.sessionId, disposition: EXACT_IDENTITY_ONLY } }
       headers: { tenant: trustedContext.tenantId, principal: trustedContext.principalId }
+      scopedSnapshot:
+        sourceStoreId: postgresql
+        sourceRecord: providers/aws-postgresql/src/main/resources/db/media-runtime/V001__media_runtime_state.sql#media_stream_sessions
+        rowPredicate: [trustedContext.tenantId, ownerRequest.sessionId, trustedContext.principalId]
+        principalCheck: SQL_PREDICATE_BEFORE_ROW_DISCLOSURE
+        rowVersion: postgresql-stream-session-row-v1:<decimal version>
+        observedAt: PostgreSQL statement_timestamp() returned by the same SELECT as state and version
+        stateAuthorityRef: media.authority.stream-session-store.postgresql.v1
+        stateEvidenceRef: media.evidence.stream-session-row.v1:<readVersion>; scoped to trusted tenant/session
+        evidenceLifetime: EPHEMERAL_POINT_IN_TIME_READ_RECEIPT; no historical replay or future-currentness
     rejectBeforeRead: [host-identity-unavailable, unauthorized-scope, source-state-or-authority-evidence-unavailable]
     legacyResultProjection:
       disposition: LEGACY_OBSERVATION_ONLY

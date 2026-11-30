@@ -7,6 +7,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamSessionStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionReadSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTime;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SourcePresentationTimeStatus;
@@ -182,6 +183,45 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             return row == null ? Optional.empty() : Optional.of(row.session());
         } catch (SQLException failure) {
             throw databaseFailure("find Media stream session", failure);
+        }
+    }
+
+    @Override
+    public Optional<StreamSessionReadSnapshot> readStateSnapshot(
+            String tenantId, String principalId, String sessionId) {
+        ensureOpen();
+        requireScopedIdentity(tenantId, principalId, sessionId);
+        try (Connection connection = state.connection()) {
+            boolean postgres = connection.getMetaData().getDatabaseProductName()
+                    .toLowerCase(java.util.Locale.ROOT).contains("postgresql");
+            String observedAtExpression = postgres ? "statement_timestamp()" : "CURRENT_TIMESTAMP";
+            String sql = "SELECT state,version," + observedAtExpression + " AS observed_at "
+                    + "FROM media_stream_sessions WHERE tenant_id=? AND session_id=? AND principal_id=?";
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setString(1, tenantId);
+                statement.setString(2, sessionId);
+                statement.setString(3, principalId);
+                try (ResultSet result = statement.executeQuery()) {
+                    if (!result.next()) return Optional.empty();
+                    long version = result.getLong("version");
+                    boolean missingVersion = result.wasNull();
+                    java.sql.Timestamp observedAt = result.getTimestamp("observed_at");
+                    if (missingVersion || observedAt == null || version < 1) {
+                        throw new IllegalStateException("Media stream state snapshot is incomplete");
+                    }
+                    return Optional.of(new StreamSessionReadSnapshot(
+                            sessionId, result.getString("state"), version, observedAt.toInstant()));
+                }
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read exact Media stream state snapshot", failure);
+        }
+    }
+
+    private static void requireScopedIdentity(String tenantId, String principalId, String sessionId) {
+        if (tenantId == null || tenantId.isBlank() || principalId == null || principalId.isBlank()
+                || sessionId == null || sessionId.isBlank()) {
+            throw new IllegalArgumentException("tenant, principal, and session identity are required");
         }
     }
 

@@ -64,6 +64,7 @@ class MediaDevRightsRestartIT {
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            environment.put("MEDIA_DEV_REVIEW_ENABLED", "true");
             environment.put("MEDIA_DELIVERY_DEV_ENABLED", "true");
             environment.put("MEDIA_DELIVERY_DEV_DESTINATION_DIR", destination.toString());
             String uploaderToken = issueDevToken(tenant, uploader, "media:delivery:dev:export", "media:delivery:dev:read");
@@ -74,7 +75,26 @@ class MediaDevRightsRestartIT {
             byte[] content = noisePng();
             String artifactId = upload(port, tenant, uploader, uploaderToken, run, "rights-" + run + ".png",
                     "image/png", content);
-            String versionId = "sha256:" + sha256(content);
+            String versionId = storedArtifact(POSTGRES, tenant, uploader, artifactId).versionId();
+
+            // DEV_ONLY assigned review is a separate delivery prerequisite; this synthetic decision does not
+            // establish human or production approval. Rights denial below therefore exercises the exact rights gate.
+            String reviewCaseId = post(port, tenant, uploaderToken, "/dev/v1/reviews", Map.of("subject", Map.of(
+                    "kind", "ARTIFACT_VERSION", "artifactId", artifactId, "artifactVersionId", versionId)), 201)
+                    .path("reviewCaseId").asString();
+            post(port, tenant, uploaderToken, "/dev/v1/reviews/" + reviewCaseId + "/assignments", Map.of(
+                    "requestId", "review-assign-" + run, "expectedCaseRevision", 0,
+                    "reviewerPrincipalId", reviewer, "scopes", List.of("APPROVAL"),
+                    "expiresAt", java.time.Instant.now().plus(java.time.Duration.ofMinutes(20)).toString()), 201);
+            long decisionCaseRevision = get(port, tenant, reviewerToken,
+                    "/dev/v1/reviews/" + reviewCaseId, 200).path("caseRevision").asLong();
+            JsonNode reviewDecision = post(port, tenant, reviewerToken,
+                    "/dev/v1/reviews/" + reviewCaseId + "/decisions", Map.of(
+                    "requestId", "review-decision-" + run, "expectedCaseRevision", decisionCaseRevision,
+                    "decision", "ACCEPT",
+                    "reason", "TEST: synthetic DEV_ONLY assigned reviewer on the exact version",
+                    "scope", "APPROVAL", "confirmed", true), 201);
+            assertThat(reviewDecision.path("establishesApproval").asBoolean()).isFalse();
 
             // Delivery without any statement is refused and writes nothing.
             String refusedRequest = "rights-none-" + run;

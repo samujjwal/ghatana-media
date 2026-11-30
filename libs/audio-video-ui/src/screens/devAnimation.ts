@@ -46,6 +46,9 @@ const isRecord = (value: unknown): value is Json => !!value && typeof value === 
 const str = (value: unknown): string | null => typeof value === "string" && value.length > 0 ? value : null;
 const finite = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) ? value : null;
 const SHA = /^[0-9a-f]{64}$/u;
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const isOpaqueVersionId = (value: string): boolean => OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
 
 // ---------------------------------------------------------------------------------------------- status
 
@@ -122,7 +125,7 @@ function parseArtifact(value: unknown): RegisteredArtifact | null {
   const version = str(value.artifactVersionId);
   const sha = str(value.sha256);
   const contentType = str(value.contentType);
-  if (!artifactId || !version || !sha || !contentType || !SHA.test(sha) || version !== `sha256:${sha}`) return null;
+  if (!artifactId || !version || !isOpaqueVersionId(version) || !sha || !SHA.test(sha) || !contentType) return null;
   return { artifactId, artifactVersionId: version, contentType, sizeBytes: finite(value.sizeBytes), sha256: sha };
 }
 

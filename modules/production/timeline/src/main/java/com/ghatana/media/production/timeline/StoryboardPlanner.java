@@ -329,7 +329,7 @@ public final class StoryboardPlanner {
             tenantId = required(tenantId, "sceneRef.tenantId");
             projectId = ownerOpaqueId(projectId, "sceneRef.projectId");
             sceneGraphId = ownerOpaqueId(sceneGraphId, "sceneRef.sceneGraphId");
-            semanticVersion = ownerSemanticVersion(semanticVersion, "sceneRef.semanticVersion");
+            semanticVersion = ownerSceneGraphVersion(semanticVersion, "sceneRef.semanticVersion");
         }
     }
 
@@ -758,5 +758,13 @@ public final class StoryboardPlanner {
             throw new IllegalArgumentException(name + " must match the 1-128 character owner version format");
         }
         return value;
+    }
+
+    private static String ownerSceneGraphVersion(String value, String name) {
+        String version = ownerSemanticVersion(value, name);
+        if (version.matches("(?i)sha256:[a-f0-9]{64}")) {
+            throw new IllegalArgumentException(name + " must not be a content digest");
+        }
+        return version;
     }
 }

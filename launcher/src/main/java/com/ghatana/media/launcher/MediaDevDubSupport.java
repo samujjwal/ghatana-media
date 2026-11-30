@@ -54,7 +54,7 @@ final class MediaDevDubSupport {
 
     MediaArtifact exact(String tenantId, String principalId, String artifactId, String versionId) {
         return runtime.artifact(tenantId, principalId, artifactId)
-                .filter(found -> found.version().value().equals(versionId))
+                .filter(found -> found.versionId().equals(versionId))
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
     }
 
@@ -101,7 +101,7 @@ final class MediaDevDubSupport {
         List<String> roles = new ArrayList<>(List.of("input"));
         for (int hop = 0; hop < queue.size() && hop < MAX_CHAIN; hop++) {
             MediaArtifact artifact = queue.get(hop);
-            if (!seen.add(artifact.artifactId() + "@" + artifact.version().value())) continue;
+            if (!seen.add(artifact.artifactId() + "@" + artifact.versionId())) continue;
             // The artifacts this one was derived from (an unknown one is a missing source version, never skipped).
             List<MediaArtifact> parents = new ArrayList<>();
             List<String> parentRoles = new ArrayList<>();
@@ -117,7 +117,7 @@ final class MediaDevDubSupport {
             Resolution resolution;
             try {
                 resolution = resolver.resolve(new MediaRightsConsentContracts.ResolutionRequest(tenantId,
-                        artifact.artifactId(), artifact.version().value(), artifact.sha256(),
+                        artifact.artifactId(), artifact.versionId(), artifact.sha256(),
                         MediaRightsConsentContracts.Scope.PROCESSING));
             } catch (RuntimeException unavailable) {
                 resolution = null;
@@ -125,7 +125,7 @@ final class MediaDevDubSupport {
             Map<String, Object> subject = new LinkedHashMap<>();
             subject.put("subject", roles.get(hop));
             subject.put("artifactId", artifact.artifactId());
-            subject.put("artifactVersionId", artifact.version().value());
+            subject.put("artifactVersionId", artifact.versionId());
             // The DEV rights authority answers DENIED (not UNAVAILABLE) for an artifact that has no statement at all, so for
             // a derivative DENIED means "no statement of its own"; its rights come from its root source.
             boolean noStatement = resolution == null
@@ -204,7 +204,7 @@ final class MediaDevDubSupport {
     static Map<String, Object> ref(MediaArtifact artifact) {
         Map<String, Object> ref = new LinkedHashMap<>();
         ref.put("artifactId", artifact.artifactId());
-        ref.put("artifactVersionId", artifact.version().value());
+        ref.put("artifactVersionId", artifact.versionId());
         ref.put("sha256", artifact.sha256());
         return ref;
     }
@@ -215,7 +215,7 @@ final class MediaDevDubSupport {
         view.put("outputId", artifact.artifactId());
         view.put("artifact", Map.of(
                 "artifactId", artifact.artifactId(),
-                "artifactVersionId", artifact.version().value(),
+                "artifactVersionId", artifact.versionId(),
                 "contentType", artifact.contentType(),
                 "sizeBytes", artifact.sizeBytes(),
                 "sha256", artifact.sha256(),

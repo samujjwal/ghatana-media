@@ -1,6 +1,6 @@
 schemaVersion: media.scenario-fixture-registry.v1
 productId: media
-status: 30-of-30-journeys-and-130-of-130-steps-have-bounded-synthetic-definition-oracles; owner-acceptance-open; runtime-not-admitted
+status: 30-of-30-journeys-and-131-of-131-steps-have-bounded-synthetic-definition-oracles; owner-acceptance-open; runtime-not-admitted
 contentPolicy: .product-experience/pdp-0-product-truth/content-intent.yaml
 journeyCoverage:
   status: 31-rich-state-scenarios-seeded-across-4-of-30-journeys; bounded-step-definition-oracles-cover-all-30; owner-outcomes-not-accepted
@@ -1227,13 +1227,30 @@ unseededJourneyFixtureAudit:
       ownerAcceptedOutcomeOracle: false
     - journeyRef: J-15
       journeyContractRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml
-      operationDefinitionFixtureRef: media.definition-fixture.j-15.j-15.step-01
-      operationDefinitionFixtureSourceRef: .product-experience/pdp-3-product-experience/scenario-fixture-registry.yaml#/operationFamilyDefinitionFixtures/records/11
+      operationDefinitionFixtureRef: media.definition-fixture.j-15.j-15.run-dev-only-simulation
+      operationDefinitionFixtureSourceRef: .product-experience/pdp-3-product-experience/scenario-fixture-registry.yaml#/operationFamilyDefinitionFixtures/records/26
       scenarioRefs: []
-      oracleStepCount: 4
+      oracleStepCount: 5
       oracleSteps:
         - sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
           oracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/0
+          branchCaseCounts:
+            positiveCases: 1
+            deniedCases: 1
+            unknownCases: 1
+          actionRef: media.action.run-dev-only-simulation
+          operationRefs:
+            - media.operation-slice.run-dev-only-simulation
+          stateRefs: []
+          guardRefs:
+            - exact-PXD-244-undamped-spring-scenario
+            - authenticated-DEV_ONLY-host-tenant-and-principal
+            - current-media-project-dev-write-and-artifact-read-create-permissions
+            - bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario
+          fixtureOracleStatus: EXACT_STEP_ORACLE_AND_FIXTURE_COVERAGE_LINKED
+          scenarioRefs: []
+        - sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+          oracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/1
           branchCaseCounts:
             positiveCases: 1
             deniedCases: 1
@@ -1245,8 +1262,8 @@ unseededJourneyFixtureAudit:
           guardRefs: *a10
           fixtureOracleStatus: EXACT_STEP_ORACLE_AND_FIXTURE_COVERAGE_LINKED
           scenarioRefs: []
-        - sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
-          oracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/1
+        - sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+          oracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/2
           branchCaseCounts:
             positiveCases: 1
             deniedCases: 1
@@ -1258,8 +1275,8 @@ unseededJourneyFixtureAudit:
           guardRefs: *a6
           fixtureOracleStatus: EXACT_STEP_ORACLE_AND_FIXTURE_COVERAGE_LINKED
           scenarioRefs: []
-        - sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
-          oracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/2
+        - sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+          oracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/3
           branchCaseCounts:
             positiveCases: 1
             deniedCases: 1
@@ -1271,8 +1288,8 @@ unseededJourneyFixtureAudit:
           guardRefs: *a4
           fixtureOracleStatus: EXACT_STEP_ORACLE_AND_FIXTURE_COVERAGE_LINKED
           scenarioRefs: []
-        - sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
-          oracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/3
+        - sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
+          oracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/4
           branchCaseCounts:
             positiveCases: 1
             deniedCases: 1
@@ -2295,7 +2312,7 @@ unseededJourneyFixtureAudit:
   branchApplicabilityAudit:
     status: SOURCE_BACKED_CONDITIONAL_DISPOSITIONS; NO TYPED STATE, AUTHORITY, RESULT, OR REPLAY EVIDENCE IS GENERATED
     journeyCount: 26
-    stepCount: 106
+    stepCount: 107
     versionBoundJourneyCount: 25
     versionUnboundJourneyRefs:
       - J-28
@@ -4309,9 +4326,9 @@ unseededJourneyFixtureAudit:
           runtimeAdmission: NOT_ADMITTED
         - fixtureRef: media.definition-recovery-no-query.j-15.j-15.step-01
           journeyRef: J-15
-          stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
-          recoverySourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0/recovery
-          recoveryOracleStepRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/0
+          stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+          recoverySourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1/recovery
+          recoveryOracleStepRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/1
           boundOperationRefs:
             - media.operation.action.inspect-simulation-result
           oracleKind: SAFE_NO_QUERY_UNKNOWN_WHILE_TYPED_RECOVERY_IS_UNIMPLEMENTED
@@ -4325,9 +4342,9 @@ unseededJourneyFixtureAudit:
           runtimeAdmission: NOT_ADMITTED
         - fixtureRef: media.definition-recovery-no-query.j-15.j-15.step-02
           journeyRef: J-15
-          stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
-          recoverySourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1/recovery
-          recoveryOracleStepRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/1
+          stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+          recoverySourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2/recovery
+          recoveryOracleStepRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/2
           boundOperationRefs:
             - media.operation.action.review-processing-parameters
           oracleKind: SAFE_NO_QUERY_UNKNOWN_WHILE_TYPED_RECOVERY_IS_UNIMPLEMENTED
@@ -4341,9 +4358,9 @@ unseededJourneyFixtureAudit:
           runtimeAdmission: NOT_ADMITTED
         - fixtureRef: media.definition-recovery-no-query.j-15.j-15.step-03
           journeyRef: J-15
-          stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
-          recoverySourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2/recovery
-          recoveryOracleStepRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/2
+          stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+          recoverySourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3/recovery
+          recoveryOracleStepRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/3
           boundOperationRefs:
             - media.operation.action.inspect-quality-evidence
           oracleKind: SAFE_NO_QUERY_UNKNOWN_WHILE_TYPED_RECOVERY_IS_UNIMPLEMENTED
@@ -4357,9 +4374,9 @@ unseededJourneyFixtureAudit:
           runtimeAdmission: NOT_ADMITTED
         - fixtureRef: media.definition-recovery-no-query.j-15.j-15.step-04
           journeyRef: J-15
-          stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
-          recoverySourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3/recovery
-          recoveryOracleStepRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/3
+          stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
+          recoverySourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4/recovery
+          recoveryOracleStepRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/4
           boundOperationRefs:
             - media.operation.action.compare-candidate-on-metric
           oracleKind: SAFE_NO_QUERY_UNKNOWN_WHILE_TYPED_RECOVERY_IS_UNIMPLEMENTED
@@ -4367,6 +4384,24 @@ unseededJourneyFixtureAudit:
           conditionEvaluated: false
           expectedObservation: UNKNOWN
           expectedDecision: HOLD_WITHOUT_EFFECT_OR_REPLAY
+          dispatch: NEVER
+          replay: NEVER
+          ownerAcceptedOutcomeOracle: false
+          runtimeAdmission: NOT_ADMITTED
+        - fixtureRef: media.definition-recovery-same-identity.j-15.j-15.run-dev-only-simulation
+          journeyRef: J-15
+          stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+          recoverySourceRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0/recovery
+          recoveryOracleStepRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/0
+          boundOperationRefs:
+            - media.operation-slice.run-dev-only-simulation
+          oracleKind: SOURCE_BOUND_SAME_IDENTITY_RECONCILE_OR_RESUME; NOT_EXECUTED
+          sourceRuleRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/idempotency/unknownReplay
+          sameIdentityFields: [trusted tenant, trusted principal, requestId, unchanged canonical scenario]
+          synthetic: true
+          conditionEvaluated: false
+          expectedObservation: UNKNOWN
+          expectedDecision: OUTCOME_UNKNOWN_RECONCILE_SAME_TRUSTED_IDENTITY_AND_UNCHANGED_SCENARIO
           dispatch: NEVER
           replay: NEVER
           ownerAcceptedOutcomeOracle: false
@@ -5135,22 +5170,24 @@ unseededJourneyFixtureAudit:
         sourceRefs:
           - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml
           - .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20
-        stepCount: 4
-        guardedBranchStepCount: 4
-        denialCaseCount: 4
+        stepCount: 5
+        guardedBranchStepCount: 5
+        denialCaseCount: 5
         denialDisposition: CONDITIONAL_GUARD_VERDICT_ONLY; exact denied actor/policy fact is not a typed fixture
-        unknownCaseCount: 4
+        unknownCaseCount: 5
         unknownDisposition: CONDITIONAL_GUARD_VERDICT_ONLY; exact effect/result identity and unknown evidence are not a typed fixture
         identityUnresolvedStepCount: 0
-        versionBoundStepCount: 4
+        versionBoundStepCount: 5
         staleRuleSourceRef: .product-experience/pdp-3-product-experience/step-version-binding-contracts.yaml
         staleDisposition: CONDITIONAL_EXACT_VERSION_GUARD; source maps missing/stale/foreign/mismatched tuple to UNKNOWN; no
           version values or state are projected
         staleNamedOracleCaseRefs: []
         unknownOutcomeOperationRefs: []
-        recoveryRuleSourceStepCount: 4
-        recoveryDisposition: UNIMPLEMENTED_TYPED_RECOVERY_OBSERVATION; applies only to this row's recoveryRuleSourceStepCount. No
-          complete same-identity query/result join supplies recovery evidence; condition unevaluated, dispatch/replay NEVER.
+        recoveryRuleSourceStepCount: 5
+        recoveryDisposition: PXD-273_BINDS_ONE_SAME_IDENTITY_RECONCILE_OR_RESUME_RULE; the other four query-recovery rules remain UNKNOWN without dispatch or a new identity.
+        boundRecoveryObservationQueryStepCount: 0
+        boundSameIdentityOperationRecoveryStepCount: 1
+        unimplementedRecoveryRuleSourceStepCount: 4
         runtimeAdmission: NOT_ADMITTED
         ownerAcceptedOutcomeOracle: false
       - journeyRef: J-16
@@ -5470,7 +5507,7 @@ unseededJourneyFixtureAudit:
 operationFamilyDefinitionFixtures:
   status: SYNTHETIC_SCHEMA_SHAPES_ONLY; NOT OWNER RESULTS; NOT DISPATCHED; RUNTIME_NOT_ADMITTED
   source: step-definition-oracles.yaml exact step operation binding plus operations.yaml requestSchema/resultSchema
-  fixtureCount: 26
+  fixtureCount: 27
   records:
     - fixtureId: media.definition-fixture.j-04.j-04.step-02
       definitionFixtureRef: media.definition-fixture.j-04.j-04.step-02
@@ -5881,7 +5918,7 @@ operationFamilyDefinitionFixtures:
       definitionFixtureRef: media.definition-fixture.j-15.j-15.step-01
       journeyRef: J-15
       stepId: J-15.step-01
-      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
       actionRef: media.action.inspect-simulation-result
       capabilityRef: null
       operationRef: media.operation.action.inspect-simulation-result
@@ -6423,6 +6460,47 @@ operationFamilyDefinitionFixtures:
         - resolve-the-current-workspace-and-exact-target-before-access-or-change
         - confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects
         - preserve-the-requested-context-and-exact-version-across-recovery
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+
+
+    - fixtureId: media.definition-fixture.j-15.j-15.run-dev-only-simulation
+      definitionFixtureRef: media.definition-fixture.j-15.j-15.run-dev-only-simulation
+      journeyRef: J-15
+      stepId: J-15.run-dev-only-simulation
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+      actionRef: media.action.run-dev-only-simulation
+      capabilityRef: media.simulation.scientific-demo
+      operationRef: media.operation-slice.run-dev-only-simulation
+      operationKind: COMMAND
+      requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/requestSchema
+      resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/resultSchema
+      sourceCaseRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/developmentOnlyExample/primaryHosted
+      guardRefs:
+        - exact-PXD-244-undamped-spring-scenario
+        - authenticated-DEV_ONLY-host-tenant-and-principal
+        - current-media-project-dev-write-and-artifact-read-create-permissions
+        - bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario
+      stateRefs: []
+      authorityRefs:
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+        - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+      syntheticValues: true
+      requestDisposition: SCHEMA_CONFORMING_TEST_SAMPLE_ONLY
+      resultDisposition: SCHEMA_CONFORMING_RESULT_SHAPE; NO_OWNER_EVIDENCE
+      unknownOutcomeSupportedBySchema: false
+      expectedEffect: NOT_INFERRED_FROM_SYNTHETIC_SAMPLE
+      dispatch: NEVER
+      runtimeAdmission: NOT_ADMITTED
+      sourceRefs:
+        - .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+        - .product-experience/pdp-3-product-experience/action-registry.yaml#media.action.run-dev-only-simulation
+        - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/requestSchema
+        - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/resultSchema
+        - .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/developmentOnlyExample/primaryHosted
+        - .product-experience/decision-log.md#PXD-244
+        - .product-experience/decision-log.md#PXD-273
+        - .product-experience/decision-log.md#PXD-274
         - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
         - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
 
@@ -7636,15 +7714,16 @@ unseededJourneyStartContextFixtures:
       sourceJourneyRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml
       sourceStepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
       sourceOracleStepRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/0
-      bindingId: media.step-definition-binding.j-15-step-01.v1
+      bindingId: media.step-definition-binding.j-15-run-dev-only-simulation.v1
       bindingKind: EXACT_SINGLE_OPERATION
       sourceOperationRefs:
-        - media.operation.action.inspect-simulation-result
+        - media.operation-slice.run-dev-only-simulation
       sourceSupportingObservationOperationRefs: []
       sourceGuardRefs: &a13
-        - resolve-the-current-workspace-and-exact-target-before-access-or-change
-        - confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects
-        - preserve-the-requested-context-and-exact-version-across-recovery
+        - exact-PXD-244-undamped-spring-scenario
+        - authenticated-DEV_ONLY-host-tenant-and-principal
+        - current-media-project-dev-write-and-artifact-read-create-permissions
+        - bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario
       sourceStateRefs: []
       canonicalStateDisposition: NO_ACCEPTED_CANONICAL_STATE_AUTHORITY; PDP1
         states.yaml authorityStatus is proposal-only and owner review pending
@@ -7659,81 +7738,63 @@ unseededJourneyStartContextFixtures:
       sourceContextFields: []
       sourceFacts: []
       guardFactContracts:
-        - guardRef: resolve-the-current-workspace-and-exact-target-before-access-or-change
-          guardContractRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.resolve-the-current-workspace-and-exact-target-before-access-or-change.v1
-          requiredObservationContractRef: null
-          requiredObservationValidationRef: null
-          typedSourceEvidenceStatus: NO_SINGLE_EXACT_TYPED_FACT_QUERY_BOUND
-          factFixtureDisposition: UNIMPLEMENTED_SOURCE_BOUND_FACT_SCHEMA
         - guardRef: confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects
           guardContractRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects.v1
           requiredObservationContractRef: null
           requiredObservationValidationRef: null
           typedSourceEvidenceStatus: NO_SINGLE_EXACT_TYPED_FACT_QUERY_BOUND
           factFixtureDisposition: UNIMPLEMENTED_SOURCE_BOUND_FACT_SCHEMA
-        - guardRef: preserve-the-requested-context-and-exact-version-across-recovery
-          guardContractRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.preserve-the-requested-context-and-exact-version-across-recovery.v1
-          requiredObservationContractRef: null
-          requiredObservationValidationRef: null
-          typedSourceEvidenceStatus: NO_SINGLE_EXACT_TYPED_FACT_QUERY_BOUND
-          factFixtureDisposition: UNIMPLEMENTED_SOURCE_BOUND_FACT_SCHEMA
       branchFactCases:
-        - case: all-guards-authoritatively-pass
+        - case: valid-pxd244-primaryHosted-request
           caseSourceRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/0/inputCases/0
           guardVerdict: PASS
-          expectedDecision: READ_ONLY_DEFINITION_OBSERVATION
+          expectedDecision: SOURCE_DEFINED_DEV_ONLY_REQUEST_RESULT_ONLY
           guardRefs: *a13
           factFixtureDisposition: NO_SCHEMA_VALID_TYPED_GUARD_FACT; SOURCE CONTRACT DOES
-            NOT BIND PREDICATE QUERY/RESULT
+            NOT BIND A CURRENT HOST OR PERMISSION OBSERVATION
           factContractRefs:
-            - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.resolve-the-current-workspace-and-exact-target-before-access-or-change.v1
             - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects.v1
-            - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.preserve-the-requested-context-and-exact-version-across-recovery.v1
+            - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/authority/permissions/requiredCurrent
+            - .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-15/developmentOnlyExample/primaryHosted
           syntheticFact: null
-        - case: any-guard-denied
+        - case: current-permission-denied
           caseSourceRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/0/inputCases/1
           guardVerdict: DENIED
           expectedDecision: DENY_WITHOUT_EFFECT
           guardRefs: *a13
           factFixtureDisposition: NO_SCHEMA_VALID_TYPED_GUARD_FACT; SOURCE CONTRACT DOES
-            NOT BIND PREDICATE QUERY/RESULT
+            NOT BIND A CURRENT HOST OR PERMISSION OBSERVATION
           factContractRefs:
-            - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.resolve-the-current-workspace-and-exact-target-before-access-or-change.v1
             - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects.v1
-            - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.preserve-the-requested-context-and-exact-version-across-recovery.v1
+            - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/authority/permissions/requiredCurrent
           syntheticFact: null
-        - case: any-guard-unknown
+        - case: outcome-unknown-after-dispatch
           caseSourceRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/0/inputCases/2
-          guardVerdict: UNKNOWN
-          expectedDecision: HOLD_WITHOUT_EFFECT_OR_REPLAY
+          guardVerdict: PASS
+          expectedObservation: OUTCOME_UNKNOWN
+          expectedDecision: OUTCOME_UNKNOWN_RECONCILE_SAME_TRUSTED_IDENTITY_AND_UNCHANGED_SCENARIO
           guardRefs: *a13
-          factFixtureDisposition: NO_SCHEMA_VALID_TYPED_GUARD_FACT; SOURCE CONTRACT DOES
-            NOT BIND PREDICATE QUERY/RESULT
+          factFixtureDisposition: SOURCE_RECOVERY_RULE_ONLY; NO RUNTIME OUTCOME OR CURRENT AUTHORITY IS OBSERVED
           factContractRefs:
-            - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.resolve-the-current-workspace-and-exact-target-before-access-or-change.v1
-            - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects.v1
-            - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.preserve-the-requested-context-and-exact-version-across-recovery.v1
+            - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/idempotency/unknownReplay
           syntheticFact: null
-      sourceRecoveryRef: null
-      unavailableMeaning: P1/PDP-3 guard contracts do not bind exact predicate input
-        schema plus current typed source query/result for all guard facts;
-        synthetic PASS/DENIED/stale facts cannot be validated without inventing
-        authority observations.
+      sourceRecoveryRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/idempotency/unknownReplay
+      unavailableMeaning: PXD-273 defines same-identity reconciliation or resume only; this synthetic context has no current authenticated-host or permission observation, so those gates remain UNKNOWN.
       sourceAuthorityNotes: []
       branchCases:
-        - all-guards-authoritatively-pass
-        - any-guard-denied
-        - any-guard-unknown
+        - valid-pxd244-primaryHosted-request
+        - current-permission-denied
+        - outcome-unknown-after-dispatch
       contextIdentity: media.pdp3.unseeded-start-context.j-15.v1
       contextKind: SYNTHETIC_PROPOSAL_OPERATION_CONTEXT
       sourceDeclaredStateRefs: []
       sourceActorRefs:
         - media.creator
-        - media.domain-reviewer
         - media.editor
       sourceAuthorityRefs:
         - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
         - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+        - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/authority/permissions/requiredCurrent
     - fixtureId: media.pdp3.unseeded-start-context.j-16.v1
       journeyRef: J-16
       sourceJourneyRef: .product-experience/pdp-3-product-experience/journey-contracts/translate-and-dub-existing-video.yaml
@@ -9013,10 +9074,10 @@ unseededJourneyStartContextFixtures:
         - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
 
 stepDefinitionOracleCoverage:
-  status: ALL_30_JOURNEYS_AND_130_STEPS_HAVE_EXACT_BOUNDED_SYNTHETIC_DEFINITION_ORACLES; NOT_OWNER_ACCEPTED; NOT_RUNTIME_ADMITTED
+  status: ALL_30_JOURNEYS_AND_131_STEPS_HAVE_EXACT_BOUNDED_SYNTHETIC_DEFINITION_ORACLES; NOT_OWNER_ACCEPTED; NOT_RUNTIME_ADMITTED
   journeyCount: 30
-  stepCount: 130
-  fixtureCount: 130
+  stepCount: 131
+  fixtureCount: 131
   fixtureBoundary: Links select exact source branch oracles, typed guard step instances, operation request/result schemas, version bindings, local effects, UNKNOWN outcomes, recovery cases, and scenario seeds. All generated inputs are synthetic; unbound predicates are UNKNOWN, and no canonical state, actor authority, owner finality, or provider output is asserted.
   reusableFixtureTests:
     stepBranchInputs: tests/pdp-3-definition-branch-coverage.test.mjs#P3-C/P3-E source cases project and fail closed across all 30 journeys
@@ -12490,8 +12551,8 @@ stepDefinitionOracleCoverage:
         - media.definition-fixture.version-mismatch.media.step-version-binding.j-17-04.v1
     - fixtureId: media.definition-step-oracle.j-15.j-15.step-01
       journeyRef: J-15
-      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
-      stepOracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/0
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
+      stepOracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/1
       branchCaseCounts:
         positiveCases: 1
         deniedCases: 1
@@ -12509,7 +12570,7 @@ stepDefinitionOracleCoverage:
         - guardRef: resolve-the-current-workspace-and-exact-target-before-access-or-change
           fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/0/stepRefs/38
         - guardRef: confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects
-          fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/1/stepRefs/38
+          fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/1/stepRefs/39
         - guardRef: preserve-the-requested-context-and-exact-version-across-recovery
           fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/2/stepRefs/38
       unboundGuardRefs: []
@@ -12532,8 +12593,8 @@ stepDefinitionOracleCoverage:
         - media.definition-fixture.version-mismatch.media.step-version-binding.j-15-01.v1
     - fixtureId: media.definition-step-oracle.j-15.j-15.step-02
       journeyRef: J-15
-      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1
-      stepOracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/1
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
+      stepOracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/2
       branchCaseCounts:
         positiveCases: 1
         deniedCases: 1
@@ -12573,8 +12634,8 @@ stepDefinitionOracleCoverage:
         - media.definition-fixture.version-mismatch.media.step-version-binding.j-15-02.v1
     - fixtureId: media.definition-step-oracle.j-15.j-15.step-03
       journeyRef: J-15
-      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2
-      stepOracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/2
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
+      stepOracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/3
       branchCaseCounts:
         positiveCases: 1
         deniedCases: 1
@@ -12591,7 +12652,7 @@ stepDefinitionOracleCoverage:
         - guardRef: resolve-the-current-workspace-and-exact-target-before-access-or-change
           fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/0/stepRefs/39
         - guardRef: confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects
-          fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/1/stepRefs/39
+          fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/1/stepRefs/40
         - guardRef: preserve-the-requested-context-and-exact-version-across-recovery
           fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/2/stepRefs/39
       unboundGuardRefs: []
@@ -12614,8 +12675,8 @@ stepDefinitionOracleCoverage:
         - media.definition-fixture.version-mismatch.media.step-version-binding.j-15-03.v1
     - fixtureId: media.definition-step-oracle.j-15.j-15.step-04
       journeyRef: J-15
-      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3
-      stepOracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/3
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4
+      stepOracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/4
       branchCaseCounts:
         positiveCases: 1
         deniedCases: 1
@@ -12632,7 +12693,7 @@ stepDefinitionOracleCoverage:
         - guardRef: resolve-the-current-workspace-and-exact-target-before-access-or-change
           fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/0/stepRefs/40
         - guardRef: confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects
-          fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/1/stepRefs/40
+          fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/1/stepRefs/41
         - guardRef: preserve-the-requested-context-and-exact-version-across-recovery
           fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/2/stepRefs/40
       unboundGuardRefs: []
@@ -12653,6 +12714,47 @@ stepDefinitionOracleCoverage:
       ownerAcceptedOutcomeOracle: false
       versionMismatchFixtureRefs:
         - media.definition-fixture.version-mismatch.media.step-version-binding.j-15-04.v1
+    - fixtureId: media.definition-step-oracle.j-15.j-15.run-dev-only-simulation
+      journeyRef: J-15
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
+      stepOracleRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/0
+      branchCaseCounts:
+        positiveCases: 1
+        deniedCases: 1
+        unknownCases: 1
+        wrongPurposeCases: 0
+      actionRef: media.action.run-dev-only-simulation
+      operationRefs:
+        - media.operation-slice.run-dev-only-simulation
+      operationSchemaRefs:
+        - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/requestSchema
+        - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/resultSchema
+      operationDefinitionFixtureRefs:
+        - media.definition-fixture.j-15.j-15.run-dev-only-simulation
+      typedGuardFixtureRefs:
+        - guardRef: confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects
+          fixtureInstanceRef: .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/1/stepRefs/38
+      unboundGuardRefs:
+        - exact-PXD-244-undamped-spring-scenario
+        - authenticated-DEV_ONLY-host-tenant-and-principal
+        - current-media-project-dev-write-and-artifact-read-create-permissions
+        - bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario
+      versionBindingRefs:
+        - .product-experience/pdp-3-product-experience/step-version-binding-contracts.yaml#records/@id=media.step-version-binding.j-15-run-dev-only-simulation.v1
+      localEffectRefs: []
+      unknownOutcomeFixtureRefs: []
+      recoveryFixtureRefs:
+        - media.definition-recovery-same-identity.j-15.j-15.run-dev-only-simulation
+      scenarioRefs: []
+      startContextFixtureRef: media.pdp3.unseeded-start-context.j-15.v1
+      fixtureDisposition: SYNTHETIC_DEFINITION_ONLY_EXACT_TYPED_LINKS
+      canonicalStateOrOwnerEvidence: NOT_ASSERTED_BY_THIS_FIXTURE
+      unboundPredicatesExpected: UNKNOWN; no current host permission, source right, or owner result is observed
+      dispatch: NEVER
+      replay: NEVER
+      runtimeAdmission: NOT_ADMITTED
+      ownerAcceptedOutcomeOracle: false
+      versionMismatchFixtureRefs: []
     - fixtureId: media.definition-step-oracle.j-08.j-08.step-01
       journeyRef: J-08
       stepRef: .product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml#/steps/0

@@ -22,6 +22,7 @@ domainObjectRefs:
   - media.domain.processing-job
 operationRefs:
   - media.operation-slice.inspect-artifact
+  - media.operation-slice.inspect-project-source-metadata
   - media.operation.action.validate-composition
 requirementRefs: [ MEDIA-REQ-CAP-ARTIFACT ]
 requirementBindingStatus: action-capability-crosswalk-recorded; semantic-review-pending
@@ -60,6 +61,12 @@ entry:
     or unknown evidence leaves the action unavailable. Source:
     .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@\
     id=media.action.inspect-artifact/actionDefinitionSemantics/typedDefinition;
+    runtime NOT_ADMITTED."
+  - "Before media.action.select-project-source-version, require current project-read,
+    current artifact-read, and exact owner project/artifact scope; no source-use
+    authorization or availability follows. Source:
+    .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@\
+    id=media.action.select-project-source-version/actionDefinitionSemantics/typedDefinition;
     runtime NOT_ADMITTED."
   - "Before media.action.validate-composition, require exact guards
     [resolve-the-current-workspace-and-exact-target-before-access-or-change,
@@ -108,6 +115,15 @@ exit:
     lable-metadata-from-a-negative-result. Source:
     .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@\
     id=media.action.inspect-artifact/actionDefinitionSemantics/typedDefinition;
+    runtime NOT_ADMITTED."
+  - "media.action.select-project-source-version: Return one bounded owner source
+    metadata observation and pin its exact opaque version ID separately from its
+    SHA-256; do not return bytes or infer full inspection, rights, or availability.;
+    finality=read-only-metadata-observation;
+    recovery=retain-prior-selection-and-show-denied-unavailable-or-unknown-without-substitution.
+    Source:
+    .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@\
+    id=media.action.select-project-source-version/actionDefinitionSemantics/typedDefinition;
     runtime NOT_ADMITTED."
   - "media.action.validate-composition: Read or navigate using the exact
     selected context; do not mutate a source object or infer permission from its
@@ -221,6 +237,30 @@ actionConsequences:
       - media.creator
       - media.editor
       - media.reviewer
+    runtimeAdmission: NOT_ADMITTED
+  - actionId: media.action.select-project-source-version
+    capabilityRefs:
+      - media.artifact.inspect
+    requirementRefs:
+      - MEDIA-REQ-CAP-ARTIFACT
+    referenceBindingStatus: EXACT_ACTION_REGISTRY_TYPED_DEFINITION;
+      PROPOSAL_AND_REVIEW_STATUS_PRESERVED
+    operationRef: media.operation-slice.inspect-project-source-metadata
+    effectRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.select-project-source-version/actionDefinitionSemantics/typedDefinition
+    consequence: Read bounded source metadata in the selected owner project and pin the observed opaque artifact version and separate SHA-256 for explicit user review.
+    bindingStatus: source-definition-exact; screen-admission-pending; runtime-NOT_ADMITTED
+    operationRefs:
+      - media.operation-slice.inspect-project-source-metadata
+    finality: read-only metadata observation; no bytes or source-use authorization
+    reversibilityDisposition: REVERSIBLE
+    confirmationDisposition: NOT_REQUIRED
+    guardRefs:
+      - current-project-read-authority
+      - current-artifact-read-authority
+      - exact-owner-project-and-artifact-scope
+    failureRecovery: retain prior selected version; show denied, unavailable, or unknown without substituting another version
+    actorRefs:
+      - media.editor
     runtimeAdmission: NOT_ADMITTED
   - actionId: media.action.validate-composition
     capabilityRefs: []
@@ -349,6 +389,7 @@ actions:
   - media.action.trim-track
   - media.action.edit-transition-or-caption-alignment
   - media.action.inspect-artifact
+  - media.action.select-project-source-version
   - media.action.validate-composition
 actionBindingState: proposed-intent-action-refs;
   owner-capability-effect-finality-and-interaction-review-pending
@@ -356,6 +397,7 @@ actionIntents:
   - reorder or trim a track
   - edit a transition or caption alignment
   - inspect a brand asset version
+  - select an exact owner source version from the current project
   - validate composition
 channelDispositions:
   - channelRef: media.channel.web
@@ -418,3 +460,41 @@ keyboardSemantics:
     mapping; unsupported mappings remain unavailable; acceptance and
     verification are not claimed.
 displayStateBindingRef: .product-experience/pdp-3-product-experience/view-state-binding-dispositions.yaml#views/@viewRef=media.view.compose-media
+devOnlyTimelineSourceMetadataBinding:
+  status: OWNER_DEFINED_SUPPORTING_READ; screen-admission-pending
+  decisionRef: .product-experience/decision-log.md#PXD-272
+  journeyRef: J-18
+  actionRef: media.action.select-project-source-version
+  capabilityRef: media.artifact.inspect
+  operationRef: media.operation-slice.inspect-project-source-metadata
+  method: GET
+  path: /dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata
+  identity:
+    projectId: exact currently authorized project in the selected DEV_ONLY workspace and owner scope
+    artifactId: exact artifact ID supplied by the user
+    artifactVersionId: opaque owner-issued version identity returned by the same stored artifact record
+    sha256: lowercase SHA-256 returned separately for that same record; never an artifact identity
+  currentAuthorization:
+    required: [media:project:dev:read, media:artifact:read]
+    principalAndTenant: verified host context only; caller-supplied identity is rejected
+    freshness: checked on every metadata request; observation time is shown and does not promise later currentness
+  presentation:
+    show: [artifactId, artifactVersionId, sha256, fileName, contentType, sizeBytes, observedAt]
+    omit: [objectReference, rawMetadata, contentBytes]
+    selection: retain the exact observed version/digest tuple; a later observation is a new selection requiring explicit review
+  rightsBoundary:
+    metadataRead: current artifact-read authorization permits this bounded metadata observation only
+    sourceUse: this result does not establish current processing/render/delivery rights, consent, availability, or policy admission; recheck the exact source and effect-specific current authority before any source bytes are consumed or a governed effect occurs
+    sourceUseRuleRef: .product-experience/pdp-2-design-interface-system/media-editing-grammar.yaml#revisionProjectionRule/renderSourceUseRule
+    renderOperationRef: media.operation.action.submit-render
+  negativeCases:
+    - missing-or-foreign-project-or-artifact-owner-scope
+    - missing-or-stale-current-artifact-read-permission
+    - digest-used-as-versionId-or-versionId-used-as-digest
+    - legacy-canonical-artifact-response-treated-as-exact-version-metadata
+    - later-current-version-silently-replaces-the-observed-version
+    - metadata-read-or-project-membership-treated-as-source-use-rights
+    - bytes-or-objectReference-exposed-by-the-metadata-route
+  runtimeAdmission: NOT_ADMITTED
+  journeyAcceptance: OPEN
+  acceptanceEffect: none

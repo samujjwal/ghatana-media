@@ -11,8 +11,8 @@ import {
 
 afterEach(cleanup);
 
-const V0 = `sha256:${"a".repeat(64)}`;
-const V1 = `sha256:${"b".repeat(64)}`;
+const V0 = "av1_caption_machine_01";
+const V1 = "av1_caption_corrected_01";
 const machineView = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   schema: "media.dev.caption-version.v1", captionId: "cap-machine", artifact: { artifactId: "cap-machine", artifactVersionId: V0, sha256: "a".repeat(64), contentType: "text/vtt", sizeBytes: 10 },
   kind: "LOCAL_STT_WEBVTT_UNREVIEWED",
@@ -71,7 +71,10 @@ describe("caption correction logic", () => {
     expect(() => parseCaptionVersion(machineView({ scope: "PROD" }))).toThrow();
     expect(() => parseCaptionVersion(machineView({ review: { available: true, establishesApproval: true } }))).toThrow();
     expect(() => parseCaptionVersion(machineView({ cues: [{ startMillis: 5, endMillis: 5, text: "x" }] }))).toThrow();
-    expect(parseCaptionVersion(machineView()).cues).toHaveLength(2);
+    expect(() => parseCaptionVersion(machineView({ artifact: { artifactId: "cap-machine", artifactVersionId: `sha256:${"a".repeat(64)}`, sha256: "a".repeat(64) } }))).toThrow();
+    expect(() => parseCaptionVersion(machineView({ artifact: { artifactId: "cap-machine", artifactVersionId: V0, sha256: "not-a-sha256" } }))).toThrow();
+    expect(() => parseCaptionVersion(correctedView({ lineage: { parent: { artifactId: "cap-machine", artifactVersionId: `sha256:${"a".repeat(64)}` } } }))).toThrow();
+    expect(parseCaptionVersion(machineView())).toMatchObject({ artifactVersionId: V0, sha256: "a".repeat(64), cues: expect.any(Array) });
   });
 
   it("binds the request to the exact edited version", () => {

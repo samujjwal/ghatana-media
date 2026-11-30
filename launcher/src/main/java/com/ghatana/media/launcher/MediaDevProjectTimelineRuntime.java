@@ -2,6 +2,7 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.media.production.timeline.ProjectTimelineEngine;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.Edit;
+import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
 import com.ghatana.media.runtime.MediaDevProjectTimelineStoreFactory;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
@@ -24,11 +25,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
     public static final String ENABLED = "MEDIA_PROJECT_TIMELINE_DEV_ENABLED";
     private final ManagedProjectTimelineStore store;
+    private final StoryboardSceneGraphResolver.Authority sceneGraphAuthority;
     private final ProjectTimelineEngine engine;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     MediaDevProjectTimelineRuntime(ManagedProjectTimelineStore store) {
         this.store = java.util.Objects.requireNonNull(store, "store");
+        this.sceneGraphAuthority = store instanceof StoryboardSceneGraphResolver.Authority authority
+                ? authority : null;
         this.engine = new ProjectTimelineEngine(store);
     }
 
@@ -92,6 +96,17 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
     public Revision currentRevision(String tenantId, String principalId, String projectId) {
         ensureOpen();
         return engine.currentRevision(actor(tenantId, principalId), projectId);
+    }
+
+    /** Exact metadata observation only; unsupported local stores produce UNKNOWN without partial state. */
+    public StoryboardSceneGraphResolver.Result resolveSceneGraphs(String tenantId, String principalId,
+            StoryboardSceneGraphResolver.Request request) {
+        ensureOpen();
+        if (sceneGraphAuthority == null) {
+            return StoryboardSceneGraphResolver.negative(StoryboardSceneGraphResolver.Resolution.UNKNOWN,
+                    java.time.Instant.now());
+        }
+        return sceneGraphAuthority.resolve(actor(tenantId, principalId), request);
     }
 
     public Revision revision(String tenantId, String principalId, String projectId, String revisionId) {

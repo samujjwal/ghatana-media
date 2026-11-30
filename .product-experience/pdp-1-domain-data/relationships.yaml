@@ -6,9 +6,9 @@ authority: .product-experience/pdp-0-product-truth/domain-model.yaml
 scopeStatus: coordinator-reviewed-logical-relationship-definitions; storage-and-runtime-parity-not-admitted
 relationshipPopulationAdjudication:
   coordinatorDecisionRef: .product-experience/decision-log.md#PXD-140
-  observedRelationshipCount: 17
-  status: current-17-record-source-population-reviewed; user-directed-project-timeline-snapshot-binding-and-delegated-storyboard-reference-bindings-added; definition-only; runtime-and-storage-parity-not-admitted
-  rationale: The frozen PDP-0 handoff count of 11 is stale relative to the current source. Preserve all 14 existing unique relationships, including the four PXD-119 owner-defined logical bindings and the ProjectRevision-to-TimelineSnapshot containment, and add the exact ScenePlan-to-ProjectRevision, ScenePlan-to-SceneGraph, and ScenePlan-to-Timeline bindings selected under PXD-235. These are product mapping definitions only; they do not claim storage, wire, or runtime parity.
+  observedRelationshipCount: 18
+  status: current-18-record-source-population-reviewed; user-directed-project-timeline-snapshot-binding-and-delegated-storyboard-reference-bindings-added; SceneGraph-exact-asset-version-context-added; definition-only; runtime-and-storage-parity-not-admitted
+  rationale: The frozen PDP-0 handoff count of 11 is stale relative to the current source. Preserve all 14 existing unique relationships, including the four PXD-119 owner-defined logical bindings and the ProjectRevision-to-TimelineSnapshot containment, add the exact ScenePlan-to-ProjectRevision, ScenePlan-to-SceneGraph, and ScenePlan-to-Timeline bindings selected under PXD-235, and add the SceneGraph-to-project-asset-version reference selected under PXD-277. These are product mapping definitions only; they do not claim storage, wire, or runtime parity.
   pendingOwnerDecisions:
     - id: relationship-storage-constraints
       question: Which exact relationship cardinalities and lineage constraints are enforced by persistence, and what evidence establishes that enforcement?
@@ -674,6 +674,43 @@ relationships:
       deletionRule: Missing or erased timeline snapshots make dependent plan use unavailable; no latest-version substitution is allowed.
       lineageRule: This is a contextual association only; it does not create Timeline scene/clip membership or assert renderability.
       runtimeParity: NOT_ADMITTED; this logical mapping does not assert persistence or transport equivalence
+  - id: media.rel.scene-graph-media-asset
+    from: media.domain.scene-graph
+    to: media.domain.media-asset
+    meaning: exact-scene-graph-version-references-exact-project-media-asset-and-artifact-version
+    cardinality: one-scene-graph-version-to-zero-or-more-unique-project-media-assets
+    cardinalityBasis: delegated technical product-owner logical mapping under PXD-277; not a persistence constraint
+    sourceRefs:
+      - .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.scene-graph/versionedContentContract
+      - .product-experience/pdp-1-domain-data/relationships.yaml#media.rel.project-asset
+      - .product-experience/pdp-1-domain-data/relationships.yaml#media.rel.asset-artifact-version
+      - .product-experience/decision-log.md#PXD-277
+    scopeStatus: OWNER_DEFINED_LOGICAL_RELATIONSHIP_DEFINITION_ONLY; source-rights-and-review-UNKNOWN; independent-PDP1-review-open; runtime-NOT_ADMITTED
+    ownerDefinition:
+      id: media.relationship-owner.scene-graph-media-asset.v1
+      ownerDecisionId: PXD-277
+      disposition: DELEGATED_TECHNICAL_PRODUCT_OWNER_LOGICAL_MAPPING
+      path: SceneGraph → ProjectRevision → MediaAsset → ArtifactVersion
+      fieldBinding: SceneGraph.assetVersionRefs[]
+      parentIdentityContracts:
+        - objectRef: media.domain.scene-graph
+          selector: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.scene-graph
+          identityTuple: [tenantId, projectId, sceneGraphId, semanticVersion]
+      childIdentityContracts:
+        - objectRef: media.domain.media-asset
+          selector: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.media-asset
+          identityTuple: [tenantId, projectId, assetId]
+        - objectRef: media.domain.artifact-version
+          selector: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version
+          identityTuple: [tenantId, artifactId, versionId]
+      sameTenantRequired: true
+      sameProjectRequired: true
+      cardinalityRule: Each assetVersionRefs item identifies one exact MediaAsset and one exact ArtifactVersion; an empty list is valid for a graph with no asset references.
+      exactVersionRule: The MediaAsset must be a member of the exact bound ProjectRevision via media.rel.project-asset; its media.rel.asset-artifact-version target must equal the item artifactVersionRef exactly. Digest is integrity-only and no latest alias is accepted.
+      lifecycleRule: Changing an asset or exact artifact version creates a new immutable SceneGraph version; prior versions and project revisions retain their historical references.
+      deletionRule: Missing or erased membership or artifact-version evidence returns NOT_FOUND_IN_CALLER_SCOPE or UNKNOWN; it does not resolve to a newer version.
+      lineageRule: Project membership is a reference relation, not source-use rights, review approval, content-byte authority, or renderability.
+      runtimeParity: NOT_ADMITTED; this logical mapping does not assert persistence or transport equivalence
 ownerNormativeRuleRecords:
   - id: media.relationship-owner.project-revision.v1
     ruleRef: .product-experience/pdp-1-domain-data/relationships.yaml#relationships/@id=media.rel.project-revision/ownerDefinition
@@ -689,6 +726,9 @@ ownerNormativeRuleRecords:
     sourceRole: delegated-technical-product-owner-semantic-mapping; acceptance-effect-none
   - id: media.relationship-owner.scene-plan-timeline-snapshot.v1
     ruleRef: .product-experience/pdp-1-domain-data/relationships.yaml#relationships/@id=media.rel.scene-plan-timeline-snapshot/ownerDefinition
+    sourceRole: delegated-technical-product-owner-semantic-mapping; acceptance-effect-none
+  - id: media.relationship-owner.scene-graph-media-asset.v1
+    ruleRef: .product-experience/pdp-1-domain-data/relationships.yaml#relationships/@id=media.rel.scene-graph-media-asset/ownerDefinition
     sourceRole: delegated-technical-product-owner-semantic-mapping; acceptance-effect-none
   - id: media.relationship-owner.project-asset.v1
     ruleRef: .product-experience/pdp-1-domain-data/relationships.yaml#relationships/@id=media.rel.project-asset/ownerDefinition

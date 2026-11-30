@@ -116,6 +116,14 @@ class MediaDevTranslationDubbingHttpTest {
             assertThat(object(translation.get("admittedTargets")).get("en")).isEqualTo(List.of("es"));
             assertThat(object(capabilities.get("dubbing"))).containsEntry("voiceCloning", "NOT_SUPPORTED");
 
+            // The digest compatibility token identifies these same bytes, but it is not the transcript's opaque version ID.
+            assertThat(fixture.transcript.versionId()).isNotEqualTo(fixture.transcript.version().value());
+            HttpResponse<String> digestAlias = send(base, "POST", "/dev/v1/translations",
+                    translateBody("tr-digest-version-alias", fixture.transcript, "en", "es",
+                            fixture.transcript.version().value()), OWNER, PERMISSIONS);
+            assertThat(digestAlias.statusCode()).as(digestAlias.body()).isEqualTo(404);
+            assertThat(digestAlias.body()).contains("SOURCE_VERSION_NOT_FOUND");
+
             // No rights statement at all: typed denial, nothing registered, the engine is never called.
             int artifactsBefore = registrations.get();
             HttpResponse<String> unattested = translate(base, "tr-1", fixture.transcript, "en", "es");
@@ -147,7 +155,7 @@ class MediaDevTranslationDubbingHttpTest {
             assertThat(lineage).containsEntry("kind", MediaDevTranslationRuntime.KIND_TRANSLATED)
                     .containsEntry("targetLanguage", "es").containsEntry("segmentCount", 2);
             assertThat(object(lineage.get("sourceTranscript"))).containsEntry("artifactId", fixture.transcript.artifactId())
-                    .containsEntry("artifactVersionId", fixture.transcript.version().value());
+                    .containsEntry("artifactVersionId", fixture.transcript.versionId());
             assertThat(object(lineage.get("source"))).containsEntry("artifactId", fixture.source.artifactId());
             assertThat(String.valueOf(lineage.get("rightsDecision"))).contains("att-" + fixture.transcript.artifactId())
                     .contains("att-" + fixture.source.artifactId());
@@ -343,7 +351,7 @@ class MediaDevTranslationDubbingHttpTest {
             assertCode(dub(base, "dub-v2", tid, tversion, "ef_unknown", null), 422, "VOICE_NOT_ADMITTED");
             HttpResponse<String> clone = send(base, "POST", "/dev/v1/dubs", JSON.writeValueAsString(Map.of("requestId", "dub-clone",
                     "translatedArtifactId", tid, "translatedArtifactVersionId", tversion, "voiceReference",
-                    Map.of("artifactId", fixture.source.artifactId(), "artifactVersionId", fixture.source.version().value()))),
+                    Map.of("artifactId", fixture.source.artifactId(), "artifactVersionId", fixture.source.versionId()))),
                     OWNER, PERMISSIONS);
             assertThat(clone.statusCode()).as(clone.body()).isIn(403, 422);
             assertThat(clone.body()).containsAnyOf("RIGHTS_AUTHORITY_UNAVAILABLE", "RIGHTS_DECISION_", "VOICE_CLONING_NOT_SUPPORTED");
@@ -446,7 +454,7 @@ class MediaDevTranslationDubbingHttpTest {
             // A target language the synthesizer does not verify cannot be dubbed (a tampered/other-language document).
             assertCode(send(base, "POST", "/dev/v1/dubs", JSON.writeValueAsString(Map.of("requestId", "dub-nothing",
                     "translatedArtifactId", fixture.source.artifactId(), "translatedArtifactVersionId",
-                    fixture.source.version().value())), OWNER, PERMISSIONS), 422, "SOURCE_NOT_A_TRANSLATION");
+                    fixture.source.versionId())), OWNER, PERMISSIONS), 422, "SOURCE_NOT_A_TRANSLATION");
         } finally {
             server.stop(0);
             runtime.close();
@@ -542,7 +550,7 @@ class MediaDevTranslationDubbingHttpTest {
         metadata.put("kind", MediaDevSpeechRuntime.KIND_TRANSCRIPT);
         metadata.put("requestId", "stt-fixture-" + name);
         metadata.put("language", "en");
-        metadata.put("source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.version().value(),
+        metadata.put("source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
                 "sha256", source.sha256(), "contentType", "audio/wav"));
         Map<String, Object> document = new LinkedHashMap<>();
         document.put("schema", "media.dev.speech-transcript.v1");
@@ -576,8 +584,13 @@ class MediaDevTranslationDubbingHttpTest {
     }
 
     private static String translateBody(String requestId, MediaArtifact transcript, String source, String target) throws Exception {
+        return translateBody(requestId, transcript, source, target, transcript.versionId());
+    }
+
+    private static String translateBody(String requestId, MediaArtifact transcript, String source, String target,
+                                        String versionId) throws Exception {
         return JSON.writeValueAsString(Map.of("requestId", requestId, "transcriptArtifactId", transcript.artifactId(),
-                "transcriptArtifactVersionId", transcript.version().value(), "sourceLanguage", source,
+                "transcriptArtifactVersionId", versionId, "sourceLanguage", source,
                 "targetLanguage", target));
     }
 

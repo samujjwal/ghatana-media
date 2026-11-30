@@ -22,12 +22,12 @@ beforeEach(() => {
 async function fixture(overrides: { sourceSha?: string; lineageSha?: string; outputSha?: string } = {}) {
   const videoSha = await sha256Hex(videoBytes);
   const document = sampleDocument() as Record<string, any>;
-  document.source = { ...document.source, sha256: overrides.sourceSha ?? videoSha, artifactVersionId: `sha256:${videoSha}` };
+  document.source = { ...document.source, sha256: overrides.sourceSha ?? videoSha, artifactVersionId: "av1-vision-source-1" };
   const documentBytes = encode(document);
   const outputSha = await sha256Hex(documentBytes);
   const view = {
     schema: "media.dev.vision-output.v1", outputId: "out-1", scope: "DEV_ONLY", replayed: false,
-    artifact: { artifactId: "out-1", artifactVersionId: `sha256:${outputSha}`, contentType: "application/json", sizeBytes: documentBytes.byteLength, sha256: overrides.outputSha ?? outputSha },
+    artifact: { artifactId: "out-1", artifactVersionId: "av1-vision-output-1", contentType: "application/json", sizeBytes: documentBytes.byteLength, sha256: overrides.outputSha ?? outputSha },
     lineage: { kind: "LOCAL_VISION_TRACKS", source: { sha256: overrides.lineageSha ?? videoSha, artifactId: "src-1" } },
   };
   return { videoSha, view, documentBytes };
@@ -44,10 +44,10 @@ function port(f: Awaited<ReturnType<typeof fixture>>, over: Partial<DevVisionPor
   } as never;
 }
 
-const VERSION = `sha256:${"b".repeat(64)}`;
+const VERSION = "av1-vision-selected-source-1";
 function fillTrackForm(): void {
   fireEvent.change(screen.getByLabelText("Source artifact ID"), { target: { value: "src-1" } });
-  fireEvent.change(screen.getByLabelText("Exact source artifact version"), { target: { value: VERSION } });
+  fireEvent.change(screen.getByLabelText("Opaque source artifact version ID"), { target: { value: VERSION } });
 }
 const submit = (): void => { fireEvent.click(screen.getByRole("button", { name: "Track exact source version" })); };
 
@@ -112,10 +112,16 @@ describe("DevVisionTracksPanel", () => {
     const vision = port(f);
     render(React.createElement(DevVisionTracksPanel, { vision }));
     fillTrackForm();
-    fireEvent.change(screen.getByLabelText("Exact source artifact version"), { target: { value: "nope" } });
+    fireEvent.change(screen.getByLabelText("Opaque source artifact version ID"), { target: { value: "nope" } });
     submit();
     expect(document.getElementById("vision-track-status")!.textContent).toContain("INVALID_REQUEST");
-    fireEvent.change(screen.getByLabelText("Exact source artifact version"), { target: { value: VERSION } });
+    fireEvent.change(screen.getByLabelText("Opaque source artifact version ID"), { target: { value: VERSION } });
+    for (const alias of [`sha256:${"b".repeat(64)}`, "c".repeat(64)]) {
+      fireEvent.change(screen.getByLabelText("Opaque source artifact version ID"), { target: { value: alias } });
+      submit();
+      expect(document.getElementById("vision-track-status")!.textContent).toContain("INVALID_REQUEST");
+    }
+    fireEvent.change(screen.getByLabelText("Opaque source artifact version ID"), { target: { value: VERSION } });
     fireEvent.change(screen.getByLabelText("Frames to sample (1 to 64)"), { target: { value: "65" } });
     submit();
     expect(document.getElementById("vision-track-status")!.textContent).toContain("INVALID_REQUEST");
@@ -161,7 +167,7 @@ describe("DevVisionTracksPanel", () => {
     bad.tracks[0].observations[0].box.x = 600;
     const bytes = encode(bad);
     const outputSha = await sha256Hex(bytes);
-    const view = { ...f.view, artifact: { ...f.view.artifact, sha256: outputSha, sizeBytes: bytes.byteLength, artifactVersionId: `sha256:${outputSha}` } };
+    const view = { ...f.view, artifact: { ...f.view.artifact, sha256: outputSha, sizeBytes: bytes.byteLength } };
     const vision = port({ ...f, view, documentBytes: bytes });
     render(React.createElement(DevVisionTracksPanel, { vision }));
     fillTrackForm();

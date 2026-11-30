@@ -38,9 +38,9 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 
 /**
  * Real Chromium drives the Explorer "Creative outputs" page against a real launcher process (PostgreSQL + S3): audio
- * repair of a seeded clipped WAV, a valid/rejected simulation pair, a scientific simulation PNG, a project-revision GIF
+ * repair of a seeded clipped WAV, a valid/rejected simulation pair, a scientific simulation PNG,
  * and a spatial GLB from seeded source artifacts. Installed clients read immutable output versions; Chromium decodes
- * PNG/GIF/WAV and the pinned Khronos validator checks GLB. The launcher then restarts and every registered output is
+ * PNG/WAV and the pinned Khronos validator checks GLB. The launcher then restarts and every registered output is
  * read back. Sources are uploaded over HTTP because this page has no upload path. Each output must be registered
  * exactly once in PostgreSQL and S3.
  */
@@ -126,13 +126,16 @@ class MediaDevExplorerCreativeOutputsLiveIT {
             byte[] clipped = clippedWav(36_000);
             String wavSha = sha256(clipped);
             String wavId = upload(port, tenant, principal, token, run + "-wav", "clipped.wav", "audio/wav", clipped);
+            String wavVersion = storedArtifact(POSTGRES, tenant, principal, wavId).versionId();
             byte[] pngA = solidPng(0xffff0000);
             byte[] pngB = solidPng(0xff0000ff);
             String pngAId = upload(port, tenant, principal, token, run + "-a", "rig-a.png", "image/png", pngA);
             String pngBId = upload(port, tenant, principal, token, run + "-b", "rig-b.png", "image/png", pngB);
+            String pngBVersion = storedArtifact(POSTGRES, tenant, principal, pngBId).versionId();
+            String pngAVersion = storedArtifact(POSTGRES, tenant, principal, pngAId).versionId();
             List<Map<String, Object>> sources = List.of(
-                    Map.of("artifactId", pngBId, "artifactVersionId", "sha256:" + sha256(pngB)),
-                    Map.of("artifactId", pngAId, "artifactVersionId", "sha256:" + sha256(pngA)));
+                    Map.of("artifactId", pngBId, "artifactVersionId", pngBVersion),
+                    Map.of("artifactId", pngAId, "artifactVersionId", pngAVersion));
             String rigJson = JSON.writeValueAsString(spatialBody("unused", "rig-1", sources).get("rig"));
 
             Path repoRoot = findMediaRepoRoot();
@@ -150,6 +153,7 @@ class MediaDevExplorerCreativeOutputsLiveIT {
             env.put("MEDIA_DEV_CREATIVE_BROWSER_TENANT_ID", tenant);
             env.put("MEDIA_DEV_CREATIVE_BROWSER_PRINCIPAL_ID", principal);
             env.put("MEDIA_DEV_CREATIVE_BROWSER_WAV_ID", wavId);
+            env.put("MEDIA_DEV_CREATIVE_BROWSER_WAV_VERSION_ID", wavVersion);
             env.put("MEDIA_DEV_CREATIVE_BROWSER_WAV_SHA256", wavSha);
             env.put("MEDIA_DEV_CREATIVE_BROWSER_RIG_JSON", rigJson);
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
@@ -170,8 +174,6 @@ class MediaDevExplorerCreativeOutputsLiveIT {
                 String scientificScenarioSha = created.path("scientificScenarioSha").asString();
                 String pngId = created.path("pngArtifactId").asString();
                 String pngSha = created.path("pngSha").asString();
-                String gifId = created.path("gifId").asString();
-                String gifSha = created.path("gifSha").asString();
                 String glbId = created.path("glbId").asString();
                 String audioSha = created.path("audioSha").asString();
                 String simSha = created.path("simSha").asString();
@@ -184,8 +186,6 @@ class MediaDevExplorerCreativeOutputsLiveIT {
                 assertThat(created.path("glbValidation").path("assetSha256").asString()).isEqualTo(glbSha);
                 assertThat(created.path("pngDecode").path("width").asInt()).isEqualTo(800);
                 assertThat(created.path("pngDecode").path("height").asInt()).isEqualTo(400);
-                assertThat(created.path("gifDecode").path("width").asInt()).isEqualTo(64);
-                assertThat(created.path("gifDecode").path("height").asInt()).isEqualTo(64);
                 assertThat(created.path("wavDecode").path("duration").asDouble()).isBetween(0.9, 1.1);
                 assertThat(sourceProjectRevisionRef).isEqualTo("project_revision:" + projectId + "@" + projectRevisionId);
 
@@ -197,7 +197,6 @@ class MediaDevExplorerCreativeOutputsLiveIT {
                         .isEqualTo(2);
                 assertThat(countArtifacts(tenant, principal, "image/png"))
                         .as("two seeded PNG sources plus one durable scientific plot").isEqualTo(3);
-                assertThat(countArtifacts(tenant, principal, "image/gif")).as("one exact-revision GIF render").isEqualTo(1);
                 assertThat(countArtifacts(tenant, principal, "model/gltf-binary")).isEqualTo(1);
                 StoredArtifact audioRow = storedArtifact(POSTGRES, tenant, principal, audioId);
                 assertThat(audioRow.sha256()).isEqualTo(audioSha);
@@ -230,11 +229,6 @@ class MediaDevExplorerCreativeOutputsLiveIT {
                 byte[] pngBytes = s3Bytes(LOCALSTACK, bucket, pngRow);
                 assertThat(sha256(pngBytes)).isEqualTo(pngSha);
                 assertThat(pngBytes).startsWith(new byte[] {(byte) 0x89, 0x50, 0x4e, 0x47});
-                StoredArtifact gifRow = storedArtifact(POSTGRES, tenant, principal, gifId);
-                assertThat(gifRow.contentType()).isEqualTo("image/gif");
-                byte[] gifBytes = s3Bytes(LOCALSTACK, bucket, gifRow);
-                assertThat(sha256(gifBytes)).isEqualTo(gifSha);
-                assertThat(new String(gifBytes, 0, 3, StandardCharsets.US_ASCII)).isEqualTo("GIF");
                 StoredArtifact glbRow = storedArtifact(POSTGRES, tenant, principal, glbId);
                 assertThat(glbRow.contentType()).isEqualTo("model/gltf-binary");
                 byte[] glbBytes = s3Bytes(LOCALSTACK, bucket, glbRow);
@@ -257,10 +251,7 @@ class MediaDevExplorerCreativeOutputsLiveIT {
                 assertThat(readback.path("scientificScenarioSha").asString()).isEqualTo(scientificScenarioSha);
                 assertThat(readback.path("pngArtifactId").asString()).isEqualTo(pngId);
                 assertThat(readback.path("pngSha").asString()).isEqualTo(pngSha);
-                assertThat(readback.path("gifId").asString()).isEqualTo(gifId);
-                assertThat(readback.path("gifSha").asString()).isEqualTo(gifSha);
                 assertThat(readback.path("pngDecode").path("width").asInt()).isEqualTo(800);
-                assertThat(readback.path("gifDecode").path("width").asInt()).isEqualTo(64);
                 assertThat(readback.path("wavDecode").path("duration").asDouble()).isBetween(0.9, 1.1);
                 assertThat(readback.path("glbId").asString()).isEqualTo(glbId);
                 assertThat(readback.path("audioSha").asString()).isEqualTo(audioSha);
@@ -278,11 +269,9 @@ class MediaDevExplorerCreativeOutputsLiveIT {
                 assertThat(countArtifacts(tenant, principal, "audio/wav")).isEqualTo(2);
                 assertThat(countArtifacts(tenant, principal, "application/json")).isEqualTo(2);
                 assertThat(countArtifacts(tenant, principal, "image/png")).isEqualTo(3);
-                assertThat(countArtifacts(tenant, principal, "image/gif")).isEqualTo(1);
                 assertThat(countArtifacts(tenant, principal, "model/gltf-binary")).isEqualTo(1);
                 assertThat(storedArtifact(POSTGRES, tenant, principal, glbId).sha256()).isEqualTo(glbSha);
                 assertThat(storedArtifact(POSTGRES, tenant, principal, pngId).sha256()).isEqualTo(pngSha);
-                assertThat(storedArtifact(POSTGRES, tenant, principal, gifId).sha256()).isEqualTo(gifSha);
                 assertThat(storedArtifact(POSTGRES, tenant, principal, simId).sha256()).isEqualTo(simSha);
                 assertThat(storedArtifact(POSTGRES, tenant, principal, scientificSimulationId).sha256())
                         .isEqualTo(scientificResultSha);

@@ -24,8 +24,8 @@
   },
   "counts": {
     "tasks": 103,
-    "verified": 30,
-    "open": 72,
+    "verified": 29,
+    "open": 73,
     "optional": 1,
     "surfaces": 56,
     "journeys": 30,
@@ -175,6 +175,7 @@
       "taskIds": [
         "media.dev.transactional-event-outbox",
         "media.dev.rights-aware-cache",
+        "media.dev.rights-and-policy",
         "media.dev.service-observability",
         "media.dev.http-operation-parity",
         "media.dev.structured-cli",
@@ -676,11 +677,11 @@
           "label": "docs",
           "command": "pnpm check:surface-docs",
           "scope": "Run only on source/README changes; reclassification only when historical inputs change"
-      },
-      {
-        "label": "inventory",
-        "command": "pnpm test:historical-inventory",
-        "scope": "Run when the inventory generator or reference-counting behavior changes"
+        },
+        {
+          "label": "inventory",
+          "command": "pnpm test:historical-inventory",
+          "scope": "Run when the inventory generator or reference-counting behavior changes"
         }
       ],
       "ownerDecisions": [

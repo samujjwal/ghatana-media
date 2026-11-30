@@ -4,6 +4,10 @@ import { MediaDevOnlyCreativeOutputClient } from "./dev-creative-output.js";
 
 const bytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x57, 0x41, 0x56, 0x45]);
 const sha256 = createHash("sha256").update(bytes).digest("hex");
+const digestVersionAliases = [
+  ["sha256-prefixed digest", `sha256:${"b".repeat(64)}`],
+  ["bare digest", "c".repeat(64)],
+] as const;
 
 function outputResponse(overrides: Record<string, unknown> = {}) {
   return {
@@ -11,14 +15,14 @@ function outputResponse(overrides: Record<string, unknown> = {}) {
     outputId: "output-1",
     artifact: {
       artifactId: "output-1",
-      artifactVersionId: `sha256:${sha256}`,
+      artifactVersionId: "av1_creative_output:1",
       contentType: "audio/wav",
       sizeBytes: bytes.length,
       sha256,
       artifactPath: "/api/v1/artifacts/output-1",
     },
     lineage: { kind: "AUDIO_REPAIR_CANDIDATE", engine: "production.audio.BoundedPcmDeclipper/1",
-      requestId: "repair-1", source: { artifactId: "source-1", artifactVersionId: `sha256:${"a".repeat(64)}`,
+      requestId: "repair-1", source: { artifactId: "source-1", artifactVersionId: "av1_source_repair:1",
         sha256: "a".repeat(64), contentType: "audio/wav" } },
     replayed: false,
     scope: "DEV_ONLY",
@@ -52,11 +56,11 @@ describe("MediaDevOnlyCreativeOutputClient", () => {
 
     const output = await client.getCreativeOutput("output-1");
     expect(output.lineage).toMatchObject({ kind: "AUDIO_REPAIR_CANDIDATE", source: { artifactId: "source-1" } });
-    expect(output.lineage.source?.artifactVersionId).toBe(`sha256:${"a".repeat(64)}`);
+    expect(output.lineage.source?.artifactVersionId).toBe("av1_source_repair:1");
     await expect(client.readContent(output)).resolves.toEqual(bytes);
     expect(calls.map(({ url }) => url)).toEqual([
       "http://127.0.0.1:8080/dev/v1/creative-outputs/output-1",
-      "http://127.0.0.1:8080/dev/v1/artifacts/output-1/content",
+      "http://127.0.0.1:8080/dev/v1/artifacts/output-1/content?versionId=av1_creative_output%3A1",
     ]);
     const readHeaders = new Headers(calls[1]?.init.headers);
     expect(readHeaders.get("If-Match")).toBe(`sha256:${sha256}`);
@@ -71,28 +75,85 @@ describe("MediaDevOnlyCreativeOutputClient", () => {
       lineage: {
         kind: "SPATIAL_GLB_EXPORT", engine: "production.spatial.SpatialRigEngine/glb-export", requestId: "request-1",
         sourceProjectRevisionRef: "project-revision-3",
-        sources: [{ tenantId: "tenant-1", artifactId: "source-2", artifactVersionId: `sha256:${sourceSha}`,
+        sources: [{ tenantId: "tenant-1", artifactId: "source-2", artifactVersionId: "av1_source_spatial:2",
           sha256: sourceSha, contentType: "image/png" }],
       },
     });
     const client = new MediaDevOnlyCreativeOutputClient(config(async () => json(body)));
     const output = await client.getCreativeOutput("output-1");
     expect(output.lineage.sources).toEqual([{
-      tenantId: "tenant-1", artifactId: "source-2", artifactVersionId: `sha256:${sourceSha}`,
+      tenantId: "tenant-1", artifactId: "source-2", artifactVersionId: "av1_source_spatial:2",
       sha256: sourceSha, contentType: "image/png",
     }]);
     expect(output.lineage.sourceProjectRevisionRef).toBe("project-revision-3");
   });
 
-  it("rejects output lineage when a source version does not match its digest", async () => {
+  it("preserves distinct output and source version IDs when their digests match", async () => {
+    const sharedSha = "c".repeat(64);
+    const outputVersionId = "av1_creative_output_shared";
+    const sourceVersionId = "av1_creative_source_shared";
     const body = outputResponse({
+      artifact: {
+        artifactId: "output-1",
+        artifactVersionId: outputVersionId,
+        contentType: "audio/wav",
+        sizeBytes: bytes.length,
+        sha256: sharedSha,
+        artifactPath: "/api/v1/artifacts/output-1",
+      },
       lineage: {
-        ...outputResponse().lineage,
-        source: { artifactId: "source-1", artifactVersionId: `sha256:${"c".repeat(64)}`, sha256: "a".repeat(64) },
+        kind: "AUDIO_REPAIR_CANDIDATE",
+        engine: "production.audio.BoundedPcmDeclipper/1",
+        requestId: "repair-1",
+        source: {
+          artifactId: "source-1",
+          artifactVersionId: sourceVersionId,
+          sha256: sharedSha,
+          contentType: "audio/wav",
+        },
       },
     });
     const client = new MediaDevOnlyCreativeOutputClient(config(async () => json(body)));
-    await expect(client.getCreativeOutput("output-1")).rejects.toThrow(/exact artifact version and digest/u);
+    const output = await client.getCreativeOutput("output-1");
+
+    expect(output.artifact.artifactVersionId).toBe(outputVersionId);
+    expect(output.lineage.source?.artifactVersionId).toBe(sourceVersionId);
+    expect(output.artifact.sha256).toBe(sharedSha);
+    expect(output.lineage.source?.sha256).toBe(sharedSha);
+    expect(output.artifact.artifactVersionId).not.toBe(output.lineage.source?.artifactVersionId);
+  });
+
+  it.each(digestVersionAliases)("rejects %s as an output or source version even when its content SHA differs",
+    async (_label, versionId) => {
+      const baseline = outputResponse();
+      const unrelatedSha = "e".repeat(64);
+      const invalidOutput = outputResponse({
+        artifact: { ...baseline.artifact, artifactVersionId: versionId, sha256: unrelatedSha },
+      });
+      await expect(new MediaDevOnlyCreativeOutputClient(config(async () => json(invalidOutput)))
+        .getCreativeOutput("output-1")).rejects.toThrow(/identity or artifact metadata is invalid/u);
+
+      const invalidSource = outputResponse({
+        lineage: {
+          ...baseline.lineage,
+          source: {
+            artifactId: "source-1", artifactVersionId: versionId, sha256: unrelatedSha, contentType: "audio/wav",
+          },
+        },
+      });
+      await expect(new MediaDevOnlyCreativeOutputClient(config(async () => json(invalidSource)))
+        .getCreativeOutput("output-1")).rejects.toThrow(/valid opaque artifact identity and SHA-256 digest/u);
+    });
+
+  it("rejects source lineage with a malformed SHA-256 digest", async () => {
+    const body = outputResponse({
+      lineage: {
+        ...outputResponse().lineage,
+        source: { artifactId: "source-1", artifactVersionId: "av1_source_with_invalid_sha", sha256: "not-a-sha256" },
+      },
+    });
+    const client = new MediaDevOnlyCreativeOutputClient(config(async () => json(body)));
+    await expect(client.getCreativeOutput("output-1")).rejects.toThrow(/valid opaque artifact identity and SHA-256 digest/u);
   });
 
   it("preserves the server's typed stale-version conflict", async () => {

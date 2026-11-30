@@ -36,6 +36,8 @@ test("delivery page is DEV_ONLY, memory-token only, same-origin, accessible, and
   assert.match(source, /role="status" aria-live="polite"/u);
   assert.match(source, /role="alert"/u);
   assert.match(source, /Reconcile \(read destination only\)/u);
+  assert.match(source, /Exact artifact version ID \(opaque; for example av1_output_01\)/u);
+  assert.doesNotMatch(source, /sha256:…/u);
   assert.doesNotMatch(source + client, /localStorage|sessionStorage|indexedDB|style=\{/u);
   assert.doesNotMatch(client, /method: "DELETE"|\/api\/v1\//u);
   for (const route of ["\"/dev/v1/exports\"", "/dev/v1/exports/${encodeURIComponent(requestId)}`", "/dev/v1/exports/${encodeURIComponent(requestId)}/reconcile"]) {

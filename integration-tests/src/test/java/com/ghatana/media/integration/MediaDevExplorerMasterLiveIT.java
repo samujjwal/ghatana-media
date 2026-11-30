@@ -87,8 +87,8 @@ class MediaDevExplorerMasterLiveIT {
             byte[] silent = wavBytes(48_000, 1, new short[48_000]);
             String deniedId = upload(port, tenant, principal, token, run + "-denied", "denied.wav", "audio/wav", denied);
             String silentId = upload(port, tenant, principal, token, run + "-silent", "silent.wav", "audio/wav", silent);
-            String deniedVersion = "sha256:" + sha256(denied);
-            String silentVersion = "sha256:" + sha256(silent);
+            String deniedVersion = storedArtifact(POSTGRES, tenant, principal, deniedId).versionId();
+            String silentVersion = storedArtifact(POSTGRES, tenant, principal, silentId).versionId();
             post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", silentId, "artifactVersionId", silentVersion,
                     "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
                     "basis", "TEST: a synthetic silent clip generated inside an automated test; a statement by a synthetic test "

@@ -152,11 +152,11 @@ class MediaDevGroundedAnswerRestartIT {
             assertThat(status.path("documentIntelligence").path("status").asString()).isEqualTo("UNAVAILABLE");
 
             String sourceId = upload(port, tenant, principal, token, run + "-a", "report.mp4", "video/mp4", mp4);
-            String version = "sha256:" + sha256(mp4);
+            String version = storedArtifact(POSTGRES, tenant, principal, sourceId).versionId();
             String shiftedId = upload(port, tenant, principal, token, run + "-b", "report-shifted.mp4", "video/mp4", shifted);
-            String shiftedVersion = "sha256:" + sha256(shifted);
+            String shiftedVersion = storedArtifact(POSTGRES, tenant, principal, shiftedId).versionId();
             String garbageId = upload(port, tenant, principal, token, run + "-g", "truncated.mp4", "video/mp4", truncated);
-            String garbageVersion = "sha256:" + sha256(truncated);
+            String garbageVersion = storedArtifact(POSTGRES, tenant, principal, garbageId).versionId();
 
             // ---- rights missing: refused before any child runs; no answer artifact exists ----
             String groundedRequestId = "grounded-" + run;
@@ -348,7 +348,8 @@ class MediaDevGroundedAnswerRestartIT {
             Path viewFile = work.resolve("answer-view.json");
             Files.writeString(viewFile, JSON.writeValueAsString(get(port, tenant, token, ANSWERS + "/" + answerId, 200)));
             String unattestedId = upload(port, tenant, principal, token, run + "-c", "unattested.mp4", "video/mp4", whole);
-            runBrowser(port, token, answerId, viewFile, unattestedId, "sha256:" + sha256(whole), garbageId, garbageVersion, log);
+            String unattestedVersion = storedArtifact(POSTGRES, tenant, principal, unattestedId).versionId();
+            runBrowser(port, token, answerId, viewFile, unattestedId, unattestedVersion, garbageId, garbageVersion, log);
         } finally {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
             if (sidecar != null) {

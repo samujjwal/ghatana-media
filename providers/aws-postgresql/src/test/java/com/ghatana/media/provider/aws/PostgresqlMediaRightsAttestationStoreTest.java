@@ -11,6 +11,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Confirmation;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RevokeResult;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Revocation;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Reason;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.StatementKind;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
@@ -50,7 +51,8 @@ class PostgresqlMediaRightsAttestationStoreTest {
     private static final String UPLOADER = "test-principal-uploader";
     private static final String REVIEWER = "test-principal-reviewer";
     private static final String DIGEST = "c".repeat(64);
-    private static final String VERSION = "sha256:" + DIGEST;
+    private static final String VERSION = "av1_test_rights_version_a";
+    private static final String OTHER_VERSION = "av1_test_rights_version_b";
 
     private static AuthenticatedPrincipal who(String tenant, String principal) {
         return new AuthenticatedPrincipal(tenant, principal, Instant.now());
@@ -93,9 +95,10 @@ class PostgresqlMediaRightsAttestationStoreTest {
                 // Another tenant and another version never see or inherit it.
                 assertThat(authority.resolve(new ResolutionRequest("tenant-other", artifact, VERSION, DIGEST,
                         Scope.EXTERNAL_DELIVERY)).verdict()).isEqualTo(Verdict.DENIED);
-                String newer = "d".repeat(64);
-                assertThat(authority.resolve(new ResolutionRequest(tenant, artifact, "sha256:" + newer, newer,
+                assertThat(authority.resolve(new ResolutionRequest(tenant, artifact, OTHER_VERSION, DIGEST,
                         Scope.EXTERNAL_DELIVERY)).verdict()).isEqualTo(Verdict.STALE);
+                assertThat(authority.resolve(new ResolutionRequest(tenant, artifact, VERSION, "d".repeat(64),
+                        Scope.EXTERNAL_DELIVERY)).verdict()).isEqualTo(Verdict.MISMATCH);
                 authority.revoke(who(tenant, UPLOADER), id, "TEST: statement withdrawn");
             }
             try (PostgresqlMediaRightsAttestationStore finalRead = new PostgresqlMediaRightsAttestationStore()) {
@@ -155,8 +158,70 @@ class PostgresqlMediaRightsAttestationStoreTest {
                 bad.setString(1, tenant); bad.setString(2, "bad-version");
                 bad.setString(3, artifact); bad.setString(4, "sha256:" + "e".repeat(64));
                 bad.setString(5, DIGEST); bad.setString(6, UPLOADER);
-                assertThatThrownBy(bad::executeUpdate).hasMessageContaining("media_rights_attestation_version_digest_check");
+                assertThatThrownBy(bad::executeUpdate).hasMessageContaining("media_rights_attestation_version_identity_check");
             }
+
+            int invalidIndex = 0;
+            for (String invalidVersion : new String[] {
+                    "", String.valueOf((char) 0x2003), "é".repeat(65),
+                    "version" + (char) 1 + "control", "f".repeat(64),
+                    "sha256:" + "e".repeat(64)}) {
+                String invalidId = "invalid-version-" + invalidIndex++;
+                assertThatThrownBy(() -> insertCanonicalAttestation(tenant, artifact, invalidId, invalidVersion))
+                        .hasMessageContaining("media_rights_attestation_version_identity_check");
+            }
+
+            // The legacy prefix is not reserved wholesale: only the exact historical digest-token form is excluded.
+            String prefixedOpaqueId = "sha256:owner-issued-version";
+            insertCanonicalAttestation(tenant, artifact, "opaque-prefixed-version", prefixedOpaqueId);
+            assertThat(authority.resolve(new ResolutionRequest(tenant, artifact, prefixedOpaqueId, DIGEST,
+                    Scope.PROCESSING)).verdict()).isEqualTo(Verdict.ADMITTED);
+            String nonblankUnicodeId = "av1_雪";
+            insertCanonicalAttestation(tenant, artifact, "opaque-unicode-version", nonblankUnicodeId);
+            assertThat(authority.resolve(new ResolutionRequest(tenant, artifact, nonblankUnicodeId, DIGEST,
+                    Scope.PROCESSING)).verdict()).isEqualTo(Verdict.ADMITTED);
+        }
+    }
+
+    @Test
+    void v036DigestOnlyRowsRemainUnmappedAndCannotAuthorizeAnOpaqueVersion() throws Exception {
+        try (Fixture fixture = openFixture();
+             PostgresqlMediaRightsAttestationStore store = new PostgresqlMediaRightsAttestationStore()) {
+            String tenant = "tenant-" + UUID.randomUUID();
+            String artifact = "artifact-" + UUID.randomUUID();
+            String legacyId = "legacy-" + UUID.randomUUID();
+            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                    POSTGRES.getPassword());
+                 var insert = connection.prepareStatement("""
+                         INSERT INTO media_rights_attestations
+                           (tenant_id,attestation_id,artifact_id,artifact_version,content_sha256,attesting_principal_id,
+                            attested_at,statement_kind,scopes_csv,basis)
+                         VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP,'MEDIA_RIGHTS','PROCESSING','legacy V036 row')""")) {
+                insert.setString(1, tenant); insert.setString(2, legacyId); insert.setString(3, artifact);
+                insert.setString(4, "sha256:" + DIGEST); insert.setString(5, DIGEST); insert.setString(6, UPLOADER);
+                assertThat(insert.executeUpdate()).isEqualTo(1);
+            }
+
+            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                    POSTGRES.getPassword());
+                 var select = connection.prepareStatement("""
+                         SELECT artifact_version_id FROM media_rights_attestations
+                          WHERE tenant_id=? AND attestation_id=?""")) {
+                select.setString(1, tenant); select.setString(2, legacyId);
+                try (var row = select.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString(1)).isNull();
+                }
+            }
+
+            MediaRightsConsentAuthority authority = new MediaRightsConsentAuthority(store, Clock.systemUTC());
+            AttestationRecord legacy = authority.find(tenant, legacyId).orElseThrow();
+            assertThat(legacy.attestation().legacyDigestOnly()).isTrue();
+            var resolution = authority.resolve(new ResolutionRequest(tenant, artifact, VERSION, DIGEST,
+                    Scope.PROCESSING));
+            assertThat(resolution.verdict()).isEqualTo(Verdict.STALE);
+            assertThat(resolution.reasons()).containsExactly(Reason.OTHER_VERSION_ONLY);
+            assertThat(authority.listForVersion(tenant, artifact, VERSION)).isEmpty();
         }
     }
 
@@ -274,6 +339,21 @@ class PostgresqlMediaRightsAttestationStoreTest {
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(failure);
+        }
+    }
+
+    private static void insertCanonicalAttestation(String tenant, String artifact, String id, String versionId)
+            throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                POSTGRES.getPassword());
+             var insert = connection.prepareStatement("""
+                     INSERT INTO media_rights_attestations
+                       (tenant_id,attestation_id,artifact_id,artifact_version,artifact_version_id,content_sha256,
+                        attesting_principal_id,attested_at,statement_kind,scopes_csv,basis)
+                     VALUES (?,?,?,NULL,?,?,?,CURRENT_TIMESTAMP,'MEDIA_RIGHTS','PROCESSING','canonical fixture')""")) {
+            insert.setString(1, tenant); insert.setString(2, id); insert.setString(3, artifact);
+            insert.setString(4, versionId); insert.setString(5, DIGEST); insert.setString(6, UPLOADER);
+            insert.executeUpdate();
         }
     }
 

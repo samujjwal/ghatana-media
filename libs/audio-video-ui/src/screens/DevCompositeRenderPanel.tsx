@@ -17,6 +17,9 @@ const defaultRequestId = (): string => {
   const random = typeof globalThis.crypto?.randomUUID === "function" ? globalThis.crypto.randomUUID() : `${Date.now().toString(36)}-${(counter++).toString(36)}`;
   return `composite-${random}`;
 };
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const isOpaqueVersionId = (value: string): boolean => OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
 
 interface RowDraft { readonly key: number; readonly clipId: string; readonly trackId: string; readonly trackKind: CompositeTrackKind;
   readonly artifactId: string; readonly artifactVersionId: string; readonly sourceIn: string; readonly sourceOut: string; readonly start: string; readonly duration: string }
@@ -104,7 +107,7 @@ export function DevCompositeRenderPanel({ composite, locked = false, newRequestI
       const n = index + 1;
       const sourceInMs = whole(row.sourceIn), sourceOutMs = whole(row.sourceOut), storyStartMs = whole(row.start), storyDurationMs = whole(row.duration);
       if (!row.clipId.trim() || !row.trackId.trim() || !row.artifactId.trim()) errors.push(`Clip ${n}: clip id, track id and artifact id are required.`);
-      if (!/^sha256:[0-9a-f]{64}$/u.test(row.artifactVersionId.trim())) errors.push(`Clip ${n}: the exact version must be sha256: followed by 64 hexadecimal characters.`);
+      if (!isOpaqueVersionId(row.artifactVersionId.trim())) errors.push(`Clip ${n}: enter a bounded opaque artifact version ID.`);
       if (sourceInMs === null || sourceOutMs === null || storyStartMs === null || storyDurationMs === null || sourceOutMs <= sourceInMs || storyDurationMs <= 0) {
         errors.push(`Clip ${n}: times are whole milliseconds, source out after source in, duration above zero.`);
       } else {
@@ -198,7 +201,7 @@ export function DevCompositeRenderPanel({ composite, locked = false, newRequestI
           <label>Track kind<select value={row.trackKind} onChange={(e) => setRows((c) => update(c, row.key, { trackKind: e.target.value as CompositeTrackKind }))}>
             {KINDS.map((kind) => <option key={kind} value={kind}>{kind}</option>)}</select></label>
           <label>Artifact id<input value={row.artifactId} onChange={(e) => setRows((c) => update(c, row.key, { artifactId: e.target.value }))} autoComplete="off" /></label>
-          <label>Exact version<input value={row.artifactVersionId} onChange={(e) => setRows((c) => update(c, row.key, { artifactVersionId: e.target.value }))} autoComplete="off" /></label>
+          <label>Opaque artifact version ID<input value={row.artifactVersionId} onChange={(e) => setRows((c) => update(c, row.key, { artifactVersionId: e.target.value }))} autoComplete="off" /></label>
           <label>Source in (ms)<input inputMode="numeric" value={row.sourceIn} onChange={(e) => setRows((c) => update(c, row.key, { sourceIn: e.target.value }))} /></label>
           <label>Source out (ms)<input inputMode="numeric" value={row.sourceOut} onChange={(e) => setRows((c) => update(c, row.key, { sourceOut: e.target.value }))} /></label>
           <label>Story start (ms)<input inputMode="numeric" value={row.start} onChange={(e) => setRows((c) => update(c, row.key, { start: e.target.value }))} /></label>
@@ -260,9 +263,9 @@ export function DevCompositeRenderPanel({ composite, locked = false, newRequestI
       </dl>
       <div role="region" aria-label="Source versions" tabIndex={0}><table data-sources>
         <caption>Exact source versions used (erasure follows these)</caption>
-        <thead><tr><th scope="col">Clip</th><th scope="col">Track</th><th scope="col">Artifact</th><th scope="col">Version</th></tr></thead>
+        <thead><tr><th scope="col">Clip</th><th scope="col">Track</th><th scope="col">Artifact</th><th scope="col">Artifact version ID</th><th scope="col">Content SHA-256</th></tr></thead>
         <tbody>{result.sources.map((source) => <tr key={source.clipId} data-source-clip={source.clipId}><th scope="row">{source.clipId}</th><td>{source.trackKind}</td>
-          <td>{source.artifactId}</td><td>{source.artifactVersionId}</td></tr>)}</tbody>
+          <td>{source.artifactId}</td><td>{source.artifactVersionId}</td><td>{source.sha256}</td></tr>)}</tbody>
       </table></div>
       <DevVerifiedContent key={result.artifact.artifactVersionId} reader={composite.readArtifactContent ? { readArtifactContent: composite.readArtifactContent } : undefined}
         artifact={result.artifact} kind="mp4" locked={locked} maxBytes={64 * 1024 * 1024} />

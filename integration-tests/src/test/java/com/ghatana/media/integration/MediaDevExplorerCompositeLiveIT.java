@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 
 import static com.ghatana.media.integration.MediaDevCompositeSupport.*;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.JSON;
+import static com.ghatana.media.integration.MediaDevLiveFixtures.storedArtifact;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.issueDevToken;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.sha256;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,13 +67,17 @@ class MediaDevExplorerCompositeLiveIT {
             String head = host.ownerGet("/dev/v1/projects/" + projectId, 200).path("currentRevision").path("revisionId").asString();
             host.ownerPost("/dev/v1/projects/" + projectId + "/timelines", Map.of("expectedHeadRevisionId", head,
                     "timelineId", "timeline-main"), 201);
+            Map<String, String> versions = new LinkedHashMap<>();
+            for (String artifactId : List.of(a, b, narration, music, graphic, vtt)) {
+                versions.put(artifactId, storedArtifact(POSTGRES, host.tenant, host.owner, artifactId).versionId());
+            }
             Map<String, Object> sources = new LinkedHashMap<>();
-            sources.put("a", ref(a, media.videoA()));
-            sources.put("b", ref(b, media.videoB()));
-            sources.put("narration", ref(narration, media.narration()));
-            sources.put("music", ref(music, media.music()));
-            sources.put("graphic", ref(graphic, media.graphic()));
-            sources.put("vtt", ref(vtt, media.vtt()));
+            sources.put("a", ref(a, versions.get(a)));
+            sources.put("b", ref(b, versions.get(b)));
+            sources.put("narration", ref(narration, versions.get(narration)));
+            sources.put("music", ref(music, versions.get(music)));
+            sources.put("graphic", ref(graphic, versions.get(graphic)));
+            sources.put("vtt", ref(vtt, versions.get(vtt)));
 
             Path repoRoot = findMediaRepoRoot();
             Path script = repoRoot.resolve("apps/media-experience-explorer/test/dev-composite-render-live-browser.mjs");
@@ -132,8 +137,8 @@ class MediaDevExplorerCompositeLiveIT {
         }
     }
 
-    private static Map<String, String> ref(String artifactId, byte[] bytes) throws Exception {
-        return Map.of("id", artifactId, "version", "sha256:" + sha256(bytes));
+    private static Map<String, String> ref(String artifactId, String versionId) {
+        return Map.of("id", artifactId, "version", versionId);
     }
 
     private static int countRenders(Host host) throws Exception {

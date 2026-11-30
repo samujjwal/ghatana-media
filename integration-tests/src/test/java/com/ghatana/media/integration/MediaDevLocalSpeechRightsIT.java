@@ -11,6 +11,10 @@ import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -146,8 +150,15 @@ class MediaDevLocalSpeechRightsIT {
             assertThat(reopenedTranscript.path("artifact").path("sha256").asString())
                     .isEqualTo(transcriptSha256);
             assertThat(reopenedTranscript.path("lineage")).isEqualTo(transcriptLineage);
-            HttpResponse<String> transcriptContent = send(port, tenant, token, "GET",
-                    "/dev/v1/artifacts/" + transcriptId + "/content?version=" + transcriptVersion, null);
+            HttpRequest transcriptContentRequest = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                            + "/dev/v1/artifacts/" + transcriptId + "/content?versionId="
+                            + URLEncoder.encode(transcriptVersion, StandardCharsets.UTF_8)))
+                    .header("Authorization", "Bearer " + token)
+                    .header("X-Tenant-Id", tenant)
+                    .header("If-Match", "sha256:" + transcriptSha256)
+                    .GET().build();
+            HttpResponse<String> transcriptContent = HttpClient.newHttpClient().send(transcriptContentRequest,
+                    HttpResponse.BodyHandlers.ofString());
             assertThat(transcriptContent.statusCode()).as(transcriptContent.body()).isEqualTo(200);
             assertThat(MediaDevLiveFixtures.sha256(transcriptContent.body().getBytes(StandardCharsets.UTF_8)))
                     .isEqualTo(transcriptSha256);

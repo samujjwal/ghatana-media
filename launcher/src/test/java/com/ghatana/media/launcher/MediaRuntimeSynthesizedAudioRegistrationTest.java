@@ -32,8 +32,8 @@ import org.junit.jupiter.api.Test;
 /**
  * A TEXT_TO_SPEECH provider result that carries inline audio is registered by the runtime as an immutable artifact
  * version through the canonical upload path; the job result carries the artifact reference and lineage, never the
- * bytes. The provider below is a FIXTURE that returns fixed bytes: it proves the registration and failure wiring, not
- * any synthesis.
+ * bytes. Exact version IDs and content digests remain separately observable. The provider below is a FIXTURE that
+ * returns fixed bytes: it proves the registration and failure wiring, not any synthesis.
  */
 final class MediaRuntimeSynthesizedAudioRegistrationTest {
     private static final String TENANT = "tenant-tts";
@@ -131,11 +131,12 @@ final class MediaRuntimeSynthesizedAudioRegistrationTest {
             assertThat(job.result()).doesNotContainKey("audioBytes");
             String audioId = (String) job.result().get("audioArtifactId");
             assertThat(audioId).isNotBlank().isNotEqualTo(source.artifactId());
+            MediaArtifact audio = runtime.artifact(TENANT, PRINCIPAL, audioId).orElseThrow();
             assertThat(job.result()).containsEntry("audioArtifactRef", "urn:ghatana:media-artifact:" + audioId)
                     .containsEntry("audioArtifactVersion", "sha256:" + sha(AUDIO))
+                    .containsEntry("audioArtifactVersionId", audio.versionId())
                     .containsEntry("audioArtifactSha256", sha(AUDIO)).containsEntry("audioSha256", sha(AUDIO));
 
-            MediaArtifact audio = runtime.artifact(TENANT, PRINCIPAL, audioId).orElseThrow();
             assertThat(audio.contentType()).isEqualTo("audio/mpeg");
             assertThat(audio.fileName()).endsWith(".mp3");
             assertThat(audio.classification()).isEqualTo("CONFIDENTIAL");
@@ -143,6 +144,8 @@ final class MediaRuntimeSynthesizedAudioRegistrationTest {
             assertThat(audio.metadata()).containsEntry("derivation", "TEXT_TO_SPEECH")
                     .containsEntry("derivedFromArtifactId", source.artifactId())
                     .containsEntry("derivedFromArtifactVersion", source.version().value())
+                    .containsEntry("derivedFromArtifactVersionId", source.versionId())
+                    .containsEntry("sourceSha256", source.sha256())
                     .containsEntry("jobId", job.jobId()).containsEntry("providerId", "fixture-only-tts")
                     .containsEntry("voice", "af_heart").containsEntry("modelKey", "kokoro-82m")
                     .containsEntry("modelId", "hexgrad/Kokoro-82M").containsEntry("modelSha256", "a".repeat(64))
@@ -151,6 +154,30 @@ final class MediaRuntimeSynthesizedAudioRegistrationTest {
             runtime.copyArtifactContent(TENANT, PRINCIPAL, audioId, audio.version(), readBack, 1_048_576)
                     .orElseThrow();
             assertThat(readBack.toByteArray()).isEqualTo(AUDIO);
+        }
+    }
+
+    @Test
+    void attemptFingerprintBindsOpaqueVersionIdSeparatelyFromTheContentDigest() throws Exception {
+        Path root = Files.createTempDirectory("media-tts-fingerprint-");
+        try (MediaRuntime runtime = runtime(root, new FixtureTtsProvider("audio/mpeg"))) {
+            MediaArtifact source = upload(runtime);
+            MediaArtifact sameDigestDifferentVersion = new MediaArtifact(
+                    source.tenantId(), source.principalId(), source.artifactId(), "av1_same_bytes_different_version",
+                    source.fileName(), source.contentType(), source.sizeBytes(), source.sha256(),
+                    source.objectReference(), source.classification(), source.createdAt(), source.expiresAt(),
+                    source.metadata());
+            ProcessingJobRequest request = new ProcessingJobRequest("req-tts-fingerprint", TENANT, PRINCIPAL,
+                    "corr-req-tts-fingerprint", source.artifactId(), source.version().value(),
+                    JobType.TEXT_TO_SPEECH, "", Map.of("text", "hello", "voice", "af_heart",
+                            "audioEncoding", "MP3"));
+            FixtureTtsProvider provider = new FixtureTtsProvider("audio/mpeg");
+
+            assertThat(sameDigestDifferentVersion.sha256()).isEqualTo(source.sha256());
+            assertThat(sameDigestDifferentVersion.version().value()).isEqualTo(source.version().value());
+            assertThat(sameDigestDifferentVersion.versionId()).isNotEqualTo(source.versionId());
+            assertThat(MediaRuntime.attemptFingerprint(request, sameDigestDifferentVersion, provider))
+                    .isNotEqualTo(MediaRuntime.attemptFingerprint(request, source, provider));
         }
     }
 
@@ -165,4 +192,5 @@ final class MediaRuntimeSynthesizedAudioRegistrationTest {
             assertThat(job.result()).doesNotContainKeys("audioBytes", "audioArtifactId");
         }
     }
+
 }

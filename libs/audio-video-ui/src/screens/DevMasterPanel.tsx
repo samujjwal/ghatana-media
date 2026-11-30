@@ -229,7 +229,7 @@ export function DevMasterPanel({ masters, locked = false, newRequestId = default
           const base = `$.stems[${index}]`;
           return <fieldset key={index} disabled={busy} data-placement-index={index}><legend>Stem {index + 1}{placement.label ? `: ${placement.label}` : ""}</legend>
             {field(`master-placement-${index}-artifact`, "Stem artifact id", placement.artifactId, (value) => patchPlacement(index, { artifactId: value }), `${base}.artifactId`)}
-            {field(`master-placement-${index}-version`, "Exact version (sha256:…)", placement.artifactVersionId, (value) => patchPlacement(index, { artifactVersionId: value }), `${base}.artifactVersionId`)}
+            {field(`master-placement-${index}-version`, "Opaque artifact version ID", placement.artifactVersionId, (value) => patchPlacement(index, { artifactVersionId: value }), `${base}.artifactVersionId`)}
             {field(`master-placement-${index}-gain`, "Gain (dB, -60 to 12)", placement.gainDb, (value) => patchPlacement(index, { gainDb: value }), `${base}.gainDb`)}
             {field(`master-placement-${index}-pan`, "Pan (-1 left to 1 right)", placement.pan, (value) => patchPlacement(index, { pan: value }), `${base}.pan`)}
             {field(`master-placement-${index}-start`, "Start (samples at 48 kHz)", placement.startFrame, (value) => patchPlacement(index, { startFrame: value }), `${base}.startFrame`,
@@ -285,8 +285,10 @@ export function DevMasterPanel({ masters, locked = false, newRequestId = default
       <p data-target-met role="status">{m.targetMet ? "The target and the ceiling are met on the output samples." : "The host reports the target is not met."}</p>
       <dl>
         <dt>FLAC check</dt><dd>{result.flacVerification}</dd>
-        <dt>WAV</dt><dd><code>{result.wav.artifactId}</code> ({result.wav.sizeBytes ?? "?"} bytes)</dd>
-        <dt>FLAC</dt><dd><code>{result.flac.artifactId}</code> ({result.flac.sizeBytes ?? "?"} bytes)</dd>
+        <dt>WAV artifact and version ID</dt><dd><code>{result.wav.artifactId}</code> · <code>{result.wav.artifactVersionId}</code></dd>
+        <dt>WAV content SHA-256</dt><dd><code>{result.wav.sha256}</code> ({result.wav.sizeBytes ?? "?"} bytes)</dd>
+        <dt>FLAC artifact and version ID</dt><dd><code>{result.flac.artifactId}</code> · <code>{result.flac.artifactVersionId}</code></dd>
+        <dt>FLAC content SHA-256</dt><dd><code>{result.flac.sha256}</code> ({result.flac.sizeBytes ?? "?"} bytes)</dd>
         <dt>Report</dt><dd><code>{result.reportArtifact.artifactId}</code></dd>
       </dl>
       <AudioPlayback key={`wav-${result.wav.artifactVersionId}`} reader={masters.readArtifactContent} artifact={result.wav} locked={locked} kind="WAV" label={`Mastered mix ${result.wav.artifactId}`} />

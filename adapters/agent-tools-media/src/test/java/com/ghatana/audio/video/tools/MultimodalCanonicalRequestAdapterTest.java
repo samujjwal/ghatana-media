@@ -98,6 +98,27 @@ class MultimodalCanonicalRequestAdapterTest {
         assertThat(mapped.binding().getSourceVersionId()).isEqualTo("immutable-version-7");
     }
 
+    @Test
+    void optionalArtifactMetadataAssertionsNeverChangeCanonicalSelectorOrParameters() {
+        Map<String, Object> withMetadata = input();
+        Map<String, Object> withoutMetadata = new java.util.LinkedHashMap<>(withMetadata);
+        withoutMetadata.put("input1", Map.of("artifactType", "authorized-media-artifacts",
+                "payload", Map.of("artifactId", "source-artifact-2", "versionId", "immutable-version-7")));
+
+        var declared = MultimodalCanonicalRequestAdapter.map(envelope(withMetadata), withMetadata);
+        var absent = MultimodalCanonicalRequestAdapter.map(envelope(withoutMetadata), withoutMetadata);
+
+        assertThat(declared.binding()).as("only the exact artifact/version pair selects source bytes")
+                .isEqualTo(absent.binding());
+        assertThat(declared.parameters()).isEmpty();
+        assertThat(absent.parameters()).isEmpty();
+        assertThat(declared.artifactMetadataAssertions()).isEqualTo(
+                new MultimodalCanonicalRequestAdapter.ArtifactMetadataAssertions(
+                        "source-ref-1", "video/mp4", 1234L));
+        assertThat(absent.artifactMetadataAssertions()).isEqualTo(
+                new MultimodalCanonicalRequestAdapter.ArtifactMetadataAssertions(null, null, null));
+    }
+
     private static Map<String, Object> input() {
         return input(List.of("region-or-channel-ref-1"), true);
     }

@@ -92,6 +92,8 @@ const finite = (value: unknown, path: string): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) fail(`${path} must be a finite number`);
   return value as number;
 };
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 
 /** Strict, bounds-validating reader of a registered tracks document. Throws {@link VisionTracksParseError}. */
 export function parseVisionTracksDocument(value: unknown): VisionTracksDocument {
@@ -101,10 +103,11 @@ export function parseVisionTracksDocument(value: unknown): VisionTracksDocument 
   const sourceRaw = record(root.source, "source");
   const source = {
     artifactId: text(sourceRaw.artifactId, "source.artifactId", 128),
-    artifactVersionId: text(sourceRaw.artifactVersionId, "source.artifactVersionId", 80),
+    artifactVersionId: text(sourceRaw.artifactVersionId, "source.artifactVersionId", 128),
     sha256: text(sourceRaw.sha256, "source.sha256", 64),
     contentType: text(sourceRaw.contentType, "source.contentType", 128),
   };
+  if (!OPAQUE_ID.test(source.artifactVersionId) || DIGEST_VERSION_ID.test(source.artifactVersionId)) fail("source.artifactVersionId must be a bounded opaque version ID");
   if (!/^[0-9a-f]{64}$/u.test(source.sha256)) fail("source.sha256 must be 64 lowercase hex characters");
   const videoRaw = record(root.video, "video");
   const timeBaseRaw = record(videoRaw.timeBase, "video.timeBase");

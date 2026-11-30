@@ -26,6 +26,9 @@ import com.ghatana.media.provider.aws.PostgresqlMediaStreamSessionStore;
 import com.ghatana.media.provider.aws.PostgresqlMediaTranscriptStore;
 import com.ghatana.media.provider.aws.TestAwsStateInstall;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadCompletionResult;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactCompletionResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
@@ -34,6 +37,7 @@ import com.ghatana.stt.local.PcmWav;
 import com.ghatana.stt.provider.LocalWhisperCppSttProvider;
 import com.ghatana.tools.testing.EventloopTestBase;
 import com.ghatana.tts.local.LocalKokoroTtsProvider;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -169,8 +173,8 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
         Path artifactRoot = Files.createTempDirectory("media-speech-artifacts");
         String[] successfulStt = new String[5]; // job id, source version, transcript version, source SHA, text
         try (AutoCloseable installed = TestAwsStateInstall.install(environment());
-             var artifactStore = new LocalMediaRuntimeSupport.FileArtifactStore(
-                     artifactRoot);
+             var artifactMirror = localArtifactStoreWithPostgresRows(
+                     new LocalMediaRuntimeSupport.FileArtifactStore(artifactRoot));
              var jobStore = new PostgresqlMediaJobStore();
              var streamStore = new PostgresqlMediaStreamSessionStore();
              var consentAuthority = new PostgresqlMediaConsentAuthority();
@@ -181,14 +185,13 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
                      new MediaRuntimeConfig(true, "test", 8094, 8 * 1024 * 1024, 4 * 1024 * 1024,
                              64L * 1024 * 1024, Duration.ofMinutes(5), 4, "", "", false, false,
                              Files.createTempDirectory("media-speech-root")),
-                     artifactStore, jobStore, streamStore, consentAuthority,
+                     artifactMirror, jobStore, streamStore, consentAuthority,
                      MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
                      MediaLifecyclePublisher.disabled(), List.of(stt, tts),
                      List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()), List.of(), authority,
                      transcriptStore, Clock.systemUTC())) {
 
             MediaArtifact source = upload(runtime, wav, wavSha, pcm16k.samples().length, "speech-upload-1");
-            seedArtifactRow(source, pcm16k.samples().length);
             MediaArtifact unregistered = upload(runtime, wav, wavSha, pcm16k.samples().length, "speech-upload-2");
             assertThat(unregistered.artifactId()).isNotEqualTo(source.artifactId());
 
@@ -254,7 +257,13 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
             ToolExecutionResult ttso = runTool(factory, caller, "av.text-to-speech", Map.of(
                     "text", "Local speech, on this machine.", "voiceId", "af_heart", "audioEncoding", "LINEAR16",
                     "sourceArtifactId", source.artifactId(), "sourceArtifactVersion", source.version().value()));
+            var ttsJob = jobStore.list(TENANT, 100).stream()
+                    .filter(job -> job.jobType() == com.ghatana.media.runtime.MediaRuntimeContracts.JobType.TEXT_TO_SPEECH)
+                    .findFirst().orElse(null);
+            var ttsAttempt = ttsJob == null ? Optional.empty() : jobStore.latestAttempt(TENANT, ttsJob.jobId());
             assertThat(ttso.status()).as("TTS tool result: %s / %s", ttso.status(), ttso.failure())
+                    .withFailMessage("TTS tool result: %s / %s; job=%s; attempt=%s",
+                            ttso.status(), ttso.failure(), ttsJob, ttsAttempt)
                     .isEqualTo(ToolExecutionStatus.SUCCESS);
             @SuppressWarnings("unchecked") Map<String, Object> ttsOut = (Map<String, Object>) ttso.output();
             @SuppressWarnings("unchecked") Map<String, Object> ttsResult = (Map<String, Object>) ttsOut.get("result");
@@ -638,6 +647,70 @@ class MediaLocalSpeechCanonicalToolIT extends EventloopTestBase {
             statement.setLong(15, Instant.now().toEpochMilli());
             statement.executeUpdate();
         }
+    }
+
+    private static void seedArtifactRowWithVersion(MediaArtifact artifact, String metadataJson) throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "INSERT INTO media_artifacts (tenant_id,artifact_id,principal_id,version_id,file_name,"
+                             + "content_type,size_bytes,sha256,object_reference,classification,"
+                             + "created_at,expires_at,metadata_json,scan_status,"
+                             + "scan_policy_version,scanner_id,scanned_at) "
+                             + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'CLEAN',?,?,?) ON CONFLICT DO NOTHING")) {
+            statement.setString(1, artifact.tenantId());
+            statement.setString(2, artifact.artifactId());
+            statement.setString(3, artifact.principalId());
+            statement.setString(4, artifact.versionId());
+            statement.setString(5, artifact.fileName());
+            statement.setString(6, artifact.contentType());
+            statement.setLong(7, artifact.sizeBytes());
+            statement.setString(8, artifact.sha256());
+            statement.setString(9, artifact.objectReference());
+            statement.setString(10, artifact.classification());
+            statement.setLong(11, artifact.createdAt().toEpochMilli());
+            statement.setLong(12, artifact.expiresAt().toEpochMilli());
+            statement.setString(13, metadataJson);
+            statement.setString(14, "fixture-scan-policy/v1");
+            statement.setString(15, "fixture-scanner/v1");
+            statement.setLong(16, Instant.now().toEpochMilli());
+            statement.executeUpdate();
+        }
+    }
+
+    /**
+     * Test-only bridge for this local-file/PostgreSQL composition. The PostgreSQL job store checks that every
+     * completed output manifest references a CLEAN artifact version in its metadata database; mirror the local
+     * artifact receipt before returning from upload completion, matching the admission boundary of the composed
+     * durable store without weakening that check.
+     */
+    private static MediaArtifactStore localArtifactStoreWithPostgresRows(MediaArtifactStore delegate) {
+        return (MediaArtifactStore) java.lang.reflect.Proxy.newProxyInstance(
+                MediaArtifactStore.class.getClassLoader(), new Class<?>[] {MediaArtifactStore.class},
+                (proxy, method, arguments) -> {
+                    final Object result;
+                    try {
+                        result = method.invoke(delegate, arguments);
+                    } catch (java.lang.reflect.InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                    MediaArtifact completed = result == null ? null : switch (result) {
+                        case MediaArtifact artifact -> artifact;
+                        case UploadCompletionResult completion -> completion.artifact();
+                        case ArtifactCompletionResult completion -> completion.artifact();
+                        default -> null;
+                    };
+                    if (completed != null) {
+                        try {
+                            String metadata = JsonMapper.builder().build().writeValueAsString(completed.metadata());
+                            seedArtifactRowWithVersion(completed, metadata);
+                        } catch (Exception failure) {
+                            throw new IllegalStateException(
+                                    "Unable to mirror local Media artifact receipt into the PostgreSQL fixture", failure);
+                        }
+                    }
+                    return result;
+                });
     }
 
     private static Map<String, String> environment() {

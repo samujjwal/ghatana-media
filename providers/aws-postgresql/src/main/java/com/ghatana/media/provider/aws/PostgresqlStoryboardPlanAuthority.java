@@ -2,11 +2,14 @@ package com.ghatana.media.provider.aws;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
 import com.ghatana.media.production.timeline.StoryboardPlanner;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectAccessDeniedException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import tools.jackson.databind.ObjectMapper;
+
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -17,6 +20,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
@@ -31,9 +36,24 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * establishing reviewer, source-rights, or production authority.</p>
  */
 final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.ScenePlanAuthority, AutoCloseable {
-    private final MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
-    private final ObjectMapper mapper = storyboardMapper(state.mapper());
+    private final ProjectTimelinePersistenceState state;
+    private final boolean ownsState;
+    private final ObjectMapper mapper;
     private final AtomicBoolean closed = new AtomicBoolean();
+
+    PostgresqlStoryboardPlanAuthority() {
+        this(MediaAwsPostgresqlRuntimeState.acquire(), true);
+    }
+
+    PostgresqlStoryboardPlanAuthority(ProjectTimelinePersistenceState state) {
+        this(state, false);
+    }
+
+    private PostgresqlStoryboardPlanAuthority(ProjectTimelinePersistenceState state, boolean ownsState) {
+        this.state = Objects.requireNonNull(state, "state");
+        this.ownsState = ownsState;
+        this.mapper = storyboardMapper(state.mapper());
+    }
 
     @Override
     public StoryboardPlanner.SavedPlan append(Actor actor, StoryboardPlanner.ScenePlan plan,
@@ -122,6 +142,278 @@ final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.Scene
             }
         } catch (SQLException failure) {
             throw new IllegalStateException("storyboard draft read failed", failure);
+        }
+    }
+
+    /**
+     * Reads only the exact ordered SceneGraph versions already bound to a saved plan.
+     * Missing membership evidence and corrupt integrity evidence stay UNKNOWN; this
+     * method returns no content bytes, rights, review, or render authority. It reads
+     * the stored serialization only to verify its integrity digest.
+     * The DEV_ONLY host must check current project-read and artifact-metadata-read
+     * permissions before invoking this local persistence adapter.
+     */
+    public StoryboardSceneGraphResolver.Result resolveSceneGraphs(Actor actor,
+            StoryboardSceneGraphResolver.Request request) {
+        ensureOpen();
+        Objects.requireNonNull(actor, "actor");
+        Objects.requireNonNull(request, "request");
+        Instant observedAt = Instant.now();
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try {
+                ProjectRow project;
+                try {
+                    project = lockProject(connection, actor, request.projectId());
+                } catch (ProjectNotFoundException absentProject) {
+                    connection.rollback();
+                    return StoryboardSceneGraphResolver.negative(
+                            StoryboardSceneGraphResolver.Resolution.NOT_FOUND_IN_CALLER_SCOPE, observedAt);
+                }
+                if (!project.headRevisionId().equals(request.projectRevisionRef().revisionId())) {
+                    connection.rollback();
+                    return StoryboardSceneGraphResolver.negative(
+                            StoryboardSceneGraphResolver.Resolution.STALE, observedAt);
+                }
+
+                StoryboardPlanner.SavedPlan saved;
+                try {
+                    StoryboardSceneGraphResolver.ScenePlanSelector selector = request.scenePlanRef();
+                    saved = readSaved(connection, actor, request.projectId(), selector.scenePlanId(),
+                            selector.semanticVersion());
+                } catch (ProjectNotFoundException | ProjectAccessDeniedException absentOrNotVisible) {
+                    connection.rollback();
+                    return StoryboardSceneGraphResolver.negative(
+                            StoryboardSceneGraphResolver.Resolution.NOT_FOUND_IN_CALLER_SCOPE, observedAt);
+                } catch (IllegalStateException unestablishedPlanRecord) {
+                    connection.rollback();
+                    return StoryboardSceneGraphResolver.negative(
+                            StoryboardSceneGraphResolver.Resolution.UNKNOWN, observedAt);
+                }
+
+                StoryboardPlanner.ScenePlan plan = saved.plan();
+                StoryboardPlanner.StoryboardBinding binding = plan.binding();
+                if (binding == null || !requestMatchesPlan(request, plan, binding)) {
+                    connection.rollback();
+                    return StoryboardSceneGraphResolver.negative(
+                            StoryboardSceneGraphResolver.Resolution.STALE, observedAt);
+                }
+
+                List<TimelineSnapshot> revisionSnapshots = readRevisionSnapshots(connection, actor,
+                        request.projectId(), request.projectRevisionRef().revisionId());
+                if (revisionSnapshots == null) {
+                    connection.rollback();
+                    return StoryboardSceneGraphResolver.negative(
+                            StoryboardSceneGraphResolver.Resolution.UNKNOWN, observedAt);
+                }
+                boolean exactTimelineMember = revisionSnapshots.stream().anyMatch(snapshot ->
+                        snapshot.timelineId().equals(request.timelineRef().timelineId())
+                                && snapshot.semanticVersionId().equals(request.timelineRef().semanticVersionId()));
+                if (!exactTimelineMember) {
+                    connection.rollback();
+                    return StoryboardSceneGraphResolver.negative(
+                            StoryboardSceneGraphResolver.Resolution.STALE, observedAt);
+                }
+
+                MembershipEvidence membership = readMembership(connection, actor,
+                        request.projectId(), request.projectRevisionRef().revisionId());
+                if (membership == null || !membership.exact()) {
+                    connection.rollback();
+                    return StoryboardSceneGraphResolver.negative(
+                            StoryboardSceneGraphResolver.Resolution.UNKNOWN, observedAt);
+                }
+
+                List<StoryboardSceneGraphResolver.SceneGraphSnapshot> sceneGraphs = new ArrayList<>();
+                for (StoryboardSceneGraphResolver.SceneGraphSelector selector : request.sceneRefs()) {
+                    GraphEvidence graph = readGraph(connection, actor, selector);
+                    if (graph == null) {
+                        connection.rollback();
+                        return StoryboardSceneGraphResolver.negative(
+                                StoryboardSceneGraphResolver.Resolution.NOT_FOUND_IN_CALLER_SCOPE, observedAt);
+                    }
+                    String actualDigest = sha256(graph.contentBytes());
+                    if (!actualDigest.equals(graph.contentSha256())) {
+                        connection.rollback();
+                        return StoryboardSceneGraphResolver.negative(
+                                StoryboardSceneGraphResolver.Resolution.UNKNOWN, observedAt);
+                    }
+                    if (!graphAssetsBelongToRevision(connection, actor, selector,
+                            request.projectRevisionRef().revisionId())) {
+                        connection.rollback();
+                        return StoryboardSceneGraphResolver.negative(
+                                StoryboardSceneGraphResolver.Resolution.STALE, observedAt);
+                    }
+                    StoryboardSceneGraphResolver.SceneGraphRef exactRef = new StoryboardSceneGraphResolver.SceneGraphRef(
+                            actor.tenantId(), selector.projectId(), selector.sceneGraphId(), selector.semanticVersion());
+                    List<StoryboardSceneGraphResolver.AssetVersionRef> exactAssetRefs = graph.assetVersionRefs().stream()
+                            .map(asset -> new StoryboardSceneGraphResolver.AssetVersionRef(
+                                    new StoryboardSceneGraphResolver.MediaAssetRef(actor.tenantId(),
+                                            selector.projectId(), asset.mediaAssetId()),
+                                    new StoryboardSceneGraphResolver.ArtifactVersionRef(actor.tenantId(),
+                                            asset.artifactId(), asset.artifactVersionId())))
+                            .toList();
+                    sceneGraphs.add(new StoryboardSceneGraphResolver.SceneGraphSnapshot(
+                            exactRef, "sha256:" + actualDigest, exactAssetRefs));
+                }
+
+                connection.commit();
+                return StoryboardSceneGraphResolver.resolved(observedAt,
+                        new StoryboardSceneGraphResolver.ScenePlanRef(actor.tenantId(), plan.projectId(),
+                                plan.scenePlanId(), plan.semanticVersion()),
+                        new StoryboardSceneGraphResolver.ProjectRevisionRef(actor.tenantId(), plan.projectId(),
+                                binding.expectedProjectRevisionId()),
+                        new StoryboardSceneGraphResolver.TimelineRef(actor.tenantId(), plan.projectId(),
+                                binding.timelineRef().timelineId(), binding.timelineSnapshotSemanticVersionId()),
+                        sceneGraphs);
+            } catch (SQLException | RuntimeException failure) {
+                rollback(connection, failure);
+                throw failure;
+            }
+        } catch (SQLException failure) {
+            throw new IllegalStateException("storyboard SceneGraph metadata read failed", failure);
+        }
+    }
+
+    private boolean requestMatchesPlan(StoryboardSceneGraphResolver.Request request,
+            StoryboardPlanner.ScenePlan plan, StoryboardPlanner.StoryboardBinding binding) {
+        StoryboardSceneGraphResolver.ScenePlanSelector planSelector = request.scenePlanRef();
+        StoryboardSceneGraphResolver.ProjectRevisionSelector revisionSelector = request.projectRevisionRef();
+        StoryboardSceneGraphResolver.TimelineSelector timelineSelector = request.timelineRef();
+        if (!plan.tenantId().equals(binding.scenePlanRef().tenantId())
+                || !plan.projectId().equals(planSelector.projectId())
+                || !plan.scenePlanId().equals(planSelector.scenePlanId())
+                || !plan.semanticVersion().equals(planSelector.semanticVersion())
+                || !plan.projectId().equals(revisionSelector.projectId())
+                || !plan.expectedProjectRevisionId().equals(revisionSelector.revisionId())
+                || !binding.expectedProjectRevisionId().equals(revisionSelector.revisionId())
+                || !plan.projectId().equals(timelineSelector.projectId())
+                || !binding.timelineRef().timelineId().equals(timelineSelector.timelineId())
+                || !binding.timelineSnapshotSemanticVersionId().equals(timelineSelector.semanticVersionId())
+                || binding.sceneRefs().size() != request.sceneRefs().size()) {
+            return false;
+        }
+        for (int index = 0; index < request.sceneRefs().size(); index++) {
+            StoryboardPlanner.SceneGraphRef expected = binding.sceneRefs().get(index);
+            StoryboardSceneGraphResolver.SceneGraphSelector actual = request.sceneRefs().get(index);
+            if (!expected.projectId().equals(actual.projectId())
+                    || !expected.sceneGraphId().equals(actual.sceneGraphId())
+                    || !expected.semanticVersion().equals(actual.semanticVersion())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private List<TimelineSnapshot> readRevisionSnapshots(Connection connection, Actor actor,
+            String projectId, String revisionId) throws SQLException {
+        try (PreparedStatement select = connection.prepareStatement("""
+                SELECT timeline_snapshots::text FROM media_timeline_revisions
+                WHERE tenant_id=? AND project_id=? AND revision_id=?
+                """)) {
+            select.setString(1, actor.tenantId());
+            select.setString(2, projectId);
+            select.setString(3, revisionId);
+            try (ResultSet row = select.executeQuery()) {
+                if (!row.next()) return null;
+                try {
+                    return List.of(mapper.readValue(row.getString(1), TimelineSnapshot[].class));
+                } catch (Exception corruptSnapshot) {
+                    return null;
+                }
+            }
+        }
+    }
+
+    private MembershipEvidence readMembership(Connection connection, Actor actor,
+            String projectId, String revisionId) throws SQLException {
+        String stateValue;
+        try (PreparedStatement select = connection.prepareStatement("""
+                SELECT evidence_state FROM media_project_revision_asset_memberships
+                WHERE tenant_id=? AND project_id=? AND revision_id=?
+                """)) {
+            select.setString(1, actor.tenantId());
+            select.setString(2, projectId);
+            select.setString(3, revisionId);
+            try (ResultSet row = select.executeQuery()) {
+                if (!row.next()) return null;
+                stateValue = row.getString(1);
+            }
+        }
+        return new MembershipEvidence("EXACT".equals(stateValue));
+    }
+
+    private boolean graphAssetsBelongToRevision(Connection connection, Actor actor,
+            StoryboardSceneGraphResolver.SceneGraphSelector selector, String revisionId) throws SQLException {
+        try (PreparedStatement select = connection.prepareStatement("""
+                SELECT 1
+                FROM media_scene_graph_asset_version_refs graph_ref
+                LEFT JOIN media_project_revision_asset_version_refs revision_ref
+                  ON revision_ref.tenant_id=graph_ref.tenant_id
+                 AND revision_ref.project_id=graph_ref.project_id
+                 AND revision_ref.revision_id=?
+                 AND revision_ref.media_asset_id=graph_ref.media_asset_id
+                 AND revision_ref.artifact_id=graph_ref.artifact_id
+                 AND revision_ref.artifact_version_id=graph_ref.artifact_version_id
+                WHERE graph_ref.tenant_id=? AND graph_ref.project_id=?
+                  AND graph_ref.scene_graph_id=? AND graph_ref.semantic_version=?
+                  AND revision_ref.ref_order IS NULL
+                LIMIT 1
+                """)) {
+            select.setString(1, revisionId);
+            select.setString(2, actor.tenantId());
+            select.setString(3, selector.projectId());
+            select.setString(4, selector.sceneGraphId());
+            select.setString(5, selector.semanticVersion());
+            try (ResultSet row = select.executeQuery()) {
+                return !row.next();
+            }
+        }
+    }
+
+    private GraphEvidence readGraph(Connection connection, Actor actor,
+            StoryboardSceneGraphResolver.SceneGraphSelector selector) throws SQLException {
+        byte[] contentBytes;
+        String contentSha256;
+        try (PreparedStatement select = connection.prepareStatement("""
+                SELECT content_bytes,content_sha256 FROM media_scene_graph_versions
+                WHERE tenant_id=? AND project_id=? AND scene_graph_id=? AND semantic_version=?
+                """)) {
+            select.setString(1, actor.tenantId());
+            select.setString(2, selector.projectId());
+            select.setString(3, selector.sceneGraphId());
+            select.setString(4, selector.semanticVersion());
+            try (ResultSet row = select.executeQuery()) {
+                if (!row.next()) return null;
+                contentBytes = row.getBytes(1);
+                String storedDigest = row.getString(2);
+                contentSha256 = storedDigest == null ? null : storedDigest.trim();
+            }
+        }
+        if (contentBytes == null || contentSha256 == null) return new GraphEvidence(null, null, List.of());
+        List<AssetVersion> refs = new ArrayList<>();
+        try (PreparedStatement select = connection.prepareStatement("""
+                SELECT media_asset_id,artifact_id,artifact_version_id
+                FROM media_scene_graph_asset_version_refs
+                WHERE tenant_id=? AND project_id=? AND scene_graph_id=? AND semantic_version=?
+                ORDER BY ref_order
+                """)) {
+            select.setString(1, actor.tenantId());
+            select.setString(2, selector.projectId());
+            select.setString(3, selector.sceneGraphId());
+            select.setString(4, selector.semanticVersion());
+            try (ResultSet rows = select.executeQuery()) {
+                while (rows.next()) refs.add(new AssetVersion(rows.getString(1), rows.getString(2), rows.getString(3)));
+            }
+        }
+        return new GraphEvidence(contentBytes, contentSha256, List.copyOf(refs));
+    }
+
+    private static String sha256(byte[] bytes) {
+        if (bytes == null) return "";
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
         }
     }
 
@@ -388,9 +680,12 @@ final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.Scene
 
     @Override
     public void close() {
-        if (closed.compareAndSet(false, true)) state.release();
+        if (closed.compareAndSet(false, true) && ownsState) state.release();
     }
 
     private record ProjectRow(String headRevisionId) { }
     private record ReceiptRow(String fingerprint, String scenePlanId, String semanticVersion) { }
+    private record AssetVersion(String mediaAssetId, String artifactId, String artifactVersionId) { }
+    private record MembershipEvidence(boolean exact) { }
+    private record GraphEvidence(byte[] contentBytes, String contentSha256, List<AssetVersion> assetVersionRefs) { }
 }

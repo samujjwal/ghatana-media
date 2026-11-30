@@ -127,6 +127,24 @@ ownerDefinedReadAdapters:
           identityRule: require both exact artifactId and immutable artifactVersionId; verify version belongs to that artifact and caller scope
           missingOrForeignVersion: UNKNOWN_OR_ACCESS_DENIED; never replace with artifactId-only metadata or latest
           outputValidation: resolve and validate the full owner result schema before exposing a canonical version read
+          devOnlyBinding:
+            decisionRef: .product-experience/decision-log.md#PXD-276
+            status: SOURCE_DEFINED_DEV_ONLY_ROUTE; runtime-not-admitted
+            method: GET
+            path: /dev/v1/artifacts/{artifactId}/metadata
+            query: versionId=<opaque artifactVersionId>
+            endpointConstraint: HTTP-or-HTTPS-loopback-only
+            hostContext: signed DEV_ONLY identity; tenantId and principalId from verified host claims only
+            currentPermissions: [media:project:dev:read, media:artifact:read]
+            success: exact-P1-result-envelope; summary-only; observedAt-is-the-exact-owner-read-time; integrity-and-lifecycle-UNKNOWN-without-an-exact-version-record
+            failureMapping:
+              INVALID_REQUEST: malformed-or-incomplete-exact-tuple-or-extra-query-input
+              ACCESS_DENIED: missing-current-artifact-read-authority
+              NOT_FOUND_IN_CALLER_SCOPE: absent-stale-foreign-or-mismatched-exact-tuple-with-no-identity-detail
+              UNAVAILABLE: owner-read-failure-or-result-outside-P1-bounds
+            effectBoundary: no-content-bytes-objectReference-unrestricted-metadata-rights-or-provenance
+            canonicalApi: unchanged
+            productionAdmission: NOT_ADMITTED
         negativeCases:
           - caller supplies tenantId or principalId in request JSON and it overrides host identity
           - observed tenantId or principalId differs from the trusted host context

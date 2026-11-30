@@ -42,6 +42,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static com.ghatana.media.integration.MediaLauncherProcessFixtures.*;
+import static com.ghatana.media.integration.MediaDevLiveFixtures.storedArtifact;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
@@ -118,7 +119,7 @@ class MediaDevProjectTimelineRestartIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = environment(bucket, port, schema);
+            Map<String, String> environment = environment(bucket, port, schema, run);
             String token = issueDevToken(tenant, principal);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
@@ -231,7 +232,7 @@ class MediaDevProjectTimelineRestartIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = environment(bucket, port, schema);
+            Map<String, String> environment = environment(bucket, port, schema, run);
             String token = issueDevToken(tenant, principal);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
@@ -337,7 +338,7 @@ class MediaDevProjectTimelineRestartIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = new HashMap<>(environment(bucket, port, schema));
+            Map<String, String> environment = new HashMap<>(environment(bucket, port, schema, run));
             String ffmpeg = System.getenv("GHATANA_MEDIA_FFMPEG");
             String ffprobe = System.getenv("GHATANA_MEDIA_FFPROBE");
             boolean mp4 = ffmpeg != null && !ffmpeg.isBlank() && ffprobe != null && !ffprobe.isBlank();
@@ -353,6 +354,8 @@ class MediaDevProjectTimelineRestartIT {
             byte[] blue = solidPng(0xff0000ff);
             String redId = uploadOwnedImageArtifact(port, tenant, principal, token, run + "-red", red);
             String blueId = uploadOwnedImageArtifact(port, tenant, principal, token, run + "-blue", blue);
+            String redVersion = storedArtifact(POSTGRES, tenant, principal, redId).versionId();
+            String blueVersion = storedArtifact(POSTGRES, tenant, principal, blueId).versionId();
 
             String workspaceId = JSON.readTree(send(port, tenant, token, "GET", "/dev/v1/context", null).body())
                     .path("selectedAuthorizedWorkspaceId").asString();
@@ -365,17 +368,20 @@ class MediaDevProjectTimelineRestartIT {
             String head = createdBody.path("initialRevision").path("revisionId").asString();
             HttpResponse<String> timeline = send(port, tenant, token, "POST",
                     "/dev/v1/projects/" + projectId + "/timelines",
-                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", head, "timelineId", "timeline-main")));
+                    JSON.writeValueAsString(Map.of(
+                            "expectedHeadRevisionId", head,
+                            "timelineId", "timeline-main",
+                            "requestId", "timeline-create-" + run)));
             assertThat(timeline.statusCode()).as(timeline.body()).isEqualTo(201);
             head = JSON.readTree(timeline.body()).path("revision").path("revisionId").asString();
             String editPath = "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits";
             HttpResponse<String> edited = send(port, tenant, token, "POST", editPath, JSON.writeValueAsString(Map.of(
-                    "expectedHeadRevisionId", head, "edits", List.of(
+                    "expectedHeadRevisionId", head, "requestId", "timeline-edit-" + run, "edits", List.of(
                             Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                             Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main",
                                     "trackKind", "VIDEO", "order", 0),
-                            renderClip("clip-red", redId, sha256(red), 0),
-                            renderClip("clip-blue", blueId, sha256(blue), 24)))));
+                            renderClip("clip-red", redId, redVersion, 0),
+                            renderClip("clip-blue", blueId, blueVersion, 24)))));
             assertThat(edited.statusCode()).as(edited.body()).isEqualTo(201);
             String revisionId = JSON.readTree(edited.body()).path("revision").path("revisionId").asString();
 
@@ -390,7 +396,7 @@ class MediaDevProjectTimelineRestartIT {
             String renderSha = render.path("artifact").path("sha256").asString();
             assertThat(render.path("lineage").path("revisionId").asString()).isEqualTo(revisionId);
             assertThat(render.path("lineage").path("sources").get(0).path("artifactVersionId").asString())
-                    .isEqualTo("sha256:" + sha256(red));
+                    .isEqualTo(redVersion);
 
             String mp4Id = null;
             String mp4Sha = null;
@@ -487,14 +493,15 @@ class MediaDevProjectTimelineRestartIT {
         }
     }
 
-    private static Map<String, Object> renderClip(String clipId, String artifactId, String digest, long startTicks) {
+    private static Map<String, Object> renderClip(String clipId, String artifactId, String artifactVersionId,
+                                                  long startTicks) {
         Map<String, Object> time0 = Map.of("ticks", "0", "rateNumerator", "24", "rateDenominator", "1",
                 "clock", "SOURCE_PRESENTATION");
         Map<String, Object> time1 = Map.of("ticks", "1", "rateNumerator", "24", "rateDenominator", "1",
                 "clock", "SOURCE_PRESENTATION");
         return Map.of("type", "putClip", "clip", Map.of(
                 "clipId", clipId, "sceneId", "scene-main", "trackId", "video-main",
-                "source", Map.of("artifactId", artifactId, "artifactVersionId", "sha256:" + digest),
+                "source", Map.of("artifactId", artifactId, "artifactVersionId", artifactVersionId),
                 "sourceIn", time0, "sourceOut", time1,
                 "storyStart", Map.of("ticks", Long.toString(startTicks), "rateNumerator", "24",
                         "rateDenominator", "1", "clock", "STORY"),
@@ -558,7 +565,7 @@ class MediaDevProjectTimelineRestartIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = environment(bucket, port, schema);
+            Map<String, String> environment = environment(bucket, port, schema, run);
             String token = issueDevToken(tenant, principal, true);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
@@ -567,6 +574,7 @@ class MediaDevProjectTimelineRestartIT {
             String clipArtifactSha256 = sha256(clipArtifactBytes);
             String clipArtifactId = uploadOwnedClipArtifact(port, tenant, principal, token, run,
                     clipArtifactBytes, clipArtifactSha256);
+            String clipArtifactVersionId = storedArtifact(POSTGRES, tenant, principal, clipArtifactId).versionId();
 
             Path repoRoot = findMediaRepoRoot();
             Path liveBrowserScript = repoRoot.resolve(
@@ -585,6 +593,8 @@ class MediaDevProjectTimelineRestartIT {
             browserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_PRINCIPAL", principal);
             browserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_ARTIFACT_ID", clipArtifactId);
             browserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_ARTIFACT_SHA256", clipArtifactSha256);
+            browserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_ARTIFACT_VERSION_ID",
+                    clipArtifactVersionId);
             browserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
             browserBuilder.environment().put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
             browserBuilder.environment().put("MEDIA_DEV_VITE_VERSION", viteVersion);
@@ -675,7 +685,7 @@ class MediaDevProjectTimelineRestartIT {
                 JsonNode persistedClip = historicalClip.path("timelines").get(0).path("graph").path("clips").get(0);
                 assertThat(persistedClip.path("source").path("artifactId").asString()).isEqualTo(clipArtifactId);
                 assertThat(persistedClip.path("source").path("artifactVersionId").asString())
-                        .isEqualTo("sha256:" + clipArtifactSha256);
+                        .isEqualTo(clipArtifactVersionId);
                 assertThat(persistedClip.path("sourceIn").path("ticks").asString())
                         .isEqualTo("9007199254740993");
                 assertThat(persistedClip.path("sourceIn").path("rateNumerator").asString()).isEqualTo("8000");
@@ -765,7 +775,7 @@ class MediaDevProjectTimelineRestartIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = environment(bucket, port, schema);
+            Map<String, String> environment = environment(bucket, port, schema, run);
             String token = issueDevToken(tenant, principal, true);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
@@ -869,6 +879,7 @@ class MediaDevProjectTimelineRestartIT {
         String expectedFileName = "dev-artifact-timeline-source-" + run + ".wav";
         String expectedObjectReference = null;
         String artifactId = null;
+        String artifactVersionId = null;
         boolean journeyPassed = false;
         try {
             try (S3Client s3 = s3()) {
@@ -878,7 +889,7 @@ class MediaDevProjectTimelineRestartIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = environment(bucket, port, schema);
+            Map<String, String> environment = environment(bucket, port, schema, run);
             String token = issueDevToken(tenant, principal, true);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
@@ -923,6 +934,7 @@ class MediaDevProjectTimelineRestartIT {
                             new OutputStreamWriter(artifactBrowser.getOutputStream(), StandardCharsets.UTF_8))) {
                 JsonNode completed = readBrowserEvent(artifactBrowser, browserOutput, "completed", log);
                 artifactId = completed.path("artifactId").asString();
+                artifactVersionId = storedArtifact(POSTGRES, tenant, principal, artifactId).versionId();
                 assertThat(artifactId).isNotBlank();
                 assertThat(completed.path("fileName").asString()).isEqualTo(expectedFileName);
                 assertThat(completed.path("contentType").asString()).isEqualTo("audio/wav");
@@ -962,6 +974,8 @@ class MediaDevProjectTimelineRestartIT {
             timelineBrowserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_PRINCIPAL", principal);
             timelineBrowserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_ARTIFACT_ID", artifactId);
             timelineBrowserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_ARTIFACT_SHA256", expectedSha256);
+            timelineBrowserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_BROWSER_ARTIFACT_VERSION_ID",
+                    artifactVersionId);
             timelineBrowserBuilder.environment().put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
             timelineBrowserBuilder.environment().put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
             timelineBrowserBuilder.environment().put("MEDIA_DEV_VITE_VERSION", viteVersion);
@@ -1019,7 +1033,7 @@ class MediaDevProjectTimelineRestartIT {
                 JsonNode persistedClip = exactClipRevision.path("timelines").get(0).path("graph").path("clips").get(0);
                 assertThat(persistedClip.path("source").path("artifactId").asString()).isEqualTo(artifactId);
                 assertThat(persistedClip.path("source").path("artifactVersionId").asString())
-                        .isEqualTo("sha256:" + expectedSha256);
+                        .isEqualTo(artifactVersionId);
                 assertThat(timelineBrowser.waitFor(90, TimeUnit.SECONDS))
                         .as("live project timeline browser interaction exit").isTrue();
                 assertThat(timelineBrowser.exitValue()).as("timeline browser must complete without errors; see " + log)
@@ -1073,7 +1087,7 @@ class MediaDevProjectTimelineRestartIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = environment(bucket, port, schema);
+            Map<String, String> environment = environment(bucket, port, schema, run);
             token = issueDevToken(tenant, principal, true);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
@@ -1387,7 +1401,7 @@ class MediaDevProjectTimelineRestartIT {
         return output;
     }
 
-    private static Map<String, String> environment(String bucket, int port, String schema) {
+    private static Map<String, String> environment(String bucket, int port, String schema, String run) {
         Map<String, String> env = new HashMap<>();
         env.put("MEDIA_RUNTIME_ENABLED", "true");
         env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
@@ -1411,6 +1425,10 @@ class MediaDevProjectTimelineRestartIT {
         env.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_SECRET");
         env.put("MEDIA_LAUNCHER_ACCESS", LOCALSTACK.getAccessKey());
         env.put("MEDIA_LAUNCHER_SECRET", LOCALSTACK.getSecretKey());
+        env.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_PROJECT_TIMELINE_FEED_TOKEN_KEY");
+        env.put("MEDIA_PROJECT_TIMELINE_FEED_TOKEN_KEY", "media-project-timeline-feed-token-key-" + run);
+        env.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_PROJECT_TIMELINE_REDACTION_KEY");
+        env.put("MEDIA_PROJECT_TIMELINE_REDACTION_KEY", "media-project-timeline-redaction-key-" + run);
         env.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
         env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
         env.put("MEDIA_PROJECT_TIMELINE_SCHEMA", schema);

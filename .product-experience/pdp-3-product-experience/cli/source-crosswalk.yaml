@@ -1,6 +1,6 @@
 schemaVersion: media.cli-source-crosswalk.v1
 productId: media
-status: bounded-six-local-development-definitions-and-five-production-commands; historical-cli-identities-unresolved
+status: bounded-seven-local-development-definitions-and-five-production-commands; historical-cli-identities-unresolved
 populations:
   explorerFixtureCommands:
     source: .product-experience/pdp-3-product-experience/cli/command-registry.yaml
@@ -67,7 +67,7 @@ populations:
     entrypoint: libs/audio-video-client/src/cli-dev.ts
     implementation: libs/audio-video-client/src/cli.ts#runLocalDevelopmentCli
     binary: libs/audio-video-client/package.json#bin.ghatanamedia-api-dev
-    count: 6
+    count: 7
     meaning: explicitly-loopback-only-development-command-definitions
     productionAdmission: OPEN
     identities:
@@ -77,6 +77,13 @@ populations:
       - commandId: media.cli.local-development.artifact.inspect
         operationRefs: [media.operation-slice.inspect-artifact]
         runtimeBinding: EXISTING_LOCAL_DEVELOPMENT_HTTP_OPERATION
+      - commandId: media.cli.local-development.artifact.get
+        journeyRefs: [J-02]
+        actionRef: media.action.inspect-source
+        operationRefs: [media.operation-slice.inspect-artifact-version]
+        route: GET-/dev/v1/artifacts/{artifactId}/metadata?versionId=<opaque-artifactVersionId>
+        runtimeBinding: DEV_ONLY_EXACT_VERSION_METADATA_READ
+        productionAdmission: NOT_ADMITTED
       - commandId: media.cli.local-development.job.get
         operationRefs: [media.operation-slice.inspect-job]
         runtimeBinding: EXISTING_LOCAL_DEVELOPMENT_HTTP_OPERATION

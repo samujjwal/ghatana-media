@@ -22,10 +22,11 @@ const simDocumentBytes = Buffer.from(JSON.stringify({
 const glbBytes = Buffer.concat([Buffer.from("glTF"), Buffer.from([2, 0, 0, 0, 12, 0, 0, 0])]);
 const contentByArtifact = { "out-audio-1": [wavBytes, "audio/wav"], "out-sim-1": [simDocumentBytes, "application/json"], "out-glb-1": [glbBytes, "model/gltf-binary"] };
 const shaOf = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const versionIdOf = (id) => `av1-${id}-fixture`;
 const fixture = { contentRequests: [], requests: [], audioBodies: [], audioPosts: 0, simBodies: [], spatialBodies: [] };
 const artifact = (id, contentType) => {
   const [bytes] = contentByArtifact[id];
-  return { artifactId: id, artifactVersionId: `sha256:${shaOf(bytes)}`, contentType, sizeBytes: bytes.length, sha256: shaOf(bytes) };
+  return { artifactId: id, artifactVersionId: versionIdOf(id), contentType, sizeBytes: bytes.length, sha256: shaOf(bytes) };
 };
 const audioView = (replayed) => ({
   schema: "x", outputId: "out-audio-1", replayed, scope: "DEV_ONLY", artifact: artifact("out-audio-1", "audio/wav"),
@@ -79,6 +80,9 @@ const apiServer = createServer(async (request, response) => {
   const contentMatch = path.match(/^\/dev\/v1\/artifacts\/([^/]+)\/content$/u);
   if (request.method === "GET" && contentMatch) {
     fixture.contentRequests.push({ url: request.url, ifMatch: request.headers["if-match"], range: request.headers.range });
+    if (new URL(request.url, "http://127.0.0.1").searchParams.get("versionId") !== versionIdOf(contentMatch[1])) {
+      return respond(response, 412, { error: { code: "ARTIFACT_VERSION_MISMATCH", message: "version id mismatch" } });
+    }
     const entry = contentByArtifact[contentMatch[1]];
     if (!entry) return respond(response, 404, { error: { code: "ARTIFACT_NOT_FOUND", message: "none" } });
     const [bytes, type] = entry;
@@ -196,7 +200,11 @@ try {
   await page.getByRole("button", { name: /Download GLB/u }).click();
   assert.equal((await glbDownload).suggestedFilename(), "out-glb-1.glb");
   for (const entry of fixture.contentRequests) {
-    assert.ok(/^\/dev\/v1\/artifacts\/out-(audio|sim|glb)-1\/content$/u.test(entry.url), `no query string on content reads: ${entry.url}`);
+    const url = new URL(entry.url, "http://127.0.0.1");
+    assert.ok(/^\/dev\/v1\/artifacts\/out-(audio|sim|glb)-1\/content$/u.test(url.pathname), `exact artifact content path: ${entry.url}`);
+    const artifactId = url.pathname.match(/^\/dev\/v1\/artifacts\/([^/]+)\/content$/u)?.[1];
+    assert.deepEqual([...url.searchParams.entries()], [["versionId", versionIdOf(artifactId)]],
+      `one exact opaque version ID must be sent in the query: ${entry.url}`);
     assert.match(entry.ifMatch, /^sha256:[0-9a-f]{64}$/u);
     assert.equal(entry.range, undefined);
   }

@@ -8,10 +8,15 @@ import {
 } from "./http-core.js";
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 const DEFAULT_MAX_CONTENT_BYTES = 64 * 1024 * 1024;
 const ABSOLUTE_MAX_CONTENT_BYTES = 256 * 1024 * 1024;
-const EVIDENCE_CLASS = "SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE";
+const EVIDENCE_CLASS = "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE";
+
+function isOpaqueArtifactVersionId(value: string): boolean {
+  return OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
+}
 
 export interface DevSimulationArtifact {
   readonly artifactId: string;
@@ -101,12 +106,12 @@ function text(value: unknown, field: string, max = 512): string {
 function parseArtifact(input: unknown, field: string, contentType: string): DevSimulationArtifact {
   const value = record(input, field);
   const artifactId = text(value.artifactId, `${field}.artifactId`, 128);
-  const artifactVersionId = text(value.artifactVersionId, `${field}.artifactVersionId`, 71);
+  const artifactVersionId = text(value.artifactVersionId, `${field}.artifactVersionId`, 128);
   const actualType = text(value.contentType, `${field}.contentType`, 128).toLowerCase();
   const sizeBytes = value.sizeBytes;
   const sha256 = text(value.sha256, `${field}.sha256`, 64);
   const artifactPath = text(value.artifactPath, `${field}.artifactPath`, 512);
-  if (!OPAQUE_ID.test(artifactId) || !SHA256.test(sha256) || artifactVersionId !== `sha256:${sha256}`
+  if (!OPAQUE_ID.test(artifactId) || !isOpaqueArtifactVersionId(artifactVersionId) || !SHA256.test(sha256)
     || actualType !== contentType || !Number.isSafeInteger(sizeBytes) || (sizeBytes as number) < 1
     || artifactPath !== `/api/v1/artifacts/${artifactId}`) {
     throw new TypeError(`Canonical Media DEV_ONLY simulation ${field} does not identify its exact ${contentType} version.`);
@@ -256,10 +261,11 @@ export class MediaDevOnlySimulationClient {
     if (artifact.sizeBytes > maxBytes) {
       throw new TypeError(`Simulation plot is ${artifact.sizeBytes} bytes, over the ${maxBytes}-byte client limit.`);
     }
-    const path = `/dev/v1/artifacts/${encodeURIComponent(artifact.artifactId)}/content`;
+    const path = `/dev/v1/artifacts/${encodeURIComponent(artifact.artifactId)}/content`
+      + `?versionId=${encodeURIComponent(artifact.artifactVersionId)}`;
     const response = await this.transport.fetchRaw(path, {
       method: "GET",
-      headers: { Accept: "image/png", "If-Match": artifact.artifactVersionId },
+      headers: { Accept: "image/png", "If-Match": `sha256:${artifact.sha256}` },
     }, signal);
     if (!response.ok) throw await this.transport.errorFromResponse(response);
     if (response.status !== 200) {

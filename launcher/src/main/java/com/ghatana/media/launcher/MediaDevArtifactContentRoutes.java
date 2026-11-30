@@ -2,6 +2,7 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.sun.net.httpserver.HttpExchange;
 
 import java.io.ByteArrayOutputStream;
@@ -18,9 +19,11 @@ import java.util.regex.Pattern;
 
 /**
  * DEV_ONLY exact-byte artifact read, {@code GET /dev/v1/artifacts/{artifactId}/content}, outside the canonical
- * manifest/OpenAPI. The caller must name the exact immutable version ({@code version=sha256:<hex>} query and/or
- * {@code If-Match}); the whole object is verified (owner, version, size, SHA-256) before any byte is released, so a
- * failed verification yields a typed error and no content. Full reads and each range are bounded by a ceiling
+ * manifest/OpenAPI. The preferred request names the exact immutable version with {@code versionId=<opaque-id>} and
+ * its SHA-256 through {@code If-Match}; legacy opaque IDs in {@code If-Match} or {@code version=} remain accepted.
+ * Digest-only coordinates do not identify an exact version. The whole object is verified (owner, version ID, size,
+ * SHA-256) before any byte is released, so a failed verification yields a typed error and no content. Full reads and
+ * each range are bounded by a ceiling
  * ({@value #CEILING_ENV}); larger objects must be read through a single {@code Range: bytes=a-b | a- | -n}.
  */
 final class MediaDevArtifactContentRoutes {
@@ -36,6 +39,9 @@ final class MediaDevArtifactContentRoutes {
 
     private final MediaRuntime runtime;
     private final long ceilingBytes;
+
+    private record ExpectedContentVersion(String versionId, ArtifactVersion sha256Version,
+                                          boolean legacyOpaqueVersionId) { }
 
     MediaDevArtifactContentRoutes(MediaRuntime runtime, long ceilingBytes) {
         if (ceilingBytes < 1 || ceilingBytes > MAX_CEILING_BYTES) {
@@ -83,14 +89,19 @@ final class MediaDevArtifactContentRoutes {
             return;
         }
         String artifactId = segment(match.group(1));
-        Optional<ArtifactVersion> expected = expectedVersion(exchange, out);
+        ExpectedContentVersion expected = expectedVersion(exchange, artifactId, out);
         if (expected == null) return;
-        if (expected.isEmpty()) {
-            out.error(exchange, 400, "ARTIFACT_VERSION_REQUIRED",
-                    "An explicit expected version (query version=sha256:<hex> or If-Match) is required", Map.of());
+        if (expected.versionId() == null) {
+            out.error(exchange, 400, "ARTIFACT_VERSION_ID_REQUIRED",
+                    "An explicit opaque artifact version ID is required", Map.of());
             return;
         }
-        serve(exchange, tenantId, principalId, artifactId, expected.get(), out);
+        if (expected.sha256Version() == null && !expected.legacyOpaqueVersionId()) {
+            out.error(exchange, 400, "ARTIFACT_VERSION_REQUIRED",
+                    "An explicit SHA-256 version (If-Match or query version=sha256:<hex>) is required", Map.of());
+            return;
+        }
+        serve(exchange, tenantId, principalId, artifactId, expected.versionId(), expected.sha256Version(), out);
     }
 
     /**
@@ -98,8 +109,13 @@ final class MediaDevArtifactContentRoutes {
      * the case's immutable subject to an assigned reviewer by reading as the case owner.
      */
     void serve(HttpExchange exchange, String tenantId, String principalId, String artifactId,
-               ArtifactVersion expectedVersion, MediaDevCreativeOutputRoutes.Responder out) throws IOException {
-        Optional<ArtifactVersion> expected = Optional.of(expectedVersion);
+               String expectedVersionId, MediaDevCreativeOutputRoutes.Responder out) throws IOException {
+        serve(exchange, tenantId, principalId, artifactId, expectedVersionId, null, out);
+    }
+
+    private void serve(HttpExchange exchange, String tenantId, String principalId, String artifactId,
+                       String expectedVersionId, ArtifactVersion expectedSha256,
+                       MediaDevCreativeOutputRoutes.Responder out) throws IOException {
         Optional<MediaArtifact> found;
         try {
             found = runtime.artifact(tenantId, principalId, artifactId);
@@ -114,11 +130,17 @@ final class MediaDevArtifactContentRoutes {
             return;
         }
         MediaArtifact artifact = found.get();
-        if (!artifact.version().equals(expected.get())) {
-            out.error(exchange, 412, "ARTIFACT_VERSION_MISMATCH",
-                    "The artifact's immutable version does not match the expected version", Map.of());
+        if (!artifact.versionId().equals(expectedVersionId)) {
+            out.error(exchange, 412, "ARTIFACT_VERSION_ID_MISMATCH",
+                    "The artifact's opaque version ID does not match the expected version", Map.of());
             return;
         }
+        if (expectedSha256 != null && !artifact.version().equals(expectedSha256)) {
+            out.error(exchange, 412, "ARTIFACT_VERSION_MISMATCH",
+                    "The artifact's SHA-256 ETag does not match the expected digest", Map.of());
+            return;
+        }
+        ArtifactVersion exactDigest = artifact.version();
         long total = artifact.sizeBytes();
         String rangeHeader = exchange.getRequestHeaders().getFirst("Range");
         long offset = 0;
@@ -144,14 +166,14 @@ final class MediaDevArtifactContentRoutes {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream((int) Math.min(length, 1 << 20));
         try {
             if (ranged) {
-                var receipt = runtime.copyArtifactContentRange(tenantId, principalId, artifactId, expected.get(),
+                var receipt = runtime.copyArtifactContentRange(tenantId, principalId, artifactId, exactDigest,
                         offset, length, buffer, ceilingBytes);
                 if (receipt.isEmpty()) { notFound(exchange, out); return; }
                 if (receipt.get().totalSize() != total || receipt.get().bytesCopied() != length) {
                     throw new IOException("Range receipt does not match the artifact record");
                 }
             } else {
-                var receipt = runtime.copyArtifactContent(tenantId, principalId, artifactId, expected.get(),
+                var receipt = runtime.copyArtifactContent(tenantId, principalId, artifactId, exactDigest,
                         buffer, ceilingBytes);
                 if (receipt.isEmpty()) { notFound(exchange, out); return; }
                 if (receipt.get().bytesCopied() != total) {
@@ -205,33 +227,54 @@ final class MediaDevArtifactContentRoutes {
                 Map.of());
     }
 
-    /** Returns {@code null} after writing a typed 400/412 error, otherwise the (possibly empty) expected version. */
-    private Optional<ArtifactVersion> expectedVersion(HttpExchange exchange,
-                                                      MediaDevCreativeOutputRoutes.Responder out) throws IOException {
-        ArtifactVersion fromQuery = null;
+    /** Returns null after writing a typed error; otherwise parses the exact opaque ID plus digest condition. */
+    private ExpectedContentVersion expectedVersion(HttpExchange exchange, String artifactId,
+                                                   MediaDevCreativeOutputRoutes.Responder out) throws IOException {
+        String exactVersionId = null;
+        boolean explicitVersionId = false;
+        ArtifactVersion digestFromQuery = null;
+        boolean legacyOpaqueVersionId = false;
         String query = exchange.getRequestURI().getRawQuery();
         if (query != null && !query.isEmpty()) {
             for (String pair : query.split("&")) {
                 int eq = pair.indexOf('=');
                 String key = eq < 0 ? pair : pair.substring(0, eq);
-                if (!"version".equals(key)) {
+                if (!"version".equals(key) && !"versionId".equals(key)) {
                     out.error(exchange, 400, "ARTIFACT_CONTENT_QUERY_INVALID",
-                            "Only the version query parameter is supported", Map.of());
+                            "Only versionId and version query parameters are supported", Map.of());
                     return null;
                 }
-                if (fromQuery != null) {
-                    out.error(exchange, 400, "ARTIFACT_VERSION_INVALID", "version must appear at most once", Map.of());
+                String value;
+                try {
+                    value = URLDecoder.decode(eq < 0 ? "" : pair.substring(eq + 1), StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException invalidEncoding) {
+                    out.error(exchange, 400, "ARTIFACT_VERSION_INVALID", "query parameter encoding is invalid", Map.of());
                     return null;
                 }
-                fromQuery = parseVersion(eq < 0 ? "" : URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8));
-                if (fromQuery == null) {
-                    out.error(exchange, 400, "ARTIFACT_VERSION_INVALID",
-                            "version must be sha256:<64 lowercase hex>", Map.of());
-                    return null;
+                if ("versionId".equals(key)) {
+                    if (explicitVersionId) {
+                        out.error(exchange, 400, "ARTIFACT_VERSION_ID_INVALID",
+                                "versionId must appear at most once", Map.of());
+                        return null;
+                    }
+                    exactVersionId = mergeVersionId(exchange, artifactId, exactVersionId, value, out);
+                    if (exactVersionId == null) return null;
+                    explicitVersionId = true;
+                } else {
+                    if (digestFromQuery != null || legacyOpaqueVersionId) {
+                        out.error(exchange, 400, "ARTIFACT_VERSION_INVALID", "version must appear at most once", Map.of());
+                        return null;
+                    }
+                    digestFromQuery = parseVersion(value);
+                    if (digestFromQuery == null) {
+                        exactVersionId = mergeVersionId(exchange, artifactId, exactVersionId, value, out);
+                        if (exactVersionId == null) return null;
+                        legacyOpaqueVersionId = true;
+                    }
                 }
             }
         }
-        ArtifactVersion fromHeader = null;
+        ArtifactVersion digestFromHeader = null;
         List<String> ifMatch = exchange.getRequestHeaders().get("If-Match");
         if (ifMatch != null) {
             if (ifMatch.size() != 1) {
@@ -239,20 +282,61 @@ final class MediaDevArtifactContentRoutes {
                 return null;
             }
             String raw = ifMatch.get(0).trim();
-            if (raw.length() >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) raw = raw.substring(1, raw.length() - 1);
-            fromHeader = parseVersion(raw);
-            if (fromHeader == null) {
+            if (raw.startsWith("W/") || "*".equals(raw) || raw.indexOf(',') >= 0) {
                 out.error(exchange, 400, "ARTIFACT_VERSION_INVALID",
-                        "If-Match must be one strong ETag sha256:<64 lowercase hex>", Map.of());
+                        "If-Match must be one strong SHA-256 ETag or opaque version ID", Map.of());
                 return null;
             }
+            boolean quoted = raw.length() >= 2 && raw.startsWith("\"") && raw.endsWith("\"");
+            if (quoted) raw = raw.substring(1, raw.length() - 1);
+            else if (raw.indexOf('"') >= 0) {
+                out.error(exchange, 400, "ARTIFACT_VERSION_INVALID", "If-Match contains malformed quoting", Map.of());
+                return null;
+            }
+            if ("*".equals(raw) || raw.indexOf(',') >= 0 || raw.indexOf('"') >= 0 || raw.startsWith("W/")) {
+                out.error(exchange, 400, "ARTIFACT_VERSION_INVALID",
+                        "If-Match must be one strong SHA-256 ETag or opaque version ID", Map.of());
+                return null;
+            }
+            digestFromHeader = parseVersion(raw);
+            if (digestFromHeader == null) {
+                String headerVersionId = mergeVersionId(exchange, artifactId, exactVersionId, raw, out);
+                if (headerVersionId == null) return null;
+                exactVersionId = headerVersionId;
+                legacyOpaqueVersionId = true;
+            }
         }
-        if (fromQuery != null && fromHeader != null && !fromQuery.equals(fromHeader)) {
+        if (digestFromQuery != null && digestFromHeader != null && !digestFromQuery.equals(digestFromHeader)) {
             out.error(exchange, 412, "ARTIFACT_VERSION_MISMATCH",
                     "version and If-Match name different versions", Map.of());
             return null;
         }
-        return Optional.ofNullable(fromQuery != null ? fromQuery : fromHeader);
+        return new ExpectedContentVersion(exactVersionId,
+                digestFromHeader != null ? digestFromHeader : digestFromQuery, legacyOpaqueVersionId);
+    }
+
+    /** Validates one legacy opaque coordinate and requires all ID coordinates in the request to agree. */
+    private String mergeVersionId(HttpExchange exchange, String artifactId, String existing, String value,
+                                  MediaDevCreativeOutputRoutes.Responder out) throws IOException {
+        if ("*".equals(value) || value.startsWith("W/") || value.indexOf(',') >= 0) {
+            out.error(exchange, 400, "ARTIFACT_VERSION_ID_INVALID",
+                    "An opaque version ID cannot be a wildcard, list, or weak validator", Map.of());
+            return null;
+        }
+        final String candidate;
+        try {
+            candidate = new MediaArtifactVersionReference(artifactId, value).versionId();
+        } catch (IllegalArgumentException malformed) {
+            out.error(exchange, 400, "ARTIFACT_VERSION_ID_INVALID",
+                    "version ID must be a bounded opaque non-digest identifier", Map.of());
+            return null;
+        }
+        if (existing != null && !existing.equals(candidate)) {
+            out.error(exchange, 412, "ARTIFACT_VERSION_ID_MISMATCH",
+                    "The request's opaque version ID coordinates disagree", Map.of());
+            return null;
+        }
+        return candidate;
     }
 
     private static ArtifactVersion parseVersion(String value) {

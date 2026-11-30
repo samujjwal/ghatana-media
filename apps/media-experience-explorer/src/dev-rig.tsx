@@ -78,7 +78,7 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
     const registered = result?.video as Json;
     setPlayback("Reading the exact registered version…");
     try {
-      const content = await port.readArtifactContent({ artifactId: registered.artifactId, artifactVersionId: registered.artifactVersionId, maxBytes: MAX_CONTENT_BYTES });
+      const content = await port.readArtifactContent({ artifactId: registered.artifactId, artifactVersionId: registered.artifactVersionId, sha256: registered.sha256, maxBytes: MAX_CONTENT_BYTES });
       const digest = await sha256Hex(content.bytes);
       if (digest !== registered.sha256) { setPlayback("The bytes do not match the registered SHA-256. Nothing is shown."); return; }
       const url = URL.createObjectURL(new Blob([content.bytes as BlobPart], { type: "video/mp4" }));
@@ -91,7 +91,7 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
     const registered = result?.glb as Json;
     setGlbInfo("Reading the exact registered version…");
     try {
-      const content = await port.readArtifactContent({ artifactId: registered.artifactId, artifactVersionId: registered.artifactVersionId, maxBytes: MAX_CONTENT_BYTES });
+      const content = await port.readArtifactContent({ artifactId: registered.artifactId, artifactVersionId: registered.artifactVersionId, sha256: registered.sha256, maxBytes: MAX_CONTENT_BYTES });
       const digest = await sha256Hex(content.bytes);
       if (digest !== registered.sha256) { setGlbInfo("The bytes do not match the registered SHA-256. Nothing is shown."); return; }
       const view = new DataView(content.bytes.buffer, content.bytes.byteOffset, content.bytes.byteLength);

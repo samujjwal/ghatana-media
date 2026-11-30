@@ -35,6 +35,7 @@ import static com.ghatana.media.integration.MediaDevCompositeSupport.Host;
 import static com.ghatana.media.integration.MediaDevCompositeSupport.run;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.JSON;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.sha256;
+import static com.ghatana.media.integration.MediaDevLiveFixtures.storedArtifact;
 import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.ffmpeg;
 import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.ffprobe;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -93,8 +94,8 @@ class MediaDevSpatialInteractiveIT {
             String unattested = host.upload("unattested.mp4", "video/mp4", unattestedBytes);
             String attestation = host.attest(source, equirectBytes);
             host.attest(flatSource, flatBytes);
-            String version = "sha256:" + sha256(equirectBytes);
-            String flatVersion = "sha256:" + sha256(flatBytes);
+            String version = storedArtifact(POSTGRES, host.tenant, host.owner, source).versionId();
+            String flatVersion = storedArtifact(POSTGRES, host.tenant, host.owner, flatSource).versionId();
             assertThat(schemaRows(host, "media.dev.spatial-export.v1")).isZero();
 
             // ---- status, the declaration is required, unsupported declarations are typed
@@ -128,7 +129,7 @@ class MediaDevSpatialInteractiveIT {
 
             // ---- rights, tenancy
             HttpResponse<String> noRights = host.owner("POST", "/dev/v1/spatial/exports", exportBody("j28-norights", unattested,
-                    "sha256:" + sha256(unattestedBytes), "EQUIRECTANGULAR", "MONO", null));
+                    storedArtifact(POSTGRES, host.tenant, host.owner, unattested).versionId(), "EQUIRECTANGULAR", "MONO", null));
             assertThat(noRights.statusCode()).as(noRights.body()).isEqualTo(403);
             assertThat(host.other("POST", "/dev/v1/spatial/exports", exportBody("j28-other", source, version, "EQUIRECTANGULAR", "MONO", null))
                     .statusCode()).as("another principal of the same tenant").isEqualTo(404);
@@ -296,16 +297,20 @@ class MediaDevSpatialInteractiveIT {
             }
             byte[] vtt = "WEBVTT\n\n00:00:00.500 --> 00:00:01.500\nWelcome to the demo\n".getBytes(StandardCharsets.UTF_8);
             Map<String, String> ids = new LinkedHashMap<>();
+            Map<String, String> versions = new LinkedHashMap<>();
             for (var entry : scenes.entrySet()) {
                 String id = host.upload(entry.getKey() + ".webm", "video/webm", entry.getValue());
                 ids.put(entry.getKey(), id);
+                versions.put(entry.getKey(), storedArtifact(POSTGRES, host.tenant, host.owner, id).versionId());
                 if (!entry.getKey().equals("spare")) host.attest(id, entry.getValue());
             }
             String captions = host.upload("intro.vtt", "text/vtt", vtt);
             String captionAttestation = host.attest(captions, vtt);
+            String capVersion = storedArtifact(POSTGRES, host.tenant, host.owner, captions).versionId();
             byte[] junkBytes = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nnot a video\n".getBytes(StandardCharsets.UTF_8);
             String junkVideo = host.upload("not-a-video.vtt", "text/vtt", junkBytes);
             host.attest(junkVideo, junkBytes);
+            String junkVersion = storedArtifact(POSTGRES, host.tenant, host.owner, junkVideo).versionId();
             // a 2:1 H.264 export is a runtime OUTPUT: its scene is LIVE
             Path equirect = gen.resolve("equirect.mp4");
             generateEquirect(equirect);
@@ -313,37 +318,36 @@ class MediaDevSpatialInteractiveIT {
             String equirectId = host.upload("equirect.mp4", "video/mp4", equirectBytes);
             host.attest(equirectId, equirectBytes);
             JsonNode export = host.ownerPost("/dev/v1/spatial/exports", exportBody("j28-live-source", equirectId,
-                    "sha256:" + sha256(equirectBytes), "EQUIRECTANGULAR", "MONO", null), 201);
+                    storedArtifact(POSTGRES, host.tenant, host.owner, equirectId).versionId(), "EQUIRECTANGULAR", "MONO", null), 201);
             String liveId = export.path("exportId").asString();
             host.attest(liveId, host.artifactBytes(liveId));
             String liveVersion = export.path("artifact").path("artifactVersionId").asString();
 
-            String capVersion = "sha256:" + sha256(vtt);
-            Map<String, Object> nodeIntro = node("intro", "Welcome", ids.get("intro"), scenes.get("intro"), captions, capVersion,
+            Map<String, Object> nodeIntro = node("intro", "Welcome", ids.get("intro"), versions.get("intro"), captions, capVersion,
                     choice("left", "Take the left path", "left"), choice("right", "Take the right path", "right"));
-            Map<String, Object> nodeLeft = node("left", "Left path", ids.get("left"), scenes.get("left"), null, null,
+            Map<String, Object> nodeLeft = node("left", "Left path", ids.get("left"), versions.get("left"), null, null,
                     choice("back", "Return to the start", "intro"), choice("done", "Finish", "end"));
-            Map<String, Object> nodeRight = node("right", "Right path", ids.get("right"), scenes.get("right"), null, null, choice("done", "Finish", "end"));
-            Map<String, Object> nodeEnd = node("end", "The end", ids.get("end"), scenes.get("end"), null, null);
+            Map<String, Object> nodeRight = node("right", "Right path", ids.get("right"), versions.get("right"), null, null, choice("done", "Finish", "end"));
+            Map<String, Object> nodeEnd = node("end", "The end", ids.get("end"), versions.get("end"), null, null);
             Map<String, Object> curated = Map.of("kind", "CURATED", "curationNote", "Assembled by the test author for the browser journey");
             Map<String, Object> request = demo("j28-demo", "Branching demo", "intro", curated, nodeIntro, nodeLeft, nodeRight, nodeEnd);
 
             // ---- status; invalid graphs are 422 with a path, before anything else is looked up
             assertThat(host.ownerGet("/dev/v1/interactive-demos/status", 200).path("graph").path("maxNodes").asInt()).isEqualTo(32);
             assertGraph(host, "j28-bad-dangling", "intro", curated, "EDGE_DANGLING", "nodes[0].choices[1].to",
-                    node("intro", "Welcome", ids.get("intro"), scenes.get("intro"), null, null, choice("a", "Go", "end"), choice("b", "Nowhere", "nowhere")),
+                    node("intro", "Welcome", ids.get("intro"), versions.get("intro"), null, null, choice("a", "Go", "end"), choice("b", "Nowhere", "nowhere")),
                     nodeEnd);
             assertGraph(host, "j28-bad-unreachable", "intro", curated, "NODE_UNREACHABLE", "nodes[1]",
-                    node("intro", "Welcome", ids.get("intro"), scenes.get("intro"), null, null), nodeEnd);
+                    node("intro", "Welcome", ids.get("intro"), versions.get("intro"), null, null), nodeEnd);
             assertGraph(host, "j28-bad-cycle", "intro", curated, "GRAPH_CYCLE_WITHOUT_EXIT", "nodes[0]",
-                    node("intro", "Welcome", ids.get("intro"), scenes.get("intro"), null, null, choice("go", "Go on", "left")),
-                    node("left", "Left path", ids.get("left"), scenes.get("left"), null, null, choice("back", "Go back", "intro")));
+                    node("intro", "Welcome", ids.get("intro"), versions.get("intro"), null, null, choice("go", "Go on", "left")),
+                    node("left", "Left path", ids.get("left"), versions.get("left"), null, null, choice("back", "Go back", "intro")));
             assertGraph(host, "j28-bad-blank", "intro", curated, "LABEL_BLANK", "nodes[0].label",
-                    node("intro", "   ", ids.get("intro"), scenes.get("intro"), null, null));
+                    node("intro", "   ", ids.get("intro"), versions.get("intro"), null, null));
             assertGraph(host, "j28-bad-blank-choice", "intro", curated, "LABEL_BLANK", "nodes[0].choices[0].label",
-                    node("intro", "Welcome", ids.get("intro"), scenes.get("intro"), null, null, choice("a", " ", "end")), nodeEnd);
+                    node("intro", "Welcome", ids.get("intro"), versions.get("intro"), null, null, choice("a", " ", "end")), nodeEnd);
             assertGraph(host, "j28-bad-dup", "intro", curated, "NODE_ID_DUPLICATE", "nodes[1].id",
-                    node("intro", "Welcome", ids.get("intro"), scenes.get("intro"), null, null), node("intro", "Again", ids.get("intro"), scenes.get("intro"), null, null));
+                    node("intro", "Welcome", ids.get("intro"), versions.get("intro"), null, null), node("intro", "Again", ids.get("intro"), versions.get("intro"), null, null));
             assertGraph(host, "j28-bad-start", "nowhere", curated, "START_NODE_UNKNOWN", "startNodeId", nodeEnd);
             assertGraph(host, "j28-bad-note", "end", Map.of("kind", "CURATED"), "CURATION_NOTE_REQUIRED", "sourceTruth.curationNote", nodeEnd);
             // truth: uploaded scenes cannot claim to be live
@@ -353,16 +357,16 @@ class MediaDevSpatialInteractiveIT {
             assertThat(error(falseLive)).isEqualTo("SOURCE_TRUTH_NOT_LIVE");
             assertThat(JSON.readTree(falseLive.body()).path("error").path("details").path("notLive").size()).isEqualTo(4);
             // a non-video scene source
-            Map<String, Object> junk = node("end", "The end", junkVideo, junkBytes, null, null);
+            Map<String, Object> junk = node("end", "The end", junkVideo, junkVersion, null, null);
             HttpResponse<String> junkResponse = host.owner("POST", "/dev/v1/interactive-demos", demo("j28-junk", "Junk", "end", curated, junk));
             assertThat(junkResponse.statusCode()).as(junkResponse.body()).isEqualTo(422);
             assertThat(error(junkResponse)).isEqualTo("SOURCE_FORMAT_NOT_SUPPORTED");
             assertThat(schemaRows(host, "media.dev.interactive-demo.v1")).isZero();
 
             // ---- rights, tenancy: the path names the offending source
-            Map<String, Object> spare = node("end", "The end", ids.get("spare"), scenes.get("spare"), null, null);
+            Map<String, Object> spare = node("end", "The end", ids.get("spare"), versions.get("spare"), null, null);
             HttpResponse<String> unattested = host.owner("POST", "/dev/v1/interactive-demos", demo("j28-norights", "No rights", "intro", curated,
-                    node("intro", "Welcome", ids.get("intro"), scenes.get("intro"), null, null, choice("a", "Go", "end")),
+                    node("intro", "Welcome", ids.get("intro"), versions.get("intro"), null, null, choice("a", "Go", "end")),
                     spare));
             assertThat(unattested.statusCode()).as(unattested.body()).isEqualTo(403);
             assertThat(JSON.readTree(unattested.body()).path("error").path("details").path("path").asString()).isEqualTo("nodes[1].video");
@@ -408,6 +412,10 @@ class MediaDevSpatialInteractiveIT {
             assertThat(manifest.path("nodes").size()).isEqualTo(4);
             assertThat(manifest.path("nodes").get(0).path("origin").asString()).isEqualTo("CURATED");
             assertThat(manifest.path("nodes").get(0).path("durationMs").asLong()).isBetween(1990L, 2100L);
+            assertThat(manifest.path("nodes").get(0).path("video").path("artifactVersionId").asString())
+                    .isEqualTo(versions.get("intro"));
+            assertThat(manifest.path("nodes").get(0).path("captions").path("artifactVersionId").asString())
+                    .isEqualTo(capVersion);
             assertThat(manifest.path("nodes").get(0).path("captions").path("forVideoSha256").asString()).isEqualTo(introSha);
             String index = new String(entries.get("index.html"), StandardCharsets.UTF_8);
             assertThat(index).contains("http-equiv=\"Content-Security-Policy\"").contains("default-src 'none'")
@@ -455,7 +463,7 @@ class MediaDevSpatialInteractiveIT {
             assertThat(liveManifest.path("nodes").get(0).path("video").path("artifactId").asString()).isEqualTo(liveId);
             HttpResponse<String> mixed = host.owner("POST", "/dev/v1/interactive-demos", Map.of("requestId", "j28-mixed", "title", "Mixed",
                     "startNodeId", "only", "sourceTruth", Map.of("kind", "LIVE"), "nodes", List.of(Map.of("id", "only", "label", "Mixed",
-                            "video", Map.of("artifactId", ids.get("intro"), "artifactVersionId", "sha256:" + introSha),
+                            "video", Map.of("artifactId", ids.get("intro"), "artifactVersionId", versions.get("intro")),
                             "choices", List.of(Map.of("id", "go", "label", "Next", "to", "second"))),
                             Map.of("id", "second", "label", "Second", "video", Map.of("artifactId", liveId, "artifactVersionId", liveVersion)))));
             assertThat(mixed.statusCode()).as(mixed.body()).isEqualTo(422);
@@ -554,12 +562,12 @@ class MediaDevSpatialInteractiveIT {
     }
 
     @SafeVarargs
-    private static Map<String, Object> node(String id, String label, String videoId, byte[] videoBytes, String captionId,
+    private static Map<String, Object> node(String id, String label, String videoId, String videoVersion, String captionId,
                                             String captionVersion, Map<String, Object>... choices) {
         Map<String, Object> node = new LinkedHashMap<>();
         node.put("id", id);
         node.put("label", label);
-        node.put("video", Map.of("artifactId", videoId, "artifactVersionId", "sha256:" + sha256Unchecked(videoBytes)));
+        node.put("video", Map.of("artifactId", videoId, "artifactVersionId", videoVersion));
         if (captionId != null) node.put("captions", Map.of("artifactId", captionId, "artifactVersionId", captionVersion, "language", "en"));
         node.put("choices", List.of(choices));
         return node;
@@ -589,10 +597,6 @@ class MediaDevSpatialInteractiveIT {
     private static String error(HttpResponse<String> response) throws Exception {
         JsonNode body = JSON.readTree(response.body());
         return body.path("error").path("code").asString("");
-    }
-
-    private static String sha256Unchecked(byte[] bytes) {
-        try { return sha256(bytes); } catch (Exception failure) { throw new IllegalStateException(failure); }
     }
 
     // ------------------------------------------------------------------ media helpers

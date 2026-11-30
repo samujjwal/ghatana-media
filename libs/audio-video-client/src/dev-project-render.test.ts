@@ -5,10 +5,16 @@ import { MediaDevOnlyProjectRenderClient } from "./dev-project-render.js";
 const bytes = new Uint8Array([0x47, 0x49, 0x46, 0x38]);
 const digest = createHash("sha256").update(bytes).digest("hex");
 const sourceDigest = "a".repeat(64);
+const digestVersionAliases = [
+  ["sha256-prefixed digest", `sha256:${"b".repeat(64)}`],
+  ["bare digest", "c".repeat(64)],
+] as const;
+const outputVersionId = "av1_render_version_1";
+const sourceVersionId = "av1_source_version_7";
 const renderResponse = {
   renderId: "render-1",
   artifact: {
-    artifactId: "render-1", artifactVersionId: `sha256:${digest}`, contentType: "image/gif",
+    artifactId: "render-1", artifactVersionId: outputVersionId, contentType: "image/gif",
     sizeBytes: bytes.length, sha256: digest, artifactPath: "/api/v1/artifacts/render-1",
   },
   lineage: {
@@ -16,7 +22,7 @@ const renderResponse = {
     timelineSemanticVersionId: "timeline-semantic-4", requestId: "request-1", engine: "AnimationRenderer/3",
     format: "gif", width: 32, height: 24, framesPerSecond: 10, frameCount: 20,
     sources: [{ clipId: "clip-1", trackId: "track-1", artifactId: "source-1",
-      artifactVersionId: `sha256:${sourceDigest}`, startFrame: 0, endFrameExclusive: 20 }],
+      artifactVersionId: sourceVersionId, sha256: sourceDigest, startFrame: 0, endFrameExclusive: 20 }],
   },
   replayed: false,
   scope: "DEV_ONLY",
@@ -33,7 +39,7 @@ function config(fetchImpl: typeof fetch, baseUrl = "http://127.0.0.1:8080") {
 }
 
 describe("MediaDevOnlyProjectRenderClient", () => {
-  it("keeps exact project and source versions and reads the registered bytes by If-Match", async () => {
+  it("keeps opaque project and source versions and reads bytes with version identity plus digest ETag", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const client = new MediaDevOnlyProjectRenderClient(config(async (input, init) => {
       calls.push({ url: String(input), init: init ?? {} });
@@ -51,18 +57,68 @@ describe("MediaDevOnlyProjectRenderClient", () => {
     expect(render.lineage).toMatchObject({ projectId: "project-1", revisionId: "revision-7", sourceCount: 1 });
     expect(render.lineage.sources).toEqual([{
       clipId: "clip-1", trackId: "track-1", artifactId: "source-1",
-      artifactVersionId: `sha256:${sourceDigest}`, startFrame: 0, endFrameExclusive: 20,
+      artifactVersionId: sourceVersionId, sha256: sourceDigest, startFrame: 0, endFrameExclusive: 20,
     }]);
 
     const retrieved = await client.readRenderContent(render);
     expect(retrieved).toEqual(bytes);
     expect(calls[0]?.url).toBe("http://127.0.0.1:8080/dev/v1/projects/project-1/renders");
-    expect(calls[1]?.url).toBe("http://127.0.0.1:8080/dev/v1/artifacts/render-1/content");
+    expect(calls[1]?.url).toBe(`http://127.0.0.1:8080/dev/v1/artifacts/render-1/content?versionId=${outputVersionId}`);
     const readHeaders = new Headers(calls[1]?.init.headers);
     expect(readHeaders.get("If-Match")).toBe(`sha256:${digest}`);
     expect(readHeaders.get("Authorization")).toBe("Bearer dev-token");
     expect(readHeaders.get("X-Principal-Id")).toBe("principal-1");
   });
+
+  it("accepts distinct opaque source and output version IDs for equal digests", async () => {
+    const responseFor = (artifactVersionId: string, sourceArtifactVersionId: string) => ({
+      ...renderResponse,
+      artifact: { ...renderResponse.artifact, artifactVersionId },
+      lineage: {
+        ...renderResponse.lineage,
+        sources: renderResponse.lineage.sources.map((source) => ({
+          ...source, artifactVersionId: sourceArtifactVersionId,
+        })),
+      },
+    });
+    let body: unknown = responseFor("av1_render_version_alpha", "av1_source_version_alpha");
+    const client = new MediaDevOnlyProjectRenderClient(config(async () =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const first = await client.getRender("project-1", "render-1");
+
+    body = responseFor("av1_render_version_beta", "av1_source_version_beta");
+    const second = await client.getRender("project-1", "render-1");
+
+    expect(first.artifact.sha256).toBe(second.artifact.sha256);
+    expect(first.artifact.artifactVersionId).not.toBe(second.artifact.artifactVersionId);
+    expect(first.lineage.sources[0]?.sha256).toBe(second.lineage.sources[0]?.sha256);
+    expect(first.lineage.sources[0]?.artifactVersionId).not.toBe(second.lineage.sources[0]?.artifactVersionId);
+  });
+
+  it.each(digestVersionAliases)("rejects %s as an output or source version even when its content SHA differs",
+    async (_label, versionId) => {
+      const unrelatedSha = "e".repeat(64);
+      const invalidOutput = {
+        ...renderResponse,
+        artifact: { ...renderResponse.artifact, artifactVersionId: versionId, sha256: unrelatedSha },
+      };
+      await expect(new MediaDevOnlyProjectRenderClient(config(async () =>
+        new Response(JSON.stringify(invalidOutput), { status: 200, headers: { "Content-Type": "application/json" } })))
+        .getRender("project-1", "render-1")).rejects.toThrow(/render artifact identity is invalid/u);
+
+      const invalidSource = {
+        ...renderResponse,
+        lineage: {
+          ...renderResponse.lineage,
+          sources: renderResponse.lineage.sources.map((source) => ({
+            ...source, artifactVersionId: versionId, sha256: unrelatedSha,
+          })),
+        },
+      };
+      await expect(new MediaDevOnlyProjectRenderClient(config(async () =>
+        new Response(JSON.stringify(invalidSource), { status: 200, headers: { "Content-Type": "application/json" } })))
+        .getRender("project-1", "render-1")).rejects.toThrow(/render source lacks an exact artifact version/u);
+    });
 
   it("reopens the exact render id and rejects responses without source-version lineage", async () => {
     let body: unknown = renderResponse;
@@ -71,7 +127,7 @@ describe("MediaDevOnlyProjectRenderClient", () => {
     const reopened = await client.getRender("project-1", "render-1");
     expect(reopened.scope).toBe("DEV_ONLY");
     expect(reopened.lineage.revisionId).toBe("revision-7");
-    expect(reopened.lineage.sources[0]?.artifactVersionId).toBe(`sha256:${sourceDigest}`);
+    expect(reopened.lineage.sources[0]?.artifactVersionId).toBe(sourceVersionId);
 
     body = { ...renderResponse, lineage: { ...renderResponse.lineage, sources: [{ clipId: "clip-1", trackId: "track-1", artifactId: "source-1" }] } };
     await expect(client.getRender("project-1", "render-1")).rejects.toThrow(/render source artifact version/u);
@@ -88,7 +144,7 @@ describe("MediaDevOnlyProjectRenderClient", () => {
         status: 200, headers: { "Content-Type": "image/gif", "Content-Length": "4" },
       });
     }));
-    const mismatched = { ...renderResponse, artifact: { ...renderResponse.artifact, sha256: "f".repeat(64), artifactVersionId: `sha256:${"f".repeat(64)}` } };
+    const mismatched = { ...renderResponse, artifact: { ...renderResponse.artifact, sha256: "f".repeat(64) } };
     const parsed = await new MediaDevOnlyProjectRenderClient(config(async () =>
       new Response(JSON.stringify(mismatched), { status: 200, headers: { "Content-Type": "application/json" } })))
       .getRender("project-1", "render-1");

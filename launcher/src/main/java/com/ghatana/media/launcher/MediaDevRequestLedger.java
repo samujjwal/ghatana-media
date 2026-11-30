@@ -387,19 +387,15 @@ final class MediaDevRequestLedger implements AutoCloseable {
         return ledger.eraseOutputs(tenantId, artifactIds);
     }
 
-    /**
-     * Matches a persisted request-ledger output to its current artifact row. New rows use the owner-issued opaque ID;
-     * rows written before the opaque-ID migration may still contain that same artifact's legacy digest reference.
-     */
+    /** Matches a persisted request-ledger output to its current artifact row by canonical opaque version ID. */
     static boolean matchesOutput(MediaArtifact artifact, OutputRef ref) {
         return artifact != null && ref != null && artifact.artifactId().equals(ref.artifactId())
                 && matchesArtifactVersion(artifact, ref.versionId());
     }
 
-    /** Exact opaque ID or a legacy digest reference to this same immutable artifact version. */
+    /** Requires the canonical opaque version ID; a content digest cannot identify a particular artifact version. */
     static boolean matchesArtifactVersion(MediaArtifact artifact, String versionId) {
-        return artifact != null && versionId != null && (artifact.versionId().equals(versionId)
-                || artifact.version().value().equals(versionId));
+        return artifact != null && versionId != null && artifact.versionId().equals(versionId);
     }
 
     static LedgerRefusedException outputUnavailable(String lane) {

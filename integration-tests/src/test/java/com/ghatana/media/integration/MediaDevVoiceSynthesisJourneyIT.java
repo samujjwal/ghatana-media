@@ -103,7 +103,7 @@ class MediaDevVoiceSynthesisJourneyIT {
     }
 
     @Test
-    void lawfulVoiceBecomesDecodedAudioOnATimelineRenderedToMp4WithAudioAndReviewed() throws Exception {
+    void stockVoiceAudioPersistsWhileProjectRenderFailsClosedWithoutWorkspaceSourceAuthority() throws Exception {
         Map<String, String> speech = kokoroEnvironment(modelRoot());
         requireRealToolchain(speech);
         Host host = host("journey", speech);
@@ -173,7 +173,8 @@ class MediaDevVoiceSynthesisJourneyIT {
             assertThat(reused.statusCode()).as(reused.body()).isEqualTo(409);
             assertThat(errorCode(reused)).isEqualTo("SPEECH_REQUEST_ID_REUSED");
 
-            // 5. Place the exact version on a project timeline AUDIO track (plus a still, which MP4 needs), then render.
+            // 5. Place the exact version on a project timeline AUDIO track; render remains blocked until the
+            //    required workspace/project/revision-scoped source-use authority is bound.
             byte[] png = solidPng(0xff2060c0);
             String pngId = upload(port, tenant, owner, token, "j04-still", "still.png", "image/png", png);
             String workspaceId = get(port, tenant, token, "/dev/v1/context", 200).path("selectedAuthorizedWorkspaceId").asString();
@@ -182,10 +183,12 @@ class MediaDevVoiceSynthesisJourneyIT {
             String projectId = created.path("project").path("projectId").asString();
             String head = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/timelines", Map.of(
                     "expectedHeadRevisionId", created.path("initialRevision").path("revisionId").asString(),
-                    "timelineId", "timeline-main"), 201).path("revision").path("revisionId").asString();
+                    "timelineId", "timeline-main", "requestId", "j04-timeline-create-" + requestId), 201)
+                    .path("revision").path("revisionId").asString();
             long ticks = ticksFor(reportedMillis);
             String revisionId = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
-                    "expectedHeadRevisionId", head, "edits", List.of(
+                    "expectedHeadRevisionId", head, "requestId", "j04-timeline-edit-" + requestId + "-" + head,
+                    "edits", List.of(
                             Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                             Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main", "trackKind", "VIDEO", "order", 0),
                             Map.of("type", "putClip", "clip", Map.of("clipId", "clip-still", "sceneId", "scene-main", "trackId", "video-main",
@@ -198,59 +201,17 @@ class MediaDevVoiceSynthesisJourneyIT {
                                     "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(ticks, "SOURCE_PRESENTATION"),
                                     "storyStart", time(0, "STORY"), "storyDuration", time(ticks, "STORY"))))), 201)
                     .path("revision").path("revisionId").asString();
-            JsonNode render = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/renders", Map.of(
-                    "requestId", "j04-render-" + requestId, "revisionId", revisionId, "timelineId", "timeline-main",
-                    "width", 32, "height", 24, "framesPerSecond", 10, "format", "mp4"), 201);
-            String renderId = render.path("renderId").asString();
-            String renderSha = render.path("artifact").path("sha256").asString();
-            assertThat(render.path("artifact").path("contentType").asString()).isEqualTo("video/mp4");
-            boolean voiceSourced = false;
-            for (JsonNode source : render.path("lineage").path("sources")) {
-                if (audioId.equals(source.path("artifactId").asString())) {
-                    assertThat(source.path("artifactVersionId").asString()).isEqualTo(audioVersion);
-                    voiceSourced = true;
-                }
-            }
-            assertThat(voiceSourced).as("render lineage names the exact synthesized version").isTrue();
+            HttpResponse<String> renderBlocked = send(port, tenant, token, "POST",
+                    "/dev/v1/projects/" + projectId + "/renders", JSON.writeValueAsString(Map.of(
+                            "requestId", "j04-render-" + requestId, "revisionId", revisionId,
+                            "timelineId", "timeline-main", "width", 32, "height", 24,
+                            "framesPerSecond", 10, "format", "mp4")));
+            assertThat(renderBlocked.statusCode()).as(renderBlocked.body()).isEqualTo(503);
+            assertThat(renderBlocked.body()).contains("SOURCE_USE_AUTHORITY_UNAVAILABLE", "UNAVAILABLE");
+            assertThat(countArtifacts(POSTGRES, tenant, owner, "video/mp4"))
+                    .as("blocked project render registered no MP4").isZero();
 
-            // 6. The MP4's AUDIO stream is present, decodable and as long as the clip.
-            StoredArtifact renderStored = storedArtifact(POSTGRES, tenant, owner, renderId);
-            byte[] mp4 = s3Bytes(LOCALSTACK, host.bucket(), renderStored);
-            assertThat(sha256(mp4)).isEqualTo(renderSha);
-            JsonNode mp4Probe = probe(mp4, "mp4");
-            JsonNode mp4Audio = stream(mp4Probe, "audio");
-            JsonNode mp4Video = stream(mp4Probe, "video");
-            assertThat(mp4Audio).as("the rendered MP4 has an audio stream").isNotNull();
-            assertThat(mp4Video).as("the rendered MP4 has a video stream").isNotNull();
-            double audioStreamSeconds = Double.parseDouble(mp4Audio.path("duration").asString("0"));
-            System.out.println("J04_MP4_FFPROBE audio_codec=" + mp4Audio.path("codec_name").asString()
-                    + " audio_sample_rate=" + mp4Audio.path("sample_rate").asString() + " audio_duration=" + audioStreamSeconds
-                    + "s video_codec=" + mp4Video.path("codec_name").asString() + " container=" + mp4Probe.path("format").path("format_name").asString());
-            assertThat(mp4Audio.path("codec_name").asString()).isEqualTo("aac");
-            assertThat(audioStreamSeconds).isGreaterThan(1.0)
-                    .isBetween(ticks / 24.0 - 0.25, ticks / 24.0 + 0.25);
-            Decoded mp4Decoded = decode(mp4, "mp4");
-            System.out.println("J04_MP4_DECODE samples=" + mp4Decoded.samples() + " rms=" + mp4Decoded.rms());
-            assertThat(mp4Decoded.rms()).as("the voice is audible in the MP4").isGreaterThan(100.0);
-
-            // 7. Review: an assigned DEV_ONLY reviewer comments on and decides the render; this is not an approval claim.
-            String renderVersion = render.path("artifact").path("artifactVersionId").asString();
-            String reviewCase = post(port, tenant, token, "/dev/v1/reviews", Map.of("subject", Map.of(
-                    "kind", "ARTIFACT_VERSION", "artifactId", renderId, "artifactVersionId", renderVersion)), 201)
-                    .path("reviewCaseId").asString();
-            post(port, tenant, token, "/dev/v1/reviews/" + reviewCase + "/comments", Map.of(
-                    "requestId", "j04-comment-" + requestId, "expectedCaseRevision", 0,
-                    "text", "TEST: synthesized voice present on the audio track", "disposition", "OPEN"), 201);
-            String reviewerToken = devToken(host, host.confirmer());
-            post(port, tenant, token, "/dev/v1/reviews/" + reviewCase + "/assignments", Map.of(
-                    "requestId", "j04-assign-" + requestId, "expectedCaseRevision", 1, "reviewerPrincipalId", host.confirmer(),
-                    "scopes", List.of("QUALITY"), "expiresAt", java.time.Instant.now().plus(java.time.Duration.ofMinutes(20)).toString()), 201);
-            JsonNode decision = post(port, tenant, reviewerToken, "/dev/v1/reviews/" + reviewCase + "/decisions", Map.of(
-                    "requestId", "j04-decision-" + requestId, "expectedCaseRevision", 1, "decision", "ACCEPT",
-                    "reason", "DEV_ONLY J-04 journey", "scope", "QUALITY", "confirmed", true), 201);
-            assertThat(decision.path("establishesApproval").asBoolean()).isFalse();
-
-            // 8. Restart: the audio artifact, the render and the review read back unchanged.
+            // 6. Restart: the synthesized audio artifact reads back; project render remains blocked.
             stopLauncher(launcher);
             launcher = startLauncher(host.classpath(), host.environment(), host.log());
             awaitReady(launcher, port);
@@ -260,9 +221,7 @@ class MediaDevVoiceSynthesisJourneyIT {
             assertThat(reopened.path("lineage").path("kind").asString()).isEqualTo("LOCAL_TTS_AUDIO");
             assertThat(reopened.path("lineage").path("inputTextSha256").asString()).isEqualTo(sha256(SENTENCE.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
             assertThat(sha256(s3Bytes(LOCALSTACK, host.bucket(), storedArtifact(POSTGRES, tenant, owner, audioId)))).isEqualTo(audioSha);
-            assertThat(get(port, tenant, token, "/dev/v1/projects/" + projectId + "/renders/" + renderId, 200)
-                    .path("artifact").path("sha256").asString()).isEqualTo(renderSha);
-            assertThat(get(port, tenant, token, "/dev/v1/reviews/" + reviewCase, 200).path("records")).hasSize(2);
+            assertThat(countArtifacts(POSTGRES, tenant, owner, "video/mp4")).isZero();
             // Another principal cannot reopen the owner's output.
             assertThat(send(port, tenant, devToken(host, host.confirmer()), "GET", "/dev/v1/speech/outputs/" + audioId, null)
                     .statusCode()).isEqualTo(404);

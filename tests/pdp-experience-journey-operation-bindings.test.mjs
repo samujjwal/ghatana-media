@@ -44,8 +44,8 @@ test("PDP-1 operation selectors resolve exact array records and reject dotted ps
 });
 
 test("each PDP-1 journey operation join is projected with exact operation, object, state, authority, and requirement refs", () => {
-  assert.equal(joins.length, 19);
-  assert.equal(byId.size, 19);
+  assert.equal(joins.length, 20);
+  assert.equal(byId.size, 20);
   for (const join of joins) {
     const sourceRef = join.journeyStepRef.replace("#steps/", "#/steps/");
     const step = oracleSteps.find((candidate) => candidate.sourceRef === sourceRef);

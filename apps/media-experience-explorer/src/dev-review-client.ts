@@ -23,7 +23,7 @@ export interface DevReviewClient {
   comment(caseId: string, body: unknown): Promise<DevReviewResponse>;
   decide(caseId: string, body: unknown): Promise<DevReviewResponse>;
   assign(caseId: string, body: unknown): Promise<DevReviewResponse>;
-  readContent(caseId: string): Promise<{ readonly bytes: ArrayBuffer; readonly contentType: string }>;
+  readContent(caseId: string): Promise<{ readonly bytes: ArrayBuffer; readonly contentType: string; readonly sha256: string }>;
 }
 
 export function createDevReviewClient(options: { readonly origin: string; readonly bearerToken: () => string; readonly fetch?: typeof fetch }): DevReviewClient {
@@ -73,7 +73,10 @@ export function createDevReviewClient(options: { readonly origin: string; readon
     readContent: async (caseId) => {
       const response = await raw("GET", `/dev/v1/reviews/${id(caseId)}/content`, undefined);
       if (!response.ok) throw await refusal(response);
-      return { bytes: await response.arrayBuffer(), contentType: response.headers.get("Content-Type") ?? "application/octet-stream" };
+      const etag = response.headers.get("ETag");
+      const match = etag === null ? null : /^"sha256:([0-9a-f]{64})"$/u.exec(etag);
+      if (!match) throw new DevReviewHostError("INVALID_RESPONSE", response.status, "Review content did not include a strong SHA-256 ETag.");
+      return { bytes: await response.arrayBuffer(), contentType: response.headers.get("Content-Type") ?? "application/octet-stream", sha256: match[1]! };
     },
   };
 }

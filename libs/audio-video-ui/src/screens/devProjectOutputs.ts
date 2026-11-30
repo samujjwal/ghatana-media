@@ -117,6 +117,10 @@ export class DevOutputsHostError extends Error {
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 const str = (value: unknown): string | null => typeof value === "string" && value.length > 0 ? value : null;
+const ARTIFACT_VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:\x2d]{0,127}$/u;
+const SHA256 = /^[0-9a-f]{64}$/u;
+const isOpaqueArtifactVersionId = (value: string): boolean => ARTIFACT_VERSION_ID.test(value)
+  && !/^sha256:[0-9a-f]{64}$/u.test(value) && !/^[0-9a-f]{64}$/u.test(value);
 
 export interface RenderSource {
   readonly clipId: string;
@@ -172,7 +176,7 @@ export function parseRenderView(raw: unknown, expected: { projectId: string; rev
   const contentType = str(artifact.contentType);
   const format = lineage.format === "mp4" ? "mp4" : lineage.format === "gif" ? "gif" : null;
   if (!renderId || !artifactId || !artifactVersionId || !sha256 || !contentType || !format
-    || renderId !== artifactId || artifactVersionId !== `sha256:${sha256}`
+    || renderId !== artifactId || !isOpaqueArtifactVersionId(artifactVersionId) || !SHA256.test(sha256)
     || (format === "gif" ? contentType !== "image/gif" : contentType !== "video/mp4")
     || typeof raw.replayed !== "boolean") {
     throw new Error("Render artifact identity is inconsistent.");
@@ -190,7 +194,9 @@ export function parseRenderView(raw: unknown, expected: { projectId: string; rev
     if (!isRecord(entry)) throw new Error("Render source is malformed.");
     const clipId = str(entry.clipId); const trackId = str(entry.trackId);
     const sourceArtifact = str(entry.artifactId); const sourceVersion = str(entry.artifactVersionId);
-    if (!clipId || !trackId || !sourceArtifact || !sourceVersion) throw new Error("Render source lacks an exact version.");
+    if (!clipId || !trackId || !sourceArtifact || !sourceVersion || !isOpaqueArtifactVersionId(sourceVersion)) {
+      throw new Error("Render source lacks a bounded opaque exact version.");
+    }
     return { clipId, trackId, artifactId: sourceArtifact, artifactVersionId: sourceVersion,
       startFrame: num(entry.startFrame), endFrameExclusive: num(entry.endFrameExclusive), trackKind: str(entry.trackKind) };
   });
@@ -494,6 +500,7 @@ export function parseExportView(raw: unknown, expected: DevExportRequest & { rea
     || typeof raw.destinationConfirmed !== "boolean" || typeof raw.replayed !== "boolean") {
     throw new Error("Export response is incomplete.");
   }
+  if (!isOpaqueArtifactVersionId(artifactVersionId)) throw new Error("Export artifact version ID is not a bounded opaque identity.");
   if (requestId !== expected.requestId || artifactId !== expected.artifactId
     || artifactVersionId !== expected.artifactVersionId || destinationId !== expected.destinationId) {
     throw new Error("Export response does not match the requested exact artifact version and destination.");

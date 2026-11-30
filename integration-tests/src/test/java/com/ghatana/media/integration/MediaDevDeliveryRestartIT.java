@@ -33,6 +33,7 @@ import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static com.ghatana.media.integration.MediaDevLiveFixtures.storedArtifact;
 import static com.ghatana.media.integration.MediaLauncherProcessFixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
@@ -80,7 +81,7 @@ class MediaDevDeliveryRestartIT {
 
             byte[] content = noisePng(); // a real PNG so canonical format verification admits it
             String artifactId = upload(port, tenant, token, run, content);
-            String versionId = "sha256:" + sha256(content); // exact content-addressed artifact version
+            String versionId = storedArtifact(POSTGRES, tenant, principal, artifactId).versionId();
 
             // Rights and consent: the uploader states EXTERNAL_DELIVERY rights for the exact version and a different
             // (clearly synthetic TEST) principal confirms; without it the export below would be refused.

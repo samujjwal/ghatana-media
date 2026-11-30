@@ -941,13 +941,14 @@ surfaces:
     bindingStatus: five-local-host-configured-consumers-are-bound-to-source-defined-artifact-and-job-operations;
       no-runtime-host-or-release-claim
   - surface: CLI local-development command definitions
-    denominator: 5
+    denominator: 6
     source: .product-experience/pdp-3-product-experience/cli/local-development-command-registry.yaml
     executable: libs/audio-video-client/package.json#bin.ghatanamedia-api-dev
     identities:
       [
         media.cli.local-development.artifact.upload,
         media.cli.local-development.artifact.inspect,
+        media.cli.local-development.artifact.get,
         media.cli.local-development.job.get,
         media.cli.local-development.job.submit,
         media.cli.local-development.job.cancel
@@ -962,6 +963,13 @@ surfaces:
         operationRefs: [media.operation-slice.inspect-artifact]
         httpOperationIds: [getMediaArtifact]
         bindingEvidence: explicit-local-dev-loopback; exact-existing-SDK-read
+      - commandId: media.cli.local-development.artifact.get
+        actionRef: media.action.inspect-source
+        operationRefs: [media.operation-slice.inspect-artifact-version]
+        route: GET-/dev/v1/artifacts/{artifactId}/metadata?versionId=<opaque-artifactVersionId>
+        httpOperationIds: []
+        bindingEvidence: PXD-276; exact-P1-metadata-result; signed-DEV_ONLY-host-identity; current-artifact-read; integrity-and-lifecycle-UNKNOWN-without-exact-version-evidence
+        productionAdmission: NOT_ADMITTED
       - commandId: media.cli.local-development.job.get
         operationRefs: [media.operation-slice.inspect-job]
         httpOperationIds: [getMediaJob]
@@ -977,10 +985,10 @@ surfaces:
         bindingEvidence: existing-DEV_ONLY-POST-route;stable-requestId-body;durable-reservation-and-replay;typed-outcome-validation
         runtimeBinding: EXISTING_DEV_ONLY_LOOPBACK_HTTP_OPERATION
         canonicalOpenApiBinding: NONE;local-development-route-is-not-canonical-production-wire
-    dispositionCounts: { localDevelopmentSourceDefinitions: 5, boundToExistingRoute: 5, notAdmittedPendingWireBinding: 0 }
+    dispositionCounts: { localDevelopmentSourceDefinitions: 6, boundToExistingRoute: 6, notAdmittedPendingWireBinding: 0 }
     populationSeparation: production-registry-remains-one-inspect-query; fixture-registry-remains-eleven-synthetic-commands
     productionAdmission: OPEN
-    bindingStatus: local-development-only-source-definitions; not-production-admission-or-host-qualification
+    bindingStatus: six-implemented-local-development-command-bindings; no-production-admission-or-host-qualification
 crossSurfaceRules:
   - proposedSemanticCandidates-are-source-grounded-crosswalk-inputs-not-owner-accepted-bindings
   - same-name-or-similar-name-is-not-a-binding

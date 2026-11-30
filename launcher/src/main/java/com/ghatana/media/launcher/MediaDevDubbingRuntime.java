@@ -279,7 +279,7 @@ final class MediaDevDubbingRuntime {
         }
         MediaDevDubSupport.Rights rights = support.requireProcessing(tenantId, principalId, base);
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.dub.create.v1", base.artifactId(),
-                base.version().value(), base.sha256(), voice, request.overflowPolicy().name());
+                base.versionId(), base.sha256(), voice, request.overflowPolicy().name());
         return ledger.run(tenantId, principalId, LANE_DUB, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs),
                 () -> produce(tenantId, principalId, request, base, translation, voice, rights, gate.evidenceRef()),
@@ -447,6 +447,6 @@ final class MediaDevDubbingRuntime {
         if (!(ref instanceof Map<?, ?> map) || !(map.get("artifactId") instanceof String id)
                 || !(map.get("artifactVersionId") instanceof String version)) return Optional.empty();
         return support.reopen(tenantId, principalId, id, "dubSchema", SCHEMA, LINEAGE_KEYS)
-                .filter(output -> output.artifact().version().value().equals(version));
+                .filter(output -> output.artifact().versionId().equals(version));
     }
 }

@@ -76,6 +76,23 @@ class CanonicalVideoStreamFramePortTest {
                 (long) VideoStreamSession.MAX_FRAME_SEQUENCE + 1, expiry))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("revision or ACK cursor");
+
+        CanonicalVideoStreamFramePort.Binding sourceBound = new CanonicalVideoStreamFramePort.Binding(
+                "stream-1", "tenant-1", "principal-1", "purpose-1", 1, 1, 6, expiry,
+                null, null, null, "capture://camera-7/stream@v4", 7, "camera-clock-v3");
+        assertThat(sourceBound.sourceRef()).isEqualTo("capture://camera-7/stream@v4");
+        assertThat(sourceBound.sequenceStart()).isEqualTo(7);
+        assertThat(sourceBound.clockDomainRef()).isEqualTo("camera-clock-v3");
+        assertThatThrownBy(() -> new CanonicalVideoStreamFramePort.Binding(
+                "stream-1", "tenant-1", "principal-1", "purpose-1", 1, 1, 5, expiry,
+                null, null, null, "capture://camera-7/stream@v4", 7, "camera-clock-v3"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("precedes sequenceStart");
+        assertThatThrownBy(() -> new CanonicalVideoStreamFramePort.Binding(
+                "stream-1", "tenant-1", "principal-1", "purpose-1", 1, 1, 6, expiry,
+                null, null, null, "capture://camera-7/stream@v4", 7, "bad clock"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("clock binding");
     }
 
     @Test

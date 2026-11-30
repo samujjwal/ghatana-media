@@ -15,10 +15,15 @@ import {
 } from "./http-core.js";
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
 const EXPORT_STATUSES = new Set(["QUEUED", "SENT", "DESTINATION_CONFIRMED", "OUTCOME_UNKNOWN", "REVOKED", "UNAVAILABLE"]);
 const RENDER_CONTENT_TYPES: Readonly<Record<string, string>> = { gif: "image/gif", mp4: "video/mp4" };
 const DEFINITIVE_STATUSES = new Set([400, 401, 403, 404, 409, 422, 429, 503]);
+
+function isOpaqueArtifactVersionId(value: string): boolean {
+  return OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
+}
 
 export type DevRenderFormat = "gif" | "mp4";
 
@@ -151,7 +156,9 @@ function renderSources(input: unknown): readonly DevRenderSourceVersion[] {
       ...(source.endFrameExclusive === undefined ? {} : { endFrameExclusive: positiveInt(source.endFrameExclusive, "render source end frame") }),
     };
     if (!OPAQUE_ID.test(result.clipId) || !OPAQUE_ID.test(result.trackId) || !OPAQUE_ID.test(result.artifactId)
-      || result.artifactVersionId === "") {
+      || !isOpaqueArtifactVersionId(result.artifactVersionId)
+      || (result.sha256 !== undefined && !SHA256.test(result.sha256))
+      || (result.normalizedFrameSha256 !== undefined && !SHA256.test(result.normalizedFrameSha256))) {
       throw new TypeError("Canonical Media DEV_ONLY render source lacks an exact artifact version.");
     }
     return result;
@@ -174,7 +181,7 @@ function parseRender(input: unknown, projectId: string, expected: Partial<DevRen
   const artifactVersionId = text(artifact.artifactVersionId, "render artifact version", 384);
   const artifactPath = text(artifact.artifactPath, "render artifact path", 512);
   if (renderId !== artifactId || !OPAQUE_ID.test(artifactId) || !SHA256.test(sha256)
-    || artifactVersionId !== `sha256:${sha256}`
+    || !isOpaqueArtifactVersionId(artifactVersionId)
     || artifactPath !== `/api/v1/artifacts/${artifactId}`
     || !Object.values(RENDER_CONTENT_TYPES).includes(contentType)
     || !Number.isSafeInteger(artifact.sizeBytes) || (artifact.sizeBytes as number) < 1
@@ -256,16 +263,18 @@ function parseExport(input: unknown, expected: Partial<DevExportRequest>, httpSt
   const result: DevExportResult = {
     scope: "DEV_ONLY",
     requestId: text(value.requestId, "export request id", 128),
-    artifactId: text(value.artifactId, "export artifact id"),
-    artifactVersionId: text(value.artifactVersionId, "export artifact version"),
-    artifactDigest: text(value.artifactDigest, "export artifact digest"),
-    destinationId: text(value.destinationId, "export destination"),
+    artifactId: text(value.artifactId, "export artifact id", 128),
+    artifactVersionId: text(value.artifactVersionId, "export artifact version", 128),
+    artifactDigest: text(value.artifactDigest, "export artifact digest", 64),
+    destinationId: text(value.destinationId, "export destination", 128),
     status, acknowledgedBytes: positiveInt(value.acknowledgedBytes, "export acknowledged bytes"),
     destinationConfirmed: confirmed, destinationReceiptRef: receipt, replayed: value.replayed, httpStatus,
     ...(withAck ? { ackState: value.ackState as string, failure: value.failure as string | null,
       destinationReceivedBytes: value.destinationReceivedBytes as number | null, observedAt: value.observedAt as string | null } : {}),
   };
-  if (!OPAQUE_ID.test(result.requestId)
+  if (!OPAQUE_ID.test(result.requestId) || !OPAQUE_ID.test(result.artifactId)
+    || !isOpaqueArtifactVersionId(result.artifactVersionId) || !SHA256.test(result.artifactDigest)
+    || !OPAQUE_ID.test(result.destinationId)
     || (expected.requestId !== undefined && result.requestId !== expected.requestId)
     || (expected.artifactId !== undefined && result.artifactId !== expected.artifactId)
     || (expected.artifactVersionId !== undefined && result.artifactVersionId !== expected.artifactVersionId)
@@ -344,18 +353,19 @@ export class MediaDevOnlyRenderExportClient {
       throw new TypeError("Render content maxBytes must be within [1, 536870912].");
     }
     const artifact = render?.artifact;
-    if (!artifact || !OPAQUE_ID.test(artifact.artifactId) || artifact.artifactVersionId !== `sha256:${artifact.sha256}`
-      || !SHA256.test(artifact.sha256) || !Number.isSafeInteger(artifact.sizeBytes) || artifact.sizeBytes < 1
+    if (!artifact || render.renderId !== artifact.artifactId || !OPAQUE_ID.test(artifact.artifactId)
+      || !isOpaqueArtifactVersionId(artifact.artifactVersionId) || !SHA256.test(artifact.sha256)
+      || !Number.isSafeInteger(artifact.sizeBytes) || artifact.sizeBytes < 1
       || !Object.values(RENDER_CONTENT_TYPES).includes(artifact.contentType)) {
       throw new TypeError("Canonical Media DEV_ONLY render artifact identity is invalid.");
     }
     if (artifact.sizeBytes > maxBytes) {
       throw new TypeError(`Render artifact is ${artifact.sizeBytes} bytes, over the ${maxBytes}-byte client limit.`);
     }
-    const path = `/dev/v1/artifacts/${encodeURIComponent(artifact.artifactId)}/content`;
+    const path = `/dev/v1/artifacts/${encodeURIComponent(artifact.artifactId)}/content?versionId=${encodeURIComponent(artifact.artifactVersionId)}`;
     const response = await this.transport.fetchRaw(path, {
       method: "GET",
-      headers: { Accept: artifact.contentType, "If-Match": artifact.artifactVersionId },
+      headers: { Accept: artifact.contentType, "If-Match": `sha256:${artifact.sha256}` },
     }, signal);
     if (!response.ok) throw await this.transport.errorFromResponse(response);
     if (response.status !== 200) throw new TypeError(`Canonical Media DEV_ONLY content returned unexpected status ${response.status}.`);
@@ -399,7 +409,10 @@ export class MediaDevOnlyRenderExportClient {
   }
 
   public createExport(request: DevExportRequest, signal?: AbortSignal): Promise<DevExportResult> {
-    if (!OPAQUE_ID.test(request.requestId)) throw new Error("export requestId must be a bounded opaque identity.");
+    if (!OPAQUE_ID.test(request.requestId) || !OPAQUE_ID.test(request.artifactId)
+      || !isOpaqueArtifactVersionId(request.artifactVersionId) || !OPAQUE_ID.test(request.destinationId)) {
+      throw new Error("export request identities must be bounded opaque values.");
+    }
     return this.mutate("/dev/v1/exports", { ...request }, request.requestId,
       (input) => parseExport(input, request, this.lastStatus, true), signal);
   }

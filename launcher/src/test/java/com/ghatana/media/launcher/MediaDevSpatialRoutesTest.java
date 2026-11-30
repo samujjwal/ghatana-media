@@ -1,0 +1,85 @@
+package com.ghatana.media.launcher;
+
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Reason;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class MediaDevSpatialRoutesTest {
+    private static final String TENANT = "tenant-spatial-route-test";
+    private static final String PRINCIPAL = "principal-spatial-route-test";
+
+    @Test
+    void spatialArtifactResponseAndSourceLookupUseOpaqueArtifactVersionId() throws Exception {
+        Path root = Files.createTempDirectory("media-spatial-route-version-");
+        try (MediaRuntime runtime = MediaDevProjectRenderHttpTest.runtime(root, 1, 1)) {
+            byte[] bytes = new byte[] {0, 1, 2, 3};
+            String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+            var upload = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, "spatial.mp4", "video/mp4",
+                    bytes.length, sha256, "INTERNAL", Duration.ofMinutes(30), Map.of()), "spatial-route-upload");
+            runtime.appendChunk(TENANT, PRINCIPAL, upload.uploadId(), 0, bytes);
+            MediaArtifact artifact = runtime.completeUpload(TENANT, PRINCIPAL, upload.uploadId());
+
+            Map<String, Object> view = MediaDevSpatialRoutes.artifactView(artifact);
+            assertThat(view).containsEntry("artifactId", artifact.artifactId())
+                    .containsEntry("artifactVersionId", artifact.versionId())
+                    .containsEntry("sha256", sha256);
+            assertThat(view.get("artifactVersionId")).isNotEqualTo("sha256:" + sha256);
+
+            AtomicReference<ResolutionRequest> resolved = new AtomicReference<>();
+            RightsConsentResolver rights = new RightsConsentResolver() {
+                @Override public String resolverId() { return "spatial-version-test"; }
+                @Override public boolean ready() { return true; }
+                @Override public Resolution resolve(ResolutionRequest request) {
+                    resolved.set(request);
+                    boolean exact = artifact.versionId().equals(request.artifactVersion())
+                            && sha256.equals(request.contentSha256());
+                    return exact
+                            ? new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-exact-version"), resolverId())
+                            : new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), resolverId());
+                }
+            };
+            MediaDevVideoRuntime video = new MediaDevVideoRuntime(runtime,
+                    Path.of(System.getProperty("java.io.tmpdir"), "unused-ffmpeg"),
+                    Path.of(System.getProperty("java.io.tmpdir"), "unused-ffprobe"), rights,
+                    MediaDevProjectRenderRuntime.canonicalRegistrar(runtime),
+                    MediaDevRequestLedger.inMemory(), null, null);
+            assertThat(video.source(TENANT, PRINCIPAL, artifact.artifactId(), (String) view.get("artifactVersionId")))
+                    .isEqualTo(artifact);
+            assertThatThrownBy(() -> video.source(TENANT, PRINCIPAL, artifact.artifactId(), "sha256:" + sha256))
+                    .isInstanceOf(MediaDevProjectRenderRuntime.SourceVersionUnavailableException.class);
+            assertThat(MediaDevVideoRuntime.sourceRef(artifact)).containsEntry("artifactVersionId", artifact.versionId())
+                    .containsEntry("sha256", sha256);
+            assertThat(video.admit(TENANT, artifact).admitted()).isTrue();
+            assertThat(resolved.get().artifactVersion()).isEqualTo(artifact.versionId());
+            assertThat(resolved.get().contentSha256()).isEqualTo(sha256);
+            MediaArtifact sameDigestDifferentVersion = new MediaArtifact(artifact.tenantId(), artifact.principalId(),
+                    artifact.artifactId(), MediaArtifact.issueVersionId(), artifact.fileName(), artifact.contentType(),
+                    artifact.sizeBytes(), artifact.sha256(), artifact.objectReference(), artifact.classification(),
+                    artifact.createdAt(), artifact.expiresAt(), artifact.metadata());
+            assertThat(sameDigestDifferentVersion.sha256()).isEqualTo(artifact.sha256());
+            assertThat(sameDigestDifferentVersion.versionId()).isNotEqualTo(artifact.versionId());
+            assertThatThrownBy(() -> video.admit(TENANT, sameDigestDifferentVersion))
+                    .isInstanceOf(MediaDevVideoRuntime.VideoRightsNotAdmittedException.class);
+            assertThat(resolved.get().artifactVersion()).isEqualTo(sameDigestDifferentVersion.versionId());
+            assertThat(resolved.get().contentSha256()).isEqualTo(artifact.sha256());
+        }
+    }
+}

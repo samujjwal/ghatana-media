@@ -264,7 +264,7 @@ final class MediaDevCompositeRenderRuntime {
         List<String> evidence = new ArrayList<>();
         Set<String> checked = new LinkedHashSet<>();
         for (Resolved source : sources) {
-            if (checked.add(source.artifact().artifactId() + "@" + source.artifact().version().value())) {
+            if (checked.add(source.artifact().artifactId() + "@" + source.artifact().versionId())) {
                 evidence.add(support.requireProcessing(tenantId, principalId, source.artifact()).evidenceRef());
             }
         }
@@ -281,7 +281,7 @@ final class MediaDevCompositeRenderRuntime {
         if (!request.annotations().isEmpty()) fingerprintParts.add("annotations=" + request.annotations());
         for (Resolved source : sources) {
             fingerprintParts.add(source.clip().clipId() + "|" + source.artifact().artifactId() + "|"
-                    + source.artifact().version().value() + "|" + source.artifact().sha256());
+                    + source.artifact().versionId() + "|" + source.artifact().sha256());
         }
         String fingerprint = MediaDevRequestLedger.fingerprint(SCHEMA, fingerprintParts.toArray());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
@@ -366,7 +366,7 @@ final class MediaDevCompositeRenderRuntime {
             Map<String, Probe> probes = new LinkedHashMap<>();
             int index = 0;
             for (Resolved source : sources) {
-                String ref = source.artifact().artifactId() + "@" + source.artifact().version().value();
+                String ref = source.artifact().artifactId() + "@" + source.artifact().versionId();
                 if (files.containsKey(ref) || source.kind() == TrackKind.CAPTION) continue;
                 Path file = work.resolve("src-" + (index++) + extension(source));
                 stage(tenantId, principalId, source.artifact(), file);
@@ -482,7 +482,7 @@ final class MediaDevCompositeRenderRuntime {
     private void validateSources(Planned planned, List<Resolved> sources, Map<String, Probe> probes, Spec spec) {
         List<Timed> overlayTimes = planned.overlays();
         for (Resolved source : sources) {
-            Probe probe = probes.get(source.artifact().artifactId() + "@" + source.artifact().version().value());
+            Probe probe = probes.get(source.artifact().artifactId() + "@" + source.artifact().versionId());
             Clip clip = source.clip();
             switch (source.kind()) {
                 case VIDEO -> {
@@ -799,7 +799,7 @@ final class MediaDevCompositeRenderRuntime {
     }
 
     private static String ref(Resolved source) {
-        return source.artifact().artifactId() + "@" + source.artifact().version().value();
+        return source.artifact().artifactId() + "@" + source.artifact().versionId();
     }
 
     private static String num(double value) {
@@ -957,7 +957,7 @@ final class MediaDevCompositeRenderRuntime {
             view.put("trackId", source.clip().trackId());
             view.put("trackKind", source.kind().name());
             view.put("artifactId", source.artifact().artifactId());
-            view.put("artifactVersionId", source.artifact().version().value());
+            view.put("artifactVersionId", source.artifact().versionId());
             view.put("sha256", source.artifact().sha256());
             view.put("sourceInSeconds", MediaDevCompositePlan.decimalSeconds(source.clip().sourceIn()));
             view.put("sourceOutSeconds", MediaDevCompositePlan.decimalSeconds(source.clip().sourceOut()));
@@ -1085,7 +1085,7 @@ final class MediaDevCompositeRenderRuntime {
      * render, whether the source can serve a clip. Refuses with the same typed codes a render would.
      */
     Facts inspect(String tenantId, String principalId, MediaArtifact artifact) {
-        String key = tenantId + "\u0000" + artifact.artifactId() + "@" + artifact.version().value();
+        String key = tenantId + "\u0000" + artifact.artifactId() + "@" + artifact.versionId();
         Facts known = factsCache.get(key);
         if (known != null) return known;
         if (artifact.sizeBytes() > config.maxSourceBytes()) {

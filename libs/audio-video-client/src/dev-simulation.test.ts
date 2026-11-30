@@ -9,6 +9,12 @@ import {
 const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const pngSha = createHash("sha256").update(pngBytes).digest("hex");
 const scenarioSha = "a".repeat(64);
+const resultVersionId = "av1_simulation_result";
+const plotVersionId = "av1_simulation_plot:1";
+const digestVersionAliases = [
+  ["sha256-prefixed digest", `sha256:${"c".repeat(64)}`],
+  ["bare digest", "d".repeat(64)],
+] as const;
 
 function simulationResponse(overrides: Record<string, unknown> = {}) {
   return {
@@ -26,7 +32,7 @@ function simulationResponse(overrides: Record<string, unknown> = {}) {
     },
     resultArtifact: {
       artifactId: "simulation-1",
-      artifactVersionId: `sha256:${"b".repeat(64)}`,
+      artifactVersionId: resultVersionId,
       contentType: "application/json",
       sizeBytes: 100,
       sha256: "b".repeat(64),
@@ -34,7 +40,7 @@ function simulationResponse(overrides: Record<string, unknown> = {}) {
     },
     plotArtifact: {
       artifactId: "plot-1",
-      artifactVersionId: `sha256:${pngSha}`,
+      artifactVersionId: plotVersionId,
       contentType: "image/png",
       sizeBytes: pngBytes.length,
       sha256: pngSha,
@@ -48,8 +54,8 @@ function simulationResponse(overrides: Record<string, unknown> = {}) {
       scenarioSha256: scenarioSha,
       outcome: "COMPLETED",
       inputs: [{ model: "spring" }],
-      siblings: { plot: { artifactId: "plot-1", artifactVersionId: `sha256:${pngSha}`, sha256: pngSha } },
-      evidenceClass: "SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
+      siblings: { plot: { artifactId: "plot-1", artifactVersionId: plotVersionId, sha256: pngSha } },
+      evidenceClass: "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
       productionEligible: false,
     },
     replayed: false,
@@ -146,7 +152,7 @@ describe("MediaDevOnlySimulationClient", () => {
       lineage: {
         requestId: request.requestId,
         inputs: [{ model: "NEWTON_CONSTANT_FORCE" }],
-        evidenceClass: "SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
+        evidenceClass: "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
         productionEligible: false,
       },
       replayed: false,
@@ -156,6 +162,52 @@ describe("MediaDevOnlySimulationClient", () => {
     expect(calls[0]?.init.method).toBe("POST");
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual(request);
   });
+
+  it("keeps opaque artifact versions distinct when their content digests match", async () => {
+    const sharedSha = "e".repeat(64);
+    const firstVersionId = "av1_same_bytes_first";
+    const secondVersionId = "av1_same_bytes_second";
+    const baseline = simulationResponse();
+    const responseFor = (artifactVersionId: string) => simulationResponse({
+      resultArtifact: {
+        ...baseline.resultArtifact,
+        artifactVersionId,
+        sha256: sharedSha,
+      },
+    });
+
+    const first = await new MediaDevOnlySimulationClient(config(async () => json(responseFor(firstVersionId))))
+      .getSimulation("simulation-1");
+    const second = await new MediaDevOnlySimulationClient(config(async () => json(responseFor(secondVersionId))))
+      .getSimulation("simulation-1");
+
+    expect(first.resultArtifact.sha256).toBe(sharedSha);
+    expect(second.resultArtifact.sha256).toBe(sharedSha);
+    expect(first.resultArtifact.artifactVersionId).toBe(firstVersionId);
+    expect(second.resultArtifact.artifactVersionId).toBe(secondVersionId);
+    expect(first.resultArtifact.artifactVersionId).not.toBe(second.resultArtifact.artifactVersionId);
+  });
+
+  it.each(digestVersionAliases)("rejects %s as a result or plot artifact version even when its content SHA differs",
+    async (_label, versionId) => {
+      const baseline = simulationResponse();
+      const unrelatedSha = "e".repeat(64);
+      const invalidResult = simulationResponse({
+        resultArtifact: { ...baseline.resultArtifact, artifactVersionId: versionId, sha256: unrelatedSha },
+      });
+      await expect(new MediaDevOnlySimulationClient(config(async () => json(invalidResult)))
+        .getSimulation("simulation-1")).rejects.toThrow(/does not identify its exact application\/json version/u);
+
+      const invalidPlot = simulationResponse({
+        plotArtifact: { ...baseline.plotArtifact, artifactVersionId: versionId, sha256: unrelatedSha },
+        lineage: {
+          ...baseline.lineage,
+          siblings: { plot: { artifactId: "plot-1", artifactVersionId: versionId, sha256: unrelatedSha } },
+        },
+      });
+      await expect(new MediaDevOnlySimulationClient(config(async () => json(invalidPlot)))
+        .getSimulation("simulation-1")).rejects.toThrow(/does not identify its exact image\/png version/u);
+    });
 
   it("dispatches a DEV_ONLY scenario once and binds result and lineage to the caller requestId", async () => {
     const request = { requestId: "caller:simulation-1", scenario: springScenario() };
@@ -174,7 +226,7 @@ describe("MediaDevOnlySimulationClient", () => {
       result: { requestId: request.requestId, productionEligible: false },
       lineage: {
         requestId: request.requestId,
-        evidenceClass: "SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
+        evidenceClass: "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
         productionEligible: false,
       },
       replayed: false,
@@ -309,14 +361,14 @@ describe("MediaDevOnlySimulationClient", () => {
     const simulation = await client.getSimulation("simulation-1");
     expect(simulation.lineage).toMatchObject({
       scenarioSha256: scenarioSha,
-      evidenceClass: "SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
+      evidenceClass: "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
       productionEligible: false,
-      siblings: { plot: { artifactId: "plot-1", artifactVersionId: `sha256:${pngSha}` } },
+      siblings: { plot: { artifactId: "plot-1", artifactVersionId: plotVersionId } },
     });
     await expect(client.readPlotContent(simulation)).resolves.toEqual(pngBytes);
     expect(calls.map(({ url }) => url)).toEqual([
       "http://127.0.0.1:8080/dev/v1/simulations/simulation-1",
-      "http://127.0.0.1:8080/dev/v1/artifacts/plot-1/content",
+      `http://127.0.0.1:8080/dev/v1/artifacts/plot-1/content?versionId=${encodeURIComponent(plotVersionId)}`,
     ]);
     const headers = new Headers(calls[1]?.init.headers);
     expect(headers.get("If-Match")).toBe(`sha256:${pngSha}`);
@@ -327,10 +379,11 @@ describe("MediaDevOnlySimulationClient", () => {
 
   it("preserves a registered MP4 sibling only when its immutable lineage matches", async () => {
     const videoSha = "c".repeat(64);
+    const videoVersionId = "av1_simulation_video";
     const body = simulationResponse({
       videoArtifact: {
         artifactId: "video-1",
-        artifactVersionId: `sha256:${videoSha}`,
+        artifactVersionId: videoVersionId,
         contentType: "video/mp4",
         sizeBytes: 128,
         sha256: videoSha,
@@ -339,14 +392,14 @@ describe("MediaDevOnlySimulationClient", () => {
       lineage: {
         ...simulationResponse().lineage,
         siblings: {
-          plot: { artifactId: "plot-1", artifactVersionId: `sha256:${pngSha}`, sha256: pngSha },
-          video: { artifactId: "video-1", artifactVersionId: `sha256:${videoSha}`, sha256: videoSha },
+          plot: { artifactId: "plot-1", artifactVersionId: plotVersionId, sha256: pngSha },
+          video: { artifactId: "video-1", artifactVersionId: videoVersionId, sha256: videoSha },
         },
       },
     });
     const client = new MediaDevOnlySimulationClient(config(async () => json(body)));
     await expect(client.getSimulation("simulation-1")).resolves.toMatchObject({
-      videoArtifact: { artifactId: "video-1", artifactVersionId: `sha256:${videoSha}`, contentType: "video/mp4" },
+      videoArtifact: { artifactId: "video-1", artifactVersionId: videoVersionId, contentType: "video/mp4" },
     });
 
     const mismatched = {
@@ -355,7 +408,7 @@ describe("MediaDevOnlySimulationClient", () => {
         ...body.lineage as Record<string, unknown>,
         siblings: {
           ...(body.lineage as Record<string, unknown>).siblings as Record<string, unknown>,
-          video: { artifactId: "video-1", artifactVersionId: `sha256:${"d".repeat(64)}`, sha256: "d".repeat(64) },
+          video: { artifactId: "video-1", artifactVersionId: "av1_simulation_video_other", sha256: videoSha },
         },
       },
     };
@@ -385,7 +438,7 @@ describe("MediaDevOnlySimulationClient", () => {
     const client = new MediaDevOnlySimulationClient(config(async () => json(simulationResponse({
       lineage: {
         ...simulationResponse().lineage,
-        siblings: { plot: { artifactId: "plot-1", artifactVersionId: `sha256:${"c".repeat(64)}`, sha256: "c".repeat(64) } },
+        siblings: { plot: { artifactId: "plot-1", artifactVersionId: "av1_simulation_plot_other", sha256: pngSha } },
       },
     }))));
     await expect(client.getSimulation("simulation-1")).rejects.toThrow(/exact result sibling versions/u);

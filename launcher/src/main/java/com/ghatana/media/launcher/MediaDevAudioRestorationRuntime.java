@@ -534,7 +534,7 @@ public final class MediaDevAudioRestorationRuntime {
                     "noiseOnlyFrameRange must be within decoded PCM frames of the exact input1 version", Map.of("sourceFrames", pcm.frames()));
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.audio.noise-suppression.v1",
-                OP_RMS_NOISE_SUPPRESSION, source.artifactId(), source.version().value(), source.sha256(),
+                OP_RMS_NOISE_SUPPRESSION, source.artifactId(), source.versionId(), source.sha256(),
                 input.sourceRef(), input.declaredMediaType(), input.declaredByteLength(), request.input2().canonical(),
                 range.startFrame(), range.endFrame(), request.parameters().profileRef());
         Map<String, Object> lineage = new LinkedHashMap<>();
@@ -804,7 +804,7 @@ public final class MediaDevAudioRestorationRuntime {
         }
         String filterGraph = request.operations().filterGraph(pcm.sampleRate(), pcm.frames());
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.audio.restore.v1", source.artifactId(),
-                source.version().value(), source.sha256(), request.operations().canonical());
+                source.versionId(), source.sha256(), request.operations().canonical());
         Map<String, Object> lineage = new LinkedHashMap<>();
         lineage.put("restorationSchema", SCHEMA_RESTORATION);
         lineage.put("scope", "DEV_ONLY");
@@ -939,7 +939,7 @@ public final class MediaDevAudioRestorationRuntime {
         String referenceRights = reference == null ? null : requireRights(tenantId, reference);
 
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.audio.compare.v1", source.artifactId(),
-                source.version().value(), source.sha256(), restored.artifactId(), restored.version().value(),
+                source.versionId(), source.sha256(), restored.artifactId(), restored.versionId(),
                 restored.sha256(), reference == null ? null : reference.artifactId(),
                 reference == null ? null : reference.sha256(),
                 request.transcript() == null ? null : request.transcript().language(),
@@ -1197,10 +1197,10 @@ public final class MediaDevAudioRestorationRuntime {
     private MediaArtifact exactVersion(String tenantId, String principalId, String artifactId, String versionId) {
         MediaArtifact found = runtime.artifact(tenantId, principalId, artifactId)
                 .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
-        if (!found.version().value().equals(versionId)) {
+        if (!found.versionId().equals(versionId)) {
             throw new AudioRefusedException(409, "SOURCE_VERSION_STALE",
                     "the named version is not the current version of this artifact; reload it",
-                    Map.of("requestedVersionId", versionId, "currentVersionId", found.version().value()));
+                    Map.of("requestedVersionId", versionId, "currentVersionId", found.versionId()));
         }
         return found;
     }
@@ -1262,7 +1262,7 @@ public final class MediaDevAudioRestorationRuntime {
     private String requireRights(String tenantId, MediaArtifact artifact) {
         Resolution resolution;
         try {
-            resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(), artifact.version().value(),
+            resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(), artifact.versionId(),
                     artifact.sha256(), Scope.PROCESSING));
         } catch (RuntimeException unavailable) {
             throw new AudioRefusedException(503, "RIGHTS_AUTHORITY_UNAVAILABLE",
@@ -1312,7 +1312,7 @@ public final class MediaDevAudioRestorationRuntime {
     private static Map<String, Object> sourceRef(MediaArtifact artifact) {
         Map<String, Object> ref = new LinkedHashMap<>();
         ref.put("artifactId", artifact.artifactId());
-        ref.put("artifactVersionId", artifact.version().value());
+        ref.put("artifactVersionId", artifact.versionId());
         ref.put("sha256", artifact.sha256());
         ref.put("contentType", artifact.contentType());
         return ref;

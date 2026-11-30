@@ -40,8 +40,9 @@ test("simulation routes are allow-listed with exact methods and canonical spelli
 });
 
 test("the simulation page is DEV_ONLY, memory-token only, same-origin and strict-CSP clean", async () => {
-  const [html, source, panel, adapter, css] = await Promise.all([
+  const [html, source, panel, adapter, css, browser] = await Promise.all([
     read("dev-simulation.html"), read("src/dev-simulation.tsx"), read("src/dev-simulation-panel.tsx"), read("src/dev-simulation-client.ts"), read("src/dev-simulation.css"),
+    read("test/dev-simulation-live-browser.mjs"),
   ]);
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /Local development only/u);
@@ -64,6 +65,12 @@ test("the simulation page is DEV_ONLY, memory-token only, same-origin and strict
   assert.ok(!/https?:\/\//u.test(adapter), "the adapter never names another origin");
   // an abstained pass renders reasons and never a value; the plot and video are shown only after SHA-256 verification
   assert.match(panel, /readVerifiedContent/u);
+  assert.ok(panel.includes("const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;"));
+  assert.ok(panel.includes("const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;"));
+  assert.match(panel, /!isOpaqueArtifactVersionId\(artifactVersionId\)/u);
+  assert.match(panel, /!SHA256\.test\(sha256\)/u);
+  assert.match(browser, /searchParams\.set\("versionId", shot\.body\.videoArtifact\.artifactVersionId\)/u);
+  assert.match(browser, /"If-Match": `sha256:\$\{shot\.body\.videoArtifact\.sha256\}`/u);
   assert.match(panel, /No trace and no observable value is shown/u);
   assert.match(panel, /role="alert"/u);
   assert.match(panel, /aria-live="polite"/u);

@@ -25,6 +25,7 @@ import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Failure;
 import com.ghatana.media.runtime.MediaStreamOutcomeUnknownException;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.IdempotencyConflictException;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Project;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectAccessDeniedException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RevisionConflictException;
@@ -88,7 +89,9 @@ public final class MediaHttpHandler implements HttpHandler {
     private static final Pattern JOB_PATH = Pattern.compile("^/api/v1/jobs/([^/]+)$");
     private static final Pattern LIFECYCLE_JOB_REF_PATH = Pattern.compile("^/api/v1/jobs/by-lifecycle-ref/([^/]+)$");
     private static final Pattern CANCEL_PATH = Pattern.compile("^/api/v1/jobs/([^/]+)/cancel$");
+    private static final Pattern STREAM_STATE_OBSERVATION_PATH = Pattern.compile("^/api/v2/streams/([^/]+)$");
     private static final Pattern STREAM_PATH = Pattern.compile("^/api/v1/streams/([^/]+)$");
+    private static final Pattern STREAM_SESSION_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
     private static final Pattern STREAM_CONNECT_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/connect$");
     private static final Pattern STREAM_FRAME_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/frames/(-?\\d+)$");
     private static final Pattern STREAM_CLOSE_PATH = Pattern.compile("^/api/v1/streams/([^/]+)/close$");
@@ -106,6 +109,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private MediaDevIntakeRoutes devIntake;
     private final MediaDevCreativeOutputRoutes devCreative;
     private MediaDevArtifactContentRoutes devArtifactContent;
+    private MediaDevArtifactVersionMetadataRoutes devArtifactVersionMetadata;
     private MediaDevSpeechRoutes devSpeech;
     private MediaDevRequestOutcomeRoutes devRequestOutcomes;
     private MediaDevVisionRoutes devVision;
@@ -123,6 +127,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private MediaDevCompositeRenderRoutes devComposite;
     private MediaDevCompositeRenderRuntime devCompositeRuntime;
     private MediaDevStoryboardRoutes devStoryboards;
+    private MediaDevStoryboardSceneGraphRoutes devStoryboardSceneGraphs;
     private MediaDevCaptionRoutes devCaptions;
     private MediaDevAudioRoutes devAudio;
     private MediaDevMasterRoutes devMasters;
@@ -194,12 +199,15 @@ public final class MediaHttpHandler implements HttpHandler {
                      MediaDevCreativeOutputRuntime devCreative) {
         this.devArtifactContent = new MediaDevArtifactContentRoutes(runtime,
                 MediaDevArtifactContentRoutes.ceilingFrom(System.getenv()));
+        this.devArtifactVersionMetadata = new MediaDevArtifactVersionMetadataRoutes(runtime);
         this.devCreative = devCreative == null ? null : new MediaDevCreativeOutputRoutes(devCreative, runtime);
         this.devReview = devReview == null ? null : new MediaDevReviewRoutes(devReview, () -> this.devArtifactContent);
         this.runtime = java.util.Objects.requireNonNull(runtime, "runtime");
         this.consentAdministration = consentAdministration;
         this.captions = captions;
         this.devProjectTimeline = devProjectTimeline;
+        this.devStoryboardSceneGraphs = devProjectTimeline == null ? null
+                : new MediaDevStoryboardSceneGraphRoutes(runtime, devProjectTimeline);
         this.devProjectRender = devProjectRender;
     }
 
@@ -511,6 +519,13 @@ public final class MediaHttpHandler implements HttpHandler {
                 if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
                 job(exchange, tenantId, principalId, decodePathSegment(job.group(1))); return;
             }
+            Matcher streamStateObservation = STREAM_STATE_OBSERVATION_PATH.matcher(path);
+            if (streamStateObservation.matches()) {
+                if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
+                inspectStreamStateSnapshot(exchange, tenantId, principalId,
+                        decodePathSegment(streamStateObservation.group(1)));
+                return;
+            }
             if ("/api/v1/streams".equals(path)) {
                 if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
                 openStream(exchange, tenantId, principalId); return;
@@ -628,6 +643,19 @@ public final class MediaHttpHandler implements HttpHandler {
                                String tenantId, String principalId) throws IOException {
         if (!MediaSecurityFilter.isDevOnlyIdentity(exchange)) {
             error(exchange, 403, "DEV_ONLY_IDENTITY_REQUIRED", "A signed DEV_ONLY identity is required");
+            return;
+        }
+        if (devStoryboardSceneGraphs != null && MediaDevStoryboardSceneGraphRoutes.handles(path)) {
+            devStoryboardSceneGraphs.handle(exchange, path, method, tenantId, principalId,
+                    runtime.config().maximumBodyBytes(), new MediaDevCreativeOutputRoutes.Responder() {
+                        @Override public void json(HttpExchange e, int status, Object body) throws IOException {
+                            MediaHttpHandler.this.json(e, status, body);
+                        }
+                        @Override public void error(HttpExchange e, int status, String code, String message,
+                                                    Map<String, ?> details) throws IOException {
+                            MediaHttpHandler.this.error(e, status, code, message, details);
+                        }
+                    });
             return;
         }
         if (devErasure != null) {
@@ -757,6 +785,19 @@ public final class MediaHttpHandler implements HttpHandler {
                         "schemaVersion", "media.dev.artifact-upload-policy.v1",
                         "scope", "DEV_ONLY",
                         "maxChunkBytes", runtime.config().maximumChunkBytes()));
+                return;
+            }
+            if (MediaDevArtifactVersionMetadataRoutes.handles(path)) {
+                devArtifactVersionMetadata.handle(exchange, path, method, tenantId, principalId,
+                        new MediaDevCreativeOutputRoutes.Responder() {
+                            @Override public void json(HttpExchange e, int status, Object body) throws IOException {
+                                MediaHttpHandler.this.json(e, status, body);
+                            }
+                            @Override public void error(HttpExchange e, int status, String code, String message,
+                                                        Map<String, ?> details) throws IOException {
+                                MediaHttpHandler.this.error(e, status, code, message, details);
+                            }
+                        });
                 return;
             }
             if (MediaDevArtifactContentRoutes.handles(path)) {
@@ -1046,6 +1087,50 @@ public final class MediaHttpHandler implements HttpHandler {
                         "scope", "DEV_ONLY"));
                 return;
             }
+            Matcher projectSourceMetadata = Pattern.compile(
+                    "^/dev/v1/projects/([^/]+)/source-artifacts/([^/]+)/metadata$").matcher(path);
+            if (projectSourceMetadata.matches()) {
+                if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
+                rejectQuery(exchange);
+                if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
+                    runtime.recordDeniedRequest();
+                    error(exchange, 403, "ARTIFACT_READ_PERMISSION_REQUIRED",
+                            "A DEV_ONLY artifact read permission is required to inspect source metadata");
+                    return;
+                }
+                String projectId = decodePathSegment(projectSourceMetadata.group(1));
+                String artifactId = decodePathSegment(projectSourceMetadata.group(2));
+                if (!OPAQUE_ARTIFACT_ID.matcher(artifactId).matches()) {
+                    throw new IllegalArgumentException("artifactId must be a bounded opaque identifier");
+                }
+                Project project = devProjectTimeline.project(tenantId, principalId, projectId);
+                if (!tenantId.equals(project.tenantId())
+                        || !projectId.equals(project.projectId())
+                        || !principalId.equals(project.ownerPrincipalId())
+                        || !devProjectTimeline.workspaceId(tenantId, principalId).equals(project.workspaceId())) {
+                    throw new ProjectNotFoundException();
+                }
+                MediaArtifact artifact = runtime.artifact(tenantId, principalId, artifactId).orElse(null);
+                if (artifact == null
+                        || !tenantId.equals(artifact.tenantId())
+                        || !principalId.equals(artifact.principalId())
+                        || !artifactId.equals(artifact.artifactId())) {
+                    error(exchange, 404, "SOURCE_ARTIFACT_NOT_FOUND",
+                            "Source artifact is not available in this project and owner scope");
+                    return;
+                }
+                json(exchange, 200, Map.of(
+                        "projectId", project.projectId(),
+                        "artifactId", artifact.artifactId(),
+                        "artifactVersionId", artifact.versionId(),
+                        "fileName", artifact.fileName(),
+                        "contentType", artifact.contentType(),
+                        "sizeBytes", artifact.sizeBytes(),
+                        "sha256", artifact.sha256(),
+                        "observedAt", Instant.now().toString(),
+                        "scope", "DEV_ONLY"));
+                return;
+            }
             Matcher timelineEdits = Pattern.compile("^/dev/v1/projects/([^/]+)/timelines/([^/]+)/edits$")
                     .matcher(path);
             if (timelineEdits.matches()) {
@@ -1065,7 +1150,7 @@ public final class MediaHttpHandler implements HttpHandler {
                     }
                     for (Clip clip : putClips) {
                         MediaArtifact artifact = runtime.artifact(tenantId, principalId, clip.source().artifactId()).orElse(null);
-                        if (artifact == null || !artifact.version().value().equals(clip.source().artifactVersionId())) {
+                        if (artifact == null || !artifact.versionId().equals(clip.source().artifactVersionId())) {
                             error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                                     "The exact source artifact version is not available to this DEV_ONLY principal");
                             return;
@@ -1504,6 +1589,63 @@ public final class MediaHttpHandler implements HttpHandler {
         json(exchange, 200, streamSessionView(session));
     }
 
+    private void inspectStreamStateSnapshot(
+            HttpExchange exchange, String tenantId, String principalId, String sessionId) throws IOException {
+        rejectQuery(exchange);
+        if (!MediaSecurityFilter.isDevOnlyIdentity(exchange)
+                || exchange.getRemoteAddress() == null
+                || exchange.getRemoteAddress().getAddress() == null
+                || !exchange.getRemoteAddress().getAddress().isLoopbackAddress()) {
+            runtime.recordDeniedRequest();
+            error(exchange, 403, "ACCESS_DENIED", "DEV_ONLY stream inspection is loopback-only");
+            return;
+        }
+        if (!STREAM_SESSION_ID.matcher(sessionId).matches()) {
+            throw new IllegalArgumentException("sessionId must be a bounded opaque identifier");
+        }
+        final java.util.Optional<com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionReadSnapshot> snapshot;
+        try {
+            snapshot = runtime.readStreamStateSnapshot(tenantId, principalId, sessionId);
+        } catch (UnsupportedOperationException | IllegalStateException unavailable) {
+            error(exchange, 503, "UNAVAILABLE", "Exact stream state observation is unavailable");
+            return;
+        } catch (IllegalArgumentException invalidReceipt) {
+            error(exchange, 503, "UNKNOWN_OBSERVATION", "Exact stream state receipt is incomplete");
+            return;
+        }
+        if (snapshot.isEmpty()) {
+            error(exchange, 404, "NOT_FOUND_IN_CALLER_SCOPE", "Media stream session was not found in caller scope");
+            return;
+        }
+        var receipt = snapshot.orElseThrow();
+        String canonicalStateRef = streamStateRef(receipt.storedState());
+        Map<String, String> observation = canonicalStateRef == null
+                ? Map.of("disposition", "UNKNOWN")
+                : Map.of(
+                        "disposition", "OBSERVED",
+                        "canonicalStateRef", canonicalStateRef,
+                        "stateAuthorityRef", receipt.stateAuthorityRef(),
+                        "stateEvidenceRef", receipt.stateEvidenceRef());
+        json(exchange, 200, Map.of(
+                "sessionId", receipt.sessionId(),
+                "observation", observation,
+                "observedAt", receipt.observedAt().toString(),
+                "readVersion", receipt.readVersion()));
+    }
+
+    private static String streamStateRef(String storedState) {
+        if (storedState == null) return null;
+        return switch (storedState) {
+            case "OPEN" -> ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-stream-session/stateDefinitions/OPEN";
+            case "CONNECTED" -> ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-stream-session/stateDefinitions/CONNECTED";
+            case "DEGRADED" -> ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-stream-session/stateDefinitions/DEGRADED";
+            case "DRAINING" -> ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-stream-session/stateDefinitions/DRAINING";
+            case "CLOSED" -> ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-stream-session/stateDefinitions/CLOSED";
+            case "FAILED" -> ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-stream-session/stateDefinitions/FAILED";
+            default -> null;
+        };
+    }
+
     private static StreamSessionView streamSessionView(StreamSession session) {
         return new StreamSessionView(session.tenantId(), session.sessionId(), session.principalId(),
                 session.streamKind(), session.providerId(), session.state(), session.lastSequence(),
@@ -1938,7 +2080,7 @@ public final class MediaHttpHandler implements HttpHandler {
         }
     }
 
-    private static byte[] boundedBody(HttpExchange exchange, int maximum) throws IOException {
+    static byte[] boundedBody(HttpExchange exchange, int maximum) throws IOException {
         return boundedBody(exchange, maximum, false);
     }
 
@@ -2285,7 +2427,7 @@ public final class MediaHttpHandler implements HttpHandler {
         view.put("renderId", artifact.artifactId());
         view.put("artifact", Map.of(
                 "artifactId", artifact.artifactId(),
-                "artifactVersionId", artifact.version().value(),
+                "artifactVersionId", artifact.versionId(),
                 "contentType", artifact.contentType(),
                 "sizeBytes", artifact.sizeBytes(),
                 "sha256", artifact.sha256(),

@@ -107,7 +107,7 @@ class MediaDevVisionRestartIT {
 
             byte[] png = scenePng();
             String sourceId = upload(port, tenant, principal, token, run + "-scene", "scene.png", "image/png", png);
-            String version = "sha256:" + sha256(png);
+            String version = storedArtifact(POSTGRES, tenant, principal, sourceId).versionId();
 
             JsonNode status = get(port, tenant, token, "/dev/v1/vision/status", 200);
             assertThat(status.path("florence").path("state").asString()).isEqualTo("QUALIFIED");

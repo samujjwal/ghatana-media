@@ -138,11 +138,19 @@ try {
   }
   const result = page.locator("#video-result");
 
+  // Resolve the owner-issued version separately from the content digest before reading the registered document.
+  async function fetchArtifactMetadata(bearer, artifactId) {
+    const response = await fetch(`http://127.0.0.1:${proxyPort}/api/v1/artifacts/${encodeURIComponent(artifactId)}`, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${bearer}` },
+    });
+    assert.equal(response.status, 200, `artifact metadata read ${response.status}`);
+    return response.json();
+  }
   // Independent read of the registered comparison document straight from the host (the page's own view is checked
-  // against it): exact version in If-Match, bearer in a header.
-  async function fetchDocument(bearer, outputId, version) {
-    const response = await fetch(`http://127.0.0.1:${proxyPort}/dev/v1/artifacts/${encodeURIComponent(outputId)}/content`, {
-      headers: { Authorization: `Bearer ${bearer}`, "If-Match": version },
+  // against it): opaque version in the query, SHA-256 ETag in If-Match.
+  async function fetchDocument(bearer, outputId, artifactVersionId, sha256) {
+    const response = await fetch(`http://127.0.0.1:${proxyPort}/dev/v1/artifacts/${encodeURIComponent(outputId)}/content?versionId=${encodeURIComponent(artifactVersionId)}`, {
+      headers: { Authorization: `Bearer ${bearer}`, "If-Match": `sha256:${sha256}` },
     });
     assert.equal(response.status, 200, `document read ${response.status}`);
     return JSON.parse(await response.text());
@@ -159,7 +167,13 @@ try {
   assert.ok(outputId && ![referenceId, degradedId, enhancedId].includes(outputId), "the comparison must be a NEW artifact");
   const outputSha = (await result.locator("dt", { hasText: "SHA-256" }).first().locator("xpath=following-sibling::dd[1]").textContent()).trim();
   assert.match(outputSha, /^[0-9a-f]{64}$/u);
-  const doc = await fetchDocument(token, outputId, `sha256:${outputSha}`);
+  const outputArtifact = await fetchArtifactMetadata(token, outputId);
+  assert.equal(outputArtifact.artifactId, outputId);
+  assert.equal(outputArtifact.sha256, outputSha);
+  assert.match(outputArtifact.artifactVersionId, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u);
+  assert.ok(outputArtifact.artifactVersionId && outputArtifact.artifactVersionId !== `sha256:${outputSha}`
+    && outputArtifact.artifactVersionId !== outputSha, "artifact version identity must be owner-issued and opaque");
+  const doc = await fetchDocument(token, outputId, outputArtifact.artifactVersionId, outputSha);
   assert.equal(doc.schema, "media.dev.video-comparison.v1");
   const [baseSubject, candSubject] = doc.subjects;
   assert.equal(baseSubject.source.sha256, degradedSha);

@@ -30,6 +30,8 @@ describe("parseVisionTracksDocument", () => {
     ["frame outside the video", (d: Record<string, any>) => { d.frames[2].frameIndex = 30; }],
     ["zero time base", (d: Record<string, any>) => { d.video.timeBase.den = 0; }],
     ["bad source digest", (d: Record<string, any>) => { d.source.sha256 = "ABC"; }],
+    ["SHA-prefixed source version alias", (d: Record<string, any>) => { d.source.artifactVersionId = `sha256:${"b".repeat(64)}`; }],
+    ["bare SHA source version alias", (d: Record<string, any>) => { d.source.artifactVersionId = "c".repeat(64); }],
     ["no frames", (d: Record<string, any>) => { d.frames = []; }],
   ])("refuses %s", (_name, mutate) => {
     const document = clone();

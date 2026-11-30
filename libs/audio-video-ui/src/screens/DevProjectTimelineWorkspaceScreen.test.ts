@@ -9,8 +9,9 @@ import type { DevProjectTimelineWorkspacePort } from "./DevProjectTimelineWorksp
 
 const sourceSha256 = "a".repeat(64);
 const sourceArtifact = {
-  tenantId: "tenant-dev-1", principalId: "owner-dev-1", artifactId: "artifact-main",
-  artifactVersionId: `sha256:${sourceSha256}`, fileName: "source.wav", contentType: "audio/wav", sha256: sourceSha256,
+  tenantId: "tenant-dev-1", principalId: "owner-dev-1", projectId: "project-dev-1", artifactId: "artifact-main",
+  artifactVersionId: "av1_timeline_source_01", fileName: "source.wav", contentType: "audio/wav", sizeBytes: 4096,
+  sha256: sourceSha256, observedAt: "2026-11-29T19:00:00Z", scope: "DEV_ONLY" as const,
 };
 
 const project: DevProject = {
@@ -73,7 +74,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     const revisions = new Map([[initial.revisionId, initial], [timelineRevision.revisionId, timelineRevision], [restoredRevision.revisionId, restoredRevision]]);
     const current = (): DevProjectRead => ({ project: { ...project, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" });
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => current()),
       getRevision: vi.fn(async (_projectId, revisionId) => ({ revision: revisions.get(revisionId)!, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async (_projectId, request) => {
@@ -132,7 +133,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     };
     const revisions = new Map([[timelineRevision.revisionId, timelineRevision], [editedRevision.revisionId, editedRevision]]);
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({
         project: { ...project, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" as const,
       })),
@@ -203,7 +204,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     };
     let head = timelineRevision;
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({
         project: { ...project, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" as const,
       })),
@@ -241,7 +242,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     };
     const revisions = new Map([[timelineRevision.revisionId, timelineRevision], [editedRevision.revisionId, editedRevision]]);
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({
         project: { ...project, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" as const,
       })),
@@ -307,7 +308,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
       } }],
     };
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({
         project: { ...project, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" as const,
       })),
@@ -337,7 +338,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
   it("locks another mutation after an unknown create until project-head reconciliation", async () => {
     let requestNumber = 0;
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project, currentRevision: initial, scope: "DEV_ONLY" as const })),
       getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async (_projectId, request) => {
@@ -366,7 +367,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
 
   it("refuses mutations when the host-projected revision is not the project head", () => {
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project, currentRevision: initial, scope: "DEV_ONLY" as const })),
       getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
@@ -387,7 +388,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     ["head", { ...project, headRevisionId: "revision-1" }, timelineRevision],
   ] as const)("keeps a mutation outcome unresolved when the readback has a mismatched %s", async (_label, currentProject, currentRevision) => {
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project: currentProject, currentRevision, scope: "DEV_ONLY" as const })),
       getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
@@ -414,7 +415,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     const otherProject: DevProject = { ...project, tenantId: "tenant-other", projectId: "project-other", headRevisionId: "other-revision-1" };
     const otherRevision: DevProjectRevision = { tenantId: otherProject.tenantId, projectId: otherProject.projectId, revisionId: "other-revision-1", parentRevisionId: null, timelines: [] };
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project: otherProject, currentRevision: otherRevision, scope: "DEV_ONLY" as const })),
       getRevision: vi.fn(async (_projectId, revisionId) => ({ revision: revisionId === initial.revisionId ? initial : otherRevision, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
@@ -438,7 +439,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     let attempts = 0;
     let requestNumber = 0;
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project: { ...project, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" as const })),
       getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
@@ -492,7 +493,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     let attempts = 0;
     let requestNumber = 0;
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({
         project: { ...project, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" as const,
       })),
@@ -539,7 +540,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
 
   it("does not reconcile an identical old graph as a committed restore without a successor head", async () => {
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project, currentRevision: initial, scope: "DEV_ONLY" as const })),
       getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
@@ -563,7 +564,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     const scopedProject: DevProject = { ...project, headRevisionId: baseHead.revisionId };
     let head = baseHead;
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project: { ...scopedProject, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" as const })),
       getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
@@ -592,7 +593,8 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
   it("reads an exact owner artifact before putting a clip, rejects removal of its track, then removes the clip", async () => {
     let head = trackedRevision;
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async (artifactId) => {
+      getProjectSourceArtifact: vi.fn(async (projectId, artifactId) => {
+        expect(projectId).toBe(project.projectId);
         expect(artifactId).toBe(sourceArtifact.artifactId);
         return sourceArtifact;
       }),
@@ -628,7 +630,12 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     fireEvent.change(screen.getByLabelText("Source artifact ID to inspect"), { target: { value: sourceArtifact.artifactId } });
     fireEvent.click(screen.getByRole("button", { name: "Read source artifact" }));
     expect(await screen.findByLabelText("Inspected source artifact")).toBeTruthy();
-    expect(client.getOwnedArtifact).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Inspected source artifact").textContent).toContain(sourceArtifact.artifactVersionId);
+    expect(screen.getByLabelText("Inspected source artifact").textContent).toContain(sourceSha256);
+    expect(screen.getByLabelText("Inspected source artifact").textContent).toContain(sourceArtifact.observedAt);
+    expect(sourceArtifact.artifactVersionId).not.toBe(`sha256:${sourceArtifact.sha256}`);
+    expect(client.getProjectSourceArtifact).toHaveBeenCalledTimes(1);
+    expect(client.getProjectSourceArtifact).toHaveBeenCalledWith(project.projectId, sourceArtifact.artifactId);
     expect(client.editTimeline).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText("Clip ID"), { target: { value: exactClip.clipId } });
@@ -669,7 +676,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
   it("recovers a failed project-head reopen with a read only and never offers a mutation retry", async () => {
     let reads = 0;
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => {
         reads += 1;
         if (reads === 1) throw new Error("head read unavailable");
@@ -700,7 +707,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
   it("reconciles an initially mismatched project/revision pair without treating it as a pending timeline create", async () => {
     const mismatchedProject = { ...project, headRevisionId: "stale-head" };
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project, currentRevision: initial, scope: "DEV_ONLY" as const })),
       getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
@@ -722,7 +729,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
   it("compares an exact historical revision with the displayed head without issuing a mutation", async () => {
     const currentProject = { ...project, headRevisionId: clipRevision.revisionId };
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project: currentProject, currentRevision: clipRevision, scope: "DEV_ONLY" as const })),
       getRevision: vi.fn(async () => ({ revision: sceneRevision, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
@@ -753,7 +760,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     const foreignRevision: DevProjectRevision = { ...sceneRevision, tenantId: "tenant-other" };
     const currentProject = { ...project, headRevisionId: clipRevision.revisionId };
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project: currentProject, currentRevision: clipRevision, scope: "DEV_ONLY" as const })),
       getRevision: vi.fn(async () => ({ revision: foreignRevision, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
@@ -775,7 +782,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
       ...timelineRevision, revisionId: "revision-concurrent", parentRevisionId: "revision-other-base",
     };
     const client: DevProjectTimelineWorkspacePort = {
-      getOwnedArtifact: vi.fn(async () => sourceArtifact),
+      getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({
         project: { ...project, headRevisionId: competingRevision.revisionId },
         currentRevision: competingRevision,

@@ -232,17 +232,17 @@ final class MediaDevReferenceSceneRuntime {
             RefInput ref = request.references().get(i);
             String path = "$.references[" + i + "]";
             MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
-                    .filter(found -> found.version().value().equals(ref.artifactVersionId()))
+                    .filter(found -> found.versionId().equals(ref.artifactVersionId()))
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
             checkImage(artifact, path);
             Resolution resolution = admit(tenantId, artifact, path);
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("referenceId", ref.referenceId());
-            entry.putAll(MediaDevDubSupport.ref(artifact));
+            entry.putAll(referenceArtifactRef(artifact));
             entry.put("contentType", artifact.contentType());
             resolved.add(new Resolved(entry, artifact, resolution));
             digests.append(ref.referenceId()).append('=').append(artifact.artifactId()).append('@')
-                    .append(artifact.version().value()).append(';');
+                    .append(artifact.versionId()).append(';');
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.reference-set.v1",
                 request.name() == null ? "" : request.name(), digests.toString());
@@ -264,7 +264,7 @@ final class MediaDevReferenceSceneRuntime {
             entry.put("height", raster.height());
             entry.put("rights", admission(item.resolution()));
             entries.add(entry);
-            Map<String, Object> source = new LinkedHashMap<>(MediaDevDubSupport.ref(item.artifact()));
+            Map<String, Object> source = new LinkedHashMap<>(referenceArtifactRef(item.artifact()));
             source.put("assetId", item.entry().get("referenceId"));
             sources.add(source);
             attestations.addAll(item.resolution().attestationIds());
@@ -333,10 +333,10 @@ final class MediaDevReferenceSceneRuntime {
         StringBuilder digests = new StringBuilder();
         for (Resolved item : used) {
             digests.append(item.entry().get("referenceId")).append('=').append(item.artifact().artifactId()).append('@')
-                    .append(item.artifact().version().value()).append(';');
+                    .append(item.artifact().versionId()).append(';');
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.reference-scene.run.v1", specSha,
-                set.artifact().artifactId() + "@" + set.artifact().version().value(), digests.toString());
+                set.artifact().artifactId() + "@" + set.artifact().versionId(), digests.toString());
         return ledger.run(tenantId, principalId, LANE_RUN, request.requestId(), fingerprint,
                 outputs -> replayRun(tenantId, principalId, outputs),
                 () -> produce(tenantId, principalId, request, spec, specSha, set, used),
@@ -385,7 +385,7 @@ final class MediaDevReferenceSceneRuntime {
             Resolved known = cache.get(referenceId);
             if (known == null) {
                 MediaArtifact artifact = runtime.artifact(tenantId, principalId, (String) entry.get("artifactId"))
-                        .filter(found -> found.version().value().equals(entry.get("artifactVersionId")))
+                        .filter(found -> found.versionId().equals(entry.get("artifactVersionId")))
                         .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
                 checkImage(artifact, path);
                 known = new Resolved(entry, artifact, admit(tenantId, artifact, path));
@@ -414,7 +414,7 @@ final class MediaDevReferenceSceneRuntime {
         for (Object entry : (List<?>) document.get("scenes")) {
             if (!(entry instanceof Map<?, ?> scene) || !(scene.get("artifact") instanceof Map<?, ?> ref)) return Optional.empty();
             Optional<MediaArtifact> artifact = runtime.artifact(tenantId, principalId, (String) ref.get("artifactId"))
-                    .filter(found -> found.version().value().equals(ref.get("artifactVersionId"))
+                    .filter(found -> found.versionId().equals(ref.get("artifactVersionId"))
                             && KIND_SCENE.equals(found.metadata().get("kind")));
             if (artifact.isEmpty()) return Optional.empty();
             scenes.add(artifact.get());
@@ -566,7 +566,7 @@ final class MediaDevReferenceSceneRuntime {
         for (Resolved item : used) {
             String referenceId = (String) item.entry().get("referenceId");
             if (!seen.add(referenceId)) continue;
-            Map<String, Object> source = new LinkedHashMap<>(MediaDevDubSupport.ref(item.artifact()));
+            Map<String, Object> source = new LinkedHashMap<>(referenceArtifactRef(item.artifact()));
             source.put("assetId", referenceId);
             source.put("contentType", item.artifact().contentType());
             source.put("rights", admission(item.resolution()));
@@ -574,7 +574,7 @@ final class MediaDevReferenceSceneRuntime {
             referenceViews.add(source);
             attestations.addAll(item.resolution().attestationIds());
         }
-        Map<String, Object> setRef = MediaDevDubSupport.ref(set.artifact());
+        Map<String, Object> setRef = referenceArtifactRef(set.artifact());
         Map<String, Object> rightsDecision = rightsDecision(sources.size(), attestations);
 
         List<MediaArtifact> sceneArtifacts = new ArrayList<>();
@@ -606,7 +606,7 @@ final class MediaDevReferenceSceneRuntime {
             sceneArtifacts.add(artifact);
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("index", result.index());
-            view.put("artifact", MediaDevDubSupport.ref(artifact));
+            view.put("artifact", referenceArtifactRef(artifact));
             view.put("canonicalPngSha256", result.canonicalSha());
             view.put("pixelSha256", result.pixelSha());
             List<Map<String, Object>> placed = new ArrayList<>();
@@ -655,7 +655,7 @@ final class MediaDevReferenceSceneRuntime {
         lineage.put("sources", sources);
         lineage.put("parent", sources.getFirst());
         List<Map<String, Object>> siblings = new ArrayList<>();
-        for (MediaArtifact scene : sceneArtifacts) siblings.add(MediaDevDubSupport.ref(scene));
+        for (MediaArtifact scene : sceneArtifacts) siblings.add(referenceArtifactRef(scene));
         lineage.put("siblings", siblings);
         lineage.put("rightsDecision", rightsDecision);
         lineage.put("claims", CLAIMS);
@@ -763,11 +763,17 @@ final class MediaDevReferenceSceneRuntime {
         }
     }
 
+    private static Map<String, Object> referenceArtifactRef(MediaArtifact artifact) {
+        Map<String, Object> ref = new LinkedHashMap<>(MediaDevDubSupport.ref(artifact));
+        ref.put("artifactVersionId", artifact.versionId());
+        return ref;
+    }
+
     private Resolution admit(String tenantId, MediaArtifact artifact, String path) {
         Resolution resolution;
         try {
             resolution = rights.resolve(new ResolutionRequest(tenantId, artifact.artifactId(),
-                    artifact.version().value(), artifact.sha256(), Scope.PROCESSING));
+                    artifact.versionId(), artifact.sha256(), Scope.PROCESSING));
         } catch (RuntimeException failure) {
             resolution = Resolution.unavailable(rights.resolverId());
         }

@@ -381,8 +381,10 @@ try {
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");
-  const independent = await fetch(`${baseUrl}/dev/v1/artifacts/${shot.body.videoArtifact.artifactId}/content`, {
-    headers: { Authorization: `Bearer ${token}`, "If-Match": shot.body.videoArtifact.artifactVersionId } });
+  const independentContentUrl = new URL(`/dev/v1/artifacts/${shot.body.videoArtifact.artifactId}/content`, baseUrl);
+  independentContentUrl.searchParams.set("versionId", shot.body.videoArtifact.artifactVersionId);
+  const independent = await fetch(independentContentUrl, {
+    headers: { Authorization: `Bearer ${token}`, "If-Match": `sha256:${shot.body.videoArtifact.sha256}` } });
   assert.equal(independent.status, 200);
   assert.equal(sha256Of(Buffer.from(await independent.arrayBuffer())), shot.body.videoArtifact.sha256);
   process.stdout.write(`${JSON.stringify({

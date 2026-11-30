@@ -7,6 +7,7 @@ import com.ghatana.video.streaming.VideoStreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AutomationRisk;
 import com.ghatana.media.runtime.MediaRuntimeContracts.BiometricSensitivity;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ConsentDecision;
+import com.ghatana.media.runtime.MediaRuntimeContracts.CanonicalStreamSessionOpenRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.DataClassification;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaConsentAuthority;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
@@ -20,6 +21,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
 import org.junit.jupiter.api.Test;
 
@@ -39,6 +41,60 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Behavioral proof that consent is refreshed before every external frame and reconnect. */
 class MediaConsentRevocationTest {
+
+    @Test
+    void canonicalExternalStreamCannotOpenWithoutSourceRightsAdmission() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-stream-source-rights-");
+        var authority = new MutableConsentAuthority();
+        var provider = new RecordingExternalProvider();
+        var streamStore = new LocalMediaRuntimeSupport.StreamStore();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(
+                        true, "local", 8093, 1_024, 64, 1_024, Duration.ofSeconds(2), 1,
+                        "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                streamStore,
+                authority,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
+                List.of(provider));
+        var governance = new MediaGovernanceContext(
+                "consent-1",
+                "speech-transcription",
+                DataClassification.CONFIDENTIAL,
+                "us",
+                Set.of("us-west-2"),
+                true,
+                "short-lived-media",
+                false,
+                false,
+                "",
+                BiometricSensitivity.NONE,
+                AutomationRisk.ASSISTIVE);
+        var sessionRequest = new StreamSessionRequest(
+                "tenant-a", "principal-a", "correlation-canonical-source-rights", StreamKind.AUDIO,
+                provider.providerId(), 128, Duration.ofSeconds(30), Map.of(), governance, "clock-test-v1");
+        var canonicalRequest = new CanonicalStreamSessionOpenRequest(
+                sessionRequest, "source:test-stream@v1", 0);
+
+        try {
+            assertThatThrownBy(() -> runtime.openCanonicalStreamSession(
+                    canonicalRequest,
+                    new AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now())))
+                    .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                    .satisfies(failure -> {
+                        var denied = (MediaCapabilityNotAdmittedException) failure;
+                        assertThat(denied.reason())
+                                .isEqualTo(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED);
+                        assertThat(denied.modality()).isEqualTo("STREAM_SOURCE_RIGHTS");
+                    });
+            assertThat(authority.verifications()).isEqualTo(1);
+            assertThat(streamStore.sessionCount()).isZero();
+            assertThat(provider.acceptedFrames()).isZero();
+        } finally {
+            runtime.close();
+        }
+    }
 
     @Test
     void revocationStopsNewFramesAndReconnectButStillAllowsResourceTermination() throws Exception {

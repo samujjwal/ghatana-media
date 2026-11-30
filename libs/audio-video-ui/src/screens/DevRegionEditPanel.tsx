@@ -114,6 +114,9 @@ function MaskedPlayback({ reader, version, manifest, locked }: {
 }
 
 const hex = (value: string): string => `${value.slice(0, 12)}…`;
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const isOpaqueVersionId = (value: string): boolean => OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
 
 /**
  * DEV_ONLY tracked region edit: name a stored video as version 1 of a lineage, apply a blur, pixelate or fill inside a mask
@@ -196,7 +199,7 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
     const found = [
       ...(lineageId.trim() ? [] : [{ path: "$.lineageId", message: "Enter a lineage id." }]),
       ...(videoId.trim() ? [] : [{ path: "$.artifactId", message: "Enter the video artifact id." }]),
-      ...(/^sha256:[0-9a-f]{64}$/u.test(videoVersion.trim()) ? [] : [{ path: "$.artifactVersionId", message: "Enter the exact version, sha256: followed by 64 hex digits." }]),
+      ...(isOpaqueVersionId(videoVersion.trim()) ? [] : [{ path: "$.artifactVersionId", message: "Enter the bounded opaque artifact version ID." }]),
     ];
     setProblems(found);
     if (found.length > 0) { focusPath(found[0]!.path); return Promise.resolve(); }
@@ -221,7 +224,7 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
     const found: { path: string; message: string }[] = [];
     const whole = (value: string): number | null => /^-?\d+$/u.test(value.trim()) ? Number(value.trim()) : null;
     if (!tracksId.trim()) found.push({ path: "$.track.artifactId", message: "Enter the tracks artifact id." });
-    if (!/^sha256:[0-9a-f]{64}$/u.test(tracksVersion.trim())) found.push({ path: "$.track.artifactVersionId", message: "Enter the exact version, sha256: followed by 64 hex digits." });
+    if (!isOpaqueVersionId(tracksVersion.trim())) found.push({ path: "$.track.artifactVersionId", message: "Enter the bounded opaque artifact version ID." });
     if (!trackId.trim()) found.push({ path: "$.track.trackId", message: "Enter the track id inside the tracks document." });
     const paddingValue = whole(padding);
     if (paddingValue === null) found.push({ path: "$.paddingPx", message: "Enter a whole number." });
@@ -286,7 +289,7 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
       <p>A lineage is the history of one video. Naming a video makes it version 1.</p>
       {field("region-lineage-id", "Lineage id", lineageId, setLineageId, "$.lineageId")}
       {field("region-video-id", "Video artifact id", videoId, setVideoId, "$.artifactId")}
-      {field("region-video-version", "Exact video version (sha256:…)", videoVersion, setVideoVersion, "$.artifactVersionId")}
+      {field("region-video-version", "Opaque video artifact version ID", videoVersion, setVideoVersion, "$.artifactVersionId")}
       <p><button type="submit" disabled={busy || !ready}>Create lineage</button>{" "}
         <button type="button" disabled={busy || !ready} onClick={() => void openLineage(false)}>Load lineage</button></p>
     </form>
@@ -296,13 +299,13 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
       <h3 id="region-versions-title">Versions of {lineage.lineageId}</h3>
       <div className="region-scroll" role="region" aria-label="Versions" tabIndex={0}><table data-version-table>
         <caption>Every version of the lineage; the head is the one the next edit builds on</caption>
-        <thead><tr><th scope="col">Version</th><th scope="col">Kind</th><th scope="col">Derived from / restores</th><th scope="col">Content digest</th><th scope="col">Request</th></tr></thead>
+        <thead><tr><th scope="col">Version</th><th scope="col">Kind</th><th scope="col">Derived from / restores</th><th scope="col">Artifact version ID</th><th scope="col">Content SHA-256</th><th scope="col">Request</th></tr></thead>
         <tbody>{lineage.versions.map((version) => <tr key={version.versionNumber} data-version-number={version.versionNumber} data-version-kind={version.kind}
           data-head={version.versionNumber === lineage.headVersion ? "true" : undefined}>
           <th scope="row">{version.versionNumber}{version.versionNumber === lineage.headVersion ? " (head)" : ""}</th>
           <td>{version.kind}</td>
           <td>{version.kind === "BASE" ? "your video" : version.kind === "EDIT" ? `edit of version ${version.parentVersionNumber}` : `restores version ${version.restoresVersionNumber}`}</td>
-          <td><code title={version.sha256}>{hex(version.sha256)}</code></td><td><code>{version.requestId}</code></td>
+          <td><code>{version.artifactVersionId}</code></td><td><code title={version.sha256}>{hex(version.sha256)}</code></td><td><code>{version.requestId}</code></td>
         </tr>)}</tbody>
       </table></div>
       <p><button type="button" disabled={busy || !ready || !lineage.undoAvailable} onClick={() => void submitUndo()}>Undo the last edit</button>{" "}
@@ -314,7 +317,7 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
       <h3 id="region-edit-title">2. Edit the tracked region</h3>
       <p>This edit builds on version {head}. If the head moves before the host answers, you get a conflict and nothing is changed.</p>
       {field("region-tracks-id", "Tracks artifact id (from video tracking)", tracksId, setTracksId, "$.track.artifactId")}
-      {field("region-tracks-version", "Exact tracks version (sha256:…)", tracksVersion, setTracksVersion, "$.track.artifactVersionId")}
+      {field("region-tracks-version", "Opaque tracks artifact version ID", tracksVersion, setTracksVersion, "$.track.artifactVersionId")}
       {field("region-track-id", "Track id", trackId, setTrackId, "$.track.trackId")}
       <div className="region-field">
         <label htmlFor="region-effect">Effect</label>
@@ -364,7 +367,9 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
           <dd data-verification>every frame time exact: {manifest.verification.ptsExact ? "yes" : "no"}; outside the mask {manifest.verification.outsideLossless ? "bit-identical (lossless)" : "within reported PSNR"}: largest sample difference {manifest.verification.outsideMaxAbsDiff}, PSNR {manifest.verification.outsidePsnrDb === "INFINITE" ? "infinite" : `${manifest.verification.outsidePsnrDb} dB`}; samples inside the mask changed: {manifest.verification.insideChangedSamples}</dd>
           <dt>Track drift (no ground truth)</dt>
           <dd data-drift>{manifest.drift.observations} observations, largest gap {manifest.drift.maxGapFrames} frames; leave-one-out centre error at most {manifest.drift.maxCenterErrorPx} px (mean {manifest.drift.meanCenterErrorPx}), lowest overlap {manifest.drift.minIou}</dd>
-          <dt>Video</dt><dd><code>{result.version.artifactId}</code> <code>{result.version.artifactVersionId}</code> ({result.version.sizeBytes ?? "?"} bytes)</dd>
+          <dt>Video artifact ID</dt><dd><code>{result.version.artifactId}</code></dd>
+          <dt>Opaque artifact version ID</dt><dd><code>{result.version.artifactVersionId}</code></dd>
+          <dt>Content SHA-256</dt><dd><code>{result.version.sha256}</code> ({result.version.sizeBytes ?? "?"} bytes)</dd>
         </dl>
         <MaskedPlayback key={result.version.artifactVersionId} reader={regionEdit.readArtifactContent} version={result.version} manifest={manifest} locked={locked} />
         <details><summary>Per-frame masks ({manifest.frames.length} frames)</summary>

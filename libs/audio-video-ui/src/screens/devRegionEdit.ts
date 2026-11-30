@@ -48,6 +48,9 @@ const isRecord = (value: unknown): value is Json => !!value && typeof value === 
 const str = (value: unknown): string | null => typeof value === "string" && value.length > 0 ? value : null;
 const finite = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) ? value : null;
 const SHA = /^[0-9a-f]{64}$/u;
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const isOpaqueVersionId = (value: string): boolean => OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
 
 // ---------------------------------------------------------------------------------------------- status
 
@@ -136,7 +139,7 @@ function parseVersion(value: unknown): RegionVersion | null {
   const artifactVersionId = str(value.artifact.artifactVersionId);
   const sha = str(value.artifact.sha256);
   if (number === null || number < 1 || (kind !== "BASE" && kind !== "EDIT" && kind !== "UNDO") || !requestId || !artifactId || !artifactVersionId
-    || !sha || !SHA.test(sha) || artifactVersionId !== `sha256:${sha}`) return null;
+    || !isOpaqueVersionId(artifactVersionId) || !sha || !SHA.test(sha)) return null;
   const manifestArtifact = isRecord(value.manifestArtifact) ? str(value.manifestArtifact.artifactId) : null;
   return { versionNumber: number, kind, requestId, parentVersionNumber: finite(value.parentVersionNumber),
     restoresVersionNumber: finite(value.restoresVersionNumber), artifactId, artifactVersionId, sha256: sha,

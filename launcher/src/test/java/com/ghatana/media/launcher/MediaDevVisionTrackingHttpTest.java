@@ -150,7 +150,7 @@ class MediaDevVisionTrackingHttpTest {
 
             int before = proxy.analyzeCalls.get();
             HttpResponse<byte[]> created = post(server, TRACKS, PRINCIPAL, ALL, Map.of("requestId", requestId,
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(),
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
                     "maxFrames", 16));
             assertThat(created.statusCode()).as(new String(created.body())).isEqualTo(201);
             Map<String, Object> view = map(created);
@@ -224,12 +224,12 @@ class MediaDevVisionTrackingHttpTest {
 
             // Idempotent replay: same requestId re-derives identical bytes, same artifact, 200 replayed.
             HttpResponse<byte[]> replay = post(server, TRACKS, PRINCIPAL, ALL, Map.of("requestId", requestId,
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(), "maxFrames", 16));
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(), "maxFrames", 16));
             assertThat(replay.statusCode()).as(new String(replay.body())).isEqualTo(200);
             assertThat(map(replay)).containsEntry("replayed", true).containsEntry("outputId", view.get("outputId"));
             // The same requestId for a different request is refused.
             assertThat(post(server, TRACKS, PRINCIPAL, ALL, Map.of("requestId", requestId,
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(), "maxFrames", 8))
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(), "maxFrames", 8))
                     .statusCode()).isEqualTo(409);
         } finally {
             server.stop(0);
@@ -249,7 +249,7 @@ class MediaDevVisionTrackingHttpTest {
             MediaArtifact source = upload(runtime, "roi.mp4", "video/mp4", video);
             // Video frame 0: car at x=20,y=250 inside ROI (0,220)-(300,350); text GHATANA inside ROI (0,0)-(320,100).
             HttpResponse<byte[]> detect = post(server, ROI, PRINCIPAL, ALL, Map.of("requestId", "roi-det-1",
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(),
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
                     "tasks", List.of("detect"), "frameIndex", 0, "roi", roi(0, 220, 300, 130)));
             assertThat(detect.statusCode()).as(new String(detect.body())).isEqualTo(201);
             Map<String, Object> detectDoc = readDocument(runtime, (String) map(detect).get("outputId"));
@@ -269,7 +269,7 @@ class MediaDevVisionTrackingHttpTest {
 
             int callsBeforeOcr = proxy.analyzeCalls.get();
             HttpResponse<byte[]> ocr = post(server, ROI, PRINCIPAL, ALL, Map.of("requestId", "roi-ocr-1",
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(),
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
                     "tasks", List.of("ocr"), "frameIndex", 0, "roi", roi(0, 0, 320, 100)));
             assertThat(ocr.statusCode()).as(new String(ocr.body())).isEqualTo(422);
             assertThat(new String(ocr.body())).contains("DOCUMENT_INTELLIGENCE_NOT_ADMITTED")
@@ -280,7 +280,7 @@ class MediaDevVisionTrackingHttpTest {
             // Image source: same ROI semantics on a still.
             MediaArtifact image = upload(runtime, "still.png", "image/png", TrackingVideoFixture.background());
             HttpResponse<byte[]> imageOcr = post(server, ROI, PRINCIPAL, ALL, Map.of("requestId", "roi-img-1",
-                    "artifactId", image.artifactId(), "artifactVersionId", image.version().value(),
+                    "artifactId", image.artifactId(), "artifactVersionId", image.versionId(),
                     "tasks", List.of("ocr"), "roi", roi(0, 0, 320, 100)));
             assertThat(imageOcr.statusCode()).as(new String(imageOcr.body())).isEqualTo(422);
             assertThat(new String(imageOcr.body())).contains("DOCUMENT_INTELLIGENCE_NOT_ADMITTED");
@@ -290,7 +290,7 @@ class MediaDevVisionTrackingHttpTest {
                     jpegWithExifOrientation(TrackingVideoFixture.background(), 6));
             int callsBeforeRotated = proxy.analyzeCalls.get();
             HttpResponse<byte[]> oriented = post(server, ROI, PRINCIPAL, ALL, Map.of("requestId", "roi-img-rotated-1",
-                    "artifactId", rotated.artifactId(), "artifactVersionId", rotated.version().value(),
+                    "artifactId", rotated.artifactId(), "artifactVersionId", rotated.versionId(),
                     "tasks", List.of("detect"), "roi", roi(0, 0, 360, 640)));
             assertThat(oriented.statusCode()).as(new String(oriented.body())).isEqualTo(201);
             Map<String, Object> orientedDoc = readDocument(runtime, (String) map(oriented).get("outputId"));
@@ -360,26 +360,26 @@ class MediaDevVisionTrackingHttpTest {
                         roi(640, 0, 1, 1), roi(0, 0, 641, 360), roi(0, 0, 640, 361))) {
                     HttpResponse<byte[]> refused = post(server, ROI, PRINCIPAL, ALL, Map.of("requestId", "oof-"
                             + target.artifactId().substring(0, 8) + outside.hashCode(), "artifactId", target.artifactId(),
-                            "artifactVersionId", target.version().value(), "tasks", List.of("detect"), "roi", outside));
+                            "artifactVersionId", target.versionId(), "tasks", List.of("detect"), "roi", outside));
                     assertThat(refused.statusCode()).as(outside + " " + new String(refused.body())).isEqualTo(422);
                     assertThat(new String(refused.body())).contains("ROI_OUT_OF_FRAME");
                 }
             }
             HttpResponse<byte[]> rotatedOutside = post(server, ROI, PRINCIPAL, ALL, Map.of("requestId", "oof-rotated",
-                    "artifactId", rotatedImage.artifactId(), "artifactVersionId", rotatedImage.version().value(),
+                    "artifactId", rotatedImage.artifactId(), "artifactVersionId", rotatedImage.versionId(),
                     "tasks", List.of("detect"), "roi", roi(360, 0, 1, 1)));
             assertThat(rotatedOutside.statusCode()).as(new String(rotatedOutside.body())).isEqualTo(422);
             assertThat(new String(rotatedOutside.body())).contains("ROI_OUT_OF_FRAME");
             // A video frame index beyond the timeline is also a typed refusal.
             HttpResponse<byte[]> badFrame = post(server, ROI, PRINCIPAL, ALL, Map.of("requestId", "bad-frame",
-                    "artifactId", clip.artifactId(), "artifactVersionId", clip.version().value(),
+                    "artifactId", clip.artifactId(), "artifactVersionId", clip.versionId(),
                     "tasks", List.of("detect"), "frameIndex", 9999, "roi", roi(0, 0, 10, 10)));
             assertThat(badFrame.statusCode()).isEqualTo(422);
             assertThat(new String(badFrame.body())).contains("FRAME_INDEX_OUT_OF_RANGE");
             assertThat(proxy.analyzeCalls.get()).as("no model call for any refused ROI").isEqualTo(calls);
             // An ROI exactly equal to the frame is valid (boundary).
             HttpResponse<byte[]> full = post(server, ROI, PRINCIPAL, ALL, Map.of("requestId", "full-frame",
-                    "artifactId", image.artifactId(), "artifactVersionId", image.version().value(),
+                    "artifactId", image.artifactId(), "artifactVersionId", image.versionId(),
                     "tasks", List.of("detect"), "roi", roi(0, 0, 640, 360)));
             assertThat(full.statusCode()).as(new String(full.body())).isEqualTo(201);
             assertThat(proxy.analyzeCalls.get()).isEqualTo(calls + 1);
@@ -398,7 +398,7 @@ class MediaDevVisionTrackingHttpTest {
         byte[] video = TrackingVideoFixture.generate(ffmpeg, Files.createTempDirectory(work, "gen-"), false);
         MediaArtifact source = upload(runtime, "rights.mp4", "video/mp4", video);
         Map<String, Object> body = Map.of("requestId", "rights-1", "artifactId", source.artifactId(),
-                "artifactVersionId", source.version().value(), "maxFrames", 4);
+                "artifactVersionId", source.versionId(), "maxFrames", 4);
         int calls = proxy.analyzeCalls.get();
         for (var entry : Map.of(Verdict.UNAVAILABLE, 503, Verdict.DENIED, 403, Verdict.REVOKED, 403,
                 Verdict.STALE, 403, Verdict.MISMATCH, 403).entrySet()) {
@@ -409,7 +409,7 @@ class MediaDevVisionTrackingHttpTest {
                 assertThat(new String(refused.body())).contains(entry.getKey() == Verdict.UNAVAILABLE
                         ? "RIGHTS_AUTHORITY_UNAVAILABLE" : "RIGHTS_" + entry.getKey().name());
                 HttpResponse<byte[]> refusedRoi = post(server, ROI, PRINCIPAL, ALL, Map.of("requestId", "rights-roi",
-                        "artifactId", source.artifactId(), "artifactVersionId", source.version().value(),
+                        "artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
                         "tasks", List.of("detect"), "roi", roi(0, 0, 10, 10)));
                 assertThat(refusedRoi.statusCode()).isEqualTo(entry.getValue());
             } finally {
@@ -434,15 +434,15 @@ class MediaDevVisionTrackingHttpTest {
             // Non-video source for tracking is a typed refusal.
             MediaArtifact image = upload(runtime, "rights.png", "image/png", TrackingVideoFixture.background());
             HttpResponse<byte[]> notVideo = post(server, TRACKS, PRINCIPAL, ALL, Map.of("requestId", "img-1",
-                    "artifactId", image.artifactId(), "artifactVersionId", image.version().value()));
+                    "artifactId", image.artifactId(), "artifactVersionId", image.versionId()));
             assertThat(notVideo.statusCode()).isEqualTo(422);
             assertThat(new String(notVideo.body())).contains("SOURCE_FORMAT_NOT_SUPPORTED");
             // Bad request shapes.
             assertThat(post(server, TRACKS, PRINCIPAL, ALL, Map.of("requestId", "shape-1", "artifactId",
-                    source.artifactId(), "artifactVersionId", source.version().value(), "maxFrames", 9999))
+                    source.artifactId(), "artifactVersionId", source.versionId(), "maxFrames", 9999))
                     .statusCode()).isEqualTo(400);
             assertThat(post(server, TRACKS, PRINCIPAL, ALL, Map.of("requestId", "shape-2", "artifactId",
-                    source.artifactId(), "artifactVersionId", source.version().value(), "extra", 1)).statusCode())
+                    source.artifactId(), "artifactVersionId", source.versionId(), "extra", 1)).statusCode())
                     .isEqualTo(400);
             // "No effect": the refused requestId was never registered, so the first admitted run is NOT a replay.
             HttpResponse<byte[]> admitted = post(server, TRACKS, PRINCIPAL, ALL, body);
@@ -477,7 +477,7 @@ class MediaDevVisionTrackingHttpTest {
             byte[] video = TrackingVideoFixture.generate(ffmpeg, Files.createTempDirectory(work, "gen-"), false);
             MediaArtifact source = upload(runtime, "weights.mp4", "video/mp4", video);
             Map<String, Object> ok = Map.of("requestId", "weights-ok", "artifactId", source.artifactId(),
-                    "artifactVersionId", source.version().value(), "maxFrames", 2);
+                    "artifactVersionId", source.versionId(), "maxFrames", 2);
             assertThat(map(get(server, "/dev/v1/vision/status", PRINCIPAL, ALL)).toString()).contains("QUALIFIED");
             assertThat(post(server, TRACKS, PRINCIPAL, ALL, ok).statusCode()).isEqualTo(201);
 
@@ -489,11 +489,11 @@ class MediaDevVisionTrackingHttpTest {
             Files.write(config, altered);
             int calls = proxy.analyzeCalls.get();
             HttpResponse<byte[]> withdrawn = post(server, TRACKS, PRINCIPAL, ALL, Map.of("requestId", "weights-bad",
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(), "maxFrames", 2));
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(), "maxFrames", 2));
             assertThat(withdrawn.statusCode()).as(new String(withdrawn.body())).isEqualTo(503);
             assertThat(new String(withdrawn.body())).contains("LOCAL_MODEL_NOT_ADMITTED").contains("MODEL_DIGEST_MISMATCH");
             assertThat(post(server, ROI, PRINCIPAL, ALL, Map.of("requestId", "weights-bad-roi", "artifactId",
-                    source.artifactId(), "artifactVersionId", source.version().value(), "tasks", List.of("detect"),
+                    source.artifactId(), "artifactVersionId", source.versionId(), "tasks", List.of("detect"),
                     "roi", roi(0, 0, 10, 10))).statusCode()).isEqualTo(503);
             assertThat(map(get(server, "/dev/v1/vision/status", PRINCIPAL, ALL)).toString()).contains("NOT_ADMITTED");
             assertThat(proxy.analyzeCalls.get()).as("nothing dispatched after withdrawal").isEqualTo(calls);
@@ -501,7 +501,7 @@ class MediaDevVisionTrackingHttpTest {
             // Restoring the exact bytes re-qualifies; the withdrawn requestId was never registered.
             Files.write(config, original);
             HttpResponse<byte[]> restored = post(server, TRACKS, PRINCIPAL, ALL, Map.of("requestId", "weights-bad",
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(), "maxFrames", 2));
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(), "maxFrames", 2));
             assertThat(restored.statusCode()).as(new String(restored.body())).isEqualTo(201);
             assertThat(map(restored)).containsEntry("replayed", false);
         } finally {
@@ -525,7 +525,7 @@ class MediaDevVisionTrackingHttpTest {
             byte[] video = TrackingVideoFixture.generate(ffmpeg, Files.createTempDirectory(work, "gen-"), true);
             source = upload(first, "restart.mp4", "video/mp4", video);
             HttpResponse<byte[]> created = post(server, TRACKS, PRINCIPAL, ALL, Map.of("requestId", "restart-1",
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(), "maxFrames", 6));
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(), "maxFrames", 6));
             assertThat(created.statusCode()).as(new String(created.body())).isEqualTo(201);
             outputId = (String) map(created).get("outputId");
             stored = contentBytes(first, outputId);
@@ -552,7 +552,7 @@ class MediaDevVisionTrackingHttpTest {
                     .isEqualTo(404);
             // Replay after the restart returns the same artifact.
             HttpResponse<byte[]> replay = post(restarted, TRACKS, PRINCIPAL, ALL, Map.of("requestId", "restart-1",
-                    "artifactId", source.artifactId(), "artifactVersionId", source.version().value(), "maxFrames", 6));
+                    "artifactId", source.artifactId(), "artifactVersionId", source.versionId(), "maxFrames", 6));
             assertThat(replay.statusCode()).as(new String(replay.body())).isEqualTo(200);
             assertThat(map(replay)).containsEntry("outputId", outputId).containsEntry("replayed", true);
         } finally {
@@ -571,7 +571,7 @@ class MediaDevVisionTrackingHttpTest {
             byte[] video = TrackingVideoFixture.generate(ffmpeg, Files.createTempDirectory(work, "gen-"), false);
             MediaArtifact source = upload(runtime, "kill.mp4", "video/mp4", video);
             Map<String, Object> body = Map.of("requestId", "kill-1", "artifactId", source.artifactId(),
-                    "artifactVersionId", source.version().value(), "maxFrames", 8);
+                    "artifactVersionId", source.versionId(), "maxFrames", 8);
             int base = proxy.analyzeCalls.get();
             // Kill the real sidecar process right after the third frame's response was delivered.
             proxy.killAfter(base + 3, () -> sidecar.close());

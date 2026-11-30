@@ -125,16 +125,62 @@
       "id": "launcher-postgres-localstack",
       "tier": "ISOLATED_INTEGRATION",
       "selectors": [
-        "com.ghatana.media.integration.MediaLauncherEndToEndIT"
+        "com.ghatana.media.integration.MediaLauncherEndToEndIT",
+        "com.ghatana.media.integration.MediaDevAnimationIT.realLauncherRendersDecodableMp4WithGoldenFramesAndCurvesAndSurvivesTheFaultSuite"
       ],
       "sources": [
-        "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherEndToEndIT.java"
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherEndToEndIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAnimationIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevFaultInjector.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java"
       ],
-      "resources": ["Testcontainers PostgreSQL 16 (fresh database per test)", "Testcontainers LocalStack S3 (localstack/localstack:3.8)", "loopback HTTP test server"],
-      "prerequisites": ["Docker daemon", "Gradle integration-tests test task"],
-      "assets": "WAV-shaped bytes and the local-diagnostic provider result are synthetic and test-generated; no licensed corpus or model is bundled.",
-      "safety": "Uses a newly created and dropped PostgreSQL database and unique LocalStack bucket per test, synthetic tenant/principal IDs, and a loopback-only HTTP server. No customer data or real AWS credentials are required.",
-      "evidenceLimit": "Exercises local Media HTTP/runtime upload, job idempotency, synthetic local-diagnostic COMPLETED finality, durable lifecycle outbox readback, and cross-tenant denial against PostgreSQL/LocalStack. The local provider is synthetic and does not prove rights, consent, model quality, or an external provider effect; LocalStack does not establish AWS production behavior."
+      "resources": ["Testcontainers PostgreSQL 16 (fresh database per test)", "Testcontainers LocalStack S3 (localstack/localstack:3.8)", "loopback HTTP test server", "Host FFmpeg/ffprobe for the DEV_ONLY MP4 render and decoded-frame oracle"],
+      "prerequisites": ["Docker daemon", "Gradle integration-tests test task", "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries"],
+      "assets": "Generated WAV and PNG inputs and the local-diagnostic provider result are synthetic and test-generated; no licensed corpus, customer media, or model is bundled.",
+      "safety": "Uses a newly created and dropped PostgreSQL database, unique LocalStack bucket, synthetic tenant/principal IDs, and a loopback-only HTTP server. The animation selector uses test-created image bytes and DEV_ONLY rights fixtures. No customer data or real AWS credentials are required.",
+      "evidenceLimit": "Exercises local Media HTTP/runtime upload, job idempotency, synthetic local-diagnostic COMPLETED finality, durable lifecycle outbox readback, cross-tenant denial, and the selected DEV_ONLY animation render with independent FFmpeg decode/golden-frame checks against PostgreSQL/LocalStack. Local providers and test-only rights fixtures do not prove source-use authority, qualified model output, or an external provider effect; local FFmpeg and LocalStack do not establish production behavior or J-12 journey completion."
+    },
+    {
+      "id": "explorer-browser-render-outputs",
+      "tier": "ISOLATED_INTEGRATION",
+      "selectors": [
+        "com.ghatana.media.integration.MediaDevExplorerAnimationLiveIT.explorerAuthorsRendersPlaysTheVerifiedMp4InChromiumAndShowsTypedRefusals",
+        "com.ghatana.media.integration.MediaDevExplorerRigLiveIT.explorerAuthorsRigRendersPlaysTheVerifiedMp4InChromiumAndShowsJointAnglesAndTypedRefusals",
+        "com.ghatana.media.integration.MediaDevExplorerSimulationLiveIT.explorerAuthorsSolvesVerifiesPlotAndVideoInChromiumAndShowsTypedRefusalsAndAbstentions"
+      ],
+      "sources": [
+        "apps/media-experience-explorer/package.json",
+        "apps/media-experience-explorer/test/dev-animation-live-browser.mjs",
+        "apps/media-experience-explorer/test/dev-rig-live-browser.mjs",
+        "apps/media-experience-explorer/test/dev-simulation-live-browser.mjs",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerAnimationLiveIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerRigLiveIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerSimulationLiveIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java",
+        "pnpm-lock.yaml",
+        "scripts/media-dev-identity-token.mjs"
+      ],
+      "resources": [
+        "Testcontainers PostgreSQL 16 (fresh database per test)",
+        "Testcontainers LocalStack S3 (localstack/localstack:3.8)",
+        "loopback Media launcher and Vite Explorer dev server",
+        "Node.js child process for each browser scenario",
+        "Host FFmpeg/ffprobe for MP4 rendering and independent readback",
+        "Vite 7.3.1",
+        "Playwright 1.63.0 with Chromium"
+      ],
+      "prerequisites": [
+        "Docker daemon",
+        "Gradle integration-tests test task",
+        "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries",
+        "Node.js and the workspace Vite 7.3.1 package",
+        "Playwright 1.63.0 package and its Chromium runtime"
+      ],
+      "assets": "PNG inputs are generated inside the J12/J13 tests; the J14 physics scenarios, plot/video output, and numeric oracles are deterministic test data. The rights statements are test-principal DEV_ONLY fixtures; no customer media, licensed source assets, measured physical input, or external provider output is used.",
+      "safety": "Each selector uses a fresh PostgreSQL schema and unique LocalStack bucket, synthetic tenant/principal identifiers, and loopback-only launcher/Vite servers. The tests stop their launcher and browser processes and remove test data. No customer data, real AWS credentials, or external provider dispatch is used; test rights statements are not legal approval.",
+      "evidenceLimit": "The selected J12 and J13 Explorer paths verify local browser behavior, typed refusals, rendered MP4 playback, browser decode checks, and registered MP4/GLB readback only. The selected J14 Explorer path checks deterministic simulation values against analytic and separately coded numerical oracles, typed abstentions, plot/video readback and restart; its result remains DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE. Synthetic rights do not establish lawful source use, and deterministic model output is not measurement evidence or scientific qualification; local rendering, geometry and solver checks do not establish independent coordinate/reference qualification, production provider behavior, AWS behavior, or production admission, and do not establish full J12/J13/J14 journey completion."
     },
     {
       "id": "source-free-canonical-runtime-selected",
@@ -426,7 +472,10 @@
         "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT.devOnlyCliResumesPartialOpenUploadFromSameIdempotencyKeyAfterLauncherRestart",
         "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT.realExplorerUploadKeepsProductInspectionNotAdmittedAcrossLauncherRestart",
         "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT.realExplorerResumesUploadAfterReloadAndLauncherRestart",
-        "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT.realExplorerUploadsThenLinksExactArtifactVersionAcrossLauncherRestart"
+        "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT.realExplorerUploadsThenLinksExactArtifactVersionAcrossLauncherRestart",
+        "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT.realExplorerBrowserCreatesReplaysAndReopensExactTimelineAcrossLauncherRestart",
+        "com.ghatana.media.integration.MediaDevResumableIntakeIT.chunkedMp4SurvivesKillResumesWithoutResendAndBecomesAProbedVersionedRightsGatedArtifact",
+        "com.ghatana.media.integration.MediaDevExplorerResumableUploadLiveIT.browserUploadResumesAcrossLauncherKillAndRegistersProbedVersions"
       ],
       "sources": [
         ".product-experience/pdp-0-product-truth/journey-catalog.yaml",
@@ -437,10 +486,19 @@
         "libs/audio-video-client/src/cli.ts",
         "libs/audio-video-client/src/canonical-operations.ts",
         "apps/media-experience-explorer/package.json",
+        "pnpm-lock.yaml",
         "integration-tests/src/test/resources/media-dev-artifact-upload-recovery-live-browser.mjs",
+        "apps/media-experience-explorer/test/dev-project-timeline-live-browser.mjs",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherArtifactIntakeRestartIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java",
-        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProjectTimelineRestartIT.java"
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProjectTimelineRestartIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherProcessFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevResumableIntakeIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerResumableUploadLiveIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java",
+        "apps/media-experience-explorer/test/dev-resumable-upload-live-browser.mjs",
+        "scripts/media-dev-identity-token.mjs"
       ],
       "resources": [
         "JUnit Jupiter",
@@ -448,16 +506,20 @@
         "Testcontainers LocalStack",
         "launcher subprocesses",
         "Node.js compiled CLI process",
-        "Playwright Chromium browser and Vite Explorer process"
+        "Node.js Playwright process for the Explorer project-timeline scenario",
+        "Playwright Chromium browser and Vite Explorer process",
+        "host FFmpeg/ffprobe 7.x or newer"
       ],
       "prerequisites": [
         "JDK/Gradle runtime and Docker daemon; uses disposable PostgreSQL and LocalStack containers",
         "pnpm install and pnpm --filter @audio-video/client build for the workspace SDK and compiled CLI entry point",
-        "Pinned Playwright 1.63.0 Chromium runtime and Vite 7.3.1 (or the recorded host fallback 8.3.0) for the live Explorer browser selector"
+        "Pinned Playwright 1.63.0 Chromium runtime and Vite 7.3.1 (or the recorded host fallback 8.3.0) for the live Explorer browser selector",
+        "Node.js runtime for the DEV_ONLY project-timeline Playwright browser process",
+        "Runnable FFmpeg/ffprobe 7.x or newer through MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE for generated intake/probe assertions"
       ],
       "assets": "Synthetic WAV bytes, DEV_ONLY test identities, and isolated PostgreSQL/LocalStack state only.",
-      "safety": "The SDK selector uses an exact artifact:read-only DEV_ONLY token and verifies denied append without mutation; the CLI selector uses a separate job:read-only DEV_ONLY token for one request-bound job GET before and after restart; the browser selectors verify local DEV_ONLY intake, exact artifact readback, and recovery of a partial upload after page reload and launcher restart. No production credentials or customer data.",
-      "evidenceLimit": "These selectors cover bounded local DEV_ONLY J-02 SDK denial/recovery, read-only CLI point-in-time job observation, Explorer artifact-intake restart/readback, one browser upload-recovery scenario, and one cross-surface case linking the SDK-produced artifact ID and exact SHA-256 version into a project timeline clip across launcher restarts. The CLI result is not provider-finality evidence. The browser cases use generated synthetic WAV bytes; they do not establish production authority, source rights, a qualified provider output, J-01 or J-02 completion, or J-01–J-30 completion."
+      "safety": "The SDK selector uses an exact artifact:read-only DEV_ONLY token and verifies denied append without mutation; the CLI selector uses a separate job:read-only DEV_ONLY token for one request-bound job GET before and after restart; the browser selectors verify local DEV_ONLY intake, exact artifact readback, and recovery of a partial upload after page reload and launcher restart. The added project-timeline browser selector uses generated synthetic WAV bytes, unique PostgreSQL schema and LocalStack bucket, synthetic DEV_ONLY identities, loopback-only launcher/Vite/Chromium processes, and test cleanup. No production credentials or customer data.",
+      "evidenceLimit": "These selectors cover bounded local DEV_ONLY J-02 SDK denial/recovery, read-only CLI point-in-time job observation, Explorer artifact-intake restart/readback, one browser upload-recovery scenario, one cross-surface case linking the SDK-produced artifact ID and exact SHA-256 version into a project timeline clip across launcher restarts, and one J-01 project/timeline create, replay, edit, and exact-revision readback slice across launcher restart. The CLI result is not provider-finality evidence. The browser cases use generated synthetic WAV bytes; the J-01 timeline slice does not verify decoder clock mapping, current rights, or rendered output, and none of these selectors establishes production authority, source rights, a qualified provider output, J-01 or J-02 completion, or J-01–J-30 completion. The two added selectors cover a local DEV_ONLY upload that resumes after launcher kill without resending acknowledged chunks and a Playwright browser resume/readback with probed version checks. All input bytes and rights identities are synthetic; this adds no production or owner authorization evidence."
     },
     {
       "id": "journey-outcome-j02-corrupt-chunk-restart",
@@ -910,7 +972,12 @@
         "com.ghatana.media.integration.MediaRuntimePostgresWorkflowMetricsIT.hardProcessLossRetainsSubjectArtifactAndUnknownJobWithoutReplayingEffects",
         "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT.ownerIssuedDevIdentityCompletesAndReadsBackUploadAndDiagnosticJobAcrossRestart",
         "com.ghatana.media.launcher.MediaDevOnlyJobCancellationFinalityPostgresIT.definitiveProviderSuccessFinalizesAfterUnconfirmedCancellation",
-        "com.ghatana.media.launcher.MediaDevOnlyJobCancellationRestartPostgresIT.hardProcessLossDuringCancelDispatchReplaysUnknownWithoutRedispatch"
+        "com.ghatana.media.launcher.MediaDevOnlyJobCancellationRestartPostgresIT.hardProcessLossDuringCancelDispatchReplaysUnknownWithoutRedispatch",
+        "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.killedLauncherJobsAreReconciledAcrossRestartWithoutRerunAndTheExplorerWatchesThem",
+        "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.canonicalAttemptCancellationSurvivesRestartAndReachesNativeFeedAndReadback",
+        "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.failedAttemptAfterRestartReachesNativeFeedAndTerminalReadback",
+        "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.installedCliReconcilesLostSubmitAcknowledgementAfterRestartWithoutSecondEffect",
+        "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.providerAbsentAfterRestartLeavesAnHonestUnknownAndNeverReRunsOrGuessesTheOutput"
       ],
       "sources": [
         ".product-experience/pdp-0-product-truth/journey-catalog.yaml",
@@ -924,7 +991,10 @@
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaRuntimePostgresWorkflowMetricsIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java",
         "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevOnlyJobCancellationFinalityPostgresIT.java",
-        "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevOnlyJobCancellationRestartPostgresIT.java"
+        "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDevOnlyJobCancellationRestartPostgresIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevJobRestartRecoveryIT.java",
+        "apps/media-experience-explorer/test/dev-job-restart-live-browser.mjs",
+        "scripts/media-dev-identity-token.mjs"
       ],
       "resources": [
         "JUnit Jupiter",
@@ -932,15 +1002,19 @@
         "Testcontainers LocalStack",
         "launcher subprocesses",
         "Node.js compiled CLI process",
-        "child JVM cancellation-dispatch cut"
+        "child JVM cancellation-dispatch cut",
+        "host FFmpeg/ffprobe 8.0.1",
+        "Playwright Chromium browser"
       ],
       "prerequisites": [
         "JDK/Gradle runtime and Docker daemon; uses disposable PostgreSQL and LocalStack containers",
-        "pnpm install and pnpm --filter @audio-video/client build for the workspace SDK and compiled CLI entry point"
+        "pnpm install and pnpm --filter @audio-video/client build for the workspace SDK and compiled CLI entry point",
+        "MEDIA_FFMPEG and MEDIA_FFPROBE host binaries for the generated local transcode fixture",
+        "Pinned Playwright 1.63.0 Chromium runtime for the Explorer observer selector"
       ],
       "assets": "Synthetic WAV bytes, DEV_ONLY test identities, a local synthetic provider's typed success receipt, and isolated PostgreSQL/LocalStack state.",
       "safety": "The CLI observation uses an exact job:read-only DEV_ONLY token and requestId-bound GET before and after launcher restart. The cancellation finality and hard-loss selectors use only test-owned LOCAL providers with production eligibility false and PostgreSQL-backed DEV_ONLY runtime state; they perform no real provider operation or qualified external effect.",
-      "evidenceLimit": "The CLI selector proves only caller-scoped point-in-time readback of a completed local-diagnostic job across launcher restart. The finality selector proves a definitive typed synthetic provider receipt persists after an unconfirmed DEV_ONLY cancellation and PostgreSQL runtime/store reconstruction. The hard-loss selector kills the process after a test-owned LOCAL cancellation callback begins, then proves replay remains UNKNOWN with the persisted cancellation fingerprint and no second provider call. PostgreSQL and LocalStack are local fixtures. These do not prove real provider output, real provider effect, transformed output, or complete J-20; the profile remains local/synthetic and does not establish journey completion."
+      "evidenceLimit": "The CLI selector proves only caller-scoped point-in-time readback of a completed local-diagnostic job across launcher restart. The finality selector proves a definitive typed synthetic provider receipt persists after an unconfirmed DEV_ONLY cancellation and PostgreSQL runtime/store reconstruction. The hard-loss selector kills the process after a test-owned LOCAL cancellation callback begins, then proves replay remains UNKNOWN with the persisted cancellation fingerprint and no second provider call. PostgreSQL and LocalStack are local fixtures. These do not prove real provider output, real provider effect, transformed output, or complete J-20; the profile remains local/synthetic and does not establish journey completion. The five added methods cover job kill/restart reconciliation, test-owned cancellation/failure readback, lost installed-CLI submit ACK without a second effect, and provider-absent UNKNOWN without redispatch. Stream open/close, Event Plane lost-append ACK, and artifact-completion feed methods are deliberately outside this J-20 profile. Local PostgreSQL/LocalStack, synthetic identities, local FFmpeg and Chromium do not establish a production provider effect or full J-20 acceptance."
     },
     {
       "id": "journey-outcome-j21",
@@ -1013,22 +1087,37 @@
       "gradleTestTask": ":services:media:providers:aws-postgresql:test",
       "selectors": [
         "com.ghatana.media.provider.aws.MediaPostgresqlS3ArtifactErasureTreeTest.expiryPurgesExactTenantArtifactTreeAndLegalHoldPreservesDeniedTree",
-        "com.ghatana.media.provider.aws.MediaPostgresqlS3ArtifactErasureTreeTest.lostDeleteAcknowledgementKeepsMetadataForIdempotentErasureRetry"
+        "com.ghatana.media.provider.aws.MediaPostgresqlS3ArtifactErasureTreeTest.lostDeleteAcknowledgementKeepsMetadataForIdempotentErasureRetry",
+        "com.ghatana.media.integration.MediaDevErasureJourneyIT.erasingARealTreeRemovesEverySurfaceHonorsHoldsAndDiscloses_nothing_afterwardsAcrossARestart",
+        "com.ghatana.media.integration.MediaDevErasureJourneyIT.aCrashMidErasureResumesToCompletionAfterRestartWithNoWindowInWhichAnythingIsReadable",
+        "com.ghatana.media.integration.MediaDevErasureJourneyIT.aProductionLikeGateRefusesHoldReleaseAndEraseFromADevIssuedPrincipalAndErasesNothing",
+        "com.ghatana.media.integration.MediaDevExplorerErasureLiveIT.explorerReviewsHoldsReleasesConfirmsAndErasesARealRenderTreeAndReadsTheReceiptAcrossARestart"
       ],
       "sources": [
-        "providers/aws-postgresql/src/test/java/com/ghatana/media/provider/aws/MediaPostgresqlS3ArtifactErasureTreeTest.java"
+        "providers/aws-postgresql/src/test/java/com/ghatana/media/provider/aws/MediaPostgresqlS3ArtifactErasureTreeTest.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevErasureJourneyIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerErasureLiveIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java",
+        "apps/media-experience-explorer/package.json",
+        "apps/media-experience-explorer/test/dev-erasure-live-browser.mjs"
       ],
       "resources": [
         "JUnit Jupiter",
         "Testcontainers PostgreSQL",
-        "Testcontainers LocalStack S3"
+        "Testcontainers LocalStack S3",
+        "local FFmpeg/ffprobe render process",
+        "Node.js, Vite and Playwright Chromium browser",
+        "loopback HTTP Explorer host"
       ],
       "prerequisites": [
-        "JDK/Gradle runtime and Docker daemon; uses disposable PostgreSQL and LocalStack containers"
+        "JDK/Gradle runtime and Docker daemon; uses disposable PostgreSQL and LocalStack containers",
+        "Runnable FFmpeg/ffprobe through MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE",
+        "Node/Vite workspace dependencies and pinned Playwright 1.63.0 Chromium runtime for the Explorer selector"
       ],
       "assets": "Synthetic metadata and test-created S3 objects only.",
       "safety": "Container-isolated state; tests do not act on production data.",
-      "evidenceLimit": "J-26 selector slice only; local/synthetic test evidence does not establish the genuine hosted journey, qualified provider output, or journey completion."
+      "evidenceLimit": "J-26 selector slice only; local/synthetic test evidence does not establish the genuine hosted journey, qualified provider output, or journey completion. The four added DEV_ONLY selectors cover synthetic artifact-tree erasure, holds, crash/restart recovery, and Explorer receipt readback using local PostgreSQL/LocalStack, FFmpeg, and Chromium. They do not establish lawful authority, customer-data erasure, or legal qualification; J-26 remains open."
     },
     {
       "id": "journey-outcome-j27",
@@ -1262,6 +1351,266 @@
     {
       "path": "audio-video-observability/src/test/java/com/ghatana/audiovideo/observability",
       "reason": "Observability-owned instrumentation, tracing, health, alert, metrics, and resource-profile tests; select through :services:media:audio-video-observability."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/LocalAckReceiver.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevDeliveryAckIT (J-22); com.ghatana.media.integration.MediaDevExplorerDeliveryLiveIT (J-22). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAckRig.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevDeliveryAckIT (J-22); com.ghatana.media.integration.MediaDevExplorerDeliveryLiveIT (J-22). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAgentDelegationIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevAgentDelegationIT for J-25; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAgentDelegationSupport.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevAgentDelegationIT (J-25). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAgentDelegationWorker.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevAgentDelegationIT (J-25). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevArtifactContentRangeRestartIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAudioRestorationFaultIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevAudioRestorationFaultIT for J-07; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAudioRestorationJourneyIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevAudioRestorationJourneyIT for J-07; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAudioSupport.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevAudioRestorationFaultIT (J-07); com.ghatana.media.integration.MediaDevAudioRestorationJourneyIT (J-07); com.ghatana.media.integration.MediaDevExplorerAudioRestorationLiveIT (J-07); com.ghatana.media.integration.MediaDevResumableIntakeIT (J-02); com.ghatana.media.integration.MediaDevVersionedReviewIT (J-21). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevCaptionJourneyIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevCaptionJourneyIT for J-03, J-25; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevCompositeSupport.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevExplorerCompositeLiveIT (J-17, J-18); com.ghatana.media.integration.MediaDevExplorerStoryboardLiveIT (J-09); com.ghatana.media.integration.MediaDevMultitrackCompositeIT (J-17, J-18); com.ghatana.media.integration.MediaDevSpatialInteractiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevStoryboardFaultIT (J-09); com.ghatana.media.integration.MediaDevStoryboardJourneyIT (J-09). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevCreativeOutputRestartIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevDeliveryAckIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevDeliveryAckIT for J-22; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevDeliveryRestartIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevDeliveryRestartIT for J-22; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerAudioRestorationLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerAudioRestorationLiveIT for J-07; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerCaptionCorrectionLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerCaptionCorrectionLiveIT for J-03; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerCompositeLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerCompositeLiveIT for J-17, J-18; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerCreativeOutputsLiveIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerDeliveryLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerDeliveryLiveIT for J-22; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerDubbingLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerDubbingLiveIT for J-16; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerLiveSessionLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerLiveSessionLiveIT for J-29; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerMasterLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerMasterLiveIT for J-17, J-18; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerOfflineReconnectLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT for J-23; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerReferenceSceneLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerReferenceSceneLiveIT for J-10, J-13, J-28; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerRegionEditLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT for J-11, J-14, J-15, J-19; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerRenderReviewLiveIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerStoryboardLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerStoryboardLiveIT for J-09; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerVersionedReviewLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerVersionedReviewLiveIT for J-21; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerVoiceSynthesisLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevExplorerVoiceSynthesisLiveIT for J-04; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevFaultInjector.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevAnimationIT (J-11, J-12, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevMasterIT (J-17, J-18); com.ghatana.media.integration.MediaDevProviderOutageLiveIT (J-27, J-30); com.ghatana.media.integration.MediaDevRegionEditIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevRigRenderIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevSimulationIT (J-11, J-14, J-15, J-19). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevGroundedAnswerRestartIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT for J-06; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevAgentDelegationIT (J-25); com.ghatana.media.integration.MediaDevAnimationIT (J-11, J-12, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevAudioRestorationFaultIT (J-07); com.ghatana.media.integration.MediaDevAudioRestorationJourneyIT (J-07); com.ghatana.media.integration.MediaDevCaptionJourneyIT (J-03, J-25); com.ghatana.media.integration.MediaDevDeliveryAckIT (J-22); com.ghatana.media.integration.MediaDevErasureJourneyIT (J-26); com.ghatana.media.integration.MediaDevExplorerAnimationLiveIT (J-12); com.ghatana.media.integration.MediaDevExplorerAudioRestorationLiveIT (J-07); com.ghatana.media.integration.MediaDevExplorerCaptionCorrectionLiveIT (J-03); com.ghatana.media.integration.MediaDevExplorerCompositeLiveIT (J-17, J-18); com.ghatana.media.integration.MediaDevExplorerDeliveryLiveIT (J-22); com.ghatana.media.integration.MediaDevExplorerDubbingLiveIT (J-16); com.ghatana.media.integration.MediaDevExplorerErasureLiveIT (J-26); com.ghatana.media.integration.MediaDevExplorerLiveSessionLiveIT (J-29); com.ghatana.media.integration.MediaDevExplorerMasterLiveIT (J-17, J-18); com.ghatana.media.integration.MediaDevExplorerOfflineReconnectLiveIT (J-23); com.ghatana.media.integration.MediaDevExplorerReferenceSceneLiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevExplorerResumableUploadLiveIT (J-02); com.ghatana.media.integration.MediaDevExplorerRigLiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevExplorerSimulationLiveIT (J-14); com.ghatana.media.integration.MediaDevExplorerStoryboardLiveIT (J-09); com.ghatana.media.integration.MediaDevExplorerVersionedReviewLiveIT (J-21); com.ghatana.media.integration.MediaDevExplorerVoiceSynthesisLiveIT (J-04); com.ghatana.media.integration.MediaDevGroundedAnswerRestartIT (J-06); com.ghatana.media.integration.MediaDevLiveSessionIT (J-29); com.ghatana.media.integration.MediaDevMasterIT (J-17, J-18); com.ghatana.media.integration.MediaDevMultitrackCompositeIT (J-17, J-18); com.ghatana.media.integration.MediaDevProviderOutageLiveIT (J-27, J-30); com.ghatana.media.integration.MediaDevQualityOptimizationIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevReferenceSceneIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevRegionEditIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevResumableIntakeIT (J-02); com.ghatana.media.integration.MediaDevRigRenderIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevSimulationIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevSpatialInteractiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevStoryboardFaultIT (J-09); com.ghatana.media.integration.MediaDevStoryboardJourneyIT (J-09); com.ghatana.media.integration.MediaDevTranslatedDubbedVideoIT (J-16); com.ghatana.media.integration.MediaDevVersionedReviewIT (J-21); com.ghatana.media.integration.MediaDevVideoEnhancementIT (J-08); com.ghatana.media.integration.MediaDevVisionTrackingLiveIT (J-05); com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT (J-04, J-25). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveSessionIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevLiveSessionIT for J-29; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveSessionSupport.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevExplorerLiveSessionLiveIT (J-29); com.ghatana.media.integration.MediaDevLiveSessionIT (J-29). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLocalSpeechRightsIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevMasterIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevMasterIT for J-17, J-18; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevMultitrackCompositeIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevMultitrackCompositeIT for J-17, J-18; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevOidcFirstUseJourneyIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevOidcFirstUseJourneyIT for J-01; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProductionJourneyIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevProviderOutageLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevProviderOutageLiveIT for J-27, J-30; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevQualityOptimizationIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevQualityOptimizationIT for J-11, J-14, J-15, J-19; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevReferenceSceneIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevReferenceSceneIT for J-10, J-13, J-28; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevRegionEditIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevRegionEditIT for J-11, J-14, J-15, J-19; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevReviewAssignmentRestartIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevReviewRestartIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevRigRenderIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevRigRenderIT for J-10, J-13, J-28; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevRightsRestartIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSimulationIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevSimulationIT for J-11, J-14, J-15, J-19; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSpatialInteractiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevSpatialInteractiveIT for J-10, J-13, J-28; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevStoryboardFaultIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevStoryboardFaultIT for J-09; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevStoryboardJourneyIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevStoryboardJourneyIT for J-09; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevStoryboardSupport.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevExplorerStoryboardLiveIT (J-09); com.ghatana.media.integration.MediaDevStoryboardFaultIT (J-09); com.ghatana.media.integration.MediaDevStoryboardJourneyIT (J-09). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevStructuredCliBatchIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevStructuredCliBatchIT for J-24; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevTranslatedDubbedVideoIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevTranslatedDubbedVideoIT for J-16; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVersionedReviewIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevVersionedReviewIT for J-21; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVideoEnhancementIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevVideoEnhancementIT for J-08; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVisionRestartIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVisionTrackingLiveIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevVisionTrackingLiveIT for J-05; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevAnimationIT (J-11, J-12, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevAudioRestorationFaultIT (J-07); com.ghatana.media.integration.MediaDevAudioRestorationJourneyIT (J-07); com.ghatana.media.integration.MediaDevErasureJourneyIT (J-26); com.ghatana.media.integration.MediaDevExplorerAnimationLiveIT (J-12); com.ghatana.media.integration.MediaDevExplorerAudioRestorationLiveIT (J-07); com.ghatana.media.integration.MediaDevExplorerDubbingLiveIT (J-16); com.ghatana.media.integration.MediaDevExplorerLiveSessionLiveIT (J-29); com.ghatana.media.integration.MediaDevExplorerMasterLiveIT (J-17, J-18); com.ghatana.media.integration.MediaDevExplorerResumableUploadLiveIT (J-02); com.ghatana.media.integration.MediaDevExplorerRigLiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevExplorerSimulationLiveIT (J-14); com.ghatana.media.integration.MediaDevExplorerVersionedReviewLiveIT (J-21); com.ghatana.media.integration.MediaDevExplorerVoiceSynthesisLiveIT (J-04); com.ghatana.media.integration.MediaDevLiveSessionIT (J-29); com.ghatana.media.integration.MediaDevMasterIT (J-17, J-18); com.ghatana.media.integration.MediaDevMultitrackCompositeIT (J-17, J-18); com.ghatana.media.integration.MediaDevProviderOutageLiveIT (J-27, J-30); com.ghatana.media.integration.MediaDevResumableIntakeIT (J-02); com.ghatana.media.integration.MediaDevRigRenderIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevSimulationIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevSpatialInteractiveIT (J-10, J-13, J-28); com.ghatana.media.integration.MediaDevTranslatedDubbedVideoIT (J-16); com.ghatana.media.integration.MediaDevVersionedReviewIT (J-21); com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT (J-04, J-25). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceSynthesisJourneyIT.java",
+      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevVoiceSynthesisJourneyIT for J-04, J-25; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/QualityOptimizationFixture.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevQualityOptimizationIT (J-11, J-14, J-15, J-19). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/TrackingVideoFixture.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevAgentDelegationIT (J-25); com.ghatana.media.integration.MediaDevExplorerRegionEditLiveIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevProviderOutageLiveIT (J-27, J-30); com.ghatana.media.integration.MediaDevRegionEditIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevVisionTrackingLiveIT (J-05). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/integration/VideoEnhancementFixture.java",
+      "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevQualityOptimizationIT (J-11, J-14, J-15, J-19); com.ghatana.media.integration.MediaDevVideoEnhancementIT (J-08). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/launcher/MediaDataCloudBoundaryIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
+    },
+    {
+      "path": "integration-tests/src/test/java/com/ghatana/media/launcher/MediaLocalSpeechCanonicalToolIT.java",
+      "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
     }
   ],
   "guards": {

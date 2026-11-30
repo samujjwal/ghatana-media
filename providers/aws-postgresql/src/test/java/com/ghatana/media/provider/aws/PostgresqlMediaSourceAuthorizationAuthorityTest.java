@@ -50,6 +50,8 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
             DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
 
     private static final String DIGEST = "a".repeat(64);
+    private static final String VERSION_A = "av1_same_digest_a";
+    private static final String VERSION_B = "av1_same_digest_b";
 
     private enum EvidenceTampering {
         SOURCE_OWNER,
@@ -150,7 +152,8 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                 source.processingBoundary(), source.processingRegion(), source.providerRetention(),
                 allowedOperations, allowedRegions, allowedRetentions, source.rightsDecisionId(),
                 policyDecisionId, policyVersion, sourceKind, consentDisposition, consentDecisionId,
-                sourceClockEvidenceRef, source.revocationEpoch(), verifiedAt, expiresAt);
+                sourceClockEvidenceRef, source.revocationEpoch(), verifiedAt, expiresAt,
+                source.sourceVersionId());
     }
 
     @Test
@@ -177,7 +180,8 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                             "tenant-scope", "principal-a", "artifact-a",
                             new ArtifactVersion("sha256:" + "b".repeat(64)), "b".repeat(64),
                             "SPEECH_TO_TEXT", "transcription", "provider-a", "v1",
-                            ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE),
+                            ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE,
+                            versionId("b".repeat(64))),
                     authenticated("tenant-scope", "principal-a")).status())
                     .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
             assertThat(decisionCount(fixture.state(), "tenant-scope")).isZero();
@@ -232,15 +236,15 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
             fixture.administration().register(register("tenant-hold", "principal-a", "artifact-a"),
                     authenticated("tenant-hold", "principal-a"));
             assertThatThrownBy(() -> fixture.administration().revoke(
-                    "tenant-hold", "artifact-a", "sha256:" + DIGEST,
+                    "tenant-hold", "artifact-a", versionId(DIGEST),
                     authenticated("tenant-hold", "impostor-principal"), "corr-x"))
                     .isInstanceOf(SecurityException.class);
             assertThatThrownBy(() -> fixture.administration().revoke(
-                    "tenant-hold", "artifact-a", "sha256:" + DIGEST,
+                    "tenant-hold", "artifact-a", versionId(DIGEST),
                     authenticated("other-tenant", "principal-a"), "corr-x"))
                     .isInstanceOf(SecurityException.class);
             assertThat(fixture.administration().record(
-                    "tenant-hold", "artifact-a", "sha256:" + DIGEST))
+                    "tenant-hold", "artifact-a", versionId(DIGEST)))
                     .hasValueSatisfying(record -> assertThat(record.revoked()).isFalse());
         }
     }
@@ -254,7 +258,7 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     authenticated("tenant-rev", "principal-a"));
             assertThat(allowed.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
             var revoked = fixture.administration().revoke(
-                    "tenant-rev", "artifact-a", "sha256:" + DIGEST,
+                    "tenant-rev", "artifact-a", versionId(DIGEST),
                     authenticated("tenant-rev", "principal-a"), "corr-1");
             assertThat(revoked).isPresent();
             assertThat(revoked.get().revocationEpoch()).isEqualTo(1);
@@ -344,7 +348,8 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
             var request = new MediaSourceAuthorizationContracts.Request(
                     "tenant-external-consent", "principal-a", "artifact-a",
                     new ArtifactVersion("sha256:" + DIGEST), DIGEST, "SPEECH_TO_TEXT", "transcription",
-                    "provider-a", "v1", ProcessingBoundary.EXTERNAL, "local", ProviderDataRetention.NONE);
+                    "provider-a", "v1", ProcessingBoundary.EXTERNAL, "local", ProviderDataRetention.NONE,
+                    versionId(DIGEST));
 
             assertThat(fixture.authority().resolve(request,
                     authenticated("tenant-external-consent", "principal-a")).status())
@@ -429,22 +434,95 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
             assertThat(listed.get(0).registeredAt())
                     .isAfterOrEqualTo(listed.get(1).registeredAt());
             assertThat(listed.stream().map(MediaSourceRightsAdministration.SourceRecord::sourceVersion))
-                    .containsExactlyInAnyOrder("sha256:" + DIGEST, "sha256:" + "c".repeat(64));
+                    .containsExactlyInAnyOrder(versionId(DIGEST), versionId("c".repeat(64)));
 
             // Revoked rows stay visible so a resolver can distinguish REVOKED from DENIED.
             fixture.administration().revoke("tenant-list", "artifact-a",
-                    "sha256:" + "c".repeat(64), authenticated("tenant-list", "principal-a"), "corr-l1");
+                    versionId("c".repeat(64)), authenticated("tenant-list", "principal-a"), "corr-l1");
             var afterRevoke = fixture.administration().currentRecords("tenant-list", "artifact-a");
             assertThat(afterRevoke).hasSize(2);
             assertThat(afterRevoke.stream()
-                    .filter(r -> r.sourceVersion().equals("sha256:" + "c".repeat(64)))
+                    .filter(r -> r.sourceVersion().equals(versionId("c".repeat(64))))
                     .findFirst().orElseThrow().revoked()).isTrue();
             assertThat(afterRevoke.stream()
-                    .filter(r -> r.sourceVersion().equals("sha256:" + DIGEST))
+                    .filter(r -> r.sourceVersion().equals(versionId(DIGEST)))
                     .findFirst().orElseThrow().revoked()).isFalse();
 
             assertThat(fixture.administration().currentRecords("tenant-list", "missing")).isEmpty();
             assertThat(fixture.administration().currentRecords("other-tenant", "artifact-a")).isEmpty();
+        }
+    }
+
+    @Test
+    void sameDigestOpaqueVersionsCoexistAndResolveAndRevokeIndependently() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            var authenticated = authenticated("tenant-version-identity", "principal-a");
+            fixture.administration().register(
+                    register("tenant-version-identity", "principal-a", "artifact-a", VERSION_A, DIGEST,
+                            "principal-a"),
+                    authenticated);
+            fixture.administration().register(
+                    register("tenant-version-identity", "principal-a", "artifact-a", VERSION_B, DIGEST,
+                            "principal-a"),
+                    authenticated);
+
+            assertThat(fixture.administration().currentRecords("tenant-version-identity", "artifact-a"))
+                    .extracting(MediaSourceRightsAdministration.SourceRecord::sourceVersion)
+                    .containsExactlyInAnyOrder(VERSION_A, VERSION_B);
+
+            var requestA = request("tenant-version-identity", "principal-a", "artifact-a", VERSION_A, DIGEST);
+            var requestB = request("tenant-version-identity", "principal-a", "artifact-a", VERSION_B, DIGEST);
+            var allowedA = fixture.authority().resolve(requestA, authenticated);
+            var allowedB = fixture.authority().resolve(requestB, authenticated);
+            assertThat(allowedA.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(allowedB.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(allowedA.evidence().sourceVersionId()).isEqualTo(VERSION_A);
+            assertThat(allowedB.evidence().sourceVersionId()).isEqualTo(VERSION_B);
+
+            assertThat(fixture.administration().revoke(
+                    "tenant-version-identity", "artifact-a", VERSION_A, authenticated, "corr-version-a"))
+                    .hasValueSatisfying(record -> assertThat(record.revocationEpoch()).isEqualTo(1));
+            assertThat(fixture.authority().resolve(requestA, authenticated).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+            assertThat(fixture.authority().resolve(requestB, authenticated).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(fixture.authority().revalidate(requestB, allowedB.evidence(), authenticated).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(fixture.authority().revalidate(requestA, allowedA.evidence(), authenticated).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+        }
+    }
+
+    @Test
+    void historicalDigestRowsRemainUnmappedAndFailClosedForOpaqueVersionIds() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-legacy-source-version";
+            String artifact = "artifact-a";
+            String legacyVersion = "sha256:" + DIGEST;
+            String legacyDecisionId = "legacy-digest-decision";
+            insertLegacySourceRecord(fixture.state(), tenant, artifact, legacyVersion);
+            insertLegacyDecision(fixture.state(), tenant, artifact, legacyVersion, legacyDecisionId);
+
+            assertThat(fixture.administration().record(tenant, artifact, legacyVersion))
+                    .hasValueSatisfying(record -> assertThat(record.legacyDigestOnly()).isTrue());
+            assertThat(fixture.administration().record(tenant, artifact, VERSION_A)).isEmpty();
+            assertThat(fixture.administration().currentRecords(tenant, artifact))
+                    .singleElement()
+                    .satisfies(record -> {
+                        assertThat(record.sourceVersion()).isEqualTo(legacyVersion);
+                        assertThat(record.sourceSha256()).isEqualTo(DIGEST);
+                        assertThat(record.legacyDigestOnly()).isTrue();
+                    });
+
+            var request = request(tenant, "principal-a", artifact, VERSION_A, DIGEST);
+            var authenticated = authenticated(tenant, "principal-a");
+            assertThat(fixture.authority().resolve(request, authenticated).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+            assertThat(fixture.authority().revalidate(request,
+                    historicalEvidence(request, legacyDecisionId), authenticated).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            assertThat(sourceVersionForDecision(fixture.state(), tenant, legacyDecisionId))
+                    .isEqualTo(legacyVersion);
         }
     }
 
@@ -459,15 +537,20 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
         return new MediaSourceAuthorizationContracts.Request(
                 tenant, principal, artifact, new ArtifactVersion("sha256:" + DIGEST), DIGEST,
                 "SPEECH_TO_TEXT", purpose, "provider-a", "v1",
-                ProcessingBoundary.LOCAL, region, retention);
+                ProcessingBoundary.LOCAL, region, retention, versionId(DIGEST));
     }
 
     private static MediaSourceAuthorizationContracts.Request request(
             String tenant, String principal, String artifact, String digest) {
+        return request(tenant, principal, artifact, versionId(digest), digest);
+    }
+
+    private static MediaSourceAuthorizationContracts.Request request(
+            String tenant, String principal, String artifact, String sourceVersionId, String digest) {
         return new MediaSourceAuthorizationContracts.Request(
                 tenant, principal, artifact, new ArtifactVersion("sha256:" + digest), digest,
                 "SPEECH_TO_TEXT", "transcription", "provider-a", "v1",
-                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE);
+                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, sourceVersionId);
     }
 
     private static MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated(
@@ -486,8 +569,14 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
 
     private static RegisterRequest register(
             String tenant, String principal, String artifact, String digest, String sourceOwnerId) {
+        return register(tenant, principal, artifact, versionId(digest), digest, sourceOwnerId);
+    }
+
+    private static RegisterRequest register(
+            String tenant, String principal, String artifact,
+            String sourceVersionId, String digest, String sourceOwnerId) {
         return new RegisterRequest(
-                tenant, principal, artifact, "sha256:" + digest, digest, sourceOwnerId,
+                tenant, principal, artifact, sourceVersionId, digest, sourceOwnerId,
                 MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                 "", Set.of("speech_to_text"), Set.of("transcription"), Set.of("local"),
@@ -496,12 +585,99 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
     }
 
     private static RegisterRequest humanRegister(String tenant, String principal, String artifact, String consentId) {
-        return new RegisterRequest(tenant, principal, artifact, "sha256:" + DIGEST, DIGEST, principal,
+        return new RegisterRequest(tenant, principal, artifact, versionId(DIGEST), DIGEST, principal,
                 MediaSourceAuthorizationContracts.SourceKind.HUMAN_RECORDING,
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED, consentId,
                 Set.of("speech_to_text"), Set.of("transcription"), Set.of("local"),
                 Set.of(ProviderDataRetention.NONE), "source-clock-ref-1", "provenance://human/1",
                 Instant.now().plus(Duration.ofHours(1)), "corr-human-register");
+    }
+
+    private static String versionId(String digest) {
+        return "av1_source_" + digest.substring(0, 16);
+    }
+
+    private static MediaSourceAuthorizationContracts.Evidence historicalEvidence(
+            MediaSourceAuthorizationContracts.Request request, String decisionId) {
+        Instant verifiedAt = Instant.now();
+        return new MediaSourceAuthorizationContracts.Evidence(
+                "postgresql-media-source-authorization", decisionId, request.tenantId(),
+                request.principalId(), request.principalId(), request.artifactId(),
+                request.sourceVersion(), request.sourceSha256(), request.operation(), request.purpose(),
+                request.providerId(), request.providerVersion(), request.processingBoundary(),
+                request.processingRegion(), request.providerRetention(), Set.of("speech_to_text"),
+                Set.of("local"), Set.of(ProviderDataRetention.NONE), decisionId,
+                "policy-decision-legacy", "policy-v1",
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", "source-clock-ref-legacy", 0, verifiedAt, verifiedAt.plus(Duration.ofHours(1)),
+                request.sourceVersionId());
+    }
+
+    private static void insertLegacySourceRecord(
+            MediaAwsPostgresqlRuntimeState state, String tenant, String artifact, String legacyVersion)
+            throws Exception {
+        long now = System.currentTimeMillis();
+        try (Connection c = state.connection(); PreparedStatement s = c.prepareStatement("""
+                INSERT INTO media_source_records
+                  (tenant_id,artifact_id,source_version,source_sha256,principal_id,source_owner_id,
+                   source_kind,human_consent_disposition,consent_decision_id,allowed_operations_csv,
+                   allowed_purposes_csv,allowed_regions_csv,allowed_provider_retentions_csv,
+                   source_clock_evidence_ref,provenance_ref,registered_by,registered_at,expires_at,
+                   revocation_epoch,revoked_at)
+                VALUES (?,?,?,?,?,?,'ORIGINAL_NONHUMAN','NOT_APPLICABLE_HUMAN_CONSENT','',
+                        'speech_to_text','transcription','local','NONE','legacy-clock','provenance://legacy',
+                        ?,?,?,0,NULL)
+                """)) {
+            s.setString(1, tenant);
+            s.setString(2, artifact);
+            s.setString(3, legacyVersion);
+            s.setString(4, DIGEST);
+            s.setString(5, "principal-a");
+            s.setString(6, "principal-a");
+            s.setString(7, "principal-a");
+            s.setLong(8, now);
+            s.setLong(9, now + Duration.ofHours(1).toMillis());
+            s.executeUpdate();
+        }
+    }
+
+    private static void insertLegacyDecision(
+            MediaAwsPostgresqlRuntimeState state, String tenant, String artifact,
+            String legacyVersion, String decisionId) throws Exception {
+        long now = System.currentTimeMillis();
+        try (Connection c = state.connection(); PreparedStatement s = c.prepareStatement("""
+                INSERT INTO media_source_rights_decisions
+                  (tenant_id,decision_id,artifact_id,source_version,principal_id,source_owner_id,
+                   operation,purpose,provider_id,provider_version,processing_boundary,processing_region,
+                   provider_retention,policy_decision_id,policy_version,revocation_epoch,decided_at,
+                   expires_at,revoked_at)
+                VALUES (?,?,?,?,?,?,'SPEECH_TO_TEXT','transcription','provider-a','v1','LOCAL','local',
+                        'NONE','policy-decision-legacy','policy-v1',0,?,?,NULL)
+                """)) {
+            s.setString(1, tenant);
+            s.setString(2, decisionId);
+            s.setString(3, artifact);
+            s.setString(4, legacyVersion);
+            s.setString(5, "principal-a");
+            s.setString(6, "principal-a");
+            s.setLong(7, now);
+            s.setLong(8, now + Duration.ofHours(1).toMillis());
+            s.executeUpdate();
+        }
+    }
+
+    private static String sourceVersionForDecision(
+            MediaAwsPostgresqlRuntimeState state, String tenant, String decisionId) throws Exception {
+        try (Connection c = state.connection(); PreparedStatement s = c.prepareStatement(
+                "SELECT source_version FROM media_source_rights_decisions WHERE tenant_id=? AND decision_id=?")) {
+            s.setString(1, tenant);
+            s.setString(2, decisionId);
+            try (var row = s.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                return row.getString(1);
+            }
+        }
     }
 
     private static void seedConsent(MediaAwsPostgresqlRuntimeState state, String tenant, String consentId,

@@ -416,10 +416,44 @@ objects:
     name: SceneGraph
     kind: versioned-visual-representation
     identity: stable-id-and-version
-    lifecycle: engine-objects-adapter-private
-    scopeStatus: proposed; pending-owner-review
+    lifecycle: immutable-exact-version; semantic-edits-create-a-new-version; engine-specific-object-model-remains-adapter-private
+    versionedContentContract:
+      decisionRef: .product-experience/decision-log.md#PXD-277
+      identityTuple: [tenantId, projectId, sceneGraphId, semanticVersion]
+      contentDigest:
+        format: sha256-hex
+        meaning: Integrity-check of the exact immutable serialized SceneGraph content only; it is never an identity, version selector, or currentness proof.
+      assetVersionRefs:
+        cardinality: zero-or-more-unique-exact-asset-version-refs
+        itemFields: [mediaAssetRef, artifactVersionRef]
+        sameTenantAndProject: required
+        projectRevisionMembership: Every mediaAssetRef and its exact artifactVersionRef must resolve through media.rel.project-asset and media.rel.asset-artifact-version in the exact ProjectRevision bound by the storyboard; no latest-version substitution.
+      storyboardContext:
+        projectRevisionRef: exact-immutable-revisionId
+        timelineRef: exact-immutable-Timeline-snapshot-contained-in-projectRevisionRef
+        graphRelationship: contextual-ScenePlan-reference-only; SceneGraph is not a Timeline scene or clip and does not mutate the Timeline graph.
+      contentExposure:
+        read: exact-version-metadata-and-reference-envelope-only
+        bytes: not-returned
+        enginePayload: adapter-private; no public transform, coordinate-frame, material, camera, light, or binding interpretation is implied.
+      rightsAndReview:
+        sourceRightsDisposition: UNKNOWN-until-current-authoritative-exact-version-rights-evidence-is-joined
+        reviewDisposition: UNKNOWN-until-authoritative-exact-version-review-evidence-is-joined
+        renderAndAdmission: NOT_ADMITTED-while-either-disposition-is-UNKNOWN
+      resolutionOutcomes:
+        exactVisibleVersionAndMembership: RESOLVED_EXACT
+        absentOrNotVisibleInTrustedScope: NOT_FOUND_IN_CALLER_SCOPE
+        exactVersionOrBoundSnapshotNoLongerCurrent: STALE
+        source-membership-rights-review-or-integrity-cannot-be-established: UNKNOWN
+      negativeRules: [digest-is-not-version-identity, no-latest-substitution, no-inferred-timeline-node, no-content-byte-read, unknown-rights-or-review-blocks-render-and-admission]
+    scopeStatus: OWNER_DEFINED_VERSIONED_READ_METADATA_CONTRACT; independent-PDP1-review-open; source-rights-and-review-UNKNOWN; runtime-NOT_ADMITTED
     sourceRefs:
       - .product-experience/pdp-0-product-truth/domain-model.yaml#SceneGraph
+      - .product-experience/pdp-1-domain-data/relationships.yaml#media.rel.scene-graph-media-asset
+      - .product-experience/pdp-1-domain-data/relationships.yaml#media.rel.scene-plan-project-revision
+      - .product-experience/pdp-1-domain-data/relationships.yaml#media.rel.scene-plan-scene-graph
+      - .product-experience/pdp-1-domain-data/relationships.yaml#media.rel.scene-plan-timeline-snapshot
+      - .product-experience/decision-log.md#PXD-277
   - id: media.domain.animation-graph
     name: AnimationGraph
     kind: versioned-presentation-specification

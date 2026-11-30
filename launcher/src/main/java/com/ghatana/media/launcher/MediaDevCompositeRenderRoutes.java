@@ -173,7 +173,7 @@ final class MediaDevCompositeRenderRoutes {
         view.put("schema", MediaDevCompositeRenderRuntime.SCHEMA);
         view.put("scope", "DEV_ONLY");
         view.put("renderId", artifact.artifactId());
-        view.put("artifact", Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.version().value(),
+        view.put("artifact", Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
                 "contentType", artifact.contentType(), "sizeBytes", artifact.sizeBytes(), "sha256", artifact.sha256(),
                 "artifactPath", "/api/v1/artifacts/" + artifact.artifactId()));
         view.put("lineage", result.lineage());

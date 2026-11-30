@@ -79,7 +79,7 @@ class MediaDevDeliveryHttpTest {
             assertThat(view).containsEntry("status", "DESTINATION_CONFIRMED")
                     .containsEntry("destinationConfirmed", true).containsEntry("replayed", false)
                     .containsEntry("scope", "DEV_ONLY").containsEntry("artifactId", artifact.artifactId())
-                    .containsEntry("artifactVersionId", artifact.version().value())
+                    .containsEntry("artifactVersionId", artifact.versionId())
                     .containsEntry("acknowledgedBytes", 5_000);
             assertThat((String) view.get("destinationReceiptRef")).startsWith("dev-local-directory-receipt:");
             // The destination file holds exactly the artifact bytes (independent read).
@@ -379,11 +379,13 @@ class MediaDevDeliveryHttpTest {
             HttpResponse<String> traversal = fixture.export("deny-5", artifact, "../../etc", PRINCIPAL, EXPORT_PERMISSIONS);
             assertThat(traversal.statusCode()).isEqualTo(404);
 
-            // Unknown artifact version: exact version required.
+            // Same stored artifact and digest, but a different opaque version ID: exact-version lookup refuses it.
             MediaArtifact fake = artifact;
+            String wrongVersionId = MediaArtifact.issueVersionId();
+            assertThat(wrongVersionId).isNotEqualTo(fake.versionId());
             HttpResponse<String> wrongVersion = fixture.send("POST", "/dev/v1/exports", JSON.writeValueAsString(Map.of(
                     "requestId", "deny-6", "artifactId", fake.artifactId(),
-                    "artifactVersionId", "sha256:" + "0".repeat(64), "destinationId", DESTINATION)),
+                    "artifactVersionId", wrongVersionId, "destinationId", DESTINATION)),
                     PRINCIPAL, EXPORT_PERMISSIONS);
             assertThat(wrongVersion.statusCode()).isEqualTo(404);
 
@@ -392,7 +394,7 @@ class MediaDevDeliveryHttpTest {
                     EXPORT_PERMISSIONS).statusCode()).isEqualTo(400);
             assertThat(fixture.send("POST", "/dev/v1/exports", JSON.writeValueAsString(Map.of(
                     "requestId", " bad ", "artifactId", artifact.artifactId(),
-                    "artifactVersionId", artifact.version().value(), "destinationId", DESTINATION)),
+                    "artifactVersionId", artifact.versionId(), "destinationId", DESTINATION)),
                     PRINCIPAL, EXPORT_PERMISSIONS).statusCode()).isEqualTo(400);
             // An unmapped method/path is denied fail-closed by the security filter's route permission map.
             assertThat(fixture.send("GET", "/dev/v1/exports", null, PRINCIPAL, EXPORT_PERMISSIONS).statusCode())
@@ -445,7 +447,7 @@ class MediaDevDeliveryHttpTest {
             "media:delivery:dev:export", "media:delivery:dev:read");
 
     private static String attestBody(MediaArtifact artifact, String scopes) {
-        return "{\"artifactId\":\"" + artifact.artifactId() + "\",\"artifactVersionId\":\"" + artifact.version().value()
+        return "{\"artifactId\":\"" + artifact.artifactId() + "\",\"artifactVersionId\":\"" + artifact.versionId()
                 + "\",\"statementKind\":\"MEDIA_RIGHTS\",\"scopes\":" + scopes
                 + ",\"basis\":\"TEST statement for a synthetic fixture\"}";
     }
@@ -474,7 +476,7 @@ class MediaDevDeliveryHttpTest {
             String id = (String) attestation.get("attestationId");
             assertThat(attestation).containsEntry("attestingPrincipalId", PRINCIPAL)
                     .containsEntry("status", "PENDING_CONFIRMATION").containsEntry("establishesApproval", false)
-                    .containsEntry("artifactVersionId", artifact.version().value())
+                    .containsEntry("artifactVersionId", artifact.versionId())
                     .containsEntry("contentSha256", artifact.sha256());
 
             // Unconfirmed: still refused. Self-confirmation: refused.
@@ -490,7 +492,7 @@ class MediaDevDeliveryHttpTest {
 
             // A different principal cannot list the owner's artifact, but can read and confirm the statement by id.
             assertThat(fixture.send("GET", "/dev/v1/rights/artifacts/" + artifact.artifactId() + "/versions/"
-                    + artifact.version().value() + "/attestations", null, CONFIRMER, RIGHTS_PERMISSIONS).statusCode())
+                    + artifact.versionId() + "/attestations", null, CONFIRMER, RIGHTS_PERMISSIONS).statusCode())
                     .isEqualTo(404);
             assertThat(read(fixture.send("GET", "/dev/v1/rights/attestations/" + id, null, CONFIRMER,
                     RIGHTS_PERMISSIONS).body())).containsEntry("status", "PENDING_CONFIRMATION");
@@ -504,7 +506,7 @@ class MediaDevDeliveryHttpTest {
                     RIGHTS_PERMISSIONS).statusCode()).isEqualTo(409);
 
             HttpResponse<String> listed = fixture.send("GET", "/dev/v1/rights/artifacts/" + artifact.artifactId()
-                    + "/versions/" + artifact.version().value() + "/attestations", null, PRINCIPAL, RIGHTS_PERMISSIONS);
+                    + "/versions/" + artifact.versionId() + "/attestations", null, PRINCIPAL, RIGHTS_PERMISSIONS);
             assertThat(listed.statusCode()).as(listed.body()).isEqualTo(200);
             Map<String, Object> listing = read(listed.body());
             assertThat(map(map(listing.get("admission")).get("EXTERNAL_DELIVERY")))
@@ -556,6 +558,11 @@ class MediaDevDeliveryHttpTest {
             MediaArtifact artifact = fixture.upload("shape.bin", bytes(1_000, 23), "shape");
             assertThat(fixture.send("POST", "/dev/v1/rights/attestations", attestBody(artifact, "[\"EXTERNAL_DELIVERY\"]"),
                     OTHER, RIGHTS_PERMISSIONS).statusCode()).isEqualTo(404);
+            String wrongVersion = MediaArtifact.issueVersionId();
+            assertThat(wrongVersion).isNotEqualTo(artifact.versionId());
+            assertThat(fixture.send("POST", "/dev/v1/rights/attestations",
+                    attestBody(artifact, "[\"EXTERNAL_DELIVERY\"]").replace(artifact.versionId(), wrongVersion),
+                    PRINCIPAL, RIGHTS_PERMISSIONS).statusCode()).isEqualTo(404);
             assertThat(fixture.send("POST", "/dev/v1/rights/attestations", attestBody(artifact, "[]"), PRINCIPAL,
                     RIGHTS_PERMISSIONS).statusCode()).isEqualTo(400);
             assertThat(fixture.send("POST", "/dev/v1/rights/attestations", attestBody(artifact, "[\"NOPE\"]"), PRINCIPAL,
@@ -761,7 +768,7 @@ class MediaDevDeliveryHttpTest {
         /** TEST principals: the uploader states EXTERNAL_DELIVERY rights and a different TEST principal confirms. */
         void grantDelivery(MediaArtifact artifact) {
             var attested = rights.attest(TENANT, PRINCIPAL, new MediaDevRightsRuntime.Statement(
-                    artifact.artifactId(), artifact.version().value(),
+                    artifact.artifactId(), artifact.versionId(),
                     com.ghatana.media.runtime.MediaRightsConsentContracts.StatementKind.MEDIA_RIGHTS,
                     Set.of(com.ghatana.media.runtime.MediaRightsConsentContracts.Scope.EXTERNAL_DELIVERY),
                     "TEST fixture statement of rights for a synthetic file", null, null, null));
@@ -778,7 +785,7 @@ class MediaDevDeliveryHttpTest {
         HttpResponse<String> export(String requestId, MediaArtifact artifact, String destination,
                                     String principal, Set<String> permissions) throws Exception {
             return send("POST", "/dev/v1/exports", JSON.writeValueAsString(Map.of("requestId", requestId,
-                    "artifactId", artifact.artifactId(), "artifactVersionId", artifact.version().value(),
+                    "artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
                     "destinationId", destination)), principal, permissions);
         }
 

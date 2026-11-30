@@ -77,11 +77,11 @@ function resolveSourceRef(reference) {
   return node;
 }
 
-test("all 130 step version-binding definitions join exact journey and P1 identity sources", () => {
-  assert.equal(versionSource.recordCount, 130);
-  assert.equal(versionSource.records.length, 130);
-  assert.equal(new Set(versionSource.records.map(({ id }) => id)).size, 130);
-  assert.equal(new Set(versionSource.records.map(({ stepRef }) => stepRef)).size, 130);
+test("all 132 step version-binding definitions join exact journey and P1 identity sources", () => {
+  assert.equal(versionSource.recordCount, 132);
+  assert.equal(versionSource.records.length, 132);
+  assert.equal(new Set(versionSource.records.map(({ id }) => id)).size, 132);
+  assert.equal(new Set(versionSource.records.map(({ stepRef }) => stepRef)).size, 132);
   const versionBindingIds = versionSource.records.flatMap(({ versionFieldBindings }) => versionFieldBindings.map(({ id }) => id));
   assert.equal(new Set(versionBindingIds).size, versionBindingIds.length);
   for (const binding of versionSource.records) {
@@ -139,13 +139,13 @@ test("candidate-metric comparison steps bind only the P1 artifact-version object
 test("all projected journey steps have exact version semantics or a source-backed UNKNOWN disposition", async () => {
   const candidate = JSON.parse(await readFile(`${root}/generated/experience-specification.candidate.json`, "utf8"));
   const audit = candidate.candidateMappingReview.journeyBindingAudit;
-  assert.equal(audit.p3OrderedStepCount, 130);
-  assert.equal(audit.projectedStepCount, 130);
-  assert.equal(audit.typedStepSemanticsProjected, 130);
+  assert.equal(audit.p3OrderedStepCount, 132);
+  assert.equal(audit.projectedStepCount, 132);
+  assert.equal(audit.typedStepSemanticsProjected, 132);
   assert.equal(audit.typedStepSemanticsUnresolved, 0);
   assert.deepEqual(audit.stepSemanticsFailures, []);
   const projectedSteps = candidate.candidateModel.journeys.flatMap((journey) => journey.steps);
-  assert.equal(projectedSteps.length, 130);
+  assert.equal(projectedSteps.length, 132);
   const projectedSourceSteps = new Set();
   for (const step of projectedSteps) {
     assert.ok(step.semantics, `${step.stepId} carries typed source semantics`);
@@ -166,7 +166,7 @@ test("all projected journey steps have exact version semantics or a source-backe
       assert.deepEqual(binding.canonicalVersionIdentityRequirement.foreignTenantOrMixedVersionDisposition, "UNKNOWN");
     }
   }
-  assert.equal(projectedSourceSteps.size, 130);
+  assert.equal(projectedSourceSteps.size, 132);
 
   const expectedLocalSelectionSteps = new Set([
     ".product-experience/pdp-3-product-experience/journey-contracts/upload-import-and-verify-artifact.yaml#/steps/0",
@@ -375,7 +375,9 @@ test("versioned operation request selectors resolve exact operation fields and e
       }
       const schema = resolveRequestSchema(operation.operationRef);
       const hasRequestSemantics = Boolean(entry.row.inputSemantics);
-      const expectedDisposition = operation.operationRef === "media.operation.stream-session.inspect-execution-recovery.v1"
+      const expectedDisposition = operation.operationRef === "media.operation.capability.media-project-restore"
+        ? "P1_COMMAND_INPUT_TUPLE_BOUND; DEV_ONLY_RESPONSE_AND_READBACK_ARE_SEPARATE_FROM_P1_RESULT"
+        : operation.operationRef === "media.operation.stream-session.inspect-execution-recovery.v1"
         ? "OWNER_DEFINED_EXACT_SINGLE_SNAPSHOT_QUERY; EXECUTION_NOT_ADMITTED"
         : operation.operationRef === "media.operation.capability.media-multimodal-observe-source-grounded"
         ? "OWNER_REQUEST_SCHEMA_RESOLVED; TARGET_INPUT_ADAPTER_REQUIRED; RUNTIME_NOT_ADMITTED"

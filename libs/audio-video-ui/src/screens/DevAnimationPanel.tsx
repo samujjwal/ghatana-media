@@ -280,7 +280,7 @@ export function DevAnimationPanel({ animation, locked = false, newRequestId = de
         {authored.assets.map((asset, a) => <fieldset key={a} disabled={busy}><legend>Asset {a + 1}</legend>
           {field(`animation-asset-${a}-id`, "Asset id", asset.id, (value) => patchAsset(a, { id: value }), `$.assets[${a}].id`)}
           {field(`animation-asset-${a}-artifact`, "Image artifact id", asset.artifactId, (value) => patchAsset(a, { artifactId: value }), `$.assets[${a}].artifactId`)}
-          {field(`animation-asset-${a}-version`, "Exact version (sha256:…)", asset.artifactVersionId, (value) => patchAsset(a, { artifactVersionId: value }), `$.assets[${a}].artifactVersionId`)}
+          {field(`animation-asset-${a}-version`, "Opaque artifact version ID", asset.artifactVersionId, (value) => patchAsset(a, { artifactVersionId: value }), `$.assets[${a}].artifactVersionId`)}
           <button type="button" onClick={() => patch({ assets: authored.assets.filter((_, i) => i !== a) })}>Remove asset {a + 1}</button>
         </fieldset>)}
         <button type="button" onClick={() => patch({ assets: [...authored.assets, { id: `asset-${authored.assets.length + 1}`, artifactId: "", artifactVersionId: "" }] })}>Add an image asset</button>
@@ -320,7 +320,9 @@ export function DevAnimationPanel({ animation, locked = false, newRequestId = de
       <dl>
         <dt>Verified by the host</dt><dd data-verification>{result.verification.codec}, average frame rate {result.verification.averageFrameRate}, time base {result.verification.timeBase}, every frame time exact: {result.verification.ptsExact ? "yes" : "no"}</dd>
         <dt>Frame set digest</dt><dd><code data-frame-set-sha256>{result.frameSetSha256}</code></dd>
-        <dt>Video</dt><dd><code>{result.video.artifactId}</code> <code>{result.video.artifactVersionId}</code> ({result.video.sizeBytes ?? "?"} bytes)</dd>
+        <dt>Video artifact ID</dt><dd><code>{result.video.artifactId}</code></dd>
+        <dt>Opaque artifact version ID</dt><dd><code>{result.video.artifactVersionId}</code></dd>
+        <dt>Video content SHA-256</dt><dd><code>{result.video.sha256}</code> ({result.video.sizeBytes ?? "?"} bytes)</dd>
         <dt>Manifest</dt><dd><code>{result.manifestArtifact.artifactId}</code></dd>
         <dt>Image assets</dt><dd>{result.assetCount}</dd>
       </dl>

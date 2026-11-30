@@ -1,7 +1,7 @@
 import React from "react";
 import { MediaDevProjectTimelineError } from "@audio-video/client/dev-project-timeline";
 import type {
-  DevOwnedArtifact,
+  DevProjectSourceArtifact,
   DevProject,
   DevProjectRevision,
   DevRevisionRead,
@@ -15,7 +15,7 @@ import { compareProjectRevisions, type ProjectRevisionComparison } from "./proje
 
 /** Typed loopback development host boundary. */
 export type DevProjectTimelineWorkspacePort = Pick<MediaDevProjectTimelineClient,
-  "getOwnedArtifact" | "getProject" | "getRevision" | "createTimeline" | "editTimeline" | "restoreRevision">;
+  "getProjectSourceArtifact" | "getProject" | "getRevision" | "createTimeline" | "editTimeline" | "restoreRevision">;
 
 export interface DevProjectTimelineWorkspaceScreenProps {
   readonly client: DevProjectTimelineWorkspacePort;
@@ -36,9 +36,12 @@ type ViewState =
   | { readonly kind: "busy"; readonly project: DevProject; readonly revision: DevProjectRevision; readonly message: string }
   | { readonly kind: "unknown"; readonly project: DevProject; readonly revision: DevProjectRevision; readonly pending: PendingOperation; readonly retryConfirmed: boolean; readonly message: string };
 type ObservedRevision = { readonly scopeKey: string; readonly revision: DevProjectRevision };
-type ObservedArtifact = { readonly scopeKey: string; readonly artifact: DevOwnedArtifact };
+type ObservedArtifact = { readonly scopeKey: string; readonly artifact: DevProjectSourceArtifact };
 const ID_PATTERN = "[A-Za-z0-9][A-Za-z0-9._:\\x2d]{0,127}";
 const ID = new RegExp(`^${ID_PATTERN}$`, "u");
+const SHA256 = /^[0-9a-f]{64}$/u;
+const isOpaqueArtifactVersionId = (value: string): boolean => ID.test(value)
+  && !/^sha256:[0-9a-f]{64}$/u.test(value) && !/^[0-9a-f]{64}$/u.test(value);
 const DECIMAL = /^(0|[1-9][0-9]*)$/u;
 const MAX_INT64 = 9_223_372_036_854_775_807n;
 let requestCounter = 0;
@@ -439,14 +442,17 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
     setObservedArtifactRecord(null);
     setBusy(`Reading exact owner source artifact ${id}…`);
     try {
-      const artifact = await client.getOwnedArtifact(id);
-      if (artifact.tenantId !== project.tenantId || artifact.principalId !== view.project.ownerPrincipalId
-        || artifact.artifactId !== id || artifact.artifactVersionId !== `sha256:${artifact.sha256}`) {
+      const artifact = await client.getProjectSourceArtifact(project.projectId, id);
+      if (artifact.scope !== "DEV_ONLY" || artifact.projectId !== project.projectId
+        || artifact.tenantId !== project.tenantId || artifact.principalId !== view.project.ownerPrincipalId
+        || artifact.artifactId !== id || !isOpaqueArtifactVersionId(artifact.artifactVersionId)
+        || !SHA256.test(artifact.sha256) || !Number.isSafeInteger(artifact.sizeBytes) || artifact.sizeBytes < 1
+        || !Number.isFinite(Date.parse(artifact.observedAt))) {
         throw new Error("Source artifact identity did not match the DEV_ONLY project owner.");
       }
       setObservedArtifactRecord({ scopeKey, artifact });
       setReady(view.project, view.revision,
-        `Read exact owner artifact ${artifact.artifactId} at immutable version ${artifact.artifactVersionId}.`);
+        `Observed owner artifact ${artifact.artifactId} at immutable version ${artifact.artifactVersionId}; source-use rights remain separate.`);
     } catch (error) {
       const denied = error instanceof Error && "code" in error
         && (error as { code?: unknown }).code === "ARTIFACT_READ_PERMISSION_REQUIRED";
@@ -650,7 +656,7 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
       </form>
       <section aria-labelledby="clip-editor-title">
         <h4 id="clip-editor-title">Attach an exact source version</h4>
-        <p>Adding a clip stores an owner-readable artifact version and declared rational source and story times. This DEV_ONLY editor does not verify decoder clock mapping, current rights, or render output; overlap and transition behavior are not defined here.</p>
+        <p>Adding a clip stores an owner-readable artifact version and declared rational source and story times. The metadata observation is not source-use authorization; this DEV_ONLY editor does not verify decoder clock mapping, current rights, or render output. Overlap and transition behavior are not defined here.</p>
         <form id="source-artifact-form" onSubmit={(event) => void readSourceArtifact(event)}>
           <label htmlFor="source-artifact-id">Source artifact ID to inspect</label>
           <input id="source-artifact-id" value={sourceArtifactLookupId}
@@ -659,7 +665,7 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
           <button type="submit" disabled={locked || !ID.test(sourceArtifactLookupId.trim())}>Read source artifact</button>
         </form>
         {observedArtifact && <p aria-label="Inspected source artifact">
-          {observedArtifact.fileName} · {observedArtifact.contentType} · <code>{observedArtifact.artifactId}</code> · immutable version <code>{observedArtifact.artifactVersionId}</code>
+          {observedArtifact.fileName} · {observedArtifact.contentType} · {observedArtifact.sizeBytes} bytes · <code>{observedArtifact.artifactId}</code> · immutable version <code>{observedArtifact.artifactVersionId}</code> · SHA-256 <code>{observedArtifact.sha256}</code> · observed at {observedArtifact.observedAt}
         </p>}
         <form id="clip-form" onSubmit={(event) => { event.preventDefault(); if (clipDraft) void edit({ type: "putClip", clip: clipDraft }); }}>
           <label htmlFor="clip-id">Clip ID</label>

@@ -192,6 +192,7 @@ class MediaDevJobRestartRecoveryIT {
             byte[] receiptBeforeKill = Files.readAllBytes(receiptC);
             long outMtimeBeforeKill = Files.getLastModifiedTime(opDir(f, idC).resolve("out.bin")).toMillis();
             String outShaBeforeKill = sha256(Files.readAllBytes(opDir(f, idC).resolve("out.bin")));
+            long artifactRowsBeforeKill = artifactRows(f);
             long versionBeforeKill = get(f, owner, idC).path("version").asLong();
 
             launcher.destroyForcibly();
@@ -239,6 +240,10 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(Files.exists(opDir(f, idC).resolve("out.bin"))).isTrue();
             assertThat(Files.readAllBytes(receiptC)).isEqualTo(receiptBeforeKill);
             assertThat(Files.getLastModifiedTime(opDir(f, idC).resolve("out.bin")).toMillis()).isEqualTo(outMtimeBeforeKill);
+            assertThat(artifactRows(f)).as("unresolved recovered output was not package-registered")
+                    .isEqualTo(artifactRowsBeforeKill);
+            assertThat(jobEventCount(f, idC, "media.job.completed"))
+                    .as("UNKNOWN recovery emitted no completed intent").isZero();
             try (Stream<Path> reached = Files.list(f.gate)) {
                 assertThat(reached.map(p -> p.getFileName().toString()).filter(n -> n.startsWith("reached-")).toList())
                         .as("no job was dispatched again after the restart").isEmpty();
@@ -1156,6 +1161,35 @@ class MediaDevJobRestartRecoveryIT {
             try (var rows = statement.executeQuery()) {
                 assertThat(rows.next()).isTrue();
                 return rows.getInt(1);
+            }
+        }
+    }
+
+    private static long artifactRows(Fixture f) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?")) {
+            statement.setString(1, f.tenant);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                return rows.getLong(1);
+            }
+        }
+    }
+
+    private static long jobEventCount(Fixture f, String jobId, String eventType) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM media_processing_lifecycle_outbox "
+                             + "WHERE tenant_id=? AND aggregate_type='processing-job' AND aggregate_id=? AND event_type=?")) {
+            statement.setString(1, f.tenant);
+            statement.setString(2, jobId);
+            statement.setString(3, eventType);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                return rows.getLong(1);
             }
         }
     }

@@ -245,7 +245,7 @@ ownerDefinedDevelopmentOnlyApiCandidate:
       disposition: supporting exact-version byte-read used by content helper methods; not one of PXD-232's seven operations
       ownerDefinedConsumerBindings:
         - id: media.dev.http-support.j12-animation-preview.v1
-          decisionRef: .product-experience/decision-log.md#PXD-265
+          decisionRef: .product-experience/decision-log.md#PXD-271
           journeyRef: J-12
           actionRef: media.action.inspect-output-preview-and-version
           operationRef: media.operation.action.inspect-output-preview-and-version
@@ -253,7 +253,9 @@ ownerDefinedDevelopmentOnlyApiCandidate:
           path: /dev/v1/artifacts/{artifactId}/content
           request:
             artifactId: exact artifactId returned by the same DEV_ONLY animation render
-            ifMatch: exact sha256 artifactVersionId returned by the same render
+            query:
+              versionId: exact opaque artifactVersionId returned by the same render
+            ifMatch: strong sha256:<registered content digest> for that exact version
             trustedScope: authenticated DEV_ONLY host tenant and principal; no caller identity headers or body fields
           response:
             content: exact immutable artifact bytes and registered Content-Type
@@ -262,12 +264,199 @@ ownerDefinedDevelopmentOnlyApiCandidate:
           scope: J-12 local animation preview consumer only; this does not add an operation to PXD-232's seven route/SDK pairs
           runtimeAdmission: NOT_ADMITTED
           journeyAcceptance: OPEN
+        - id: media.dev.http-support.j13-spatial-download.v1
+          decisionRef: .product-experience/decision-log.md#PXD-271
+          journeyRef: J-13
+          actionRef: media.action.inspect-output-preview-and-version
+          operationRef: media.operation.action.inspect-output-preview-and-version
+          method: GET
+          path: /dev/v1/artifacts/{artifactId}/content
+          request:
+            artifactId: exact artifactId returned by the same PXD-253 export and confirmed by reopened output metadata
+            query:
+              versionId: exact opaque artifactVersionId returned by that reopened metadata
+            ifMatch: strong sha256:<registered content digest> for that exact version
+            trustedScope: authenticated DEV_ONLY host tenant and principal; no caller identity headers or body fields
+          response:
+            content: exact immutable GLB bytes and registered Content-Type
+            consumerVerification: verify returned byte count, Content-Type and SHA-256 against the same registered artifact version before download
+          refusal: missing or mismatched artifact/version/digest, foreign tenant/principal, unavailable bytes, integrity failure, or size ceiling prevents content release or download
+          scope: J-13 local GLB download/readback only; this does not add an operation to PXD-232's seven route/SDK pairs
+          runtimeAdmission: NOT_ADMITTED
+          journeyAcceptance: OPEN
+    - path: /dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata
+      disposition: project-scoped DEV_ONLY metadata selector read; excluded from PXD-232's seven route/SDK operation pairs
+      ownerDefinedConsumerBindings:
+        - id: media.dev.http-support.j18-project-source-metadata.v1
+          decisionRef: .product-experience/decision-log.md#PXD-272
+          journeyRef: J-18
+          screenRef: media.view.compose-media
+          actionRef: media.action.select-project-source-version
+          operationRef: media.operation-slice.inspect-project-source-metadata
+          method: GET
+          path: /dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata
+          sdkSource: libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient.getProjectSourceArtifact
+          request:
+            path: exact projectId and artifactId; no body or caller-supplied identity
+            trustedScope: verified DEV_ONLY host tenant and principal; project and artifact must both resolve within that owner scope
+            currentPermissions: [media:project:dev:read, media:artifact:read]
+            enforcement: current media:project:dev:read at the route guard, then current media:artifact:read for the exact owner artifact on every request
+            ownerScope: project and workspace resolve under the authenticated tenant/principal; artifact resolves to that same owner scope
+          response:
+            fields: [projectId, artifactId, artifactVersionId, fileName, contentType, sizeBytes, sha256, observedAt, scope]
+            identity: opaque artifactVersionId and SHA-256 are separate values from one exact persisted artifact record
+            scope: DEV_ONLY
+            omitted: [objectReference, rawMetadata, contentBytes, sourceUseRightsDecision, availabilityClaim]
+          refusal: missing or stale project/artifact read permission, absent or foreign owner scope, or incomplete/mismatched version metadata returns a typed denial/unavailable result; never substitute a different version
+          httpRefusalMapping: foreign project returns 403; absent or foreign owner artifact returns 404
+          boundary: metadata observation only; attachment, preview bytes, processing, render, and delivery require their separate exact-version and current effect-specific checks
+          canonicalApi: unchanged; no route or response field is added to /api/v1
+          runtimeAdmission: NOT_ADMITTED
+          journeyAcceptance: OPEN
+        - id: media.dev.http-support.j01-project-source-metadata.v1
+          decisionRef: .product-experience/decision-log.md#PXD-275
+          journeyRef: J-01
+          screenRef: media.view.work-in-project
+          actionRef: media.action.select-project-source-version
+          operationRef: media.operation-slice.inspect-project-source-metadata
+          method: GET
+          path: /dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata
+          sdkSource: libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient.getProjectSourceArtifact
+          request:
+            path: exact opened projectId and selected artifactId; no body or caller-supplied identity
+            trustedScope: verified DEV_ONLY host tenant and principal; project, workspace, and artifact must resolve within that owner scope
+            currentPermissions: [media:project:dev:read, media:artifact:read]
+            enforcement: current media:project:dev:read at the route guard, then current media:artifact:read for the exact owner artifact on every request
+          response:
+            fields: [projectId, artifactId, artifactVersionId, fileName, contentType, sizeBytes, sha256, observedAt, scope]
+            identity: opaque artifactVersionId and SHA-256 are separate values from one exact persisted artifact record
+            scope: DEV_ONLY
+            omitted: [objectReference, rawMetadata, contentBytes, sourceUseRightsDecision, availabilityClaim]
+          refusal: missing or stale permission, incomplete metadata, or owner-scope mismatch returns unavailable/denied without version substitution
+          httpRefusalMapping: foreign project returns 403; absent or foreign owner artifact returns 404
+          boundary: optional metadata observation only; project creation stays source-free, and attachment, bytes, processing, render, and delivery require separate exact-version and current effect-specific checks
+          canonicalApi: unchanged; no route or response field is added to /api/v1
+          runtimeAdmission: NOT_ADMITTED
+          journeyAcceptance: OPEN
+    - path: /dev/v1/projects/{projectId}/storyboard-scene-graphs/resolve
+      disposition: supporting exact-version storyboard metadata query; excluded from canonical API/route and SDK counts
+      ownerDefinedConsumerBindings:
+        - id: media.dev.http-support.arrange-scenes-scene-graph-read.v1
+          decisionRef: .product-experience/decision-log.md#PXD-277
+          screenRef: media.view.arrange-scenes
+          operationRef: media.operation-slice.inspect-storyboard-scene-graphs
+          method: POST
+          path: /dev/v1/projects/{projectId}/storyboard-scene-graphs/resolve
+          requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-storyboard-scene-graphs/ownerWireSchema/requestSchema
+          resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-storyboard-scene-graphs/ownerWireSchema/resultSchema
+          request:
+            body: exact-P1-scenePlanRef-projectRevisionRef-timelineRef-and-ordered-sceneRefs; tenantId-is-derived-from-host-and-omitted-from-body
+            pathProjectId: must-equal-projectId-in-scenePlanRef-projectRevisionRef-timelineRef-and-every-sceneRef
+            trustedScope: verified-DEV_ONLY-host-tenant-principal-and-current-authorized-workspace
+            hostProfile: loopback-only-project-timeline-DEV_ONLY-host; requires MEDIA_PROJECT_TIMELINE_DEV_ENABLED=true
+            currentPermissions: [media:project:dev:read, media:artifact:read]
+            enforcement: recheck project/workspace read authority and exact artifact metadata-read authority for each referenced ArtifactVersion on every call
+          response:
+            schema: exact-P1-inspect-storyboard-scene-graphs-result
+            resolvedExact: return every exact SceneGraph in the same request order with the exact ProjectRevision/Timeline context, asset/artifact-version refs, and integrity-only digest
+            rightsAndReview: sourceRightsDisposition=UNKNOWN and reviewDisposition=UNKNOWN; renderAdmission=NOT_ADMITTED
+            omitted: [contentBytes, objectReference, enginePrivatePayload, sourceUseApproval, reviewApproval]
+            partialResult: forbidden; any unresolved exact reference returns an empty sceneGraphs list with a typed resolution
+          refusal:
+            INVALID_REQUEST: malformed-or-extra-field-selector-or-path-body-project-mismatch
+            ACCESS_DENIED: missing-current-DEV_ONLY-project-or-artifact-metadata-read-authority
+            NOT_FOUND_IN_CALLER_SCOPE: absent-or-nonvisible-exact-reference-without-global-existence-detail
+            STALE: requested-exact-ProjectRevision-Timeline-or-version-no-longer-matches-current-authorized-snapshot
+            UNKNOWN: source-membership-or-integrity-cannot-be-established; return-no-partial-sceneGraphs
+            UNAVAILABLE: owner-read-failure-or-invalid-out-of-contract-result
+          boundary: metadata-only observation; no bytes, writes, storyboard save, source-use rights, review approval, generation, render, or delivery
+          canonicalApi: unchanged; no route or response field is added to /api/v1
+          productionManifest: excluded from config/route-manifest.json and contracts/openapi/media.yaml
+          pairCount: excluded from PXD-232 route/SDK pair population
+          runtimeAdmission: NOT_ADMITTED
+          journeyAcceptance: OPEN
+    - path: /dev/v1/projects/{projectId}/revisions/{revisionId}
+      disposition: supporting exact-ID, owner-scoped revision observation; excluded from PXD-232's seven route/SDK pairs
+      ownerDefinedConsumerBindings:
+        - id: media.dev.http-support.j18-observed-project-revision-read.v1
+          decisionRef: .product-experience/decision-log.md#PXD-280
+          journeyRef: J-18
+          actionRef: media.action.restore-observed-project-revision
+          method: GET
+          path: /dev/v1/projects/{projectId}/revisions/{revisionId}
+          canonicalOperationRef: null
+          canonicalOperationEquivalence: NOT_ESTABLISHED; P1 has no arbitrary historical-revision query, and media.operation-slice.inspect-project returns only the current head or the original creation receipt
+          request:
+            pathOnly: exact opaque projectId and revisionId; no query, body, or caller-supplied tenant/principal identity
+            clientEligibility: revisionId must be an immutable revision previously observed by this client and retained in the same active workspace session; this endpoint does not enumerate revision history
+            serverEnforcement: independently recheck current caller tenant/principal scope and project-read authority; the server does not infer prior client observation from the opaque revisionId
+            trustedScope: tenant and principal come only from the verified DEV_ONLY host identity
+            currentPermissions: [media:project:dev:read]
+            enforcement: recheck current project-read authority and project ownership for the exact projectId on every request
+          response:
+            fields: [revision, scope]
+            exactness: return only the requested projectId/revisionId and its immutable revision snapshot; never substitute the current head or another revision
+            scope: DEV_ONLY
+            omitted: [revisionHistory, sourceUseRightsDecision, renderOrDeliveryAuthority]
+          refusal:
+            INVALID_REQUEST: malformed-or-empty-projectId-or-revisionId
+            ACCESS_DENIED: missing-or-stale-current-project-read-authority
+            NOT_FOUND_IN_CALLER_SCOPE: exact-revision-absent-or-not-visible-without-global-existence-detail
+            UNKNOWN: owner-scope-or-exact-revision-cannot-be-established
+            UNAVAILABLE: owner-read-failure
+          boundary: read-only selection observation; does not enumerate history, prove global absence, establish source-use rights, or authorize restore by itself
+          canonicalApi: unchanged; no route or response field is added to /api/v1
+          productionManifest: excluded from config/route-manifest.json and contracts/openapi/media.yaml
+          pairCount: excluded from PXD-232 route/SDK pair population
+          runtimeAdmission: NOT_ADMITTED
+          journeyAcceptance: OPEN
+    - path: /dev/v1/projects/{projectId}/restore
+      disposition: supporting DEV_ONLY exact-revision restore command; excluded from PXD-232's seven route/SDK pairs
+      ownerDefinedConsumerBindings:
+        - id: media.dev.http-support.j18-observed-project-revision-restore.v1
+          decisionRef: .product-experience/decision-log.md#PXD-280
+          journeyRef: J-18
+          actionRef: media.action.restore-observed-project-revision
+          operationRef: media.operation.capability.media-project-restore
+          method: POST
+          path: /dev/v1/projects/{projectId}/restore
+          request:
+            contentType: application/json
+            requiredFields: [expectedHeadRevisionId, targetRevisionId, requestId]
+            additionalProperties: false
+            mappingToP1Semantics: path.projectId=media.operation.capability.media-project-restore.request.input2.payload.artifactId; body.targetRevisionId=input2.payload.versionId; body.expectedHeadRevisionId=parameters.expectedHeadRevisionId; body.requestId=requestId
+            p1WireProjection: NOT_EQUIVALENT; typed P1 user-intent input and versioned-project provenance are not serialized by this DEV_ONLY route
+            clientPrecondition: exact targetRevisionId was previously read and retained from the same active workspace session; no latest alias or target substitution
+            trustedScope: tenant and principal come only from the verified DEV_ONLY host identity; caller identity fields are forbidden
+            currentPermissions: [media:project:dev:read, media:project:dev:write]
+            enforcement: route rechecks current project-write authority and project ownership before the effect; client pre-read and post-readback separately require current project-read authority; atomically compare expectedHeadRevisionId with the exact current head
+            idempotency: requestId is stable within the authenticated tenant/principal scope and exact project, targetRevisionId, and expectedHeadRevisionId; same request identity reconciles the same restore, changed payload conflicts
+          response:
+            status: 201 returns only the DEV_ONLY route projection {revision,scope}; it is not the P1 result envelope or a restoreReceipt
+            candidateChecks: verify returned projectId and new revision identity, then re-read current head and confirm exact project, new head revision, parentRevisionId=expectedHeadRevisionId, new revision distinct from target and prior head, and content equal to the selected target snapshot
+            finality: HTTP 201 alone does not confirm success; confirm only after all exact post-readback checks pass
+            uncertainty: any incomplete, unavailable, or mismatched readback is UNKNOWN and must be reconciled with the same requestId and exact inputs
+          refusal:
+            INVALID_REQUEST: malformed-or-extra-field-request-or-path/body-project-mismatch
+            ACCESS_DENIED: missing-or-stale-current-project-write-authority
+            NOT_FOUND_IN_CALLER_SCOPE: target-revision-absent-or-not-visible-without-global-existence-detail
+            CONFLICT: expectedHeadRevisionId-is-stale-or-requestId-reused-with-different-inputs
+            UNKNOWN: restore-or-readback-finality-cannot-be-established; reconcile-same-requestId
+            UNAVAILABLE: owner-write-or-readback-failure
+          boundary: creates one immutable successor by atomic compare-and-set; never rewinds or deletes history, restores historical membership/policy/rights, or reverses render, export, review, rights, or delivery effects; distinct from PXD-075 local-draft Undo/Redo
+          canonicalApi: unchanged; no route or response field is added to /api/v1
+          productionManifest: excluded from config/route-manifest.json and contracts/openapi/media.yaml
+          pairCount: excluded from PXD-232 route/SDK pair population
+          runtimeAdmission: NOT_ADMITTED
+          journeyAcceptance: OPEN
     - path: /dev/v1/simulations
       disposition: simulation creation route; excluded from PXD-232's seven operations
       ownerDefinedConsumerBindings:
         - id: media.dev.http-support.j15-hosted-simulation-run.v1
-          decisionRef: .product-experience/decision-log.md#PXD-244
+          decisionRef: .product-experience/decision-log.md#PXD-273
           journeyRef: J-15
+          actionRef: media.action.run-dev-only-simulation
+          operationRef: media.operation-slice.run-dev-only-simulation
           method: POST
           path: /dev/v1/simulations
           sdkSource: libs/audio-video-client/src/dev-simulation.ts
@@ -281,13 +470,15 @@ ownerDefinedDevelopmentOnlyApiCandidate:
             requestId: bounded opaque ID scoped by the authenticated DEV_ONLY tenant and principal
             scenario:
               schema: media.dev.simulation-scenario.v1
+              exactExampleRef: .product-experience/decision-log.md#PXD-244
+              example: exact PXD-244 undamped-spring inputs and analytic oracle; no alternate source-free seed is implied by this binding
               requiredFields: [model, initial, solver]
               optionalFields: [constraints, validation, render]
               unknownFields: rejected before solver work or artifact registration
               unitValues: explicit quantity value and unit; dimensions checked by the solver boundary
               bounds: maxAcceptedSteps=10000; maxIterations=100000; maxConstraints=16; duration<=100000s; duration/minStep<=4000000
             identity: authenticated DEV_ONLY host tenant and principal; caller identity is not accepted from the body
-            permissions: [media:artifact:read, media:artifact:create]
+            permissions: [media:project:dev:write, media:artifact:read, media:artifact:create]
             idempotency: same authenticated scope, requestId and canonical scenario returns the stored output; changed scenario returns 409
           response:
             contentType: application/json
@@ -298,18 +489,20 @@ ownerDefinedDevelopmentOnlyApiCandidate:
             outcomeValues: [COMPLETED, ABSTAINED]
             identity: simulationId equals resultArtifact.artifactId; lineage requestId and scenarioSha256 bind the submitted scenario
             artifacts: immutable result JSON and optional exact-version PNG/MP4 siblings; no raw bytes are embedded
-            evidenceClass: SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
+            readback: exact resultArtifact identity is reopened by the J-15 result-inspection binding; optional plots retain their exact sibling artifact versions
+            evidenceClass: DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
             productionEligible: false
           refusal:
-            - 403 when DEV_ONLY artifact read/create permission is absent
+            - 403 ARTIFACT_PERMISSION_REQUIRED when current DEV_ONLY project-write, artifact-read, or artifact-create permission is absent
             - 409 SIMULATION_REQUEST_ID_REUSED when the same scoped requestId carries a different canonical scenario
             - 422 with the invalid scenario path for unit, dimension, non-finite, model, or budget violations before solver/artifact effects
-            - 429 when bounded DEV_ONLY simulation capacity is exhausted
+            - 429 RENDER_CAPACITY_EXHAUSTED when bounded DEV_ONLY simulation capacity is exhausted
             - 502 SIMULATION_OUTPUT_REGISTRATION_FAILED when immutable output registration is not confirmed
             - 503 SIMULATION_OUTCOME_UNKNOWN when the encoder/worker outcome cannot be confirmed; retry uses the exact same requestId and scenario
           canonicalOperationRef: null
-          canonicalOperationEquivalence: NOT_ESTABLISHED; P1 media.operation.action.submit-simulation (action media.action.submit-simulation) requests versioned world/plan admission with different request and finality semantics
-          scope: PXD-244 J-15 DEV_ONLY hosted spring example and its same-route fault/replay coverage; excluded from PXD-232 and production HTTP/OpenAPI denominators
+          canonicalOperationEquivalence: NOT_ESTABLISHED; canonical P1 media.operation.action.submit-simulation remains the versioned world/plan async command, while this action accepts a source-free scenario and returns local simulation output
+          p1MachineState: NONE; this synchronous DEV_ONLY solver route creates no canonical project, processing job, or simulation-world run
+          scope: PXD-273 successor binding for the exact PXD-244 J-15 DEV_ONLY hosted spring example and its same-route fault/replay coverage; excluded from PXD-232 and production HTTP/OpenAPI denominators
           runtimeAdmission: NOT_ADMITTED
           journeyAcceptance: OPEN
         - id: media.dev.http-support.j14-pxd252-newton-simulation-run.v1
@@ -340,7 +533,8 @@ ownerDefinedDevelopmentOnlyApiCandidate:
             exactReplayStatus: 200
             scope: DEV_ONLY
             outcomeValues: [COMPLETED, ABSTAINED]
-            evidenceClass: SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
+            evidenceClass: DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE
+            evidenceClassSourceRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-14/developmentOnlyExample/evidenceClass
             productionEligible: false
           idempotency: same authenticated scope, requestId and canonical scenario returns the stored output; changed scenario conflicts; no automatic client retry after an unconfirmed response
           canonicalActionRef: null

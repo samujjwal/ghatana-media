@@ -58,7 +58,11 @@ public final class MediaSourceAuthorizationContracts {
         public boolean idpVerified() { return assurance.idpVerified(); }
     }
 
-    /** Exact processing identity passed to a trusted source/policy authority. */
+    /**
+     * Exact processing identity passed to a trusted source/policy authority. {@code sourceVersionId} is canonical;
+     * the older {@code sourceVersion} field remains only as a digest-derived compatibility view. A blank ID is
+     * accepted only by the compatibility constructor and cannot be admitted.
+     */
     public record Request(
             String tenantId,
             String principalId,
@@ -71,7 +75,8 @@ public final class MediaSourceAuthorizationContracts {
             String providerVersion,
             ProcessingBoundary processingBoundary,
             String processingRegion,
-            ProviderDataRetention providerRetention) {
+            ProviderDataRetention providerRetention,
+            String sourceVersionId) {
         public Request {
             tenantId = required(tenantId, "tenantId");
             principalId = required(principalId, "principalId");
@@ -79,8 +84,9 @@ public final class MediaSourceAuthorizationContracts {
             sourceVersion = Objects.requireNonNull(sourceVersion, "sourceVersion");
             sourceSha256 = digest(sourceSha256, "sourceSha256");
             if (!sourceVersion.value().equals("sha256:" + sourceSha256)) {
-                throw new IllegalArgumentException("source version and digest must identify the same bytes");
+                throw new IllegalArgumentException("legacy source-version view and digest must match");
             }
+            sourceVersionId = optionalVersionId(sourceVersionId);
             operation = token(operation, "operation");
             purpose = required(purpose, "purpose").toLowerCase(Locale.ROOT);
             providerId = required(providerId, "providerId");
@@ -89,11 +95,30 @@ public final class MediaSourceAuthorizationContracts {
             processingRegion = required(processingRegion, "processingRegion").toLowerCase(Locale.ROOT);
             providerRetention = Objects.requireNonNull(providerRetention, "providerRetention");
         }
+
+        /** Compatibility constructor: request creation succeeds, but absence of canonical ID fails closed at admission. */
+        public Request(
+                String tenantId,
+                String principalId,
+                String artifactId,
+                ArtifactVersion sourceVersion,
+                String sourceSha256,
+                String operation,
+                String purpose,
+                String providerId,
+                String providerVersion,
+                ProcessingBoundary processingBoundary,
+                String processingRegion,
+                ProviderDataRetention providerRetention) {
+            this(tenantId, principalId, artifactId, sourceVersion, sourceSha256, operation, purpose,
+                    providerId, providerVersion, processingBoundary, processingRegion, providerRetention, "");
+        }
     }
 
     /**
-     * Authority-issued evidence. Its constructor enforces the binding and scope invariants;
-     * authenticity and current revocation are established by the trusted {@link Authority}.
+     * Authority-issued evidence. {@code sourceVersionId} is the canonical opaque identity; {@code sourceVersion}
+     * remains the digest-derived compatibility view and {@code sourceSha256} is its separate integrity binding.
+     * Evidence built through the legacy overload has no sourceVersionId and never matches an exact request.
      */
     public record Evidence(
             String authorityId,
@@ -123,7 +148,8 @@ public final class MediaSourceAuthorizationContracts {
             String sourceClockEvidenceRef,
             long revocationEpoch,
             Instant verifiedAt,
-            Instant expiresAt) {
+            Instant expiresAt,
+            String sourceVersionId) {
         public Evidence {
             authorityId = required(authorityId, "authorityId");
             decisionId = required(decisionId, "decisionId");
@@ -134,8 +160,9 @@ public final class MediaSourceAuthorizationContracts {
             sourceVersion = Objects.requireNonNull(sourceVersion, "sourceVersion");
             sourceSha256 = digest(sourceSha256, "sourceSha256");
             if (!sourceVersion.value().equals("sha256:" + sourceSha256)) {
-                throw new IllegalArgumentException("source version and digest must identify the same bytes");
+                throw new IllegalArgumentException("legacy source-version view and digest must match");
             }
+            sourceVersionId = optionalVersionId(sourceVersionId);
             operation = token(operation, "operation");
             purpose = required(purpose, "purpose").toLowerCase(Locale.ROOT);
             providerId = required(providerId, "providerId");
@@ -186,12 +213,52 @@ public final class MediaSourceAuthorizationContracts {
             }
         }
 
+        /** Compatibility constructor; evidence without a canonical source ID cannot match an exact request. */
+        public Evidence(
+                String authorityId,
+                String decisionId,
+                String tenantId,
+                String principalId,
+                String sourceOwnerId,
+                String artifactId,
+                ArtifactVersion sourceVersion,
+                String sourceSha256,
+                String operation,
+                String purpose,
+                String providerId,
+                String providerVersion,
+                ProcessingBoundary processingBoundary,
+                String processingRegion,
+                ProviderDataRetention providerRetention,
+                Set<String> allowedOperations,
+                Set<String> allowedRegions,
+                Set<ProviderDataRetention> allowedProviderRetentions,
+                String rightsDecisionId,
+                String policyDecisionId,
+                String policyVersion,
+                SourceKind sourceKind,
+                HumanConsentDisposition humanConsentDisposition,
+                String consentDecisionId,
+                String sourceClockEvidenceRef,
+                long revocationEpoch,
+                Instant verifiedAt,
+                Instant expiresAt) {
+            this(authorityId, decisionId, tenantId, principalId, sourceOwnerId, artifactId, sourceVersion,
+                    sourceSha256, operation, purpose, providerId, providerVersion, processingBoundary,
+                    processingRegion, providerRetention, allowedOperations, allowedRegions,
+                    allowedProviderRetentions, rightsDecisionId, policyDecisionId, policyVersion,
+                    sourceKind, humanConsentDisposition, consentDecisionId, sourceClockEvidenceRef,
+                    revocationEpoch, verifiedAt, expiresAt, "");
+        }
+
         public boolean matches(Request request) {
             return request != null
                     && tenantId.equals(request.tenantId())
                     && principalId.equals(request.principalId())
                     && artifactId.equals(request.artifactId())
                     && sourceVersion.equals(request.sourceVersion())
+                    && !sourceVersionId.isBlank()
+                    && sourceVersionId.equals(request.sourceVersionId())
                     && sourceSha256.equals(request.sourceSha256())
                     && operation.equals(request.operation())
                     && purpose.equals(request.purpose())
@@ -242,6 +309,11 @@ public final class MediaSourceAuthorizationContracts {
         return Set.copyOf(values == null ? Set.of() : values.stream()
                 .map(value -> required(value, "scope value").toLowerCase(Locale.ROOT))
                 .collect(java.util.stream.Collectors.toSet()));
+    }
+
+    private static String optionalVersionId(String value) {
+        if (value == null || value.isBlank()) return "";
+        return MediaRuntimeContracts.requireOpaqueArtifactVersionId(value);
     }
 
     private static String token(String value, String field) {

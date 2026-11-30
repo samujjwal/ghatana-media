@@ -17,8 +17,7 @@ export function createDevProjectOutputsClient(options: {
 }): DevProjectOutputsPort {
   const fetcher = options.fetch ?? fetch;
   const seg = (value: string): string => encodeURIComponent(value);
-  // Exact artifact versions are "sha256:<hex>"; a colon is a legal, unambiguous path character and the proxy
-  // allow-list rejects percent-escapes, so it is kept literal for the rights routes.
+  // Opaque artifact version IDs may contain a colon; the proxy permits literal colons but rejects percent-escapes.
   const idSeg = (value: string): string => encodeURIComponent(value).replace(/%3A/gu, ":");
   async function call(method: "GET" | "POST", path: string, body: unknown, mutating: boolean): Promise<DevHostResponse> {
     const token = options.bearerToken();

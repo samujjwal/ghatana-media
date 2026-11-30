@@ -18,6 +18,7 @@ import { MediaDevProjectTimelineClient } from './dev-project-timeline.js';
 import { MediaDevOnlyJobCancellationClient } from './dev-job-cancellation.js';
 import { MediaDevOnlyRenderExportClient } from './dev-render-export.js';
 import type { DevExportResult, DevRenderFormat } from './dev-render-export.js';
+import { MediaDevArtifactMetadataClient } from './dev-artifact-metadata.js';
 import { sameMediaRetention } from './retention-duration.js';
 import { isCanonicalMediaContentType } from './upload-validation.js';
 import {
@@ -40,6 +41,7 @@ const PRODUCTION_COMMAND_IDS: Readonly<Record<string, string>> = {
 const LOCAL_DEVELOPMENT_COMMAND_IDS: Readonly<Record<string, string>> = {
   'artifact upload': 'media.cli.local-development.artifact.upload',
   'artifact inspect': 'media.cli.local-development.artifact.inspect',
+  'artifact get': 'media.cli.local-development.artifact.get',
   'job get': 'media.cli.local-development.job.get',
   'job submit': 'media.cli.local-development.job.submit',
   'job cancel': 'media.cli.local-development.job.cancel',
@@ -60,13 +62,15 @@ const DEV_TYPED_ERROR_CODES: Readonly<Record<number, ReadonlySet<string>>> = {
   503: new Set(['RENDER_CODEC_UNAVAILABLE', 'DELIVERY_DESTINATION_UNAVAILABLE', 'EXPORT_AUTHORIZATION_UNAVAILABLE', 'DELIVERY_STATE_UNAVAILABLE']),
 };
 const DEV_TYPED_422_PATTERN = /^(?:RENDER|EXPORT|TIMELINE|TRACK|SOURCE)_[A-Z0-9_]{1,56}$/u;
-const PRODUCTION_USAGE = 'Usage: ghatanamedia-api artifact inspect --endpoint URL --tenant ID --principal ID --artifact ID | job get --endpoint URL --tenant ID --principal ID --job ID [--request-id ID] | job submit --endpoint URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] | job cancel --endpoint URL --tenant ID --principal ID --job ID --request-id ID --expected-version N [--reason USER_REQUEST|POLICY_CHANGE|ADMINISTRATIVE_STOP]';
-const LOCAL_DEVELOPMENT_USAGE = 'Usage: ghatanamedia-api-dev artifact upload --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --content-type TYPE --classification CLASS --retention PERIOD --idempotency-key KEY | artifact inspect --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID | job get --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID [--request-id ID] [--await-finality-ms N] | job submit --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] [--await-finality-ms N] | job cancel --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID --request-id ID [--expected-version N] | batch run --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --confirm-sha256 sha256:HEX';
+const PRODUCTION_USAGE = 'Usage: ghatanamedia-api artifact inspect --endpoint URL --tenant ID --principal ID --artifact ID | job get --endpoint URL --tenant ID --principal ID --job ID [--request-id ID] | job list --endpoint URL --tenant ID --principal ID --request-json JSON_OBJECT (NOT_ADMITTED) | job submit --endpoint URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] | job cancel --endpoint URL --tenant ID --principal ID --job ID --request-id ID --expected-version N [--reason USER_REQUEST|POLICY_CHANGE|ADMINISTRATIVE_STOP]';
+const LOCAL_DEVELOPMENT_USAGE = 'Usage: ghatanamedia-api-dev artifact upload --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --content-type TYPE --classification CLASS --retention PERIOD --idempotency-key KEY | artifact inspect --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID | artifact get --endpoint LOOPBACK_URL --tenant ID --principal ID --request-json {"artifactId":"ID","artifactVersionId":"OPAQUE_VERSION_ID"} | job get --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID [--request-id ID] [--await-finality-ms N] | job submit --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] [--await-finality-ms N] | job cancel --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID --request-id ID [--expected-version N] | batch run --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --confirm-sha256 sha256:HEX';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_REQUEST_TIMEOUT_MS = 300_000;
 const MAX_ENDPOINT_URL_CHARS = 8_192;
 const MAX_UPLOAD_BYTES = 2_147_483_648;
 const OPAQUE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const OPAQUE_ARTIFACT_VERSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u;
+const SHA256_VERSION_ID_PATTERN = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const REQUEST_ID_PATTERN = /^[\x21-\x7e]{1,255}$/u;
 const DEV_ONLY_ISSUER = 'urn:ghatana:media:dev-only';
 const DEV_ONLY_AUDIENCE = 'ghatana-media-dev';
@@ -97,6 +101,7 @@ const PRODUCTION_COMMAND_OPTIONS: Readonly<Record<string, readonly string[]>> = 
 
 const LOCAL_DEVELOPMENT_COMMAND_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   ...COMMAND_OPTIONS,
+  'artifact get': ['--endpoint', '--tenant', '--principal', '--request-json'],
   'job get': ['--endpoint', '--tenant', '--principal', '--job', '--request-id', '--await-finality-ms'],
   'job submit': ['--endpoint', '--tenant', '--principal', '--artifact', '--request-id', '--job-type', '--provider-hint', '--await-finality-ms'],
   'job cancel': ['--endpoint', '--tenant', '--principal', '--job', '--request-id', '--expected-version'],
@@ -112,6 +117,28 @@ const OPTIONAL_COMMAND_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   'job cancel': ['--expected-version', '--reason'],
   'project render': ['--format'],
 };
+
+function parseExactArtifactVersionRequest(raw: string): { artifactId: string; artifactVersionId: string } {
+  let input: unknown;
+  try { input = JSON.parse(raw) as unknown; }
+  catch { throw new Error('--request-json must be valid JSON.'); }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('--request-json must be one closed object.');
+  }
+  const request = input as Record<string, unknown>;
+  if (Object.keys(request).length !== 2 || !Object.hasOwn(request, 'artifactId')
+    || !Object.hasOwn(request, 'artifactVersionId')) {
+    throw new Error('--request-json must contain exactly artifactId and artifactVersionId.');
+  }
+  const artifactId = request.artifactId;
+  const artifactVersionId = request.artifactVersionId;
+  if (typeof artifactId !== 'string' || !OPAQUE_ID_PATTERN.test(artifactId)
+    || typeof artifactVersionId !== 'string' || !OPAQUE_ARTIFACT_VERSION_ID_PATTERN.test(artifactVersionId)
+    || SHA256_VERSION_ID_PATTERN.test(artifactVersionId)) {
+    throw new Error('--request-json must contain a valid artifactId and an opaque non-digest artifactVersionId.');
+  }
+  return { artifactId, artifactVersionId };
+}
 
 function parseArguments(argv: readonly string[], channel: CliChannel): Arguments {
   const command = `${argv[0] ?? ''} ${argv[1] ?? ''}`;
@@ -149,6 +176,9 @@ function parseArguments(argv: readonly string[], channel: CliChannel): Arguments
   if (channel === 'production' && command === 'job cancel') optional.delete('--expected-version');
   for (const required of commandOptions[command]!.slice(3)) {
     if (!optional.has(required) && !values.has(required)) throw new Error(`Missing required option ${required}.`);
+  }
+  if (channel === 'local-development' && command === 'artifact get') {
+    parseExactArtifactVersionRequest(values.get('--request-json')!);
   }
   for (const [option, label] of [['--artifact', 'artifact ID'], ['--job', 'job ID'], ['--idempotency-key', 'idempotency key']] as const) {
     const value = values.get(option);
@@ -293,6 +323,7 @@ function hasLocalDevelopmentIdentityClaims(
     const requiredPermissions: Readonly<Record<string, readonly string[]>> = {
       'artifact upload': ['media:artifact:create', 'media:artifact:read', 'media:artifact:write'],
       'artifact inspect': ['media:artifact:read'],
+      'artifact get': ['media:artifact:read'],
       'job get': ['media:job:read'],
       'job submit': ['media:job:create'],
       'job cancel': ['media:job:cancel'],
@@ -972,6 +1003,22 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
       writeArtifact(artifact, bearerToken, args.command, commandIds);
       return;
     }
+    if (channel === 'local-development' && args.command === 'artifact get') {
+      const request = parseExactArtifactVersionRequest(args.values['--request-json']!);
+      const result = await new MediaDevArtifactMetadataClient(config)
+        .inspectArtifactVersion(request.artifactId, request.artifactVersionId);
+      if (containsCredential(result, bearerToken)) {
+        writeError('INVALID_MEDIA_RESPONSE', 'Media returned an artifact-version result containing credential material.',
+          {}, 1, args.command, commandIds);
+        return;
+      }
+      process.stdout.write(`${JSON.stringify({
+        schemaVersion: 'media.cli-result.v1',
+        commandId: commandIds[args.command],
+        result: canonicalizeJsonValue(result),
+      })}\n`);
+      return;
+    }
     if (args.command === 'artifact upload') {
       const artifact = await uploadArtifact(args, endpoint, bearerToken, requestTimeoutMs, (uploadId) => {
         knownUploadId = uploadId;
@@ -1201,6 +1248,17 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
       return;
     }
     if (error instanceof MediaClientError) {
+      if (channel === 'local-development' && args.command === 'artifact get') {
+        const code = ['INVALID_REQUEST', 'ACCESS_DENIED', 'NOT_FOUND_IN_CALLER_SCOPE', 'UNAVAILABLE']
+          .includes(error.detail.code)
+          ? error.detail.code
+          : error.statusCode === 403 ? 'ACCESS_DENIED' : undefined;
+        if (code !== undefined) {
+          writeError(code, 'The exact artifact-version metadata read did not succeed; no broader lookup was attempted.',
+            { statusCode: error.statusCode }, 1, args.command, commandIds);
+          return;
+        }
+      }
       const typed = error.statusCode === undefined ? undefined : error.statusCode === 422
         ? DEV_TYPED_422_PATTERN.test(error.detail.code) : DEV_TYPED_ERROR_CODES[error.statusCode]?.has(error.detail.code);
       if (DEV_RENDER_EXPORT_COMMANDS.has(args.command) && typed) {

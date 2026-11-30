@@ -60,7 +60,8 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
         return Optional.of(new Binding(
                 session.sessionId(), session.tenantId(), session.principalId(), purposeRef,
                 session.reconnectCount(), session.version(), session.lastSequence(), session.leaseExpiresAt(),
-                session.sourceVersion(), session.sourceCursor()));
+                session.sourceVersion(), session.sourceCursor(), session.sourceRef(),
+                session.sequenceStart(), session.clockDomainRef()));
     }
 
     @Override
@@ -170,6 +171,9 @@ final class MediaRuntimeCanonicalStreamFramePort implements CanonicalStreamFrame
                 && persisted.inFlightAttemptId().isBlank()
                 && java.util.Objects.equals(persisted.sourceVersion(), sourceVersion)
                 && java.util.Objects.equals(persisted.sourceCursor(), sourceCursor)
+                && java.util.Objects.equals(persisted.sourceRef(), expected.sourceRef())
+                && persisted.sequenceStart() == expected.sequenceStart()
+                && java.util.Objects.equals(persisted.clockDomainRef(), expected.clockDomainRef())
                 && persisted.finality() == StreamFinality.NONE
                 && (endOfStream
                         ? persisted.state() == StreamState.DRAINING

@@ -23,6 +23,7 @@ import java.util.regex.Pattern;
 
 import static com.ghatana.media.integration.MediaDevCompositeSupport.*;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.JSON;
+import static com.ghatana.media.integration.MediaDevLiveFixtures.storedArtifact;
 import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.ffmpeg;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.sha256;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -154,6 +155,7 @@ class MediaDevMultitrackCompositeIT {
         try (Host host = Host.start(POSTGRES, LOCALSTACK, Map.of("MEDIA_DEV_COMPOSITE_X264_PRESET", "slower"))) {
             Media media = generate(host.work.resolve("gen"));
             Placed placed = place(host, media, true);
+            String placedAVersion = placed.versions().get(placed.a());
             String path = "/dev/v1/composite-renders";
 
             // wrong tenant / principal / permission
@@ -162,17 +164,17 @@ class MediaDevMultitrackCompositeIT {
 
             // bad timeline: typed path (use the unattested-free project by re-attesting is not needed: the plan is checked first)
             String head = edit(host, placed.projectId(), placed.revisionId(), List.of(
-                    clip("c-trim", "video-main", placed.a(), media.videoA(), 3000, 5000, 4000, 2000)));
+                    clip("c-trim", "video-main", placed.a(), placedAVersion, 3000, 5000, 4000, 2000)));
             HttpResponse<String> trim = host.owner("POST", path, withRevision(request(placed, "f-trim", "BOTH"), head));
             assertThat(trim.statusCode()).as(trim.body()).isEqualTo(422);
             assertThat(trim.body()).contains("TRIM_OUT_OF_RANGE").contains("timeline.clips[c-trim].sourceOut");
             head = edit(host, placed.projectId(), head, List.of(Map.of("type", "removeClip", "clipId", "c-trim"),
-                    clip("c-ov", "video-main", placed.a(), media.videoA(), 0, 1000, 480, 1000)));
+                    clip("c-ov", "video-main", placed.a(), placedAVersion, 0, 1000, 480, 1000)));
             HttpResponse<String> overlap = host.owner("POST", path, withRevision(request(placed, "f-overlap", "BOTH"), head));
             assertThat(overlap.statusCode()).as(overlap.body()).isEqualTo(422);
             assertThat(overlap.body()).contains("TIMELINE_OVERLAP").contains("timeline.clips[c-ov].storyStart");
             head = edit(host, placed.projectId(), head, List.of(Map.of("type", "removeClip", "clipId", "c-ov"),
-                    clip("c-gap", "video-main", placed.a(), media.videoA(), 0, 1000, 4480, 1000)));
+                    clip("c-gap", "video-main", placed.a(), placedAVersion, 0, 1000, 4480, 1000)));
             HttpResponse<String> gap = host.owner("POST", path, withRevision(request(placed, "f-gap", "BOTH"), head));
             assertThat(gap.statusCode()).as(gap.body()).isEqualTo(422);
             assertThat(gap.body()).contains("TIMELINE_GAP").contains("timeline.clips[c-gap].storyStart");
@@ -230,9 +232,10 @@ class MediaDevMultitrackCompositeIT {
             // rights: a source with no statement at all is refused (403), a revoked one too, a replay included
             String vtt2 = host.upload("other-cues.vtt", "text/vtt", "WEBVTT\n\n00:00:00.500 --> 00:00:01.500\nNo statement\n"
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String vtt2Version = storedArtifact(POSTGRES, host.tenant, host.owner, vtt2).versionId();
             byte[] vtt2Bytes = "WEBVTT\n\n00:00:00.500 --> 00:00:01.500\nNo statement\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
             String swapped = edit(host, placed.projectId(), head, List.of(Map.of("type", "removeClip", "clipId", "c-gap"),
-                    clip("cap-1", "caption-main", vtt2, vtt2Bytes, 0, 4000, 0, 4000)));
+                    clip("cap-1", "caption-main", vtt2, vtt2Version, 0, 4000, 0, 4000)));
             HttpResponse<String> unattested = host.owner("POST", path, withRevision(request(placed, "f-nostatement", "BOTH"), swapped));
             assertThat(unattested.statusCode()).as(unattested.body()).isEqualTo(403);
             assertThat(unattested.body()).contains("RIGHTS_DECISION_DENIED").contains(vtt2);

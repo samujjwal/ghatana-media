@@ -862,6 +862,7 @@ capabilities:
     journeyRefs:
       - J-01
       - J-26
+      - J-18
     ownerDefinition:
       decisionId: MEDIA-OWNER-2026-10-08-PDP0-LEAF-OPERATION-BOUNDS-01
       capabilityIntentId: media.project.create
@@ -3322,7 +3323,7 @@ capabilities:
     operation: restore
     label: Restore project
     definitionState: IN_SCOPE_DRAFT
-    outcome: "Intended result: restore the versioned project while preserving revision history, current access policy, and source lineage, as required by the linked restore-project intent. The particular historical revision is not specified."
+    outcome: "Restore the exact selected committed ProjectRevision for the same tenant and project by creating one immutable successor revision. The successor is parented to the exact current head, advances the project head only by compare-and-set, and preserves prior history, current access policy, membership, and source lineage; it never restores historical policy or grants source-use rights."
     sourceScope:
       masterPlanSection: §6.2
       sourcePhrase: Create, inspect, update, search, organize, archive, version, duplicate/branch, collaborate/review and restore projects; source/derived assets, composition and project settings
@@ -3339,9 +3340,11 @@ capabilities:
       - versioned-project-state
     preconditions:
       - Verified actor/workspace and required delegated authority.
+      - The exact target ProjectRevision is committed and belongs to the same tenant and project as the selected versioned-project input.
+      - The exact expectedHeadRevisionId equals the authorized project's current head at commit; a stale head conflicts without mutation.
       - Inputs and references are available, validated, rights/consent eligible, and within declared bounds.
       - Capability, profile, license, policy, resource, and deployment admission are checked at the effect boundary.
-    supportedParameters: P0 defines no additional parameter fields in ownerDefinition.parameterSchema; this leaf's P0 ownerDefinition.typedInputSlots carry request meaning. No additional fields are implied; support, qualification, and runtime availability remain separate decisions.
+    supportedParameters: ownerDefinition.parameterSchema.expectedHeadRevisionId is the exact current project head required as the compare-and-set precondition; input2 is the exact same-project committed target ProjectRevision. No latest alias or implicit target is supported; support, qualification, and runtime availability remain separate decisions.
     constraints:
       - No product default/model/provider is inferred from names, package presence, tests, or source documentation.
       - Unsupported combinations remain explicit; no silent substitution.
@@ -3384,7 +3387,13 @@ capabilities:
     acceptanceCases:
       - given: Admitted typed inputs and an eligible binding for this exact leaf and requested dimensions.
         when: The actor invokes restore project.
-        then: The result is typed, traceable, and bounded; actual outputs and unsupported/estimated dimensions are disclosed.
+        then: One new immutable successor revision contains the selected target content, its parent is the prior current head, the project head advances atomically, and all earlier revisions remain unchanged.
+      - given: The expected head is stale, the target is missing, uncommitted, or outside the caller's project scope, or current write authority is absent.
+        when: The actor invokes restore project.
+        then: The operation conflicts or is denied without changing the project head or any revision; no target substitution or global-existence disclosure occurs.
+      - given: The exact target is also the exact current head.
+        when: The actor invokes restore project.
+        then: The operation creates one distinct immutable successor with the same selected content and parent equal to the previous head; it does not rewrite or reuse a revision identity.
       - given: An applicable precondition or qualification dimension is unknown, unsupported, or denied.
         when: The actor requests restore project.
         then: Execution is blocked or the request receives only an explicitly policy-permitted fallback; no support or finality is fabricated.
@@ -3470,6 +3479,7 @@ capabilities:
       - J-26
     ownerDefinition:
       decisionId: MEDIA-OWNER-2026-10-08-PDP0-LEAF-OPERATION-BOUNDS-01
+      successorDecisionRef: .product-experience/decision-log.md#PXD-279
       capabilityIntentId: media.project.restore
       ownerDisposition: JOURNEY_STEP_CAPABILITY
       decisionAuthority: user-delegated-Media-semantic-owner-under-EXECUTE-MEDIA-PDP-0-3-38-TASKS
@@ -3488,9 +3498,16 @@ capabilities:
       parameterSchema:
         type: object
         additionalProperties: false
-        required: []
-        properties: {}
-        emptyDisposition: NO_ADDITIONAL_PARAMETERS_REQUIRED_INPUTS_CARRY_THE_TYPED_INTENT_AND_REFERENCES
+        required:
+          - expectedHeadRevisionId
+        properties:
+          expectedHeadRevisionId:
+            type: string
+            format: opaque-version-id
+            pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]*$
+            minLength: 1
+            maxLength: 128
+        emptyDisposition: NOT_EMPTY; EXACT_CURRENT_HEAD_IS_REQUIRED_FOR_COMPARE_AND_SET
       successOutputs:
         - artifactType: versioned-project-state
           requiredOnSuccess: true
@@ -3498,12 +3515,17 @@ capabilities:
         REJECTED: []
         UNKNOWN_OUTCOME: []
       semanticOutcomeContract:
-        result: "Intended result: restore the versioned project while preserving revision history, current access policy, and source lineage, as required by the linked restore-project intent. The particular historical revision is not specified."
+        result: Restore the exact committed ProjectRevision identified by input2.versionId for input2.artifactId in the trusted tenant. Require parameters.expectedHeadRevisionId to equal the current authorized project head. On success, create a distinct immutable successor ProjectRevision whose parentRevisionId is that prior head, whose project content is the selected target content, and whose new revisionId becomes the project head by atomic compare-and-set.
         outputDistinctions:
           - Restore is distinct from archive, branch, and deletion.
-          - The source does not identify a particular historical revision to restore.
+          - input1 is the typed user intent for this command; it cannot replace or change the exact target revision selected in input2.
+          - input2.artifactId identifies the project; input2.versionId identifies the exact committed target ProjectRevision; expectedHeadRevisionId is the separate current-head precondition.
+          - Every prior revision remains immutable and addressable; restoring the current head still creates a distinct successor with the same selected content.
+          - Current access policy and membership are evaluated at effect time and are not restored from the target; a historical source reference does not restore rights, consent, availability, or permission for later effects.
         unknownDisposition: An uncertain restoration remains UNKNOWN_OUTCOME; do not report restored or unchanged state, or retry before reconciling the authoritative project owner.
         sourceRefs:
+          - .product-experience/decision-log.md#PXD-279
+          - .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.project-revision/timelineSnapshotBinding/restore
           - .product-experience/pdp-0-product-truth/capability-leaf-review.yaml#ownerTrustReconstructionDispositions/records/@id=media.capability-trust-reconstruction.media-capability-adjudication-project-restore.v1
           - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.project.restore/sourceScope/sourcePhrase
           - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.project.restore/ownerDefinition/typedInputSlots
@@ -3515,8 +3537,8 @@ capabilities:
           - .product-experience/pdp-0-product-truth/journey-catalog.yaml#/journeys/@id=J-26
           - .product-experience/pdp-0-product-truth/requirements.yaml#requirements/@id=MEDIA-REQ-CAP-PROJECT
       effect:
-        semanticOutcome: "Intended result: restore the versioned project while preserving revision history, current access policy, and source lineage, as required by the linked restore-project intent. The particular historical revision is not specified."
-        sourcePreservationRequired: false
+        semanticOutcome: Restore the exact committed ProjectRevision identified by input2.artifactId and input2.versionId in the trusted tenant. Require parameters.expectedHeadRevisionId to equal the current authorized project head; atomically create a distinct immutable successor containing the selected revision's project content and source lineage, parented to the prior head, and make that successor current. Historical access policy, membership, source rights, and downstream effect authority are never restored.
+        sourcePreservationRequired: true
         noSilentFallback: true
         effectIntentScope: CANONICAL_PRODUCT_STATE_CHANGE
       guards:
@@ -5620,7 +5642,7 @@ capabilities:
     operation: inspect
     label: Inspect artifact
     definitionState: IN_SCOPE_DRAFT
-    outcome: The result is the authorized status and recorded metadata for one exact immutable artifact version. Inspection is observational and does not modify bytes, project membership, or rights.
+    outcome: The result is the authorized status and recorded metadata for one exact immutable artifact version, supplied directly or resolved once through an explicitly owner-supported current-version selector. Inspection is observational and does not modify bytes, project membership, or rights.
     sourceScope:
       masterPlanSection: §6.2
       sourcePhrase: Ingest, upload, resume, import, inspect, search/list, download, derive, register outputs, share/revoke, delete, retain, export provenance and resolve source references
@@ -5631,18 +5653,19 @@ capabilities:
     actorRoles: *a19
     actorBindingState: resolved-to-proposed-canonical-actor-and-role-refs; owner-acceptance-pending
     inputArtifactTypes:
-      - opaque-artifactId-and-immutable-version-reference
+      - exact-opaque-artifactId-and-immutable-version-reference-or-owner-supported-current-version-selector
     outputArtifactTypes:
       - authorized-artifact-version-summary
       - integrity-and-lifecycle-disposition
       - rights-retention-and-provenance-references-when-authorized
     preconditions:
       - The caller supplies an exact artifact identity/version or an owner-supported current-version selector.
-      - Read access is checked for this artifact independently from project membership and upload authority.
+      - For a project-scoped owner-current selector, current project-read and artifact-read permissions are checked independently; project membership alone is insufficient.
       - Sensitive metadata and digests are disclosed only when the caller and policy allow them.
     supportedParameters: P0 defines no additional parameter fields in ownerDefinition.parameterSchema; this leaf's P0 ownerDefinition.typedInputSlots carry request meaning. No additional fields are implied; support, qualification, and runtime availability remain separate decisions.
     constraints:
-      - Inspection is read-only and bound to one artifact version; it does not select a replacement version.
+      - Inspection is read-only and resolves to one artifact version. The caller may supply an exact immutable version or use an explicitly owner-supported current-version selector; that selector resolves once to an exact opaque version identity and never selects a replacement after observation.
+      - The owner-current selector is limited to a trusted, owner-scoped metadata read with current project-read and artifact-read authorization. It does not assert source-use rights, availability, or permission to process, render, or deliver.
       - Unknown media metadata, digest, rights, or integrity remains unknown rather than inferred from a filename or project link.
       - Project membership, artifact availability, content integrity, and permitted use are distinct facts.
       - Protected fields are omitted or redacted according to current authority.
@@ -5685,6 +5708,9 @@ capabilities:
       - given: The caller has read access to an exact available artifact version.
         when: The actor inspects the version.
         then: The result returns only authorized metadata and recorded integrity/lifecycle states with an observation basis; bytes and project membership are unchanged.
+      - given: The caller supplies an owner-supported project-scoped artifactId-only selector for a current exact artifact version and has current project-read and artifact-read authority.
+        when: The actor inspects the source metadata.
+        then: The observation returns the resolved opaque version ID and SHA-256 separately, with its observation time; no bytes or project mutation occur and no source-use right or availability is implied.
       - given: The identifier is stale, inaccessible, quarantined, or metadata is incomplete.
         when: The actor inspects it.
         then: The exact state and safe next action are returned without substituting another version or implying availability.
@@ -5707,7 +5733,7 @@ capabilities:
       - product-integration
     channelDispositionState: per-operation-channel-contract-proposed; exact-web-cli-api-embedded-bindings-and-owner-accessibility-review-pending
     explicitUnsupportedCases:
-      - Inspecting an artifact by unscoped filename alone; returning unauthorized digests or protected metadata; using project membership as artifact read authority.
+      - Inspecting an artifact by unscoped filename alone; returning unauthorized digests or protected metadata; using project membership as artifact read authority; resolving an owner-current selector without an explicit owner binding and current project-read and artifact-read authorization.
     supportDimensions:
       implementationState: UNKNOWN
       licenseAdmissionState: UNKNOWN
@@ -5805,9 +5831,16 @@ capabilities:
       channelApplicabilityRef: .product-experience/pdp-0-product-truth/capability-leaf-review.yaml#ownerCapabilityLeafAdjudication/records/@id=media.capability-adjudication.artifact-inspect/channelApplicability
       typedInputSlots:
         - slotId: input1
-          sourceType: opaque-artifactId-and-immutable-version-reference
+          sourceType: exact-opaque-artifactId-and-immutable-version-reference-or-owner-supported-current-version-selector
           cardinality: EXACTLY_ONE
           required: true
+      currentVersionSelectorObservation:
+        intent: Resolve one owner-scoped current artifact record to its exact opaque version ID and separate SHA-256 for explicit source selection.
+        requiredCurrentPermissions: [project-read, artifact-read]
+        outputFields: [projectId, artifactId, artifactVersionId, fileName, contentType, sizeBytes, sha256, observedAt]
+        completionDisposition: SELECTOR_OBSERVATION_ONLY; does-not-complete-the-full-artifact-inspection-success-output
+        excludedClaims: [integrity-and-lifecycle-disposition, source-use-rights, availability, consent, retention-authority, processing-or-render-permission]
+        freshness: Each read is a new observation; never silently replace the already selected exact version.
       parameterSchema:
         type: object
         additionalProperties: false
@@ -5832,6 +5865,7 @@ capabilities:
           - authorized provenance/policy references versus withheld references
           - observation versus mutation
         unknownDisposition: If the exact version or authorization is unresolved, report unavailable, denied, or unknown as applicable; do not substitute a different version or infer metadata.
+        currentVersionSelectorDisposition: The owner-current selector yields only its bounded selection observation; it is not a successful full inspection result and does not synthesize integrity/lifecycle or rights outputs.
         sourceRefs:
           - .product-experience/pdp-0-product-truth/capability-leaf-review.yaml#ownerTrustReconstructionDispositions/records/@id=media.capability-trust-reconstruction.media-capability-adjudication-artifact-inspect.v1
           - .product-experience/pdp-0-product-truth/requirements.yaml#requirements/@id=MEDIA-REQ-CAP-ARTIFACT
@@ -5849,8 +5883,8 @@ capabilities:
         effectIntentScope: OBSERVATION_ONLY
       guards:
         preconditions:
-          - The caller supplies an exact artifact identity/version or an owner-supported current-version selector.
-          - Read access is checked for this artifact independently from project membership and upload authority.
+          - The caller supplies an exact artifact identity/version or an owner-supported project-scoped current-version selector.
+          - Current project-read and artifact-read permissions are checked independently from project membership and upload authority.
           - Sensitive metadata and digests are disclosed only when the caller and policy allow them.
         authorityRefs:
           - identity-and-tenant-context

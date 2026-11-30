@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-project-timeline";
 import { DevProjectOutputsPanel } from "./DevProjectOutputsPanel";
 import { DevReviewSection } from "./DevReviewSection";
-import { DevOutputsHostError, type DevHostResponse, type DevProjectOutputsPort } from "./devProjectOutputs";
+import { DevOutputsHostError, parseExportView, parseRenderView, type DevHostResponse, type DevProjectOutputsPort } from "./devProjectOutputs";
 import { DevContentError, sha256Hex } from "./devArtifactContent";
 import { DevProjectTimelineWorkspaceScreen, type DevProjectTimelineWorkspacePort } from "./DevProjectTimelineWorkspaceScreen";
 
@@ -16,14 +16,16 @@ const project: DevProject = {
 };
 const revision: DevProjectRevision = { tenantId: "t1", projectId: "project-1", revisionId: "rev-5", parentRevisionId: "rev-4", timelines: [] };
 const SHA = "b".repeat(64);
-const SRC_VERSION = `sha256:${"a".repeat(64)}`;
+const RENDER_VERSION = "av1_project_render_registered";
+const REPLACED_RENDER_VERSION = "av1_project_render_replaced";
+const SRC_VERSION = "av1_project_source_registered";
 
 function renderBody(over: { format?: "gif" | "mp4"; replayed?: boolean; revisionId?: string; sha?: string } = {}): unknown {
   const format = over.format ?? "gif";
   const sha = over.sha ?? SHA;
   return {
     renderId: "art-render-1", replayed: over.replayed ?? false, scope: "DEV_ONLY",
-    artifact: { artifactId: "art-render-1", artifactVersionId: `sha256:${sha}`, contentType: format === "gif" ? "image/gif" : "video/mp4", sizeBytes: 1234, sha256: sha },
+    artifact: { artifactId: "art-render-1", artifactVersionId: RENDER_VERSION, contentType: format === "gif" ? "image/gif" : "video/mp4", sizeBytes: 1234, sha256: sha },
     lineage: {
       projectId: "project-1", revisionId: over.revisionId ?? "rev-5", timelineId: "main", timelineSemanticVersionId: "tv-9",
       engine: format === "gif" ? "gif-engine" : "mp4-engine", format, frameCount: 20,
@@ -53,7 +55,7 @@ const receipt = (over: Record<string, unknown> = {}): unknown => ({
 });
 function exportBody(over: Record<string, unknown> = {}): unknown {
   return {
-    requestId: `req-${ids}`, artifactId: "art-render-1", artifactVersionId: `sha256:${SHA}`, artifactDigest: SHA, destinationId: "dev-local",
+    requestId: `req-${ids}`, artifactId: "art-render-1", artifactVersionId: RENDER_VERSION, artifactDigest: SHA, destinationId: "dev-local",
     status: "DESTINATION_CONFIRMED", acknowledgedBytes: 1234, destinationConfirmed: true,
     destinationReceiptRef: "dev-local-directory-receipt:abc", replayed: false, scope: "DEV_ONLY", ...over,
   };
@@ -89,6 +91,48 @@ function mount(port: ReturnType<typeof fakePort>, props: Partial<React.Component
 }
 const click = (name: string | RegExp): void => { fireEvent.click(screen.getByRole("button", { name })); };
 const status = (id: string): string => document.getElementById(id)?.textContent ?? "";
+
+describe("parseRenderView artifact identity", () => {
+  it("preserves opaque artifact version IDs independently from the SHA-256 digest", () => {
+    const firstBody = renderBody() as { artifact: Record<string, unknown> };
+    const first = parseRenderView(firstBody, { projectId: "project-1", revisionId: "rev-5" });
+    const secondBody = {
+      ...firstBody,
+      artifact: { ...firstBody.artifact, artifactVersionId: REPLACED_RENDER_VERSION },
+    };
+    const second = parseRenderView(secondBody, { projectId: "project-1", revisionId: "rev-5" });
+
+    expect(first.artifactVersionId).toBe(RENDER_VERSION);
+    expect(second.artifactVersionId).toBe(REPLACED_RENDER_VERSION);
+    expect(second.artifactVersionId).not.toBe(first.artifactVersionId);
+    expect(first.sha256).toBe(SHA);
+    expect(second.sha256).toBe(SHA);
+  });
+
+  it("rejects digest-shaped version IDs and validates the digest separately", () => {
+    const body = renderBody() as { artifact: Record<string, unknown>; lineage: Record<string, unknown> };
+    for (const artifactVersionId of [SHA, `sha256:${SHA}`, `av${"x".repeat(128)}`, " version-id"]) {
+      expect(() => parseRenderView({ ...body, artifact: { ...body.artifact, artifactVersionId } }, { projectId: "project-1" })).toThrow();
+    }
+    expect(() => parseRenderView({ ...body, artifact: { ...body.artifact, sha256: "not-a-sha256" } }, { projectId: "project-1" })).toThrow();
+    const sources = body.lineage.sources as Array<Record<string, unknown>>;
+    expect(() => parseRenderView({
+      ...body,
+      lineage: { ...body.lineage, sources: [{ ...sources[0], artifactVersionId: `sha256:${SHA}` }] },
+    }, { projectId: "project-1" })).toThrow();
+  });
+
+  it("rejects a digest-shaped export version ID even when its SHA matches", () => {
+    const requestId = "req-export-opaque-id";
+    const raw = exportBody({ requestId }) as Record<string, unknown>;
+    const expected = {
+      requestId, artifactId: "art-render-1", artifactVersionId: RENDER_VERSION, destinationId: "dev-local",
+      sha256: SHA, sizeBytes: 1234,
+    };
+    expect(parseExportView(raw, expected).artifactVersionId).toBe(RENDER_VERSION);
+    expect(() => parseExportView({ ...raw, artifactVersionId: `sha256:${SHA}` }, expected)).toThrow();
+  });
+});
 
 describe("DevProjectOutputsPanel render", () => {
   it("renders the exact revision as GIF, shows artifact id/version/sha and source lineage, and reopens it", async () => {
@@ -225,13 +269,13 @@ describe("DevProjectOutputsPanel review", () => {
   });
 
   it("opens a case on the render artifact version after a render", async () => {
-    const port = fakePort({ openReview: vi.fn(() => ok(201, reviewBody({ subject: { kind: "ARTIFACT_VERSION", artifactId: "art-render-1", artifactVersionId: `sha256:${SHA}`, reference: "artifact_version:x" } }))) });
+    const port = fakePort({ openReview: vi.fn(() => ok(201, reviewBody({ subject: { kind: "ARTIFACT_VERSION", artifactId: "art-render-1", artifactVersionId: RENDER_VERSION, reference: "artifact_version:x" } }))) });
     mount(port);
     click("Render exact revision");
     await waitFor(() => expect(status("render-status")).toContain("Created"));
     fireEvent.click(screen.getByRole("radio", { name: /Render artifact version/u }));
     click("Open review case");
-    await waitFor(() => expect(port.openReview).toHaveBeenCalledWith({ kind: "ARTIFACT_VERSION", artifactId: "art-render-1", artifactVersionId: `sha256:${SHA}` }));
+    await waitFor(() => expect(port.openReview).toHaveBeenCalledWith({ kind: "ARTIFACT_VERSION", artifactId: "art-render-1", artifactVersionId: RENDER_VERSION }));
   });
 
   it("adds a comment with a stable request identity, then records a confirmed decision that stays non-approval", async () => {
@@ -347,7 +391,7 @@ describe("DevProjectOutputsPanel export", () => {
     const port = fakePort(); await renderThenExport(port);
     await waitFor(() => expect(status("export-status")).toContain("Exported (HTTP 201)"));
     expect(port.requestExport).toHaveBeenCalledWith({
-      requestId: `req-${ids}`, artifactId: "art-render-1", artifactVersionId: `sha256:${SHA}`, destinationId: "dev-local",
+      requestId: `req-${ids}`, artifactId: "art-render-1", artifactVersionId: RENDER_VERSION, destinationId: "dev-local",
     });
     const result = exportResult()!;
     expect(result.getAttribute("data-destination-confirmed")).toBe("true");
@@ -545,7 +589,7 @@ describe("DevProjectOutputsPanel verified preview and download", () => {
     const sha = await sha256Hex(data);
     const body = renderBody({ format, sha }) as { artifact: Record<string, unknown> };
     body.artifact.sizeBytes = over.sizeBytes ?? data.byteLength;
-    if (over.sha) { body.artifact.sha256 = over.sha; body.artifact.artifactVersionId = `sha256:${over.sha}`; }
+    if (over.sha) body.artifact.sha256 = over.sha;
     return body;
   };
   beforeEach(() => {
@@ -564,7 +608,9 @@ describe("DevProjectOutputsPanel verified preview and download", () => {
     click(/Preview GIF/u);
     await waitFor(() => expect(document.querySelector('img[data-verified-preview="gif"]')).not.toBeNull());
     const sha = await sha256Hex(GIF);
-    expect(readArtifactContent).toHaveBeenCalledWith({ artifactId: "art-render-1", artifactVersionId: `sha256:${sha}`, maxBytes: expect.any(Number) });
+    expect(readArtifactContent).toHaveBeenCalledWith({
+      artifactId: "art-render-1", artifactVersionId: RENDER_VERSION, sha256: sha, maxBytes: expect.any(Number),
+    });
     expect(document.body.textContent).toContain("Bytes verified against the registered version");
     expect(document.querySelector("img")!.getAttribute("src")).toBe("blob:fixture/render");
     expect(JSON.stringify(readArtifactContent.mock.calls)).not.toMatch(/token|Bearer/iu);

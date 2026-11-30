@@ -980,7 +980,8 @@ class MediaRuntimeJobGovernanceTest {
                         com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                         com.ghatana.media.runtime.MediaSourceAuthorizationContracts.HumanConsentDisposition
                                 .NOT_APPLICABLE_HUMAN_CONSENT,
-                        "", "fixture-source-clock", 0, now.minusSeconds(1), now.plusSeconds(300));
+                        "", "fixture-source-clock", 0, now.minusSeconds(1), now.plusSeconds(300),
+                        request.sourceVersionId());
                 return new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Decision(
                         com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
             }

@@ -15,6 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaSourceAuthorizationContractsTest {
     private static final String DIGEST = "a".repeat(64);
+    private static final String SOURCE_VERSION_ID = "av1_contract_source_version";
 
     @Test
     void evidenceMatchesOnlyTheExactTenantSourcePurposeAndProviderRequest() {
@@ -26,9 +27,24 @@ class MediaSourceAuthorizationContractsTest {
                 request.tenantId(), request.principalId(), request.artifactId(), request.sourceVersion(),
                 request.sourceSha256(), request.operation(), "model-training", request.providerId(),
                 request.providerVersion(), request.processingBoundary(), request.processingRegion(),
-                request.providerRetention()))).isFalse();
+                request.providerRetention(), request.sourceVersionId()))).isFalse();
+        assertThat(evidence.matches(new MediaSourceAuthorizationContracts.Request(
+                request.tenantId(), request.principalId(), request.artifactId(), request.sourceVersion(),
+                request.sourceSha256(), request.operation(), request.purpose(), request.providerId(),
+                request.providerVersion(), request.processingBoundary(), request.processingRegion(),
+                request.providerRetention(), "av1_different_source_version"))).isFalse();
         assertThat(evidence.currentAt(Clock.fixed(Instant.parse("2026-10-28T12:00:00Z"), ZoneOffset.UTC)))
                 .isTrue();
+    }
+
+    @Test
+    void legacyCompatibilityConstructorsRemainFailClosedWithoutCanonicalVersionId() {
+        var legacyRequest = new MediaSourceAuthorizationContracts.Request(
+                "tenant-a", "principal-a", "artifact-a", ArtifactVersion.fromSha256(DIGEST), DIGEST,
+                "SPEECH_TO_TEXT", "speech-transcription", "provider-a", "v1",
+                ProcessingBoundary.LOCAL, "us", ProviderDataRetention.NONE);
+        assertThat(legacyRequest.sourceVersionId()).isEmpty();
+        assertThat(evidence(legacyRequest).matches(legacyRequest)).isFalse();
     }
 
     @Test
@@ -106,7 +122,7 @@ class MediaSourceAuthorizationContractsTest {
         return new MediaSourceAuthorizationContracts.Request(
                 "tenant-a", "principal-a", "artifact-a", ArtifactVersion.fromSha256(DIGEST), DIGEST,
                 "SPEECH_TO_TEXT", "speech-transcription", "provider-a", "v1",
-                ProcessingBoundary.LOCAL, "us", ProviderDataRetention.NONE);
+                ProcessingBoundary.LOCAL, "us", ProviderDataRetention.NONE, SOURCE_VERSION_ID);
     }
 
     private static MediaSourceAuthorizationContracts.Evidence evidence(
@@ -120,6 +136,6 @@ class MediaSourceAuthorizationContractsTest {
                 Set.of(ProviderDataRetention.NONE), "rights", "policy", "policy-v1",
                 MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                "", "clock-evidence", 7, verified, verified.plusSeconds(120));
+                "", "clock-evidence", 7, verified, verified.plusSeconds(120), request.sourceVersionId());
     }
 }

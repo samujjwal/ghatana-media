@@ -941,7 +941,7 @@ class MediaDevProjectRenderHttpTest {
                                                long storyStartTicks, long storyDurationTicks) {
         return Map.of("type", "putClip", "clip", Map.of(
                 "clipId", clipId, "sceneId", "scene-main", "trackId", trackId,
-                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.version().value()),
+                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId()),
                 "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(1, "SOURCE_PRESENTATION"),
                 "storyStart", time(storyStartTicks, "STORY"), "storyDuration", time(storyDurationTicks, "STORY")));
     }

@@ -1,11 +1,11 @@
 schemaVersion: media.local-development-cli-command-registry.v1
 productId: media
-status: local-development-command-definitions-only; production-admission-open
+status: bounded-local-development-command-definitions-only; production-admission-open
 sourceDisposition:
   decisionRef: .product-experience/decision-log.md#PXD-051
   scope: explicit-local-development-source-contract-extension
   supersedesPlanConflict: true
-  clarification: PXD-051's no-upload-CLI-command exclusion predates this explicit local-development disposition; this registry defines the six listed local-development command identities only and does not amend the production CLI registry.
+  clarification: PXD-051's no-upload-CLI-command exclusion predates this explicit local-development disposition; PXD-276 adds one exact-version metadata-only read to the existing local-development command set. This registry does not amend the production CLI registry.
   productionAdmission: OPEN
 executionScope:
   binary: libs/audio-video-client/package.json#bin.ghatanamedia-api-dev
@@ -54,6 +54,25 @@ commands:
     requiredOptions: [--endpoint, --tenant, --principal, --artifact]
     outcome: point-in-time-scoped-artifact-metadata; does-not-prove-rights-or-global-absence
     productionAdmission: OPEN
+  - id: media.cli.local-development.artifact.get
+    canonicalCommand: ghatanamedia-api-dev artifact get
+    decisionRef: .product-experience/decision-log.md#PXD-276
+    journeyRefs: [J-02]
+    journeyStepRef: .product-experience/pdp-3-product-experience/journey-contracts/upload-import-and-verify-artifact.yaml#/steps/4
+    actionRef: media.action.inspect-source
+    operationRefs: [media.operation-slice.inspect-artifact-version]
+    requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-artifact-version/ownerWireSchema/requestSchema
+    resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-artifact-version/ownerWireSchema/resultSchema
+    runtimeBinding: DEV_ONLY_EXACT_VERSION_METADATA_READ
+    sdkMethods: [libs/audio-video-client/src/dev-artifact-metadata.ts#MediaDevArtifactMetadataClient.inspectArtifactVersion]
+    route: GET-/dev/v1/artifacts/{artifactId}/metadata?versionId=<opaque-artifactVersionId>
+    requiredOptions: [--endpoint, --tenant, --principal, --request-json]
+    requestEncoding: one-closed-object-with-exactly-artifactId-and-artifactVersionId; trusted-tenant-and-principal-fields-rejected
+    exactResult: exact-P1-result-envelope; stored-artifactId-versionId-mediaType-byteLength-and-observedAt; integrity-and-lifecycle-UNKNOWN-without-an-exact-version-record
+    denials: [INVALID_REQUEST, ACCESS_DENIED, NOT_FOUND_IN_CALLER_SCOPE, UNAVAILABLE]
+    safetyBoundary: signed-DEV_ONLY-host-identity; verified-host-tenant-and-principal; current-artifact-read; loopback-only; no-bytes; no-objectReference-or-unrestricted-metadata
+    journeyScope: binds-existing-J-02-step-5-action-only; does-not-add-CLI-to-the-journey-channel-list-or-claim-full-J-02-acceptance
+    productionAdmission: NOT_ADMITTED
   - id: media.cli.local-development.job.get
     canonicalCommand: ghatanamedia-api-dev job get
     runtimeBinding: EXISTING_LOCAL_DEVELOPMENT_HTTP_OPERATION

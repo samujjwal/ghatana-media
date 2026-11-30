@@ -92,7 +92,7 @@ class MediaDevExplorerCaptionCorrectionLiveIT {
             byte[] audio = trim(Files.readAllBytes(JFK), 6);
             String seedToken = issueDevToken(tenant, owner);
             String audioId = upload(port, tenant, owner, seedToken, run + "-jfk", "jfk-6s.wav", "audio/wav", audio);
-            String audioVersion = "sha256:" + sha256(audio);
+            String audioVersion = storedArtifact(POSTGRES, tenant, owner, audioId).versionId();
             post(port, tenant, seedToken, "/dev/v1/rights/attestations", Map.of("artifactId", audioId,
                     "artifactVersionId", audioVersion, "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
                     "basis", "TEST: whisper.cpp samples/jfk.wav (MIT-licensed repository; a US government public-domain "
@@ -147,8 +147,10 @@ class MediaDevExplorerCaptionCorrectionLiveIT {
                 assertThat(second.path("review").path("acceptedByAssignedReviewer").asBoolean()).isTrue();
                 assertThat(get(port, tenant, issueDevToken(tenant, owner), "/dev/v1/captions/" + v1, 200)
                         .path("review").path("acceptedByAssignedReviewer").asBoolean()).isFalse();
+                StoredArtifact machineRow = storedArtifact(POSTGRES, tenant, owner, machineId);
+                assertThat(machineRow.versionId()).isEqualTo(machineVersion);
                 assertThat(get(port, tenant, issueDevToken(tenant, owner), "/dev/v1/captions/" + machineId, 200)
-                        .path("artifact").path("sha256").asString()).isEqualTo(machineVersion.substring("sha256:".length()));
+                        .path("artifact").path("sha256").asString()).isEqualTo(machineRow.sha256());
 
                 stopLauncher(launcher);
                 launcher = startLauncher(classpath, environment, log);

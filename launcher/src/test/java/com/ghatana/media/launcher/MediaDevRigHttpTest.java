@@ -58,19 +58,27 @@ class MediaDevRigHttpTest {
     private static Path ffprobe;
     private static Path root;
 
-    private final Set<String> admitted = ConcurrentHashMap.newKeySet();
+    private record RightsBinding(String versionId, String sha256) { }
+
+    private final Map<String, RightsBinding> admitted = new ConcurrentHashMap<>();
     private final AtomicBoolean revoked = new AtomicBoolean();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
-            if (!admitted.contains(request.artifactId())) {
+            RightsBinding binding = admitted.get(request.artifactId());
+            if (binding == null || !binding.versionId().equals(request.artifactVersion())
+                    || !binding.sha256().equals(request.contentSha256())) {
                 return new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), resolverId());
             }
             if (revoked.get()) return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
             return new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-" + request.artifactId()), resolverId());
         }
     };
+
+    private void admit(MediaArtifact artifact) {
+        admitted.put(artifact.artifactId(), new RightsBinding(artifact.versionId(), artifact.sha256()));
+    }
 
     @BeforeAll
     static void tools() throws Exception {
@@ -214,12 +222,16 @@ class MediaDevRigHttpTest {
             assertThat(object(error.get("details"))).containsEntry("verdict", "DENIED").containsEntry("path", "$.assets[0]");
             assertThat(artifactCount(runtime)).isEqualTo(before);
 
-            admitted.add(texture.artifactId());
+            admit(texture);
             HttpResponse<String> ok = send(base, "POST", RENDERS, body("tex-1", textured, 14), OWNER, PERMISSIONS);
             assertThat(ok.statusCode()).as(ok.body()).isEqualTo(201);
             Map<String, Object> view = read(ok.body());
+            assertArtifactVersionView(runtime, object(view.get("video")));
+            assertArtifactVersionView(runtime, object(view.get("glb")));
+            assertArtifactVersionView(runtime, object(view.get("manifestArtifact")));
             assertThat(object(view.get("videoLineage")).get("sources")).asList().hasSize(1);
-            assertThat(object(object(view.get("glbLineage")).get("glb")).get("sourceVersions")).asList().hasSize(2);
+            assertThat(object(object(view.get("glbLineage")).get("glb")).get("sourceVersions")).asList()
+                    .contains(Map.of("tenantId", TENANT, "artifactId", texture.artifactId(), "versionId", texture.versionId()));
 
             HttpResponse<String> foreign = send(base, "POST", RENDERS, body("tex-2", textured, 14), OTHER, PERMISSIONS);
             assertThat(foreign.statusCode()).as(foreign.body()).isEqualTo(404);
@@ -232,7 +244,7 @@ class MediaDevRigHttpTest {
             revoked.set(false);
 
             MediaArtifact notImage = upload(runtime, "notes.txt", "text/plain", "not an image".getBytes());
-            admitted.add(notImage.artifactId());
+            admit(notImage);
             HttpResponse<String> text = send(base, "POST", RENDERS, body("tex-3", textured(notImage), 14), OWNER, PERMISSIONS);
             assertThat(text.statusCode()).as(text.body()).isEqualTo(422);
             assertThat(text.body()).contains("ASSET_NOT_SUPPORTED");
@@ -259,8 +271,13 @@ class MediaDevRigHttpTest {
         spec.put("floor", map("y", -0.4, "halfExtent", 2.0, "tiles", 4, "colorA", "#808080", "colorB", "#404040",
                 "textureAssetId", "tex"));
         spec.put("assets", new ArrayList<>(List.of(map("id", "tex", "artifactId", texture.artifactId(),
-                "artifactVersionId", texture.version().value()))));
+                "artifactVersionId", texture.versionId()))));
         return spec;
+    }
+
+    private static void assertArtifactVersionView(MediaRuntime runtime, Map<String, Object> artifactView) {
+        MediaArtifact artifact = runtime.artifact(TENANT, OWNER, (String) artifactView.get("artifactId")).orElseThrow();
+        assertThat(artifactView).containsEntry("artifactVersionId", artifact.versionId());
     }
 
     private static String body(String requestId, Object spec, int crf) throws Exception {

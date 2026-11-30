@@ -175,8 +175,13 @@ try {
     containerDurationMicros: clock.containerDurationMicros })}\n`);
   const contentCall = apiRequests.find(({ path }) => path === `/dev/v1/artifacts/${doc.source.artifactId}/content`);
   assert.ok(contentCall, "the source version is read through the exact-version content route");
-  assert.equal(contentCall.headers["if-match"], doc.source.artifactVersionId, "exact version travels in If-Match");
-  assert.ok(apiRequests.every(({ search }) => search === ""), "no query strings, so no ids or tokens in URLs");
+  const contentUrl = new URLSearchParams(contentCall.search);
+  assert.deepEqual([...contentUrl.entries()], [["versionId", doc.source.artifactVersionId]],
+    "opaque exact version ID travels in the versionId query");
+  assert.equal(contentCall.headers["if-match"], `sha256:${doc.source.sha256}`, "registered digest travels in If-Match");
+  assert.ok(apiRequests.every(({ path, search }) => path === contentCall.path
+    ? [...new URLSearchParams(search).entries()].length === 1 && new URLSearchParams(search).get("versionId") === doc.source.artifactVersionId
+    : search === ""), "only the exact content route may carry its opaque versionId query");
 
   // ---- claims, citations and not-grounded claims are exactly what the host validated ----
   const claimList = page.getByRole("list", { name: "Grounded claims" });

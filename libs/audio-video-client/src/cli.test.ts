@@ -16,7 +16,7 @@ const localDevEndpoint = 'http://127.0.0.1:43127';
 const token = 'test-secret-do-not-print';
 const timestamp = '2026-10-08T12:00:00.000Z';
 const artifact = {
-  tenantId: 'tenant-a', principalId: 'principal-a', artifactId: 'artifact-a', fileName: 'clip.wav',
+  tenantId: 'tenant-a', principalId: 'principal-a', artifactId: 'artifact-a', artifactVersionId: 'av1_cli_fixture_1', fileName: 'clip.wav',
   contentType: 'audio/wav', sizeBytes: 42, sha256: 'a'.repeat(64), objectReference: 'opaque://stored/object',
   classification: 'INTERNAL', createdAt: timestamp, expiresAt: '2026-11-08T12:00:00.000Z', metadata: { purpose: 'inspect' },
 };
@@ -69,6 +69,7 @@ async function invokeEntry(entry: string, args: string[], tokenValue = token, no
 const invoke = (args: string[], tokenValue = token, envOverrides: NodeJS.ProcessEnv = {}, preload?: string) => invokeEntry(bin, args, tokenValue, true, envOverrides, preload);
 const invokeDev = (args: string[], tokenValue = devOnlyToken, envOverrides: NodeJS.ProcessEnv = {}, preload?: string) => invokeEntry(devBin, args, tokenValue, true, envOverrides, preload);
 const fetchFixture = fileURLToPath(new URL('./__fixtures__/cli-fetch.mjs', import.meta.url));
+const artifactGetFetchFixture = fileURLToPath(new URL('./__fixtures__/cli-artifact-get-fetch.mjs', import.meta.url));
 const fixtureEnvironment = (mode: string, requestLogPath: string, overrides: NodeJS.ProcessEnv = {}) => ({
   GHATANA_MEDIA_CLI_TEST_FETCH_MODE: mode,
   GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: token,
@@ -276,6 +277,18 @@ describe('ghatanamedia-api production executable', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('shows the source-bound job-list request shape in production usage without admitting it', async () => {
+    const result = await invoke(['unknown', 'command'], '');
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe('');
+    expect(JSON.parse(result.stderr)).toMatchObject({
+      schemaVersion: 'media.cli-error.v1', commandId: 'media.cli.invocation', code: 'INVALID_INVOCATION',
+    });
+    expect(JSON.parse(result.stderr).message).toContain(
+      'job list --endpoint URL --tenant ID --principal ID --request-json JSON_OBJECT (NOT_ADMITTED)',
+    );
   });
 
   it('reads a canonical job with exact scope and refreshes it across CLI process restart', async () => {
@@ -1061,6 +1074,69 @@ describe('ghatanamedia-api-dev local-development executable', () => {
       const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
       expect(requests).toMatchObject([{ method: 'GET', path: '/api/v1/artifacts/artifact-a',
         tenant: 'tenant-a', principal: 'principal-a', devOnlyIdentityValid: true }]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('runs source-free exact-version artifact get with typed scoped absence and closed input', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-artifact-get-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const commandArgs = [
+      'artifact', 'get', '--endpoint', localDevEndpoint, '--tenant', 'tenant-a', '--principal', 'principal-a',
+      '--request-json', JSON.stringify({ artifactId: 'artifact-a', artifactVersionId: 'av1_cli_fixture_1' }),
+    ];
+    try {
+      const success = await invokeDev(commandArgs, devOnlyToken,
+        { CLI_ARTIFACT_GET_LOG: requestLogPath }, artifactGetFetchFixture);
+      expect(success.status).toBe(0);
+      expect(success.stderr).toBe('');
+      expect(JSON.parse(success.stdout)).toEqual({
+        schemaVersion: 'media.cli-result.v1',
+        commandId: 'media.cli.local-development.artifact.get',
+        result: {
+          operationRef: 'media.operation-slice.inspect-artifact-version',
+          outcome: 'SUCCEEDED',
+          observedAt: '2026-11-29T12:00:00.000Z',
+          outputs: [
+            { artifactType: 'authorized-artifact-version-summary', payload: {
+              artifactId: 'artifact-a', versionId: 'av1_cli_fixture_1',
+              declaredMediaType: 'audio/wav', declaredByteLength: 42,
+            } },
+            { artifactType: 'integrity-and-lifecycle-disposition', payload: { value: {
+              integrityDisposition: 'UNKNOWN', lifecycleDisposition: 'UNKNOWN',
+            } } },
+          ],
+        },
+      });
+      expect(success.stdout + success.stderr).not.toContain(devOnlyToken);
+
+      const absence = await invokeDev(commandArgs, devOnlyToken,
+        { CLI_ARTIFACT_GET_LOG: requestLogPath, CLI_ARTIFACT_GET_MODE: 'scoped-absence' }, artifactGetFetchFixture);
+      expect(absence.status).toBe(1);
+      expect(absence.stdout).toBe('');
+      expect(JSON.parse(absence.stderr)).toMatchObject({
+        schemaVersion: 'media.cli-error.v1',
+        commandId: 'media.cli.local-development.artifact.get',
+        code: 'NOT_FOUND_IN_CALLER_SCOPE',
+      });
+
+      const invalid = await invokeDev([
+        'artifact', 'get', '--endpoint', localDevEndpoint, '--tenant', 'tenant-a', '--principal', 'principal-a',
+        '--request-json', JSON.stringify({ artifactId: 'artifact-a', artifactVersionId: 'av1_cli_fixture_1', tenantId: 'override' }),
+      ], devOnlyToken, { CLI_ARTIFACT_GET_LOG: requestLogPath }, artifactGetFetchFixture);
+      expect(invalid.status).toBe(2);
+      expect(invalid.stdout).toBe('');
+      expect(JSON.parse(invalid.stderr)).toMatchObject({ code: 'INVALID_INVOCATION' });
+
+      const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests).toHaveLength(2);
+      expect(requests).toEqual([
+        { method: 'GET', path: '/dev/v1/artifacts/artifact-a/metadata', search: '?versionId=av1_cli_fixture_1',
+          tenant: 'tenant-a', principal: 'principal-a', authorizationPresent: true, body: null, devOnlyIdentityValid: true },
+        { method: 'GET', path: '/dev/v1/artifacts/artifact-a/metadata', search: '?versionId=av1_cli_fixture_1',
+          tenant: 'tenant-a', principal: 'principal-a', authorizationPresent: true, body: null, devOnlyIdentityValid: true },
+      ]);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

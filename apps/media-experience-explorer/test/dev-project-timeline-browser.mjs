@@ -20,6 +20,9 @@ const context = {
 // A real 1x1 GIF so Chromium decodes the verified preview; its SHA-256 is what the fixture registers.
 const RENDER_BYTES = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 const RENDER_SHA = createHash("sha256").update(RENDER_BYTES).digest("hex");
+const RENDER_VERSION_ID = "av1-render-fixture";
+const SOURCE_ARTIFACT_ID = "00000000-0000-4000-8000-000000000001";
+const SOURCE_ARTIFACT_VERSION_ID = "av1-browser-source-1";
 const fixture = {
   contentRequests: [],
   corruptContent: false,
@@ -57,20 +60,24 @@ const apiServer = createServer(async (request, response) => {
     }
     const body = await readBody(request);
     if (request.method === "GET" && path === "/dev/v1/context") return respond(response, 200, context);
-    const artifactMatch = path.match(/^\/api\/v1\/artifacts\/([0-9a-f-]{36})$/iu);
+    const artifactMatch = path.match(/^\/dev\/v1\/projects\/([^/]+)\/source-artifacts\/([0-9a-f-]{36})\/metadata$/iu);
     if (request.method === "GET" && artifactMatch) {
-      const artifactId = decodeURIComponent(artifactMatch[1]);
-      fixture.artifactReadRequests.push({ method: request.method, path, artifactId });
-      if (artifactId !== "00000000-0000-4000-8000-000000000001") {
+      const projectId = decodeURIComponent(artifactMatch[1]);
+      const artifactId = decodeURIComponent(artifactMatch[2]);
+      fixture.artifactReadRequests.push({ method: request.method, path, projectId, artifactId });
+      if (projectId !== fixture.project?.projectId || artifactId !== "00000000-0000-4000-8000-000000000001") {
         return respond(response, 404, { error: { code: "ARTIFACT_NOT_FOUND", message: "Fixture owner artifact not found." } });
       }
       return respond(response, 200, {
-        tenantId: context.tenantId,
-        principalId: context.principalId,
+        projectId,
         artifactId,
+        artifactVersionId: "av1-browser-source-1",
         fileName: "fixture-source.mov",
         contentType: "video/quicktime",
+        sizeBytes: 4096,
         sha256: "a".repeat(64),
+        observedAt: "2026-11-29T19:00:00Z",
+        scope: "DEV_ONLY",
       });
     }
     if (request.method === "POST" && path === "/dev/v1/projects") {
@@ -253,15 +260,19 @@ const apiServer = createServer(async (request, response) => {
       }
       return respond(response, 200, {
         renderId: "render-1", replayed: true, scope: "DEV_ONLY",
-        artifact: { artifactId: "render-1", artifactVersionId: `sha256:${RENDER_SHA}`, contentType: "image/gif", sizeBytes: RENDER_BYTES.length, sha256: RENDER_SHA },
+        artifact: { artifactId: "render-1", artifactVersionId: RENDER_VERSION_ID, contentType: "image/gif", sizeBytes: RENDER_BYTES.length, sha256: RENDER_SHA },
         lineage: { projectId: fixture.project.projectId, revisionId: "revision-1", timelineId: "main-cut", engine: "fixture-gif", format: "gif", frameCount: 3,
-          sources: [{ clipId: "clip-1", trackId: "track-1", artifactId: "src-1", artifactVersionId: `sha256:${"a".repeat(64)}` }] },
+          sources: [{ clipId: "clip-1", trackId: "track-1", artifactId: SOURCE_ARTIFACT_ID, artifactVersionId: SOURCE_ARTIFACT_VERSION_ID }] },
       });
     }
     const contentMatch = path.match(/^\/dev\/v1\/artifacts\/([^/]+)\/content$/u);
     if (request.method === "GET" && contentMatch) {
       fixture.contentRequests.push({ url: request.url, ifMatch: request.headers["if-match"], range: request.headers.range, authorization: request.headers.authorization });
       if (contentMatch[1] !== "render-1") return respond(response, 404, { error: { code: "ARTIFACT_NOT_FOUND", message: "Fixture artifact not found." } });
+      const queryEntries = [...new URL(request.url ?? "/", "http://127.0.0.1").searchParams.entries()];
+      if (queryEntries.length !== 1 || queryEntries[0][0] !== "versionId" || queryEntries[0][1] !== RENDER_VERSION_ID) {
+        return respond(response, 412, { error: { code: "ARTIFACT_VERSION_MISMATCH", message: "Fixture version id mismatch." } });
+      }
       if (request.headers["if-match"] !== `sha256:${RENDER_SHA}`) return respond(response, 412, { error: { code: "ARTIFACT_VERSION_MISMATCH", message: "Fixture version mismatch." } });
       const payload = fixture.corruptContent ? Buffer.from(RENDER_BYTES).fill(0, 20) : RENDER_BYTES;
       response.writeHead(200, { "Content-Type": "image/gif", "Content-Length": payload.length, ETag: `sha256:${RENDER_SHA}`, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
@@ -728,24 +739,29 @@ try {
   assert.equal(fixture.graphEditPostAttempts, 4, "a track with a clip must be rejected before the edit POST");
   assert.equal(fixture.project.headRevisionId, clipHeadRevisionId, "clip preflight must preserve the exact owner head");
 
-  const sourceArtifactId = "00000000-0000-4000-8000-000000000001";
+  const sourceArtifactId = SOURCE_ARTIFACT_ID;
   const sourceSha256 = "a".repeat(64);
   await keyboardFill(page, page.getByLabel("Source artifact ID to inspect"), sourceArtifactId);
   await keyboardActivate(page, page.getByRole("button", { name: "Read source artifact" }));
   const inspectedArtifact = page.getByLabel("Inspected source artifact");
-  await inspectedArtifact.getByText(sourceArtifactId, { exact: true }).waitFor();
-  await inspectedArtifact.getByText(`sha256:${sourceSha256}`, { exact: true }).waitFor();
+  try {
+    await inspectedArtifact.getByText(sourceArtifactId, { exact: true }).waitFor({ timeout: 5000 });
+  } catch {
+    throw new Error(`source metadata was not rendered; status=${await page.locator("#workspace-status").textContent()}; fixtureRequests=${JSON.stringify(fixture.requests.slice(-8))}; responseStatuses=${JSON.stringify(fixture.responseStatuses.slice(-8))}; browser=${JSON.stringify({networkRequests: networkRequests.slice(-8), networkResponses: networkResponses.slice(-8), networkFailures: networkFailures.slice(-8), consoleErrors: consoleErrors.slice(-4), pageErrors: pageErrors.slice(-4)})}`);
+  }
+  await inspectedArtifact.getByText(sourceSha256, { exact: true }).waitFor();
   assert.deepEqual(fixture.artifactReadRequests, [{
-    method: "GET", path: `/api/v1/artifacts/${sourceArtifactId}`, artifactId: sourceArtifactId,
-  }], "the mounted editor must GET the exact owner artifact UUID before constructing a clip");
-  assert.ok(fixture.requests.includes(`GET /api/v1/artifacts/${sourceArtifactId}`),
-    "the Vite proxy must forward the exact owner artifact route to the loopback fixture");
+    method: "GET", path: `/dev/v1/projects/${fixture.project.projectId}/source-artifacts/${sourceArtifactId}/metadata`,
+    projectId: fixture.project.projectId, artifactId: sourceArtifactId,
+  }], "the mounted editor must read source metadata through the selected owner project before constructing a clip");
+  assert.ok(fixture.requests.includes(`GET /dev/v1/projects/${fixture.project.projectId}/source-artifacts/${sourceArtifactId}/metadata`),
+    "the Vite proxy must forward the project-scoped DEV_ONLY metadata route to the loopback fixture");
 
   const attachedClip = {
     clipId: "browser-attached-clip",
     sceneId,
     trackId: "fixture-track",
-    source: { artifactId: sourceArtifactId, artifactVersionId: `sha256:${sourceSha256}` },
+    source: { artifactId: sourceArtifactId, artifactVersionId: SOURCE_ARTIFACT_VERSION_ID },
     sourceIn: { ticks: "3", rateNumerator: "48000", rateDenominator: "1001", clock: "SOURCE_PRESENTATION" },
     sourceOut: { ticks: "12345", rateNumerator: "48000", rateDenominator: "1001", clock: "SOURCE_PRESENTATION" },
     storyStart: { ticks: "7", rateNumerator: "24000", rateDenominator: "1001", clock: "STORY" },
@@ -772,11 +788,11 @@ try {
   const putClipRequest = fixture.graphEditRequests.find(({ edits }) => edits.some((edit) => edit.type === "putClip"));
   assert.ok(putClipRequest, "the mounted editor must commit its clip through the timeline edit API");
   assert.deepEqual(putClipRequest.edits, [{ type: "putClip", clip: attachedClip }],
-    "the exact SHA256 source and rational decimal-string values must be preserved in the API payload");
+    "the opaque artifact version and rational decimal-string values must be preserved in the API payload");
   assert.match(await page.locator("#readback-json").textContent(), /"revisionId": "revision-13"/u,
     "the mounted editor must reopen the exact clip successor revision");
-  assert.match(await page.locator("#readback-json").textContent(), new RegExp(`"artifactVersionId": "sha256:${sourceSha256}"`, "u"),
-    "successor readback must retain the inspected immutable artifact version");
+  assert.match(await page.locator("#readback-json").textContent(), new RegExp(`"artifactVersionId": "${SOURCE_ARTIFACT_VERSION_ID}"`, "u"),
+    "successor readback must retain the opaque version ID returned by the project-scoped metadata observation");
 
   const graphEditPostsBeforeClipTrackPreflight = fixture.graphEditPostAttempts;
   await keyboardChooseRadio(page, page.getByRole("group", { name: "Track ID to remove" }),
@@ -845,7 +861,8 @@ try {
   assert.equal(lastContent.ifMatch, `sha256:${RENDER_SHA}`, "the content read must name the exact version");
   assert.equal(lastContent.range, undefined);
   for (const entry of fixture.contentRequests) {
-    assert.equal(entry.url, "/dev/v1/artifacts/render-1/content", "no query string: the token and version never travel in the URL");
+    assert.equal(entry.url, `/dev/v1/artifacts/render-1/content?versionId=${RENDER_VERSION_ID}`,
+      "the opaque version ID travels in the exact content query; the token remains in Authorization");
     assert.equal(entry.authorization, `Bearer ${token}`);
   }
   await keyboardFill(page, page.getByLabel("Destination ID"), "missing-destination");
@@ -859,7 +876,7 @@ try {
   assert.equal(await unconfirmed.getAttribute("data-destination-confirmed"), "false");
   assert.doesNotMatch(await unconfirmed.textContent(), /receipt:|Delivered/u, "an unconfirmed export must show no receipt and never say delivered");
   assert.equal(fixture.exportRequests.length, 2);
-  assert.equal(fixture.exportRequests[1].artifactVersionId, `sha256:${RENDER_SHA}`, "the export must name the exact render artifact version");
+  assert.equal(fixture.exportRequests[1].artifactVersionId, RENDER_VERSION_ID, "the export must name the exact render artifact version");
   await keyboardActivate(page, page.getByRole("button", { name: "Check again" }));
   await page.locator("#export-status").filter({ hasText: "destination confirmed with receipt dev-local-directory-receipt:fixture" }).waitFor();
   assert.equal(await page.getByRole("article", { name: "Export result" }).getAttribute("data-destination-confirmed"), "true");

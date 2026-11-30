@@ -119,7 +119,7 @@ final class MediaDevSpatialRuntime {
             throw refused(422, "VIDEO_LIMIT_EXCEEDED", "the source exceeds the byte ceiling", Map.of());
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.spatial.export.v1", source.artifactId(),
-                source.version().value(), source.sha256(), declaration.projection(), declaration.stereoMode(),
+                source.versionId(), source.sha256(), declaration.projection(), declaration.stereoMode(),
                 Integer.toString(declaration.pose().yawFixed()), Integer.toString(declaration.pose().pitchFixed()),
                 Integer.toString(declaration.pose().rollFixed()));
         return video.requestLedger().run(tenantId, principalId, LANE, request.requestId(), fingerprint,
@@ -339,7 +339,7 @@ final class MediaDevSpatialRuntime {
         Map<String, Object> lineage = MediaDevVideoRuntime.baseLineage(SCHEMA, KIND, request.requestId(), resolution,
                 bytes);
         lineage.put("source", MediaDevVideoRuntime.sourceRef(source));
-        lineage.put("parent", MediaDevDubSupport.ref(source));
+        lineage.put("parent", MediaDevVideoRuntime.sourceRef(source));
         Map<String, Object> declared = new LinkedHashMap<>();
         declared.put("projection", declaration.projection());
         declared.put("stereoMode", declaration.stereoMode());
@@ -449,7 +449,7 @@ final class MediaDevSpatialRuntime {
             view.put("schema", SCHEMA);
             view.put("scope", "DEV_ONLY");
             view.put("exportArtifactId", export.artifactId());
-            view.put("exportArtifactVersionId", export.version().value());
+            view.put("exportArtifactVersionId", export.versionId());
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put("projection", "equirectangular");
             metadata.put("source", "ffprobe and the boxes of the exported file");

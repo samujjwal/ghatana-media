@@ -184,8 +184,15 @@ try {
     return alert;
   };
   const verifiedVideo = async (target, expectedSha) => {
+    const caseId = await target.locator("[data-case-panel]").getAttribute("data-case-id");
+    assert.ok(caseId, "the review case is loaded before its exact content read");
+    const contentResponse = target.waitForResponse((response) => new URL(response.url()).pathname === `/dev/v1/reviews/${caseId}/content`
+      && response.request().method() === "GET", { timeout: 60_000 });
     await target.getByRole("button", { name: /^Load the exact version/u }).click();
-    await target.getByText(/Bytes verified against the registered version/u).waitFor({ timeout: 60_000 });
+    const response = await contentResponse;
+    assert.equal(response.status(), 200);
+    assert.equal(response.headers().etag, `"sha256:${expectedSha}"`, "the review route returns its content digest as a separate SHA-256 ETag");
+    await target.getByText(/Bytes verified against the content SHA-256 ETag/u).waitFor({ timeout: 60_000 });
     assert.ok((await target.locator("[data-playback-status]").textContent()).includes(`sha256:${expectedSha}`));
     const video = target.locator("video[data-verified-review-video]");
     await video.waitFor({ timeout: 10_000 });

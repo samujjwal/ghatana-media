@@ -63,7 +63,7 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
         public Code code() { return code; }
     }
 
-    /** Statement content supplied by the uploader. The attesting principal is never part of it. */
+    /** Statement content supplied by the uploader. The version is the opaque owner-issued ID; the digest is separate. */
     public record AttestRequest(
             String artifactId,
             String artifactVersion,
@@ -123,8 +123,9 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
         }
         Attestation attestation;
         try {
+            String versionId = MediaRightsConsentContracts.requireCanonicalVersionId(request.artifactVersion());
             attestation = new Attestation(caller.tenantId(), idSupplier.apply(caller.tenantId()),
-                    request.artifactId(), request.artifactVersion(), request.contentSha256(), caller.principalId(), now,
+                    request.artifactId(), versionId, request.contentSha256(), caller.principalId(), now,
                     request.statementKind(), request.scopes(), request.basis(), request.supportingDocumentArtifactRef(),
                     request.requestedConfirmerPrincipalId(), request.expiresAt());
         } catch (IllegalArgumentException | NullPointerException invalid) {
@@ -228,9 +229,6 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
             return Resolution.unavailable(RESOLVER_ID);
         }
         Instant now = clock.instant();
-        if (!request.artifactVersion().equals("sha256:" + request.contentSha256())) {
-            return deny(Verdict.MISMATCH, Reason.DIGEST_MISMATCH);
-        }
         if (all.isEmpty()) return deny(Verdict.DENIED, Reason.NO_ATTESTATION);
         List<AttestationRecord> sameVersion = new ArrayList<>();
         for (AttestationRecord record : all) {
@@ -325,7 +323,7 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
                 Resolution resolution;
                 try {
                     resolution = resolver.resolve(new ResolutionRequest(request.tenantId(), request.artifactId(),
-                            request.sourceVersion().value(), request.sourceSha256(), scopeFor.apply(request)));
+                            request.sourceVersionId(), request.sourceSha256(), scopeFor.apply(request)));
                 } catch (RuntimeException failure) {
                     return new MediaSourceAuthorizationContracts.Decision(
                             MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null);

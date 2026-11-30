@@ -1,6 +1,6 @@
 # Ghatana Media — Feature-Complete Development Execution
 
-**Purpose:** fully working Media tools, libraries, APIs, Studio and defined business journeys with correctness and complete test coverage. This plan is a **source-level implementation and acceptance overlay**, not gtool execution, lifecycle closure, evidence campaign or release. Current code is newer than the original 30-verified/72-open/1-optional task status; do not reimplement shipped functionality or self-promote a stale task.
+**Purpose:** fully working Media tools, libraries, APIs, Studio and defined business journeys with correctness and complete test coverage. This plan is a **source-level implementation and acceptance overlay**, not gtool execution, lifecycle closure, evidence campaign or release. Current code is newer than the original 30-verified/72-open/1-optional snapshot; current states come only from remaining-work.json (29 VERIFIED / 73 OPEN / 1 OPTIONAL_DEFERRED_NO_CORE_BLOCKER as of 2026-11-30). Do not reimplement shipped functionality or self-promote a stale task.
 
 ## Current execution order and blocker dispositions (2026-11-29)
 
@@ -153,7 +153,7 @@ Use the already implemented `scripts/local-test-pass-cache.mjs` and `scripts/che
 
 **Integrated development exit:** J02/J20/J24/J27 complete with real installed source-free client, PostgreSQL/object storage, source policy, cancellation/UNKNOWN, Event Plane outbox when used, crash recovery and no duplicate effects.
 
-**Open task IDs (original register only):** `transactional-event-outbox`, `rights-aware-cache`, `service-observability`, `http-operation-parity`, `structured-cli`, `public-events`, `cross-surface-integration-harness`, `outcome-resumable-artifact-intake`, `outcome-durable-job-recovery`, `outcome-structured-command-batch`, `outcome-provider-outage-safe-path`.
+**Open task IDs (original register only):** `transactional-event-outbox`, `rights-aware-cache`, `rights-and-policy`, `service-observability`, `http-operation-parity`, `structured-cli`, `public-events`, `cross-surface-integration-harness`, `outcome-resumable-artifact-intake`, `outcome-durable-job-recovery`, `outcome-structured-command-batch`, `outcome-provider-outage-safe-path`.
 
 **Affected test selectors:** `./gradlew :services:media:integration-tests:test --tests com.ghatana.media.integration.MediaLauncherArtifactIntakeRestartIT` / `pnpm --filter @audio-video/client exec vitest run src/operations.test.ts src/cli.test.ts`. Run only those whose transitive inputs changed; preserve prior verified passes.
 

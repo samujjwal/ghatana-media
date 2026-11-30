@@ -299,7 +299,8 @@ class MediaDevSpeechLocalModelsTest {
         }
         assertThat(seen).allSatisfy(request -> {
             assertThat(request.scope()).isEqualTo(com.ghatana.media.runtime.MediaRightsConsentContracts.Scope.PROCESSING);
-            assertThat(request.artifactVersion()).isEqualTo(artifact.version().value());
+            assertThat(request.artifactVersion()).isEqualTo(artifact.versionId())
+                    .isNotEqualTo("sha256:" + request.contentSha256());
             assertThat(request.contentSha256()).isEqualTo(artifact.sha256());
         });
         // The unconfigured default resolver and a throwing resolver both stay fail-closed.

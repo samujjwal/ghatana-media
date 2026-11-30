@@ -61,7 +61,7 @@ final class MediaDevSimulationRuntime {
     static final String KIND_PLOT = "SIMULATION_PLOT";
     static final String KIND_VIDEO = "SIMULATION_VIDEO";
     static final String LANE = "simulation.run";
-    static final String EVIDENCE_CLASS = "SIMULATED_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE";
+    static final String EVIDENCE_CLASS = "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE";
     static final int MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
     static final int VIDEO_FRAMES = 48;
     static final int VIDEO_FPS = 24;
@@ -210,7 +210,7 @@ final class MediaDevSimulationRuntime {
     private MediaArtifact sibling(String tenantId, String principalId, Map<?, ?> ref, String kind) {
         if (!(ref.get("artifactId") instanceof String id) || !(ref.get("artifactVersionId") instanceof String version)) return null;
         return runtime.artifact(tenantId, principalId, id)
-                .filter(artifact -> artifact.version().value().equals(version) && kind.equals(artifact.metadata().get("kind")))
+                .filter(artifact -> artifact.versionId().equals(version) && kind.equals(artifact.metadata().get("kind")))
                 .orElse(null);
     }
 

@@ -147,8 +147,12 @@ final class MediaDevCompositeSupport {
         }
 
         String attest(String artifactId, byte[] bytes) throws Exception {
+            var stored = storedArtifact(postgres, tenant, owner, artifactId);
+            if (!stored.sha256().equals(sha256(bytes))) {
+                throw new IllegalArgumentException("attested bytes do not match the stored artifact digest");
+            }
             return ownerPost("/dev/v1/rights/attestations", Map.of("artifactId", artifactId, "artifactVersionId",
-                    "sha256:" + sha256(bytes), "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
+                    stored.versionId(), "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
                     "basis", PROVENANCE), 201).path("attestationId").asString();
         }
 
@@ -237,7 +241,7 @@ final class MediaDevCompositeSupport {
 
     /** Uploaded, attested and placed: the artifact ids, the head revision and the clips. */
     record Placed(String projectId, String revisionId, String a, String b, String narration, String music, String graphic,
-                  String vtt, Map<String, String> attestations) { }
+                  String vtt, Map<String, String> attestations, Map<String, String> versions) { }
 
     static Placed place(Host host, Media media, boolean attest) throws Exception {
         String a = host.upload("a.mp4", "video/mp4", media.videoA());
@@ -246,6 +250,10 @@ final class MediaDevCompositeSupport {
         String music = host.upload("music.wav", "audio/wav", media.music());
         String graphic = host.upload("lower-third.png", "image/png", media.graphic());
         String vtt = host.upload("cues.vtt", "text/vtt", media.vtt());
+        Map<String, String> versions = new LinkedHashMap<>();
+        for (String artifactId : List.of(a, b, narration, music, graphic, vtt)) {
+            versions.put(artifactId, storedArtifact(host.postgres, host.tenant, host.owner, artifactId).versionId());
+        }
         Map<String, String> attestations = new LinkedHashMap<>();
         if (attest) {
             attestations.put(a, host.attest(a, media.videoA()));
@@ -260,34 +268,37 @@ final class MediaDevCompositeSupport {
                 "title", "J-18 " + host.run, "requestId", "j18-project-" + host.run), 201).path("project").path("projectId").asString();
         String head = host.ownerGet("/dev/v1/projects/" + projectId, 200).path("currentRevision").path("revisionId").asString();
         head = host.ownerPost("/dev/v1/projects/" + projectId + "/timelines", Map.of("expectedHeadRevisionId", head,
-                "timelineId", "timeline-main"), 201).path("revision").path("revisionId").asString();
+                "timelineId", "timeline-main", "requestId", "timeline-create-" + host.run), 201)
+                .path("revision").path("revisionId").asString();
         head = edit(host, projectId, head, List.of(
                 Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                 track("video-main", "VIDEO", 0), track("audio-nar", "AUDIO", 1), track("audio-mus", "AUDIO", 2),
                 track("overlay-main", "OVERLAY", 3), track("caption-main", "CAPTION", 4)));
         head = edit(host, projectId, head, List.of(
-                clip("v-a", "video-main", a, media.videoA(), 1000, 3000, 0, 2000),
-                clip("v-b", "video-main", b, media.videoB(), 0, 2000, 2000, 2000),
-                clip("aud-nar", "audio-nar", narration, media.narration(), 0, 4000, 0, 4000),
-                clip("aud-mus", "audio-mus", music, media.music(), 0, 4000, 0, 4000),
-                clip("ov-1", "overlay-main", graphic, media.graphic(), 0, 2000, 2000, 2000),
-                clip("cap-1", "caption-main", vtt, media.vtt(), 0, 4000, 0, 4000)));
-        return new Placed(projectId, head, a, b, narration, music, graphic, vtt, attestations);
+                clip("v-a", "video-main", a, versions.get(a), 1000, 3000, 0, 2000),
+                clip("v-b", "video-main", b, versions.get(b), 0, 2000, 2000, 2000),
+                clip("aud-nar", "audio-nar", narration, versions.get(narration), 0, 4000, 0, 4000),
+                clip("aud-mus", "audio-mus", music, versions.get(music), 0, 4000, 0, 4000),
+                clip("ov-1", "overlay-main", graphic, versions.get(graphic), 0, 2000, 2000, 2000),
+                clip("cap-1", "caption-main", vtt, versions.get(vtt), 0, 4000, 0, 4000)));
+        return new Placed(projectId, head, a, b, narration, music, graphic, vtt, attestations, Map.copyOf(versions));
     }
 
     static String edit(Host host, String projectId, String head, List<Map<String, Object>> edits) throws Exception {
         return host.ownerPost("/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits",
-                Map.of("expectedHeadRevisionId", head, "edits", edits), 201).path("revision").path("revisionId").asString();
+                Map.of("expectedHeadRevisionId", head, "edits", edits,
+                        "requestId", "timeline-edit-" + host.run + "-" + head), 201)
+                .path("revision").path("revisionId").asString();
     }
 
     static Map<String, Object> track(String id, String kind, int order) {
         return Map.of("type", "addTrack", "trackId", id, "sceneId", "scene-main", "trackKind", kind, "order", order);
     }
 
-    static Map<String, Object> clip(String id, String track, String artifactId, byte[] bytes, long inMs, long outMs, long startMs,
-                                    long durationMs) throws Exception {
+    static Map<String, Object> clip(String id, String track, String artifactId, String artifactVersionId, long inMs,
+                                    long outMs, long startMs, long durationMs) {
         return Map.of("type", "putClip", "clip", Map.of("clipId", id, "sceneId", "scene-main", "trackId", track,
-                "source", Map.of("artifactId", artifactId, "artifactVersionId", "sha256:" + sha256(bytes)),
+                "source", Map.of("artifactId", artifactId, "artifactVersionId", artifactVersionId),
                 "sourceIn", time(inMs, "SOURCE_PRESENTATION"), "sourceOut", time(outMs, "SOURCE_PRESENTATION"),
                 "storyStart", time(startMs, "STORY"), "storyDuration", time(durationMs, "STORY")));
     }

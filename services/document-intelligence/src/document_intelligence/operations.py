@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import secrets
+import tempfile
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -14,6 +15,51 @@ from pathlib import Path
 from .errors import WorkerError
 from .runtime.cancellation import CancellationToken
 from .runtime.deadline import Deadline
+
+
+def _put_file_if_absent(path: Path, payload: bytes) -> bool:
+    """Publish a complete, synced file atomically without replacing an existing one.
+
+    The temporary file lives beside the destination so the hard-link commit is
+    on the same filesystem. A crash while writing can leave an orphan temporary
+    file, but it cannot expose a partial claim or outcome at its final path.
+    """
+    fd, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        handle = os.fdopen(fd, "wb")
+        fd = -1
+        with handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            return False
+        # Persist the destination directory entry after the data file itself
+        # has been synced. Windows does not expose directory fsync through
+        # Python's standard library; atomic no-overwrite publication still
+        # applies there.
+        if os.name == "posix":
+            directory_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        return True
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            # The final entry, if published, is already complete and durable.
+            # A leftover uniquely named temp file is harmless and never read.
+            pass
 
 
 class OperationState(str, Enum):
@@ -98,19 +144,7 @@ class FileOutcomeStore:
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            return None
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
-        return token
+        return token if _put_file_if_absent(path, payload) else None
 
     def claim_is_current(self, operation_id: str, generation: str, owner_id: str, token: str) -> bool:
         try:
@@ -155,19 +189,7 @@ class FileOutcomeStore:
             "response": outcome.response,
             "statusCode": outcome.status_code,
         }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            return False
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
-        return True
+        return _put_file_if_absent(path, payload)
 
 
 class OperationRegistry:

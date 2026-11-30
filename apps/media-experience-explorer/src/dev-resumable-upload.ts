@@ -40,6 +40,7 @@ interface Version {
   sizeBytes: number; probe: { format?: { durationSeconds?: number }; streams?: { codecType: string; codecName: string }[] } | null;
   processingAdmission: { verdict: string; usableForProcessing: boolean; reasons: string[] };
 }
+interface CompletedArtifact { artifactId: string; artifactVersionId: string; sha256: string; sizeBytes: number; }
 class HostError extends Error {
   constructor(readonly code: string, readonly status: number, message: string) { super(message); }
 }
@@ -80,8 +81,31 @@ async function call(method: string, path: string, body?: unknown, extra: Record<
 }
 
 const hex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const mib = (n: number): string => `${(n / 1048576).toFixed(2)} MiB`;
 const showError = (message: string): void => { uploadError.textContent = message; };
+
+function parseCompletedArtifact(value: unknown): CompletedArtifact {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new HostError("INVALID_RESPONSE", 200, "The host did not return a registered artifact version.");
+  }
+  const artifact = value as Record<string, unknown>;
+  if (typeof artifact.artifactId !== "string" || !OPAQUE_ID.test(artifact.artifactId)
+    || typeof artifact.artifactVersionId !== "string" || !OPAQUE_ID.test(artifact.artifactVersionId)
+    || DIGEST_VERSION_ID.test(artifact.artifactVersionId)
+    || typeof artifact.sha256 !== "string" || !/^[0-9a-f]{64}$/u.test(artifact.sha256)
+    || typeof artifact.sizeBytes !== "number" || !Number.isSafeInteger(artifact.sizeBytes) || artifact.sizeBytes < 1) {
+    throw new HostError("INVALID_RESPONSE", 200, "The host returned a malformed artifact identity, version ID, digest, or size.");
+  }
+  return {
+    artifactId: artifact.artifactId,
+    artifactVersionId: artifact.artifactVersionId,
+    sha256: artifact.sha256,
+    sizeBytes: artifact.sizeBytes as number,
+  };
+}
+
 function setButtons(): void {
   const connected = context !== null;
   startButton.disabled = !connected || running || file === null || session?.status === "OPEN";
@@ -181,9 +205,9 @@ async function transfer(): Promise<void> {
 
 async function finish(): Promise<void> {
   render("All chunks acknowledged. Asking the host to verify the whole file…");
-  let artifact: { artifactId: string; sha256: string; sizeBytes: number };
+  let artifact: CompletedArtifact;
   for (;;) {
-    try { artifact = await call("POST", `/api/v1/artifacts/uploads/${session!.uploadId}/complete`) as typeof artifact; break; }
+    try { artifact = parseCompletedArtifact(await call("POST", `/api/v1/artifacts/uploads/${session!.uploadId}/complete`)); break; }
     catch (error) {
       if (error instanceof HostError && error.code === "HOST_UNREACHABLE") { await delay(500); continue; }   // complete is idempotent
       throw error;
@@ -193,7 +217,7 @@ async function finish(): Promise<void> {
   session = { ...session!, status: "COMPLETED", bytesReceived: file!.size };
   render(`Verified by the host: ${mib(artifact.sizeBytes)}, SHA-256 ${artifact.sha256.slice(0, 12)}… Registering the version…`);
   try {
-    const registered = await call("POST", "/dev/v1/intakes", { lineageId, artifactId: artifact.artifactId, artifactVersionId: `sha256:${artifact.sha256}` }) as Version & { deduplicated: boolean };
+    const registered = await call("POST", "/dev/v1/intakes", { lineageId, artifactId: artifact.artifactId, artifactVersionId: artifact.artifactVersionId }) as Version & { deduplicated: boolean };
     registerStatus.textContent = registered.deduplicated
       ? `This exact content is already version ${registered.versionNumber}; no new version was created.`
       : `Registered as version ${registered.versionNumber}.`;

@@ -89,6 +89,27 @@ function example(schema) {
   return {};
 }
 
+function resolveContractPath(context, path) {
+  if (typeof path !== "string" || !path.startsWith("$.")) return undefined;
+  return path.slice(2).split(".").reduce((value, segment) => value?.[segment], context);
+}
+
+function passesDeclaredResultBindings(binding, request, result) {
+  if (!binding || binding.whenOutcome !== result.outcome) return false;
+  const context = { request, result };
+  const equalitiesPass = (binding.bindings ?? []).every(({ leftRef, rightRef, operator }) => {
+    const left = resolveContractPath(context, leftRef);
+    const right = resolveContractPath(context, rightRef);
+    return operator === "EXACT_EQUAL" && left !== undefined && right !== undefined && Object.is(left, right);
+  });
+  const distinctPairsPass = (binding.distinctPairs ?? []).every(({ leftRef, rightRef }) => {
+    const left = resolveContractPath(context, leftRef);
+    const right = resolveContractPath(context, rightRef);
+    return left !== undefined && right !== undefined && !Object.is(left, right);
+  });
+  return equalitiesPass && distinctPairsPass;
+}
+
 function deleteDeepRequiredMaterial(schema, value, depth = 0) {
   if (!schema || value === null || typeof value !== "object") return false;
   if (schema.oneOf) return deleteDeepRequiredMaterial(schema.oneOf[0], value, depth);
@@ -237,18 +258,73 @@ test("all 448 canonical capability request and result schemas close against exac
       success.reconnectReceipt = example(row.resultSchema.properties.reconnectReceipt);
       assert.equal(validateResult({ ...success, reconnectReceipt: undefined }), false, `${row.id} success requires an authoritative reconnect receipt`);
     }
+    if (row.capabilityRef === "media.project.restore") {
+      const receipt = example(row.resultSchema.properties.provenance.properties.restoreReceipt.oneOf[0]);
+      Object.assign(receipt, {
+        projectId: "project-restore-1",
+        targetRevisionId: "target-revision-1",
+        expectedHeadRevisionId: "prior-head-1",
+        parentRevisionId: "prior-head-1",
+        newRevisionId: "successor-revision-1",
+      });
+      validRequest.input2.payload.artifactId = receipt.projectId;
+      validRequest.input2.payload.versionId = receipt.targetRevisionId;
+      validRequest.parameters.expectedHeadRevisionId = receipt.expectedHeadRevisionId;
+      assert.equal(validateRequest(validRequest), true, `${row.id} exact restore request should validate`);
+      success.provenance.restoreReceipt = receipt;
+      success.outputs[0].payload.projectId = receipt.projectId;
+      success.outputs[0].payload.revisionId = receipt.newRevisionId;
+      const resultBinding = row.resultBindings?.find(({ whenOutcome }) => whenOutcome === "SUCCEEDED");
+      assert.ok(resultBinding, `${row.id} declares successful receipt/output identity bindings`);
+      assert.equal(passesDeclaredResultBindings(resultBinding, validRequest, success), true,
+        `${row.id} success receipt and output identities should agree`);
+      const mismatchedOutput = structuredClone(success);
+      mismatchedOutput.outputs[0].payload.revisionId = receipt.targetRevisionId;
+      assert.equal(passesDeclaredResultBindings(resultBinding, validRequest, mismatchedOutput), false,
+        `${row.id} successor output must not reuse the historical target`);
+      const mismatchedParent = structuredClone(success);
+      mismatchedParent.provenance.restoreReceipt.parentRevisionId = receipt.targetRevisionId;
+      assert.equal(passesDeclaredResultBindings(resultBinding, validRequest, mismatchedParent), false,
+        `${row.id} successor parent must match the exact expected head`);
+      for (const reusedVersionId of [receipt.targetRevisionId, receipt.expectedHeadRevisionId]) {
+        const reusedSuccessor = structuredClone(success);
+        reusedSuccessor.provenance.restoreReceipt.newRevisionId = reusedVersionId;
+        reusedSuccessor.outputs[0].payload.revisionId = reusedVersionId;
+        assert.equal(passesDeclaredResultBindings(resultBinding, validRequest, reusedSuccessor), false,
+          `${row.id} successor identity must differ from target and prior head`);
+      }
+      assert.equal(validateResult({
+        ...success,
+        provenance: { ...success.provenance, restoreReceipt: null },
+      }), false, `${row.id} success requires an authoritative restore receipt`);
+    }
     assert.equal(validateResult(success), true, `${row.id} generated success result should validate: ${ajv.errorsText(validateResult.errors)}`);
     const rejected = { ...success, outcome: "REJECTED", outputs: [] };
     if (row.capabilityRef === "media.speech.synthesis.dub") delete rejected.acceptedRequest;
     if (row.capabilityRef === "media.stream.session.reconnect") delete rejected.reconnectReceipt;
+    if (row.capabilityRef === "media.project.restore") {
+      rejected.provenance = { ...rejected.provenance, restoreReceipt: null };
+    }
     assert.equal(validateResult(rejected), true, `${row.id} rejected result without output should validate: ${ajv.errorsText(validateResult.errors)}`);
     const rejectedWithSuccessArtifact = { ...success, outcome: "REJECTED" };
     if (row.capabilityRef === "media.speech.synthesis.dub") delete rejectedWithSuccessArtifact.acceptedRequest;
     if (row.capabilityRef === "media.stream.session.reconnect") delete rejectedWithSuccessArtifact.reconnectReceipt;
+    if (row.capabilityRef === "media.project.restore") {
+      rejectedWithSuccessArtifact.provenance = { ...rejectedWithSuccessArtifact.provenance, restoreReceipt: null };
+    }
     assert.equal(validateResult(rejectedWithSuccessArtifact), false, `${row.id} must reject a success artifact on rejection`);
     if (row.capabilityRef === "media.stream.session.reconnect") {
       assert.equal(validateResult({ ...rejected, reconnectReceipt: success.reconnectReceipt }), false, `${row.id} must reject reconnect receipt on rejection`);
       assert.equal(validateResult({ ...success, outcome: "UNKNOWN_OUTCOME", outputs: [] }), false, `${row.id} must reject reconnect receipt on unknown outcome`);
+    }
+    if (row.capabilityRef === "media.project.restore") {
+      const unknown = { ...success, outcome: "UNKNOWN_OUTCOME", outputs: [] };
+      unknown.provenance = { ...unknown.provenance, restoreReceipt: null };
+      assert.equal(validateResult(unknown), true, `${row.id} unknown result without a receipt should validate`);
+      assert.equal(validateResult({
+        ...unknown,
+        provenance: { ...unknown.provenance, restoreReceipt: success.provenance.restoreReceipt },
+      }), false, `${row.id} must reject a success receipt on unknown outcome`);
     }
     assert.equal(validateResult({ ...success, outcome: "SUCCEEDED", outputs: [] }), false, `${row.id} must enforce required output cardinality`);
     assert.equal(validateResult({ ...success, outcome: "SUCCEEDED", outputs: [...success.outputs, success.outputs[0]] }), false,
@@ -260,9 +336,9 @@ test("all 448 canonical capability request and result schemas close against exac
 });
 
 
-test("all 131 input and 102 output type definitions are material, closed, and reject missing required evidence", () => {
+test("all 131 input and 103 output type definitions are material, closed, and reject missing required evidence", () => {
   assert.equal(contract.inputPayloadSchemas.length, 131);
-  assert.equal(contract.outputPayloadSchemas.length, 102);
+  assert.equal(contract.outputPayloadSchemas.length, 103);
   assert.equal(contract.inputPayloadSchemaCount, contract.inputPayloadSchemas.length);
   assert.equal(contract.outputPayloadSchemaCount, contract.outputPayloadSchemas.length);
   const ajv = buildAjv();

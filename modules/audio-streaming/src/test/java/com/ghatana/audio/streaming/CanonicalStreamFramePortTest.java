@@ -83,6 +83,29 @@ class CanonicalStreamFramePortTest {
                         Long.MAX_VALUE, java.time.Instant.now().plusSeconds(30)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("ACK cursor");
+
+        var sourceBound = new CanonicalStreamFramePort.Binding(
+                "stream-1", "tenant-1", "principal-1", "purpose-1", 1, 1, 6,
+                java.time.Instant.now().plusSeconds(30), null, null,
+                "capture://camera-7/stream@v4", 7, "camera-clock-v3");
+        assertThat(sourceBound.sourceRef()).isEqualTo("capture://camera-7/stream@v4");
+        assertThat(sourceBound.sequenceStart()).isEqualTo(7);
+        assertThat(sourceBound.clockDomainRef()).isEqualTo("camera-clock-v3");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new CanonicalStreamFramePort.Binding(
+                        "stream-1", "tenant-1", "principal-1", "purpose-1", 1, 1, 5,
+                        java.time.Instant.now().plusSeconds(30), null, null,
+                        "capture://camera-7/stream@v4", 7, "camera-clock-v3"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("precedes sequenceStart");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new CanonicalStreamFramePort.Binding(
+                        "stream-1", "tenant-1", "principal-1", "purpose-1", 1, 1, 6,
+                        java.time.Instant.now().plusSeconds(30), null, null,
+                        " capture://camera-7/stream@v4", 7, "camera-clock-v3"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("source identity");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new CanonicalStreamFramePort.Binding(
+                        "stream-1", "tenant-1", "principal-1", "purpose-1", 1, 1, 6,
+                        java.time.Instant.now().plusSeconds(30), null, null,
+                        "capture://camera-7/stream@v4", 7, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("clock binding");
     }
 
     @Test

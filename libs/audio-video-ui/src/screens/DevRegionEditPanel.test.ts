@@ -14,11 +14,12 @@ beforeAll(() => {
 afterEach(cleanup);
 
 const hex = (c: string): string => c.repeat(64);
+const versionId = (c: string): string => `av1-region-${c}`;
 const statusBody = (ready = true): unknown => ({ scope: "DEV_ONLY", ready, schema: "media.dev.region-edit.v1", effects: ["BLUR", "PIXELATE", "FILL"],
   limits: { maxFrames: 600, maxPaddingPx: 64, maxBlockSize: 64, maxBlurRadius: 32, crfRange: [0, 30] }, encoder: { lossyOutsideMinPsnrDb: 30 } });
 const version = (n: number, kind: string, c: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
   versionNumber: n, kind, requestId: `req-${n}`, parentVersionNumber: n === 1 ? null : n - 1, restoresVersionNumber: null,
-  artifact: { artifactId: `art-${c}`, artifactVersionId: `sha256:${hex(c)}`, sha256: hex(c), sizeBytes: 5 }, detail: {}, ...extra });
+  artifact: { artifactId: `art-${c}`, artifactVersionId: versionId(c), sha256: hex(c), sizeBytes: 5 }, detail: {}, ...extra });
 const lineageBody = (versions: Record<string, unknown>[], undo: boolean, extra: Record<string, unknown> = {}): unknown => ({
   scope: "DEV_ONLY", lineageId: "L1", headVersion: versions.length, undoAvailable: undo, versions, ...extra });
 const manifest = (): unknown => ({
@@ -30,7 +31,7 @@ const manifest = (): unknown => ({
 const base = version(1, "BASE", "a");
 const editBody = (replayed = false): unknown => lineageBodyWith(replayed);
 function lineageBodyWith(replayed: boolean): unknown {
-  const v2 = version(2, "EDIT", "b", { manifestArtifact: { artifactId: "man-1", artifactVersionId: `sha256:${hex("c")}` } });
+  const v2 = version(2, "EDIT", "b", { manifestArtifact: { artifactId: "man-1", artifactVersionId: "av1-region-manifest" } });
   return lineageBody([base, v2], true, { version: v2, manifest: manifest(), replayed });
 }
 const ok = (status: number, body: unknown): Promise<DevRegionEditHostResponse> => Promise.resolve({ status, body });
@@ -51,12 +52,12 @@ async function mounted(port: FakePort): Promise<void> {
 const fill = (label: string, value: string): void => { fireEvent.change(screen.getByLabelText(label), { target: { value } }); };
 async function withLineage(port: FakePort): Promise<void> {
   await mounted(port);
-  fill("Lineage id", "L1"); fill("Video artifact id", "art-a"); fill("Exact video version (sha256:…)", `sha256:${hex("a")}`);
+  fill("Lineage id", "L1"); fill("Video artifact id", "art-a"); fill("Opaque video artifact version ID", versionId("a"));
   fireEvent.click(screen.getByRole("button", { name: "Create lineage" }));
   await waitFor(() => expect(document.querySelector("[data-version-table]")).toBeTruthy());
 }
 function fillEdit(): void {
-  fill("Tracks artifact id (from video tracking)", "trk"); fill("Exact tracks version (sha256:…)", `sha256:${hex("d")}`); fill("Track id", "t1");
+  fill("Tracks artifact id (from video tracking)", "trk"); fill("Opaque tracks artifact version ID", "av1-tracks-output"); fill("Track id", "t1");
 }
 
 describe("region edit parsers", () => {
@@ -68,6 +69,11 @@ describe("region edit parsers", () => {
     const out = parseRegionOutcome({ status: 201, body: editBody() });
     expect(out.manifest!.frames).toHaveLength(3);
     expect(out.manifest!.frames[1]!.seconds).toBeCloseTo(0.1, 9);
+    for (const alias of [`sha256:${hex("f")}`, hex("f")]) {
+      const bad = editBody() as { versions: { artifact: { artifactVersionId: string } }[] };
+      bad.versions[1]!.artifact.artifactVersionId = alias;
+      expect(() => parseRegionLineage({ status: 200, body: bad })).toThrow(DevRegionEditHostError);
+    }
     const tampered = editBody() as { versions: { artifact: { sha256: string } }[] };
     tampered.versions[1]!.artifact.sha256 = "zz";
     expect(() => parseRegionOutcome({ status: 201, body: tampered })).toThrow(DevRegionEditHostError);
@@ -113,7 +119,7 @@ describe("DevRegionEditPanel", () => {
   it("creates the lineage, marks the head and disables undo on the original", async () => {
     const port = fakePort();
     await withLineage(port);
-    expect(port.createLineage).toHaveBeenCalledWith({ lineageId: "L1", artifactId: "art-a", artifactVersionId: `sha256:${hex("a")}` });
+    expect(port.createLineage).toHaveBeenCalledWith({ lineageId: "L1", artifactId: "art-a", artifactVersionId: versionId("a") });
     const row = document.querySelector("[data-version-number='1']")!;
     expect(row.getAttribute("data-head")).toBe("true");
     expect(row.textContent).toContain("your video");
@@ -123,11 +129,16 @@ describe("DevRegionEditPanel", () => {
   it("refuses a malformed version locally with its path and sends nothing", async () => {
     const port = fakePort();
     await mounted(port);
-    fill("Lineage id", "L1"); fill("Video artifact id", "a"); fill("Exact video version (sha256:…)", "latest");
+    fill("Lineage id", "L1"); fill("Video artifact id", "a"); fill("Opaque video artifact version ID", "latest");
     fireEvent.click(screen.getByRole("button", { name: "Create lineage" }));
     expect(document.querySelector("[data-problems]") ?? document.querySelector("[role=alert]")).toBeTruthy();
     expect(port.createLineage).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(screen.getByLabelText("Exact video version (sha256:…)"));
+    expect(document.activeElement).toBe(screen.getByLabelText("Opaque video artifact version ID"));
+    for (const alias of [`sha256:${hex("f")}`, hex("f")]) {
+      fill("Opaque video artifact version ID", alias);
+      fireEvent.click(screen.getByRole("button", { name: "Create lineage" }));
+      expect(port.createLineage).not.toHaveBeenCalled();
+    }
   });
 
   it("applies an edit against the head it saw, shows the verified manifest and reuses the request id on a retry", async () => {
@@ -221,7 +232,7 @@ describe("DevRegionEditPanel", () => {
     const bytes = new TextEncoder().encode("12345");
     const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
     const body = editBody() as { versions: { artifact: Record<string, unknown> }[]; version: { artifact: Record<string, unknown> } };
-    for (const entry of [body.versions[1]!, body.version]) entry.artifact = { ...entry.artifact, sha256: sha, artifactVersionId: `sha256:${sha}` };
+    for (const entry of [body.versions[1]!, body.version]) entry.artifact = { ...entry.artifact, sha256: sha, artifactVersionId: versionId("b") };
     URL.createObjectURL = vi.fn(() => "blob:video") as never;
     URL.revokeObjectURL = vi.fn() as never;
     const port = fakePort({ edit: vi.fn(() => ok(201, body)), readArtifactContent: vi.fn(() => Promise.resolve({ status: 200, contentType: "video/mp4", bytes })) });

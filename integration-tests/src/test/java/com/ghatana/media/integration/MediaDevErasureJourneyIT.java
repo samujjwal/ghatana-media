@@ -70,10 +70,12 @@ class MediaDevErasureJourneyIT {
                     "text", SENTENCE, "voice", "am_michael", "locale", "en"), 201);
             String rootId = synth.path("artifact").path("artifactId").asString();
             String rootVersion = synth.path("artifact").path("artifactVersionId").asString();
+            String rootSha = synth.path("artifact").path("sha256").asString();
             JsonNode control = host.ownerPost("/dev/v1/speech/syntheses", Map.of("requestId", "tts-control-" + host.run,
                     "text", "This unrelated sentence must survive.", "voice", "af_heart", "locale", "en"), 201);
             String controlId = control.path("artifact").path("artifactId").asString();
             String controlVersion = control.path("artifact").path("artifactVersionId").asString();
+            String controlSha = control.path("artifact").path("sha256").asString();
 
             // 2. Real Whisper transcribes the exact synthesized version (after the owner states PROCESSING rights).
             String attestationId = host.ownerPost("/dev/v1/rights/attestations", Map.of("artifactId", rootId,
@@ -110,7 +112,9 @@ class MediaDevErasureJourneyIT {
                     "reason", "TEST: DEV_ONLY assigned-reviewer decision on the exact corrected caption version",
                     "scope", "QUALITY", "confirmed", true), 201);
             String pngId = host.upload("still.png", "image/png", solidPng(0xff204080));
-            String pngVersion = "sha256:" + sha256(solidPng(0xff204080));
+            StoredArtifact pngArtifact = storedArtifact(POSTGRES, host.tenant, host.owner, pngId);
+            String pngVersion = pngArtifact.versionId();
+            String pngSha = pngArtifact.sha256();
             String workspaceId = host.ownerGet("/dev/v1/context", 200).path("selectedAuthorizedWorkspaceId").asString();
             JsonNode project = host.ownerPost("/dev/v1/projects", Map.of("selectedAuthorizedWorkspaceId", workspaceId,
                     "title", "J-26 erasure " + host.run, "requestId", "j26-project-" + host.run), 201);
@@ -215,7 +219,8 @@ class MediaDevErasureJourneyIT {
             assertThat(afterRevoke.artifactRows).as("revocation deleted no artifact").isEqualTo(5);
             assertThat(afterRevoke.completedLedgerRows).isEqualTo(before.completedLedgerRows);
             for (String key : before.objectKeys.values()) assertThat(host.s3Exists(key)).as("revocation deleted no object").isTrue();
-            HttpResponse<String> stillReadable = host.owner("GET", "/dev/v1/artifacts/" + rootId + "/content", null, Map.of("If-Match", "\"" + rootVersion + "\""));
+            HttpResponse<String> stillReadable = host.owner("GET", "/dev/v1/artifacts/" + rootId
+                    + "/content?versionId=" + rootVersion, null, Map.of("If-Match", "sha256:" + rootSha));
             assertThat(stillReadable.statusCode()).as("revoked rights do not erase the bytes").isEqualTo(200);
 
             // 10. Erase. The receipt names kinds, counts and digests - never content.
@@ -241,7 +246,8 @@ class MediaDevErasureJourneyIT {
             assertThat(erasedResponse.body()).as("the receipt carries no content").doesNotContain(transcriptText)
                     .doesNotContain("fellow").doesNotContain("RIFF").doesNotContain("WEBVTT\n").doesNotContain(SENTENCE);
             assertNothingDisclosed(host, before, tree, rootId, rootVersion, transcriptId, machineId, captionId, renderId,
-                    caseId, projectId, controlId, controlVersion, pngId, delivered, transcribe, synth, transcriptText);
+                    caseId, projectId, controlId, controlVersion, controlSha, pngId, pngVersion, pngSha, delivered,
+                    transcribe, synth, transcriptText);
 
             // 11. The same receipt reads back; the same erasure id is idempotent; a different id is refused as erased.
             JsonNode reread = host.ownerGet("/dev/v1/erasures/erase-" + host.run, 200);
@@ -255,7 +261,8 @@ class MediaDevErasureJourneyIT {
             // 12. A restart changes nothing: every surface still discloses nothing and the receipt is still there.
             host.restart(Map.of());
             assertNothingDisclosed(host, before, tree, rootId, rootVersion, transcriptId, machineId, captionId, renderId,
-                    caseId, projectId, controlId, controlVersion, pngId, delivered, transcribe, synth, transcriptText);
+                    caseId, projectId, controlId, controlVersion, controlSha, pngId, pngVersion, pngSha, delivered,
+                    transcribe, synth, transcriptText);
             assertThat(host.ownerGet("/dev/v1/erasures/erase-" + host.run, 200).path("items")).isEqualTo(receipt.path("items"));
             host.passed = true;
         }
@@ -265,7 +272,8 @@ class MediaDevErasureJourneyIT {
     private static void assertNothingDisclosed(Host host, Inventory before, List<String> tree, String rootId, String rootVersion,
                                                String transcriptId, String machineId, String captionId, String renderId,
                                                String caseId, String projectId, String controlId, String controlVersion,
-                                               String pngId, Path delivered, Map<String, Object> transcribe, JsonNode synth,
+                                               String controlSha, String pngId, String pngVersion, String pngSha,
+                                               Path delivered, Map<String, Object> transcribe, JsonNode synth,
                                                String transcriptText) throws Exception {
         // S3: a fresh GET of every object of the tree fails.
         for (Map.Entry<String, String> object : before.objectKeys.entrySet()) {
@@ -316,8 +324,10 @@ class MediaDevErasureJourneyIT {
         assertThat(sttReplay.body()).doesNotContain(transcriptText);
         assertThat(host.count("audio/wav")).as("no model ran again").isEqualTo(wavBefore);
         // Nothing unrelated was touched.
-        assertThat(host.owner("GET", "/dev/v1/artifacts/" + controlId + "/content", null, Map.of("If-Match", "\"" + controlVersion + "\"")).statusCode()).isEqualTo(200);
-        assertThat(host.owner("GET", "/dev/v1/artifacts/" + pngId + "/content", null, Map.of("If-Match", "\"sha256:" + sha256(solidPng(0xff204080)) + "\"")).statusCode()).isEqualTo(200);
+        assertThat(host.owner("GET", "/dev/v1/artifacts/" + controlId + "/content?versionId=" + controlVersion,
+                null, Map.of("If-Match", "sha256:" + controlSha)).statusCode()).isEqualTo(200);
+        assertThat(host.owner("GET", "/dev/v1/artifacts/" + pngId + "/content?versionId=" + pngVersion,
+                null, Map.of("If-Match", "sha256:" + pngSha)).statusCode()).isEqualTo(200);
         assertThat(host.inventory(List.of(controlId, pngId)).artifactRows).isEqualTo(2);
     }
 

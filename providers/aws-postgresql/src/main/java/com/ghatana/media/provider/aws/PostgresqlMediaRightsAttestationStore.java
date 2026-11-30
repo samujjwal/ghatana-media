@@ -26,14 +26,14 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Durable append-only rights/consent attestation store over the canonical Media PostgreSQL schema (V036).
+ * Durable append-only rights/consent attestation store over the canonical Media PostgreSQL schema (V055).
  * Confirmation and revocation are serialised per attestation by a row lock; the schema additionally rejects a
  * second confirmation or revocation (primary key) and a self-confirmation (check over a foreign-key-bound copy of
  * the attester). The store has no UPDATE or DELETE statement.
  */
 public final class PostgresqlMediaRightsAttestationStore implements AttestationStore {
     private static final String ATTESTATION_COLUMNS = """
-            tenant_id,attestation_id,artifact_id,artifact_version,content_sha256,attesting_principal_id,
+            tenant_id,attestation_id,artifact_id,artifact_version,artifact_version_id,content_sha256,attesting_principal_id,
             attested_at,statement_kind,scopes_csv,basis,supporting_document_artifact_ref,
             requested_confirmer_principal_id,expires_at""";
 
@@ -52,23 +52,27 @@ public final class PostgresqlMediaRightsAttestationStore implements AttestationS
 
     @Override public void append(Attestation a) {
         ensureOpen();
+        if (a.legacyDigestOnly()) {
+            throw new IllegalArgumentException("legacy digest-only rights attestations cannot be written");
+        }
         try (Connection connection = state.connection();
              PreparedStatement insert = connection.prepareStatement("""
                      INSERT INTO media_rights_attestations (""" + ATTESTATION_COLUMNS + """
-                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""")) {
+                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""")) {
             insert.setString(1, a.tenantId());
             insert.setString(2, a.attestationId());
             insert.setString(3, a.artifactId());
-            insert.setString(4, a.artifactVersion());
-            insert.setString(5, a.contentSha256());
-            insert.setString(6, a.attestingPrincipalId());
-            insert.setTimestamp(7, Timestamp.from(a.attestedAt()));
-            insert.setString(8, a.statementKind().name());
-            insert.setString(9, csv(a.scopes()));
-            insert.setString(10, a.basis());
-            insert.setString(11, a.supportingDocumentArtifactRef());
-            insert.setString(12, a.requestedConfirmerPrincipalId());
-            insert.setTimestamp(13, a.expiresAt() == null ? null : Timestamp.from(a.expiresAt()));
+            insert.setNull(4, java.sql.Types.VARCHAR); // Historical digest-only identity is kept in column 4 only on old rows.
+            insert.setString(5, a.artifactVersion());
+            insert.setString(6, a.contentSha256());
+            insert.setString(7, a.attestingPrincipalId());
+            insert.setTimestamp(8, Timestamp.from(a.attestedAt()));
+            insert.setString(9, a.statementKind().name());
+            insert.setString(10, csv(a.scopes()));
+            insert.setString(11, a.basis());
+            insert.setString(12, a.supportingDocumentArtifactRef());
+            insert.setString(13, a.requestedConfirmerPrincipalId());
+            insert.setTimestamp(14, a.expiresAt() == null ? null : Timestamp.from(a.expiresAt()));
             insert.executeUpdate();
         } catch (SQLException failure) {
             if ("23505".equals(failure.getSQLState())) {
@@ -253,12 +257,20 @@ public final class PostgresqlMediaRightsAttestationStore implements AttestationS
 
     private static Attestation attestation(ResultSet row) throws SQLException {
         Set<Scope> scopes = EnumSet.noneOf(Scope.class);
-        for (String scope : row.getString(9).split(",")) scopes.add(Scope.valueOf(scope));
-        Timestamp expires = row.getTimestamp(13);
-        return new Attestation(row.getString(1), row.getString(2), row.getString(3), row.getString(4),
-                row.getString(5), row.getString(6), row.getTimestamp(7).toInstant(),
-                StatementKind.valueOf(row.getString(8)), scopes, row.getString(10), row.getString(11),
-                row.getString(12), expires == null ? null : expires.toInstant());
+        for (String scope : row.getString("scopes_csv").split(",")) scopes.add(Scope.valueOf(scope));
+        Timestamp expires = row.getTimestamp("expires_at");
+        String versionId = row.getString("artifact_version_id");
+        String contentSha256 = row.getString("content_sha256");
+        // The NULL canonical column is the authoritative legacy marker. Normalize any historical digest-token
+        // casing from V036 so old rows remain recognizable as fail-closed records without backfilling them.
+        String artifactVersion = versionId == null
+                ? "sha256:" + contentSha256.toLowerCase(java.util.Locale.ROOT) : versionId;
+        return new Attestation(row.getString("tenant_id"), row.getString("attestation_id"),
+                row.getString("artifact_id"), artifactVersion, contentSha256,
+                row.getString("attesting_principal_id"), row.getTimestamp("attested_at").toInstant(),
+                StatementKind.valueOf(row.getString("statement_kind")), scopes, row.getString("basis"),
+                row.getString("supporting_document_artifact_ref"), row.getString("requested_confirmer_principal_id"),
+                expires == null ? null : expires.toInstant());
     }
 
     private static String csv(Set<Scope> scopes) {
