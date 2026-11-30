@@ -10172,8 +10172,8 @@ records:
       confirmationDisposition: NOT_REQUIRED
       undoabilityDisposition: REVERSIBLE
     publicTaxonomyDisposition: OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW
-    reason: PXD-281 maps only the bounded metadata QUERY boundary; no source-use
-      right, operation success, or runtime admission is inferred.
+    reason: PXD-281 maps only the bounded metadata QUERY boundary; No operation success or runtime admission is
+      inferred, and no public effect is inferred from this candidate.
     runtimeAdmission: NOT_ADMITTED
     sourceReversibilityDeclaration: true
     mappingReviewStatus: BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED
@@ -10248,8 +10248,8 @@ records:
       confirmationDisposition: NOT_REQUIRED
       undoabilityDisposition: NOT_REVERSIBLE
     publicTaxonomyDisposition: OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW
-    reason: PXD-281 maps only the exact DEV_ONLY COMMAND boundary; no scientific
-      result, operation success, or runtime admission is inferred.
+    reason: PXD-281 maps only the exact DEV_ONLY COMMAND boundary; No operation success or runtime admission is
+      inferred, and no public effect is inferred from this candidate.
     runtimeAdmission: NOT_ADMITTED
     sourceReversibilityDeclaration: false
     mappingReviewStatus: BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED
@@ -10312,8 +10312,8 @@ records:
       confirmationDisposition: REQUIRED
       undoabilityDisposition: NOT_REVERSIBLE
     publicTaxonomyDisposition: OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW
-    reason: PXD-281 maps only the exact DEV_ONLY restore COMMAND boundary; no P1
-      receipt, operation success, or runtime admission is inferred.
+    reason: PXD-281 maps only the exact DEV_ONLY restore COMMAND boundary; No operation success or runtime admission is
+      inferred, and no public effect is inferred from this candidate.
     runtimeAdmission: NOT_ADMITTED
     sourceReversibilityDeclaration: false
     mappingReviewStatus: BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -79,6 +80,40 @@ test('PDP-3 public effect and finality candidates cover every action without coe
   assert.equal(taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-281').length, 3);
   assert.equal(taxonomy.toolsSchemaBoundary.effectDefinition.reversibilityDispositionEnum.includes('UNKNOWN'), true);
   assert.equal(taxonomy.toolsSchemaBoundary.finalityDefinition.confirmationDispositionEnum.includes('UNRESOLVED'), true);
+});
+
+test('PXD-281 maps exactly three source-defined actions without implying success or admission', () => {
+  const expected = new Map([
+    ['media.action.select-project-source-version', ['media.operation-slice.inspect-project-source-metadata', 'QUERY', 'REVERSIBLE', 'NOT_REQUIRED']],
+    ['media.action.run-dev-only-simulation', ['media.operation-slice.run-dev-only-simulation', 'COMMAND', 'NOT_REVERSIBLE', 'NOT_REQUIRED']],
+    ['media.action.restore-observed-project-revision', ['media.operation.capability.media-project-restore', 'COMMAND', 'NOT_REVERSIBLE', 'REQUIRED']],
+  ]);
+  const records = taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-281');
+  assert.deepEqual(records.map(({ actionRef }) => actionRef).sort(), [...expected.keys()].sort());
+  const actionsById = new Map(actionsDoc.actions.map((action) => [action.id, action]));
+  for (const record of records) {
+    const [operationRef, operationKind, reversibilityDisposition, confirmationDisposition] = expected.get(record.actionRef);
+    const action = actionsById.get(record.actionRef);
+    const typed = action.actionDefinitionSemantics.typedDefinition;
+    const sourceEnvelope = action.actionDefinitionSemantics.sourceEnvelope;
+    assert.equal(record.mappingReviewStatus, 'BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED');
+    assert.equal(record.semanticRole, 'DOMAIN_OPERATION');
+    assert.deepEqual(record.operationRefs, [operationRef]);
+    assert.deepEqual(record.canonicalOperationFacts, [{ operationRef, operationKind }]);
+    assert.equal(record.publicEffectCandidate.kind, 'external-call');
+    assert.equal(record.publicEffectCandidate.reversibilityDisposition, reversibilityDisposition);
+    assert.equal(record.publicFinalityCandidate.confirmationDisposition, confirmationDisposition);
+    assert.equal(record.publicFinalityCandidate.undoabilityDisposition, reversibilityDisposition);
+    assert.equal(record.reversibilityDisposition, typed.reversibilityDisposition);
+    assert.equal(record.confirmationDisposition, typed.confirmationDisposition);
+    assert.equal(record.publicTaxonomyDisposition, 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW');
+    assert.equal(record.runtimeAdmission, 'NOT_ADMITTED');
+    assert.match(record.reason, /No operation success or runtime admission is inferred/u);
+    assert.match(record.reason, /no public effect is inferred/u);
+    assert.equal(record.sourceEnvelopeRef,
+      `.product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=${record.actionRef}/actionDefinitionSemantics/sourceEnvelope`);
+    assert.equal(record.sourceEnvelopeSha256, createHash('sha256').update(JSON.stringify(sourceEnvelope)).digest('hex'));
+  }
 });
 
 test('generated experience candidate projects 149 bounded mappings and preserves the three historical public IDs', () => {
