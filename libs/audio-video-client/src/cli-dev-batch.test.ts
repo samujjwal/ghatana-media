@@ -137,6 +137,26 @@ function invokeConfirmedBatch() {
     '--confirm-sha256', confirmedBatchHash], { SUCCESS_LOG: successLogPath });
 }
 
+async function writePlan(name: string, items: readonly unknown[]) {
+  const planPath = join(directory, name);
+  const source = JSON.stringify({ schemaVersion: 'media.dev.batch.v1', items });
+  await writeFile(planPath, source);
+  return { planPath, fingerprint: `sha256:${createHash('sha256').update(source).digest('hex')}` };
+}
+
+function batchItem(requestId: string, awaitFinalityMs: number) {
+  return {
+    id: 'item-a', command: 'job submit',
+    options: { artifact: 'artifact-a', 'request-id': requestId, 'job-type': 'TRANSCODE', 'await-finality-ms': awaitFinalityMs },
+  };
+}
+
+function invokePlan(planPath: string, fingerprint: string, fixturePath: string, env: NodeJS.ProcessEnv) {
+  return invokeChild(['--import', fixturePath, devBin, 'batch', 'run', '--endpoint', endpoint,
+    '--tenant', 'tenant-a', '--principal', 'principal-a', '--file', planPath,
+    '--confirm-sha256', fingerprint], env);
+}
+
 describe('ghatanamedia-api-dev batch command confirmation boundary', () => {
   it('requires exact-file confirmation before reading the plan or dispatching an item', async () => {
     const result = await invoke();
@@ -199,5 +219,132 @@ describe('ghatanamedia-api-dev batch command confirmation boundary', () => {
       method: 'GET', path: '/api/v1/jobs/job-request-a', tenant: 'tenant-a', principal: 'principal-a',
     });
     expect(JSON.stringify(requests)).not.toContain(token);
+  });
+
+  it('rejects unadmitted commands and malformed confirmed plans before dispatch', async () => {
+    for (const command of ['capture start', 'recorder start']) {
+      const plan = await writePlan(`${command.replaceAll(' ', '-')}.json`, [{ id: 'item-a', command, options: {} }]);
+      const result = await invokePlan(plan.planPath, plan.fingerprint, preload, { FIXTURE_LOG: logPath });
+      expect(result.status).toBe(2);
+      expect(result.stdout).toBe('');
+      expect(JSON.parse(result.stderr)).toMatchObject({
+        schemaVersion: 'media.cli-error.v1', commandId: 'media.cli.local-development.batch.run',
+        code: 'BATCH_UNKNOWN_COMMAND', jsonPath: 'items[0].command',
+      });
+      await expect(readFile(logPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+
+    const invalid = await writePlan('invalid-schema.json', [batchItem('request-invalid', 0)]);
+    const invalidResult = await invokePlan(invalid.planPath, invalid.fingerprint, preload, { FIXTURE_LOG: logPath });
+    expect(invalidResult.status).toBe(2);
+    expect(invalidResult.stdout).toBe('');
+    expect(JSON.parse(invalidResult.stderr)).toMatchObject({
+      schemaVersion: 'media.cli-error.v1', commandId: 'media.cli.local-development.batch.run',
+      code: 'BATCH_SCHEMA_INVALID', jsonPath: 'items[0].options.await-finality-ms',
+    });
+    await expect(readFile(logPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reports a timed-out job read as OUTCOME_UNKNOWN in the child CLI JSON result', async () => {
+    const plan = await writePlan('timeout-unknown.json', [batchItem('request-timeout', 5_000)]);
+    const fixture = join(directory, 'timeout-fetch.mjs');
+    const requestsPath = join(directory, 'timeout-requests.jsonl');
+    await writeFile(fixture, `
+const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const createdAt = '2026-11-29T12:00:00.000Z';
+const job = (request, status) => ({ jobId: 'job-timeout', requestId: request.requestId, tenantId: request.tenantId,
+  principalId: request.principalId, artifactId: request.artifactId, jobType: request.jobType, providerId: null,
+  status, createdAt, startedAt: null, completedAt: null, result: {}, failureCode: null, version: 1,
+  expectedArtifactVersion: '', requestFingerprint: 'sha256:' + 'c'.repeat(64) });
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(String(input));
+  const method = init.method ?? 'GET';
+  const fs = await import('node:fs');
+  fs.appendFileSync(process.env.TIMEOUT_LOG, JSON.stringify({ method, path: url.pathname }) + '\\n');
+  if (method === 'POST' && url.pathname === '/api/v1/jobs') return json(job(JSON.parse(String(init.body)), 'ACCEPTED'), 202);
+  if (method === 'GET' && url.pathname === '/api/v1/jobs/job-timeout') return new Promise((resolve, reject) => {
+    const signal = init.signal;
+    const abort = () => reject(new DOMException('Timed out by request bound.', 'AbortError'));
+    if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+  });
+  return json({ error: { code: 'UNEXPECTED_ROUTE', message: 'unexpected', retryable: false } }, 500);
+};
+`);
+    const result = await invokePlan(plan.planPath, plan.fingerprint, fixture, {
+      TIMEOUT_LOG: requestsPath, GHATANA_MEDIA_REQUEST_TIMEOUT_MS: '25',
+    });
+    expect(result.status).toBe(10);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      schemaVersion: 'media.cli-batch-result.v1', commandId: 'media.cli.local-development.batch.run',
+      items: [{ id: 'item-a', requestId: 'request-timeout', status: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN', exitCode: 10 }],
+      summary: { total: 1, succeeded: 0, failed: 0, outcomeUnknown: 1, notRun: 0, success: false },
+    });
+    const requests = (await readFile(requestsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(requests.map(request => request.method)).toEqual(['POST', 'GET']);
+  });
+
+  it('reconciles the same request after CLI restart without creating a second job', async () => {
+    const plan = await writePlan('restart-reconcile.json', [batchItem('request-restart', 500)]);
+    const fixture = join(directory, 'restart-fetch.mjs');
+    const statePath = join(directory, 'restart-state.json');
+    const requestsPath = join(directory, 'restart-requests.jsonl');
+    await writeFile(fixture, `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+const json = (body, status) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const createdAt = '2026-11-29T12:00:00.000Z';
+const job = (request, status) => ({ jobId: 'job-restart', requestId: request.requestId, tenantId: request.tenantId,
+  principalId: request.principalId, artifactId: request.artifactId, jobType: request.jobType, providerId: null,
+  status, createdAt, startedAt: status === 'ACCEPTED' ? null : createdAt,
+  completedAt: status === 'COMPLETED' ? createdAt : null, result: {}, failureCode: null,
+  version: status === 'COMPLETED' ? 2 : 1, expectedArtifactVersion: '', requestFingerprint: 'sha256:' + 'd'.repeat(64) });
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(String(input));
+  const method = init.method ?? 'GET';
+  const body = method === 'POST' ? JSON.parse(String(init.body)) : undefined;
+  appendFileSync(process.env.RESTART_LOG, JSON.stringify({ method, path: url.pathname, requestId: body?.requestId ?? null }) + '\\n');
+  if (method === 'POST' && url.pathname === '/api/v1/jobs') {
+    let state = existsSync(process.env.RESTART_STATE) ? JSON.parse(readFileSync(process.env.RESTART_STATE, 'utf8')) : null;
+    if (state === null) {
+      state = { createCount: 1, request: body };
+      writeFileSync(process.env.RESTART_STATE, JSON.stringify(state));
+    } else if (state.request.requestId !== body.requestId || state.request.artifactId !== body.artifactId) {
+      return json({ error: { code: 'IDEMPOTENCY_CONFLICT', message: 'changed request', retryable: false } }, 409);
+    }
+    return json(job(state.request, 'ACCEPTED'), 202);
+  }
+  if (method === 'GET' && url.pathname === '/api/v1/jobs/job-restart') {
+    const state = JSON.parse(readFileSync(process.env.RESTART_STATE, 'utf8'));
+    return json(job(state.request, process.env.RESTART_STATUS), 200);
+  }
+  return json({ error: { code: 'UNEXPECTED_ROUTE', message: 'unexpected', retryable: false } }, 500);
+};
+`);
+
+    const unknown = await invokePlan(plan.planPath, plan.fingerprint, fixture, {
+      RESTART_STATE: statePath, RESTART_LOG: requestsPath, RESTART_STATUS: 'RUNNING',
+    });
+    expect(unknown.status).toBe(10);
+    expect(unknown.stderr).toBe('');
+    expect(JSON.parse(unknown.stdout)).toMatchObject({
+      schemaVersion: 'media.cli-batch-result.v1',
+      items: [{ id: 'item-a', requestId: 'request-restart', status: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN', jobId: 'job-restart' }],
+    });
+
+    const completed = await invokePlan(plan.planPath, plan.fingerprint, fixture, {
+      RESTART_STATE: statePath, RESTART_LOG: requestsPath, RESTART_STATUS: 'COMPLETED',
+    });
+    expect(completed.status).toBe(0);
+    expect(completed.stderr).toBe('');
+    expect(JSON.parse(completed.stdout)).toMatchObject({
+      schemaVersion: 'media.cli-batch-result.v1',
+      items: [{ id: 'item-a', requestId: 'request-restart', status: 'SUCCESS', finality: 'COMPLETED', jobId: 'job-restart' }],
+    });
+    expect(JSON.parse(await readFile(statePath, 'utf8'))).toMatchObject({
+      createCount: 1, request: { requestId: 'request-restart', artifactId: 'artifact-a' },
+    });
+    const requests = (await readFile(requestsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(requests.filter(request => request.method === 'POST').map(request => request.requestId))
+      .toEqual(['request-restart', 'request-restart']);
   });
 });
