@@ -97,6 +97,8 @@ class MediaDevProviderOutageLiveIT {
     private static Path digestCache;
     private static Path pythonVenv;
     private static Path sidecarScript;
+    private static Path sidecarTestWrapper;
+    private static Path sidecarRequestMarker;
     private static Path ffmpegReal;
     private static Path ffprobeReal;
     private static Process launcher;
@@ -150,6 +152,30 @@ class MediaDevProviderOutageLiveIT {
         services = Files.createTempDirectory("media-outage-services-");
         injectDir = Files.createTempDirectory("media-outage-inject-");
         log = Files.createTempFile("media-outage-process-", ".log");
+        sidecarTestWrapper = work.resolve("vision-sidecar-test-wrapper.py");
+        sidecarRequestMarker = work.resolve("vision-sidecar-active-operation.marker");
+        Files.writeString(sidecarTestWrapper, """
+                import os
+                import runpy
+                import sys
+
+                target = sys.argv[1]
+                sys.argv = [target, *sys.argv[2:]]
+                namespace = runpy.run_path(target, run_name="ghatana_vision_sidecar")
+                operations = namespace["ActiveOperations"]
+                original_begin = operations.begin
+
+                def signal_sidecar_entry(self, operation_id):
+                    event = original_begin(self, operation_id)
+                    marker = os.environ.get("MEDIA_DEV_VISION_REQUEST_MARKER", "")
+                    if marker and operation_id:
+                        with open(marker, "w", encoding="ascii") as output:
+                            output.write(operation_id)
+                    return event
+
+                operations.begin = signal_sidecar_entry
+                namespace["main"]()
+                """, StandardCharsets.UTF_8);
         digestCache = Path.of(System.getenv().getOrDefault("MEDIA_LOCAL_MODEL_DIGEST_CACHE",
                 Path.of(System.getProperty("java.io.tmpdir"), "ghatana-media-vision-model-digests.json").toString()));
 
@@ -190,6 +216,7 @@ class MediaDevProviderOutageLiveIT {
         environment.put("MEDIA_LOCAL_VISION_SIDECAR_TOKEN", sidecarToken);
         environment.put("MEDIA_LOCAL_VISION_TIMEOUT_SECONDS", "25");
         environment.put("MEDIA_LOCAL_MODEL_DIGEST_CACHE", digestCache.toString());
+        environment.put("MEDIA_DEV_VISION_REQUEST_MARKER", sidecarRequestMarker.toString());
         environment.put("MEDIA_DEV_PROVIDER_CATALOG_TTL_SECONDS", "1");
         launcher = startLauncher(classpath, environment, log);
         awaitReadyPatiently(launcher, port);
@@ -532,7 +559,9 @@ class MediaDevProviderOutageLiveIT {
         Path videoWork = Files.createDirectory(work.resolve("vision"));
         byte[] video = TrackingVideoFixture.generate(ffmpegReal, videoWork, false);
         String videoId = upload(port, tenant, principal, t, run + "-video", "motion.mp4", "video/mp4", video);
-        String version = "sha256:" + sha256(video);
+        StoredArtifact storedVideo = storedArtifact(POSTGRES, tenant, principal, videoId);
+        assertThat(storedVideo.sha256()).isEqualTo(sha256(video));
+        String version = storedVideo.versionId();
         attest(t, videoId, version);
         int sources = countAll(principal);
         String analyses = "/dev/v1/vision/analyses";
@@ -578,13 +607,18 @@ class MediaDevProviderOutageLiveIT {
         outage(send(port, tenant, t, "POST", rois, JSON.writeValueAsString(roiBody)), 503, "LOCAL_VISION_UNAVAILABLE", "UNAVAILABLE");
         assertThat(countAll(principal)).isEqualTo(sources);
 
-        // 3. Restart; the sidecar dies again part-way through tracking: UNKNOWN (frames already ran), nothing registered.
+        // 3. Restart; the sidecar dies after the first tracking-frame request enters its authenticated POST handler.
+        //    Earlier warm-up/baseline POSTs have completed and the marker is cleared, so this signal is the tracking
+        //    request, not health polling. The host must classify this lost in-flight result as UNKNOWN.
         sidecar = startSidecar();
         awaitSidecar();
         warmSidecar();
         awaitProvider(principal, "florence", "READY", Duration.ofSeconds(60));
+        Files.deleteIfExists(sidecarRequestMarker);
         CompletableFuture<HttpResponse<String>> tracking = async(() -> send(port, tenant, t, "POST", tracks, JSON.writeValueAsString(trackBody)));
-        Thread.sleep(2_500);
+        String sidecarOperation = awaitSidecarEntry(Duration.ofMinutes(2));
+        assertThat(UUID.fromString(sidecarOperation).toString()).isEqualTo(sidecarOperation);
+        assertThat(tracking.isDone()).as("tracking must still be in flight after its first frame entered the sidecar").isFalse();
         killTree(sidecar);
         HttpResponse<String> midRun = tracking.get(120, TimeUnit.SECONDS);
         JsonNode error = outage(midRun, 503, "VISION_OUTCOME_UNKNOWN", "UNKNOWN");
@@ -971,14 +1005,28 @@ class MediaDevProviderOutageLiveIT {
     private static Process startSidecar() throws Exception {
         Path python = Path.of(System.getenv().getOrDefault("MEDIA_LOCAL_VISION_PYTHON",
                 data.resolve("runtimes/vision-venv/bin/python").toString()));
-        ProcessBuilder builder = new ProcessBuilder(python.toString(), "-I", sidecarScript.toString(), "--port",
-                Integer.toString(sidecarPort), "--models-root", models.toString());
+        ProcessBuilder builder = new ProcessBuilder(python.toString(), "-I", sidecarTestWrapper.toString(),
+                sidecarScript.toString(), "--port", Integer.toString(sidecarPort), "--models-root", models.toString());
         builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD);
         builder.environment().clear();
         builder.environment().putAll(Map.of("GHATANA_VISION_SIDECAR_TOKEN", sidecarToken,
                 "HOME", System.getProperty("user.home"), "PATH", "/usr/bin:/bin", "HF_HUB_OFFLINE", "1",
-                "TRANSFORMERS_OFFLINE", "1", "MEDIA_LOCAL_MODEL_DIGEST_CACHE", digestCache.toString()));
+                "TRANSFORMERS_OFFLINE", "1", "MEDIA_LOCAL_MODEL_DIGEST_CACHE", digestCache.toString(),
+                "MEDIA_DEV_VISION_REQUEST_MARKER", sidecarRequestMarker.toString()));
         return builder.start();
+    }
+
+    private static String awaitSidecarEntry(Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (Files.isRegularFile(sidecarRequestMarker)) {
+                String operationId = Files.readString(sidecarRequestMarker, StandardCharsets.US_ASCII).strip();
+                if (!operationId.isEmpty()) return operationId;
+            }
+            if (!sidecar.isAlive()) throw new AssertionError("vision sidecar exited before receiving the tracking request");
+            Thread.sleep(25);
+        }
+        throw new AssertionError("the tracking request did not enter the vision sidecar within " + timeout);
     }
 
     private static void awaitSidecar() throws Exception {
