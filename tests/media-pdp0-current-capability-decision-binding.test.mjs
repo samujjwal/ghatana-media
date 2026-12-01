@@ -15,7 +15,11 @@ test('future capability decision refs are bound to the exact capability identity
   const campaignExtensionsDocument = readYaml('.product-experience/pdp-0-product-truth/campaign-extensions.yaml');
   const input = { capabilityLeafReview, capabilitiesDocument, campaignExtensionsDocument };
 
-  assert.equal(resolvePdp0CurrentCapabilityPopulation(input).ok, true);
+  const current = resolvePdp0CurrentCapabilityPopulation(input);
+  assert.equal(current.ok, true);
+  assert.equal(current.declaredTotalCount, 470);
+  assert.equal(current.declaredCurrentCount + current.sourceSuccessorIds.length, 464);
+  assert.deepEqual(current.sourceSuccessorIds, ['media.job.reconcile-outcome']);
 
   const missingCurrentCompileDecision = structuredClone(campaignExtensionsDocument);
   missingCurrentCompileDecision.currentDefinitionPopulation.versionDisposition.decisionRefs = [
@@ -39,16 +43,49 @@ test('future capability decision refs are bound to the exact capability identity
     capabilityId: 'media.recipe.specification.compile', scopeStatus: 'DEFERRED',
     version: 'later-governed-version', decisionRef: '.product-experience/decision-log.md#PXD-220',
   });
-  deferredCompile.currentDefinitionPopulation.extensionDisposition = 'SIX_COORDINATOR_AUTHORED_MEANING_PROPOSALS_AND_ONE_USER_DELEGATED_CREATIVE_EFFECT_DEFINITION; ALL_SEVEN_FUTURE_VERSION; INDEPENDENT_ACCEPTANCE_NOT_CLAIMED';
-  deferredCompile.currentDefinitionPopulation.versionDisposition.futureVersionProposals
-    .sort((a, b) => a.capabilityId.localeCompare(b.capabilityId));
+  version.futureVersionProposals.sort((a, b) => a.capabilityId.localeCompare(b.capabilityId));
+  const successorPopulation = deferredCompile.currentDefinitionPopulation.pdp0SourceSuccessors;
+  successorPopulation.aggregateCurrentCapabilityCount = 463;
   const deferredReview = structuredClone(capabilityLeafReview);
-  delete deferredReview.currentVersionExtensionOwnerAndTrust;
+  const pxd226Review = deferredReview.currentVersionExtensionOwnerAndTrust;
+  pxd226Review.population.currentVersionExtensionCount = 0;
+  pxd226Review.population.futureVersionExtensionCount = 7;
+  pxd226Review.population.currentVersionTotal = 462;
+  pxd226Review.ownerAdjudications = [];
+  pxd226Review.trustReconstructionDispositions = [];
+  delete pxd226Review.qualityApplicability;
+  delete pxd226Review.downstreamPdp1;
+  const sourceSuccessorReview = pxd226Review.pdp0SourceSuccessors;
+  sourceSuccessorReview.population.pxd226CurrentVersionTotal = 462;
+  sourceSuccessorReview.population.aggregateCurrentVersionTotal = 463;
   const deferredCapabilities = structuredClone(capabilitiesDocument);
   deferredCapabilities.capabilities.find((row) => row.id === 'media.recipe.specification.compile').scopeStatus = 'DEFERRED';
-  const deferredInput = { capabilityLeafReview: deferredReview, capabilitiesDocument: deferredCapabilities, campaignExtensionsDocument: deferredCompile };
-  assert.equal(resolvePdp0CurrentCapabilityPopulation(deferredInput).ok, true);
+  const deferredInput = {
+    capabilityLeafReview: deferredReview,
+    capabilitiesDocument: deferredCapabilities,
+    campaignExtensionsDocument: deferredCompile,
+  };
+  const deferred = resolvePdp0CurrentCapabilityPopulation(deferredInput);
+  assert.equal(deferred.ok, true, deferred.diagnostics.join('; '));
+  assert.equal(deferred.declaredCurrentCount + deferred.sourceSuccessorIds.length, 463);
+
   const strayCurrentDecision = structuredClone(deferredCompile);
   strayCurrentDecision.currentDefinitionPopulation.versionDisposition.decisionRefs.push('.product-experience/decision-log.md#PXD-226');
-  assert.equal(resolvePdp0CurrentCapabilityPopulation({ ...deferredInput, campaignExtensionsDocument: strayCurrentDecision }).ok, false);
+  assert.equal(resolvePdp0CurrentCapabilityPopulation({
+    ...deferredInput, campaignExtensionsDocument: strayCurrentDecision,
+  }).ok, false);
+
+  const missingSourceSuccessorDecision = structuredClone(campaignExtensionsDocument);
+  missingSourceSuccessorDecision.currentDefinitionPopulation.pdp0SourceSuccessors.sourceDecisionRef =
+    '.product-experience/decision-log.md#PXD-269';
+  assert.equal(resolvePdp0CurrentCapabilityPopulation({
+    ...input, campaignExtensionsDocument: missingSourceSuccessorDecision,
+  }).ok, false);
+
+  const wrongSourceSuccessor = structuredClone(campaignExtensionsDocument);
+  wrongSourceSuccessor.currentDefinitionPopulation.pdp0SourceSuccessors.records[0].capabilityId =
+    'media.job.check-outcome';
+  assert.equal(resolvePdp0CurrentCapabilityPopulation({
+    ...input, campaignExtensionsDocument: wrongSourceSuccessor,
+  }).ok, false);
 });

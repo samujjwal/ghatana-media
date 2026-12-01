@@ -13,12 +13,26 @@ effects, canonical job finality, Event Plane admission, or production cutover.
 Lifecycle append must occur in the same database transaction as its owning job
 or attempt transition. Claims are leased and fenced before external publication;
 acknowledgement, retry/backoff, and dead-letter state are persisted separately
-from job outcome. The repository currently contains two historical families:
-`media_lifecycle_outbox` (V011/V014) and
-`media_processing_lifecycle_outbox` (V016/V018). V016/V018 is wired through
-`MediaLifecycleOutboxSource`; V011/V014 is used by the Shared publication
-source. Their event identity/version mapping and safe drain protocol remain
-unresolved and must not be inferred from similar names.
+from job outcome. PXD-268 and
+`.product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/eventFamilyMap`
+assign the nine P1 lifecycle event meanings to the Media-native
+`media_processing_lifecycle_outbox` family (V016/V018). The
+`media_lifecycle_outbox` family (V011/V014) remains a separate Shared
+compatibility channel; PXD-268 assigns no P1 lifecycle identity to V011 and
+authorizes no forwarding, merge, deletion, backfill, or cutover between the
+families. The P1 per-event map records each owning transition, current
+source-bound writer, and remaining write or payload gaps; family assignment
+does not mean every writer is complete.
+
+`MediaRuntime` loads the V016 `MediaLifecycleOutboxSource` for the optional
+Event Plane bridge. The V016 native feed uses separate native positions and
+consumer checkpoints; Event Plane `published_at` and receipt state are not
+native feed progress or consumer-effect evidence. The V011/V014
+`PostgresqlMediaOutboxPublicationSource` implements the separate Shared
+publication API. This source tree does not establish a deployed Shared relay,
+a production single-drain configuration, or production cutover. Event Plane
+projection remains source-bound only where the P1 map says so, and its
+admission and consumer effects remain open.
 
 ## Architecture and design
 

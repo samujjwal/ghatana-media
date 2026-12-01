@@ -2,7 +2,7 @@ schemaVersion: media.pdp3-step-purpose-bindings.v1
 status: SOURCE_DEFINITION_ONLY; runtime and independent acceptance remain separate
 sourceAuthority: .product-experience/pdp-0-product-truth/journey-catalog.yaml; .product-experience/pdp-3-product-experience/step-definition-oracles.yaml;
   action-registry.yaml
-recordCount: 132
+recordCount: 133
 records:
 - id: media.pdp3.step-purpose-binding.j05-step-01.v1
   journeyRef: J-05
@@ -5097,6 +5097,55 @@ records:
   acceptanceEffect: none
   allowedOperationRefs:
   - media.operation.action.check-job-outcome
+- id: media.pdp3.step-purpose-binding.j20-step-08.v1
+  journeyRef: J-20
+  journeySourceRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-20
+  outcomeRefs: [media.goal.resolve-safely]
+  journeyPreconditionsRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-20/preconditions
+  journeyCompletionRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-20/completion
+  journeyRecoveryRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-20/recovery
+  stepRef: .product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7
+  ordinal: 8
+  viewRef: media.view.job-status
+  stepIntent: reconcile the exact recovered outcome of the existing job and attempt
+  purposeClass: EXACT_ACTION_OPERATION
+  capabilityPurposeClass: null
+  bindingKind: EXACT_SINGLE_OPERATION
+  actionRef: media.action.reconcile-job-outcome
+  semanticRole: DOMAIN_OPERATION
+  actionSourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome
+  actionExactOperationRefs: [media.operation-slice.reconcile-job-outcome]
+  operationRefs: [media.operation-slice.reconcile-job-outcome]
+  supportingOperationRefs: []
+  operationKinds: [COMMAND]
+  capabilityRefs: [media.job.reconcile-outcome]
+  capabilityOptions: []
+  ownerOperationBindingId: null
+  ownerOperationBindingRef: null
+  localEffectContractId: null
+  localEffectContractRef: null
+  domainObjectRefs: [media.domain.processing-job, media.domain.job-attempt, media.domain.artifact-version]
+  stateRefs:
+  - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/OUTCOME_UNKNOWN
+  - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/RECONCILING
+  - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED
+  transitionRefs:
+  - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T04
+  - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T05
+  transitionDisposition: T04 claims the host monotonic reconciliation fence; T05 atomically commits COMPLETED with exact package metadata and durable receipt.
+  authorityRefs: [.product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile]
+  requirementRefs: [MEDIA-REQ-CAP-JOB]
+  effect: Register only the exact accepted and recovered output for the existing attempt after all current authority, snapshot, rights, provider-finality, version, and fence checks pass.
+  finality: Exact T05 terminal readback and durable reconciliation receipt; package registration and terminal visibility share one fenced atomic boundary.
+  recovery: UNKNOWN remains private and unregistered; replay only the same reconciliation requestId/fingerprint, never dispatch or create an attempt.
+  sourceRefs:
+  - .product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7
+  - .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome
+  mappingBasis: PXD-285 binds the distinct action to P1 operation v2; requestId is this command's idempotency identity, distinct from the original submit requestId.
+  runtimeAdmission: NOT_ADMITTED
+  decisionRef: .product-experience/decision-log.md#PXD-285
+  acceptanceEffect: none
+  allowedOperationRefs: [media.operation-slice.reconcile-job-outcome]
 - id: media.pdp3.step-purpose-binding.j17-step-01.v1
   journeyRef: J-17
   journeySourceRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-17
@@ -5306,7 +5355,7 @@ records:
   stepRef: .product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0
   ordinal: 1
   viewRef: media.view.explore-simulation
-  stepIntent: Run the exact PXD-244 source-free undamped-spring scenario in the DEV_ONLY host
+  stepIntent: Run the exact PXD-244 primaryHosted source-free DEV_ONLY example and observe its exact operation result only.
   purposeClass: EXACT_ACTION_OPERATION
   capabilityPurposeClass: null
   bindingKind: EXACT_SINGLE_OPERATION
@@ -5320,8 +5369,7 @@ records:
   supportingOperationRefs: []
   operationKinds:
   - COMMAND
-  capabilityRefs:
-  - media.simulation.scientific-demo
+  capabilityRefs: []
   capabilityOptions: []
   ownerOperationBindingId: null
   ownerOperationBindingRef: null
@@ -5334,7 +5382,6 @@ records:
   authorityRefs:
   - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
   - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
-  - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/authority/permissions/requiredCurrent
   requirementRefs:
   - MEDIA-REQ-CAP-SIMULATION
   effect: Run the exact PXD-244 scenario once and register its immutable DEV_ONLY result artifact and any optional exact-version PNG or MP4 siblings.

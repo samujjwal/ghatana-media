@@ -34,11 +34,13 @@ const fixture = {
   timelineRequests: [],
   graphEditRequests: [],
   restoreRequests: [],
+  restoreResponses: new Map(),
   projectPostAttempts: 0,
   failNextInitialRevisionRead: false,
   timelinePostAttempts: 0,
   graphEditPostAttempts: 0,
   restorePostAttempts: 0,
+  restoreResponseUsesTargetId: false,
   projectReadAttempts: 0,
   projectReadHeads: [],
   artifactReadRequests: [],
@@ -212,6 +214,13 @@ const apiServer = createServer(async (request, response) => {
     if (request.method === "POST" && restoreMatch) {
       const payload = JSON.parse(body);
       fixture.restoreRequests.push(payload);
+      const prior = fixture.restoreResponses.get(payload.requestId);
+      if (prior) {
+        if (JSON.stringify(prior.request) !== JSON.stringify(payload)) {
+          return respond(response, 409, { error: { code: "IDEMPOTENCY_CONFLICT", message: "Restore replay payload changed." } });
+        }
+        return respond(response, 201, { scope: "DEV_ONLY", revision: prior.revision });
+      }
       if (payload.expectedHeadRevisionId !== fixture.project.headRevisionId) {
         return respond(response, 409, { error: { code: "REVISION_CONFLICT", message: "Project head changed." } });
       }
@@ -220,7 +229,7 @@ const apiServer = createServer(async (request, response) => {
         return respond(response, 404, { error: { code: "REVISION_NOT_FOUND", message: "Fixture revision not found." } });
       }
       fixture.restorePostAttempts += 1;
-      const revisionId = nextRevisionId();
+      const revisionId = fixture.restoreResponseUsesTargetId ? payload.targetRevisionId : nextRevisionId();
       fixture.revision = {
         tenantId: context.tenantId,
         projectId: fixture.project.projectId,
@@ -232,7 +241,8 @@ const apiServer = createServer(async (request, response) => {
         })),
       };
       fixture.project = { ...fixture.project, headRevisionId: revisionId };
-      fixture.revisions.set(revisionId, fixture.revision);
+      if (!fixture.restoreResponseUsesTargetId) fixture.revisions.set(revisionId, fixture.revision);
+      fixture.restoreResponses.set(payload.requestId, { request: payload, revision: fixture.revision });
       if (fixture.restorePostAttempts === 1) {
         response.writeHead(201, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         response.end("{");
@@ -614,9 +624,12 @@ try {
   assert.equal(fixture.graphEditPostAttempts, 2, "comparison must not submit a graph edit");
   assert.equal(await page.getByRole("button", { name: "Restore as new project head" }).isEnabled(), true);
   await keyboardActivate(page, page.getByRole("button", { name: "Restore as new project head" }));
-  await keyboardActivate(page, page.getByRole("button", { name: "Reconcile timeline outcome" }));
-  await page.getByText(/Restore outcome reconciled: owner head revision-6 has the exact graph state from revision-4/u).waitFor();
-  assert.equal(fixture.restorePostAttempts, 1, "malformed restore response must reconcile without a duplicate POST");
+  await keyboardActivate(page, page.getByRole("button", { name: "Reconcile by replaying exact restore request" }));
+  await page.getByText(/Restored exact graph state from revision-4 as new head revision-6; prior revisions remain available\./u).waitFor();
+  assert.equal(fixture.restorePostAttempts, 1, "malformed restore response must replay the owner request without a second effect");
+  assert.equal(fixture.restoreRequests.length, 2, "UNKNOWN restore reconciliation must replay the POST once");
+  assert.deepEqual(fixture.restoreRequests[1], fixture.restoreRequests[0],
+    "lost-ack replay must preserve request ID, expected head and target revision");
   assert.deepEqual(timelineGraph(fixture.revision, "committed-with-lost-response").tracks, [], "undo must remove the track in the new head");
   assert.deepEqual(timelineGraph(fixture.revisions.get(trackRevisionId), "committed-with-lost-response").tracks,
     [{ trackId: "fixture-track", sceneId, kind: "AUDIO", order: 0 }], "the original track revision remains immutable");
@@ -994,6 +1007,100 @@ try {
   assert.equal(fixture.graphEditPostAttempts, postsBeforeConflict, "a stale draft must not be sent or merged");
   await keyboardActivate(page, draftPanel.getByRole("button", { name: "Take theirs (discard my draft)" }));
   await draftPanel.getByText("No offline drafts.").waitFor();
+
+  // A client-side lost request is replayed with the original identity and CAS base.
+  const restorePath = "**/dev/v1/projects/local-project-1/restore";
+  const targetRevisionId = sceneRevisionId;
+  const headBeforeUndeliveredRestore = fixture.project.headRevisionId;
+  const restoreEffectsBeforeUndelivered = fixture.restorePostAttempts;
+  await keyboardFill(page, page.getByLabel("Exact revision ID"), targetRevisionId);
+  await keyboardActivate(page, page.getByRole("button", { name: "Read exact revision" }));
+  await page.locator("#workspace-status").filter({
+    hasText: new RegExp(`Read exact revision ${targetRevisionId} from project local-project-1\\.`),
+  }).waitFor();
+  let undeliveredRestorePayload;
+  const abortRestore = async (route) => {
+    undeliveredRestorePayload = JSON.parse(route.request().postData() ?? "{}");
+    await route.abort();
+  };
+  const restoreRequestsBeforeUndelivered = fixture.restoreRequests.length;
+  await page.route(restorePath, abortRestore);
+  await keyboardActivate(page, page.getByRole("button", { name: "Restore as new project head" }));
+  await page.getByText(new RegExp(
+    `OUTCOME_UNKNOWN: restore is still unresolved for ${targetRevisionId}\\. Reconcile by replaying the exact same restore request\\.`,
+  )).waitFor();
+  await page.unroute(restorePath, abortRestore);
+  assert.equal(fixture.restoreRequests.length, restoreRequestsBeforeUndelivered,
+    "the first restore request was aborted before reaching the owner");
+  await keyboardActivate(page, page.getByRole("button", { name: "Reconcile by replaying exact restore request" }));
+  await page.getByText(new RegExp(`Restored exact graph state from ${targetRevisionId} as new head revision-[0-9]+; prior revisions remain available\\.`)).waitFor();
+  assert.deepEqual(fixture.restoreRequests.at(-1), undeliveredRestorePayload,
+    "reconcile must replay the undelivered restore with the same request ID and exact inputs");
+  assert.equal(undeliveredRestorePayload.expectedHeadRevisionId, headBeforeUndeliveredRestore);
+  assert.equal(undeliveredRestorePayload.targetRevisionId, targetRevisionId);
+  assert.equal(fixture.restorePostAttempts, restoreEffectsBeforeUndelivered + 1);
+
+  // A sibling head with the same graph is not evidence that this restore committed.
+  const baseBeforeSibling = fixture.project.headRevisionId;
+  await keyboardFill(page, page.getByLabel("Exact revision ID"), targetRevisionId);
+  await keyboardActivate(page, page.getByRole("button", { name: "Read exact revision" }));
+  await page.locator("#workspace-status").filter({
+    hasText: new RegExp(`Read exact revision ${targetRevisionId} from project local-project-1\\.`),
+  }).waitFor();
+  let siblingRestorePayload;
+  const abortSiblingRestore = async (route) => {
+    siblingRestorePayload = JSON.parse(route.request().postData() ?? "{}");
+    await route.abort();
+  };
+  const restoreEffectsBeforeSibling = fixture.restorePostAttempts;
+  const restoreRequestsBeforeSibling = fixture.restoreRequests.length;
+  await page.route(restorePath, abortSiblingRestore);
+  await keyboardActivate(page, page.getByRole("button", { name: "Restore as new project head" }));
+  await page.getByText(new RegExp(
+    `OUTCOME_UNKNOWN: restore is still unresolved for ${targetRevisionId}\\. Reconcile by replaying the exact same restore request\\.`,
+  )).waitFor();
+  await page.unroute(restorePath, abortSiblingRestore);
+  assert.equal(fixture.restoreRequests.length, restoreRequestsBeforeSibling);
+  const targetRevision = fixture.revisions.get(targetRevisionId);
+  assert.ok(targetRevision, "the selected restore target remains an exact stored revision");
+  const siblingRevisionId = nextRevisionId();
+  fixture.revision = { ...targetRevision, revisionId: siblingRevisionId, parentRevisionId: baseBeforeSibling };
+  fixture.project = { ...fixture.project, headRevisionId: siblingRevisionId };
+  fixture.revisions.set(siblingRevisionId, fixture.revision);
+  await keyboardActivate(page, page.getByRole("button", { name: "Reconcile by replaying exact restore request" }));
+  await page.locator("#workspace-status").filter({
+    hasText: new RegExp(`REVISION_CONFLICT: Restore was not applied\\. The current owner head is ${siblingRevisionId}`),
+  }).waitFor();
+  assert.deepEqual(timelineGraph(fixture.revision, "committed-with-lost-response"),
+    timelineGraph(targetRevision, "committed-with-lost-response"),
+    "the conflict fixture's sibling has the target graph despite its distinct revision identity");
+  assert.equal(fixture.restorePostAttempts, restoreEffectsBeforeSibling,
+    "the sibling conflict must not be treated as a committed restore");
+  assert.equal(fixture.restoreRequests.length, restoreRequestsBeforeSibling + 1);
+  assert.deepEqual(fixture.restoreRequests.at(-1), siblingRestorePayload,
+    "the conflict replay must retain the original request ID, base and target");
+  assert.equal(fixture.restoreRequests.at(-1).expectedHeadRevisionId, baseBeforeSibling);
+  assert.equal(fixture.restoreRequests.at(-1).targetRevisionId, targetRevisionId);
+  assert.equal(fixture.project.headRevisionId, siblingRevisionId);
+
+  const headBeforeSameTargetRestore = fixture.project.headRevisionId;
+  const restoresBeforeSameTarget = fixture.restorePostAttempts;
+  fixture.restoreResponseUsesTargetId = true;
+  await keyboardFill(page, page.getByLabel("Exact revision ID"), targetRevisionId);
+  await keyboardActivate(page, page.getByRole("button", { name: "Read exact revision" }));
+  await page.locator("#workspace-status").filter({
+    hasText: new RegExp(`Read exact revision ${targetRevisionId} from project local-project-1\\.`),
+  }).waitFor();
+  await keyboardActivate(page, page.getByRole("button", { name: "Restore as new project head" }));
+  await page.getByText(new RegExp(
+    `OUTCOME_UNKNOWN: restore is still unresolved for ${targetRevisionId}\\. Reconcile by replaying the exact same restore request\\.`,
+  )).waitFor();
+  assert.equal(fixture.restorePostAttempts, restoresBeforeSameTarget + 1);
+  assert.equal(fixture.restoreRequests.at(-1).targetRevisionId, targetRevisionId);
+  assert.equal(fixture.restoreRequests.at(-1).expectedHeadRevisionId, headBeforeSameTargetRestore);
+  assert.equal(fixture.project.headRevisionId, targetRevisionId,
+    "the faulty fixture returns the selected target ID as the purported successor");
+  assert.doesNotMatch(await page.locator("#workspace-status").textContent(), /Restored exact graph state|Undo restored|Redo restored/u);
 
   await keyboardActivate(page, page.getByRole("button", { name: "Forget token and disconnect" }));
   assert.equal(await page.locator("#dev-token").inputValue(), "");

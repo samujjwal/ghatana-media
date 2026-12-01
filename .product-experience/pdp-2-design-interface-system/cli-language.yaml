@@ -263,6 +263,7 @@ ownerDefinedCanonicalCommandContracts:
     - media.cli.command.job-cancel.v1
     - media.cli.command.job-retry.v1
     - media.cli.command.job-reconcile.v1
+    - media.cli.command.job-reconcile-recovered-outcome.v1
     - media.cli.command.job-outputs.v1
     - media.cli.command.speech-transcribe.v1
     - media.cli.command.speech-synthesize.v1
@@ -864,6 +865,59 @@ ownerDefinedCanonicalCommandContracts:
       idempotency: NOT_APPLICABLE_READ_ONLY
       recovery: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-job-check-outcome/recovery
       waitDisposition: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-job-check-outcome/asyncSubmissionDisposition
+  - id: media.cli.command.job-reconcile-recovered-outcome.v1
+    argvPrefix: [job, reconcile-recovered-outcome]
+    ownerDecisionRef: .product-experience/decision-log.md#PXD-284
+    capabilityRef: media.job.reconcile-outcome
+    capabilitySourceRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome
+    ownerLeafAdjudicationRef: .product-experience/pdp-0-product-truth/capability-leaf-review.yaml#currentVersionExtensionOwnerAndTrust/pdp0SourceSuccessors/ownerAdjudications/@capabilityRef=media.job.reconcile-outcome
+    operationContractRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome
+    operationVersion: 2
+    operationKind: COMMAND
+    requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+    resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/resultSchema
+    typedSchemaBindingStatus: EXACT_OWNER_DEFINED_TYPED_REQUEST_AND_RESULT_SCHEMAS
+    canonicalSourceContractRefs: []
+    canonicalActionRef: media.action.reconcile-job-outcome
+    actionBindingStatus: PXD-284_EXACT_ACTION_CANDIDATE; PDP-3_SOURCE_AND_CROSS_CHANNEL_REVIEW_PENDING
+    actionApplicability: JOB_STATUS_CARD_ACTION_WHEN_JOB_IS_OUTCOME_UNKNOWN; HOST_RECHECKS_ALL_EFFECT_GUARDS
+    actionBindingBasis: This is the effectful PXD-284 command bound to the separate media.job.reconcile-outcome capability and media.action.reconcile-job-outcome. It is distinct from media.cli.command.job-reconcile.v1, which only queries/checks the outcome and cannot register a package or change job state.
+    argumentSemantics: Pass the exact closed owner request {jobId, requestId, expectedJobVersion}; reject undeclared fields before dispatch. The CLI supplies no attempt, provider receipt, source-rights decision, output, or package identity.
+    resultSemantics: Project only the exact owner result; SUCCEEDED requires exact output manifest, package receipt, T04/T05 transitions, and terminal readback. REJECTED and UNKNOWN_OUTCOME carry no output or package-registration claim.
+    idempotencySemantics: Bind tenant, principal, jobId, requestId, expectedJobVersion, and the host-resolved exact persisted attempt; exact replay returns the original result and a changed payload conflicts. Never dispatch provider work or create an attempt.
+    hostContextSemantics: Host supplies current authenticated tenant/principal and independently resolves current media:job:reconcile permission for the exact job and recovered-output package-finalization purpose, exact accepted request snapshot/fingerprint, persisted attempt and provider finality, current source-use rights, package-registration authority, and current fence. Caller identity or evidence fields are forbidden.
+    admissionState: NOT_ADMITTED
+    runtimeState: NOT_EVALUATED
+    devOnlyTransportBinding:
+      decisionRef: .product-experience/decision-log.md#PXD-284
+      method: POST
+      path: /dev/v1/jobs/{jobId}/reconcile-outcome
+      endpointConstraint: HTTP-or-HTTPS-loopback-only
+      hostIdentity: signed DEV_ONLY identity; tenant and principal come only from verified host claims
+      currentPermissions: [media:job:reconcile]
+      permissionSourceRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome/preconditions/0
+      requestProjection:
+        cliRequestSchema: exact P1 owner schema {jobId, requestId, expectedJobVersion}
+        routePathJobId: exact jobId from the CLI request; it is not repeated in the HTTP body
+        routeBody: closed {requestId, expectedJobVersion}
+        mismatch: reject if route path and operation jobId cannot be bound to the same exact target
+      authorityAndFinality: host independently resolves the P0 current media:job:reconcile authority for the exact job and recovered-output package-finalization purpose, one exact accepted request snapshot/fingerprint and persisted attempt, provider finality, current source-use rights, package-registration authority, current fence, output manifest, receipt, atomic T05 finalization, and terminal readback; none is caller supplied
+      canonicalApi: unchanged; no route or schema is added to /api/v1
+      productionAdmission: NOT_ADMITTED
+    argumentContract:
+      encoding: ONE_CLOSED_JSON_REQUEST_OBJECT
+      option: --request-json
+      schemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+      positionalData: FORBIDDEN
+      additionalProperties: REJECT
+      validationOrder: BEFORE_AUTHORIZED_EFFECT_OR_DISPATCH
+    commandSpecificSemanticRefs:
+      authority: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile
+      errors: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/errors
+      finality: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/resultSchema/finality
+      idempotency: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/idempotency
+      recovery: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/recovery
+      waitDisposition: NOT_APPLICABLE_SYNCHRONOUS_OWNER_COMMAND
   - id: media.cli.command.job-outputs.v1
     argvPrefix: [job, outputs]
     capabilityRef: media.job.outputs.inspect

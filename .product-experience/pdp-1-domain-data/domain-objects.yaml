@@ -305,6 +305,39 @@ objects:
       versioning: only-the-exact-ref/version-pair-with-a-declared-output-mapping-is-mapped; new-versions-require-an-explicit-success-schema-and-output-cardinality-mapping
       eventProjection: internal-finalization-input; does-not-add-operationRef-to-the-media.job.completed-payload
       decisionRef: .product-experience/decision-log.md#PXD-268
+    reconciliationLedger:
+      decisionRef: .product-experience/decision-log.md#PXD-284
+      storageMeaning: logical append-only owner record attached to the canonical (tenantId, jobId) ProcessingJob; this shape does not select or assert a physical table, migration, adapter, or runtime admission
+      originalAcceptedSubmission:
+        fields: [acceptedRequestSnapshotRef, originalSubmitRequestId, originalSubmissionFingerprint]
+        source: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/acceptedRequestSnapshot
+        mutability: immutable-from-acceptance-through-job-and-evidence-retention-expiry
+        bindingRule: exact snapshot ref, original request ID, and fingerprint must agree with the persisted job acceptance record; historical embedded authority or rights never supplies current permission
+      reconciliationRequest:
+        fields: [reconciliationRequestId, reconciliationRequestFingerprint, expectedJobVersion, acceptedRequestSnapshotRef, originalSubmissionFingerprint, resolvedAttemptId]
+        identity: (tenantId, principalId, jobId, reconciliationRequestId)
+        requestIdMeaning: reconciliation-command idempotency identity; distinct from originalSubmitRequestId
+        fingerprintMeaning: SHA-256 of the operation/version, host tenant/principal, job, reconciliation request ID, expected version, exact accepted snapshot ref, original submit request ID and fingerprint, and host-resolved exact attempt ID
+        mutability: immutable-per-reconciliation-request-identity; changed fingerprint conflicts
+      fenceClaim:
+        fields: [reconciliationFenceRef, monotonicJobFenceEpoch, reconciliationRequestId, reconciliationRequestFingerprint, acceptedRequestSnapshotRef, originalSubmissionFingerprint, resolvedAttemptId, expectedJobVersion, reconcilingJobRevisionRef]
+        owner: Media job state owner
+        claimBoundary: atomically claimed with exact media-job/T04 OUTCOME_UNKNOWN-to-RECONCILING transition after expected job version compare-and-set
+        monotonicity: one monotonically increasing epoch per (tenantId, jobId); exact replay reuses its claim; a newer claim supersedes earlier epochs
+        use: same current epoch and bound tuple are checked inside the one atomic finalization transaction immediately before package metadata insert and T05 RECONCILING-to-COMPLETED commit
+        callerFields: none; fence and epoch are host generated and never accepted from request body
+      receipt:
+        fields: [reconciliationReceiptRef, reconciliationRequestId, reconciliationRequestFingerprint, originalSubmitRequestId, acceptedRequestSnapshotRef, originalSubmissionFingerprint, resolvedAttemptId, reconciliationFenceRef, monotonicJobFenceEpoch, outcome, appendOnlyObservations, providerReceiptRef, currentRightsDecisionRef, packageRegistrationReceiptRef, outputManifestRef, outputManifestDigest, t04TransitionRef, t05TransitionRef, terminalJobRevisionRef, terminalReadbackRef, createdAt, updatedAt]
+        receiptIdentity: one durable receipt per scoped reconciliationRequestId
+        states: [ACCEPTED, RECONCILING, UNKNOWN_OUTCOME, COMPLETED]
+        replayRule: exact request identity and fingerprint return the same receipt; UNKNOWN_OUTCOME may resume only using the same request identity, exact attempt, and still-current fence; completed replay returns the immutable committed result
+        visibilityRule: provider-produced bytes remain private until one atomic owner transaction inserts exact package metadata, commits T05 COMPLETED, and persists the final receipt; any missing, stale, superseded, denied, contradictory, or unavailable evidence aborts that transaction and preserves UNKNOWN/private output
+        atomicBoundary: exact package metadata insertion, T05 terminal state, final receipt, read-after-write terminal tuple verification, and public package reference share one atomic owner transaction; persist terminalReadbackRef from that verified tuple. If the canonical metadata and job stores cannot share this boundary, runtime admission remains NOT_ADMITTED and no registration effect is allowed.
+        retention: retained at least as long as the job and evidence required to prove idempotent replay and terminal finality
+      sourceRefs:
+        - .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome
+        - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T04
+        - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T05
     sourceRefs:
       - .product-experience/pdp-0-product-truth/state-models.yaml#media-job
       - runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaRuntimeContracts.java

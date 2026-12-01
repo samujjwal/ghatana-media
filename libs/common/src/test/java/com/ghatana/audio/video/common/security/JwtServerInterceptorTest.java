@@ -333,7 +333,7 @@ class JwtServerInterceptorTest {
         void signedRoleAuthorizesAndForgedHeaderCannotElevate() throws Exception {
             JwtServerInterceptor jwt = new JwtServerInterceptor(realProcessor(), disabledTokenValidator());
             AudioVideoRequestContextInterceptor rbac = AudioVideoRequestContextInterceptor.loggingOnly();
-            ServerCall<Object, Object> allowedCall = mockCall("com.ghatana.audio.video.stt.grpc.STTService/Transcribe");
+            ServerCall<Object, Object> allowedCall = mockCall("com.ghatana.audio.video.tts.grpc.TTSService/Synthesize");
             ServerCallHandler<Object, Object> allowedHandler = mock(ServerCallHandler.class);
             when(allowedHandler.startCall(any(), any())).thenReturn(mock(ServerCall.Listener.class));
             Metadata signedUserHeaders = authorizationHeader(signedToken("u1", "t1", List.of("av:user"), 300));
@@ -450,7 +450,7 @@ class JwtServerInterceptorTest {
             AudioVideoRequestContextInterceptor rbac = AudioVideoRequestContextInterceptor.loggingOnly();
             ServerCallHandler<Object, Object> handler = mock(ServerCallHandler.class);
 
-            ServerCall<Object, Object> unrecognizedCall = mockCall("com.ghatana.audio.video.stt.grpc.STTService/Transcribe");
+            ServerCall<Object, Object> unrecognizedCall = mockCall("com.ghatana.audio.video.tts.grpc.TTSService/Synthesize");
             jwt.interceptCall(unrecognizedCall,
                     authorizationHeader(signedToken("u1", "t1", List.of("USER"), 300)),
                     (call, headers) -> rbac.interceptCall(call, headers, handler));

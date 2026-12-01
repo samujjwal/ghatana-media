@@ -273,7 +273,6 @@ const capabilityRequirementRefs = collectMatches([capabilitySection], /^\s*- (ME
 let parsedLeafReview;
 try { parsedLeafReview = parseYaml(leafReviewSource); }
 catch (error) { fail(`PDP-0 capability leaf review is not valid YAML: ${error.message}`); parsedLeafReview = {}; }
-if (capabilityIds.size !== 469) fail(`PDP-0 current capability definition population is ${capabilityIds.size}; expected 462 preserved historical leaves plus 7 explicit definition extensions`);
 if (familyIds.size !== 38) fail(`PDP-0 historical capability family denominator is ${familyIds.size}; expected 38`);
 unique([...capabilityIds], "PDP-0 capability ID");
 unique([...familyIds], "PDP-0 capability family ID");
@@ -326,14 +325,20 @@ const definitionPopulation = campaignExtensions.currentDefinitionPopulation ?? {
 const extensionRows = definitionPopulation.records ?? [];
 const extensionIds = new Set(extensionRows.map(({ capabilityId }) => capabilityId));
 const unadjudicatedCurrentIds = new Set([...capabilityIds].filter((id) => !ownerAdjudicationIds.has(id)));
+const sourceSuccessorPopulation = definitionPopulation.pdp0SourceSuccessors ?? {};
+const sourceSuccessorRows = sourceSuccessorPopulation.records ?? [];
+const sourceSuccessorIds = new Set(sourceSuccessorRows.map(({ capabilityId }) => capabilityId));
 if (definitionPopulation.historicalCapabilityLeavesPreserved !== 462
     || definitionPopulation.currentCapabilityDefinitions !== 469
     || definitionPopulation.definitionExtensionCapabilityLeaves !== 7
+    || definitionPopulation.additiveCurrentPdp0SourceSuccessorCapabilityDefinitions !== 1
+    || definitionPopulation.aggregateCurrentCapabilityDefinitionsIncludingSourceSuccessors !== 470
     || definitionPopulation.ownerAdjudications !== 462
     || definitionPopulation.ownerApproval !== "NOT_CLAIMED"
     || definitionPopulation.independentAcceptance !== "NOT_CLAIMED") {
-  fail("PDP-0 definition extension census must preserve 462 historical owner-adjudicated leaves and explicitly account for seven delegated source extensions");
+  fail("PDP-0 capability census must preserve the 462 historical owner-adjudicated leaves, seven PXD-207 extensions, and separately count the PXD-283 source successor");
 }
+if (capabilityIds.size !== 470) fail(`PDP-0 current capability definition population is ${capabilityIds.size}; expected 462 historical leaves, seven PXD-207 extensions, and one PXD-283 source successor`);
 const expectedExtensionIds = [
   "media.generate.video.preset.manage",
   "media.generate.video.shot-condition",
@@ -343,11 +348,23 @@ const expectedExtensionIds = [
   "media.quality.audio.content-similarity.assess",
   "media.recipe.specification.compile",
 ].sort();
+const expectedSourceSuccessorIds = ["media.job.reconcile-outcome"];
 if (extensionRows.length !== 7 || extensionIds.size !== 7
     || [...extensionIds].sort().join(",") !== expectedExtensionIds.join(",")
     || [...extensionIds].some((id) => !unadjudicatedCurrentIds.has(id))
-    || [...unadjudicatedCurrentIds].some((id) => !extensionIds.has(id))) {
-  fail("Current capability definitions must equal the 462 preserved owner-adjudicated leaves plus the seven explicitly recorded definition extensions");
+    || sourceSuccessorRows.length !== 1 || sourceSuccessorIds.size !== 1
+    || [...sourceSuccessorIds].sort().join(",") !== expectedSourceSuccessorIds.join(",")
+    || expectedSourceSuccessorIds.some((id) => !capabilityIds.has(id) || ownerAdjudicationIds.has(id))
+    || sourceSuccessorPopulation.sourceDecisionRef !== ".product-experience/decision-log.md#PXD-283"
+    || sourceSuccessorPopulation.historicalOwnerAdjudicationDenominator !== 462
+    || sourceSuccessorPopulation.successorCapabilityCount !== 1
+    || sourceSuccessorPopulation.aggregateCurrentCapabilityCount !== 464
+    || sourceSuccessorPopulation.aggregateCapabilityDefinitionCount !== 470
+    || sourceSuccessorRows.some((row) => row.decisionRef !== ".product-experience/decision-log.md#PXD-283"
+      || row.ownerApproval !== "NOT_CLAIMED" || row.independentAcceptance !== "NOT_CLAIMED"
+      || row.executionAdmission !== "NOT_ADMITTED")
+    || [...unadjudicatedCurrentIds].some((id) => !extensionIds.has(id) && !sourceSuccessorIds.has(id))) {
+  fail("Current capability definitions must reconcile the seven PXD-207 extension identities and the separately source-bound PXD-283 J-20 successor without changing historical owner adjudications");
 }
 for (const row of extensionRows) {
   if (row.ownerApproval !== "NOT_CLAIMED" || row.independentAcceptance !== "NOT_CLAIMED") {

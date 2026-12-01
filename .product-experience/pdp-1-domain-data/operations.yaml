@@ -44,7 +44,7 @@ sourceRefs:
 sourceDenominators:
   status: observed-counts; member-to-operation-semantic-bindings-incomplete
   uiProductActions:
-    count: 147
+    count: 151
     source: .product-experience/pdp-3-product-experience/action-registry.yaml#/actions
     historicalSnapshot:
       count: 146
@@ -53,10 +53,11 @@ sourceDenominators:
         the current root action registry.
       runtimeAdmission: NOT_ADMITTED
     currentActionIdentityPopulation:
-      rootActionCount: 147
-      separatelyOwnerDefinedActionCount: 1
-      totalIdentityCount: 148
+      rootActionCount: 151
+      separatelyOwnerDefinedActionCount: 2
+      totalIdentityCount: 153
       separatelyOwnerDefinedActionRefs:
+        - media.action.open-stream
         - media.action.request-live-session-reconnect
       source: .product-experience/pdp-3-product-experience/action-registry.yaml
     ambiguousOperationCandidates: []
@@ -67,6 +68,7 @@ sourceDenominators:
       media.action.attach-source-asset: media.operation.artifact-ingest
       media.action.view-job-status: media.operation.job-lifecycle
       media.action.check-job-outcome: media.operation.job-lifecycle
+      media.action.reconcile-job-outcome: media.operation.job-lifecycle
       media.action.request-cancellation: media.operation.job-lifecycle
       media.action.retry-job: media.operation.job-lifecycle
       media.action.request-transcription: media.operation.transcription-submission
@@ -75,6 +77,9 @@ sourceDenominators:
       media.action.align-caption-timing: media.operation.caption-draft-write
       media.action.save-caption-version: media.operation.caption-version-write
       media.action.compare-caption-versions: media.operation.caption-version-read
+      media.action.select-project-source-version: media.operation-slice.inspect-project-source-metadata
+      media.action.restore-observed-project-revision: media.operation.capability.media-project-restore
+      media.action.run-dev-only-simulation: media.operation-slice.run-dev-only-simulation
     unresolvedActionIds:
       - media.action.select-artifact-source
       - media.action.choose-intent
@@ -209,7 +214,7 @@ sourceDenominators:
       - media.action.set-declared-simulation-input
       - media.action.switch-measurement-presentation
       - media.action.confirm-selected-fallback
-    bindingStatus: 14 source actions have exact proposed operation refs; remaining
+    bindingStatus: 18 source actions have exact proposed operation refs; remaining
       133 current root actions lack direct canonical bindings; the historical
       132 count is preserved above. Separately owner-defined action intent is
       accounted for in currentActionIdentityPopulation; source-action type
@@ -892,6 +897,7 @@ operations:
       - submit
       - status
       - outcome-check
+      - reconcile
       - cancel
       - retry
     domainIntent: one-logical-job-with-distinct-fenced-attempts-and-explicit-finality
@@ -961,6 +967,7 @@ operations:
     actionRefs:
       - media.action.view-job-status
       - media.action.check-job-outcome
+      - media.action.reconcile-job-outcome
       - media.action.request-cancellation
       - media.action.retry-job
     observedBindings:
@@ -7065,6 +7072,310 @@ individualOperationContracts:
         - replay-before-reconciliation
       status: proposal-only; authoritative-observer-contract-missing
       operationKind: QUERY
+    - id: media.operation-slice.reconcile-job-outcome
+      sourceOperation: PXD-284 successor to PXD-282; exact-current-authority J-20 recovered-output reconciliation command
+      sourceRef: .product-experience/decision-log.md#PXD-284
+      capabilityRef: media.job.reconcile-outcome
+      requestFields:
+        - jobId
+        - requestId
+        - expectedJobVersion
+      trustedContextFields:
+        - tenantId
+        - principalId
+      sourceBounds: The user-visible command targets one existing OUTCOME_UNKNOWN job. The host resolves the exact persisted attempt; the caller cannot select or assert an attempt, provider receipt, source-rights decision, output, or package.
+      authority: authenticated tenant/principal from trusted host context; exact current media:job:reconcile permission for this job and recovered-output package-finalization purpose; current source-use rights for the exact persisted input version and package purpose; authoritative provider finality for the persisted attempt; current host-owned reconciliation fence at package metadata registration and terminal commit
+      preconditions: job is caller-scoped and OUTCOME_UNKNOWN; expected version matches; the exact immutable accepted request snapshot and its original submission fingerprint resolve from the persisted job; exactly one persisted recovered attempt and output identity resolve; exact provider receipt is authoritative SUCCEEDED; current operation permission, source-rights, and package-finalization authority are verified
+      finality: only the exact registered output manifest, package registration receipt, T04/T05 transition, and terminal readback establish completion; provider success or command acknowledgement alone is insufficient
+      negativeCases:
+        - missing-or-untrusted-ingress-identity
+        - foreign-job-or-tenant
+        - missing-or-ambiguous-persisted-attempt
+        - stale-job-version-or-fence
+        - provider-receipt-missing-mismatched-or-not-authoritatively-succeeded
+        - source-rights-missing-stale-denied-or-for-different-version
+        - output-manifest-or-package-registration-missing-or-mismatched
+        - uncertain-registration-or-terminal-readback
+        - duplicate-dispatch-or-new-attempt
+        - same-requestId-different-payload
+      status: PXD-284-delegated-owner-definition; DEV_ONLY-transport-and-runtime-NOT_ADMITTED; independent-PDP1-review-open
+      ownerDefinition:
+        ownerDecisionId: PXD-284
+        decisionAuthority: user-delegated-Media-technical-product-owner-under-user-authorization-for-appropriate-follow-up-tasks
+        operationKind: COMMAND
+        contractVersion: 2
+        requestSchema:
+          additionalProperties: false
+          required:
+            - jobId
+            - requestId
+            - expectedJobVersion
+          properties:
+            jobId:
+              type: string
+              format: opaque-id
+              pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+              minLength: 1
+              maxLength: 128
+              tenantScoped: true
+              owningPrincipalScopeRequired: true
+            requestId:
+              type: string
+              format: opaque-id
+              pattern: ^[A-Za-z0-9][A-Za-z0-9._~:-]*$
+              minLength: 1
+              maxLength: 128
+              stableForRetryAndReconciliation: true
+              semanticIdentity: this-command-reconciliation-idempotency-key; distinct-from-the-original-job-submit-requestId
+            expectedJobVersion:
+              type: positive-integer
+              required: true
+          trustedContext: tenantId-and-principalId-come-only-from-current-authenticated-host-context; caller-body-override-rejected
+        authority:
+          owner: Media job and package finality owner
+          currentIdentity: Fresh ingress-authenticated tenant/principal; persisted submitter identity is not current authorization
+          currentOperationAuthority: Exact current media:job:reconcile permission from .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile for this authenticated tenant/principal, exact jobId, operation, and recovered-output package-finalization purpose; it is distinct from media:job:cancel and cannot be inferred from cancellation, roles, persisted submitter identity, or prior decisions
+          currentSourceRights: Independently resolved for the exact persisted source artifact version and the package-registration purpose at the effect boundary
+          providerFinality: Independently re-read from the exact persisted attempt/provider-operation/receipt tuple; no provider dispatch is permitted
+          acceptedRequestSnapshot: Resolve only the immutable accepted request snapshot ref persisted on this job; verify its tenant, job, original submit requestId, exact target operation/version, typed inputs, accepted purpose, and canonical submission fingerprint against the immutable job acceptance record. Snapshot fields establish original intent and source lineage only; embedded identity, policy, consent, rights, and authority observations are historical and never current grants.
+          scopeStatus: Real Shared identity, policy, and source-rights adapters remain NOT_ADMITTED
+        guards:
+          - jobId-is-currently-visible-to-the-authenticated-tenant-and-principal
+          - current-job-reconciliation-authority-covers-this-job-and-package-finalization-purpose
+          - expectedJobVersion-matches-the-current-job-before-first-effect
+          - exactly-one-persisted-attempt-resolves-for-the-existing-OUTCOME_UNKNOWN-job
+          - exact-provider-receipt-and-output-bind-to-the-same-job-attempt-request-and-source-version
+          - current-source-rights-authorize-the-exact-source-version-and-package-registration-purpose
+          - complete-output-manifest-and-package-output-pass-the-accepted-result-contract
+          - current-host-owned-monotonic-job-attempt-request-fence-is-claimed-with-T04-and-checked-atomically-at-private-package-metadata-registration-and-T05-terminal-commit
+          - only-existing-job-transition-edges-media-job-T04-and-T05-may-be-used
+          - exact-current-media-job-reconcile-permission-is-required-separately-from-cancel-authority
+        reconciliationRequestFingerprint:
+          algorithm: SHA-256 over canonical closed tuple (operationRef, contractVersion, host tenantId, host principalId, jobId, reconciliation requestId, expectedJobVersion, acceptedRequestSnapshotRef, originalSubmitRequestId, originalSubmissionFingerprint, host-resolved attemptId)
+          binding: Store separately from the original job submission requestFingerprint; no caller-supplied authority, attempt, receipt, provider, or fence values are fingerprint inputs.
+          conflict: Same scoped reconciliation requestId with any changed tuple member is IDEMPOTENCY_CONFLICT and performs no effect.
+        durableReceipt:
+          sourceShapeRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#objects/@id=media.domain.processing-job/reconciliationLedger
+          creation: Persist the reconciliation request identity, fingerprint, and original accepted-snapshot binding before T04; append typed observations and effect receipts without rewriting the immutable accepted submission snapshot.
+          replay: Exact matching requestId and fingerprint returns the same durable receipt/result. A prior UNKNOWN_OUTCOME may resume only with the same requestId, fingerprint, exact attempt, and still-current claimed fence. A changed fingerprint conflicts; a superseded fence remains UNKNOWN/private and cannot register or commit.
+          terminality: Only a durably committed T05 COMPLETED receipt with exact terminal readback is SUCCEEDED. UNKNOWN_OUTCOME is resumable and makes no package public; it does not freeze a false terminal result.
+        fenceContract:
+          owner: Media job state owner; never caller supplied
+          key: tenantId + jobId
+          monotonicity: Host increments a durable reconciliation fencing epoch monotonically for the job when claiming this reconciliation request; the claim binds the epoch to reconciliation requestId/fingerprint, immutable original submission fingerprint, exact attemptId, and expected job version.
+          claimBoundary: Atomically compare expected job version and claim the epoch while applying only media-job/T04 OUTCOME_UNKNOWN -> RECONCILING. Replaying the same reconciliation identity reuses the same claim; a different claim supersedes older epochs.
+          effectChecks: At finalization, one atomic owner transaction revalidates the same current epoch, job revision, attempt, requestId/fingerprint, accepted snapshot/submission fingerprint, current source rights, and authoritative provider receipt immediately before inserting exact package metadata and committing the T05 RECONCILING -> COMPLETED transition and receipt.
+          atomicBoundary: Package metadata registration, T05 terminal state, final receipt, exact terminal readback, and externally visible package reference commit together. Within the transaction, re-read the exact job/attempt/package metadata after writes and verify the terminal tuple before commit; persist its terminalReadbackRef in the receipt. Provider-produced bytes remain private before this transaction. If canonical package metadata and job state cannot share this atomic boundary, the command remains NOT_ADMITTED and must not split registration from terminal commit. If the commit acknowledgement is lost, resolve only by replaying this request identity and reading its durable receipt.
+          staleOrUnknown: Missing, stale, superseded, denied, contradictory, or unprovable evidence aborts the finalization transaction; preserve UNKNOWN classification and private output, with no package metadata registration, public visibility, completed event, or provider dispatch.
+        effect:
+          - transition-the-existing-job-from-OUTCOME_UNKNOWN-through-RECONCILING-under-T04
+          - register-only-the-exact-already-produced-output-package-without-copying-or-redispatching-provider-work
+          - commit-COMPLETED-only-under-the-same-current-fence-and-qualified-terminal-receipt-under-T05
+          - read-back-the-exact-job-attempt-output-manifest-artifact-version-and-terminal-status-before-success
+        stateSemantics:
+          success: OUTCOME_UNKNOWN-to-RECONCILING-to-COMPLETED-only-after-exact-provider-receipt-current-source-rights-output-registration-and-readback
+          unresolved: preserve-UNKNOWN-classification-and-private-provider-output; no-package-registration-completed-event-or-redispatch; if-T04-already-committed-remain-nonterminal-RECONCILING-until-safe-reconciliation-can-resume
+          retry: this-command-never-creates-a-new-attempt; retry-job-remains-a-separate-command-after-authoritative-classification
+        resultSchema:
+          fields:
+            - operationRef
+            - outcome
+            - jobId
+            - requestId
+            - reconciliationRequestFingerprint
+            - reconciliationReceiptRef
+            - acceptedRequestSnapshotRef
+            - originalSubmissionFingerprint
+            - resolvedAttemptId
+            - jobVersion
+            - outputs
+            - observedAt
+          finality: SUCCEEDED-is-returned-only-after-exact-terminal-readback; REJECTED-and-UNKNOWN_OUTCOME-carry-no-output-or-registration-claim
+        errors:
+          - INVALID_REQUEST
+          - ACCESS_DENIED
+          - JOB_NOT_FOUND_IN_CALLER_SCOPE
+          - VERSION_CONFLICT
+          - IDEMPOTENCY_CONFLICT
+          - PROVIDER_OUTCOME_UNKNOWN
+          - RIGHTS_OR_CONSENT_DENIED
+          - UNAVAILABLE
+          - UNKNOWN_OUTCOME
+        idempotency: tenantId-plus-principalId-plus-jobId-plus-reconciliation-requestId; this requestId is distinct from the immutable original submit requestId stored in the accepted snapshot; fingerprint binds expectedJobVersion, snapshot ref and original submission fingerprint, and host-resolved exact attempt; exact replay returns the same durable reconciliation receipt and committed result; any changed binding conflicts
+        recovery: resume only the same reconciliation requestId and fingerprint, exact accepted snapshot, exact persisted attempt, and still-current claimed fence; never create a second attempt or provider dispatch
+        negativeCases:
+          - caller-supplied-principal-or-tenant
+          - caller-selected-attempt-or-provider-receipt
+          - persisted-submitter-identity-used-as-current-authentication
+          - absent-or-ambiguous-attempt
+          - stale-or-revoked-source-rights
+          - stale-fence-or-job-version
+          - provider-success-without-exact-authoritative-receipt
+          - package-registration-without-full-output-manifest
+          - report-COMPLETED-before-terminal-readback
+          - redispatch-or-new-attempt-during-reconciliation
+          - same-requestId-different-payload
+        scopeStatus: PXD-284-source-definition-only; DEV_ONLY-transport-and-runtime-NOT_ADMITTED; independent-PDP1-review-open
+      operationKind: COMMAND
+      transitionRefs:
+        - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T04
+        - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T05
+      ownerWireSchema:
+        id: media.operation-wire-schema.reconcile-job-outcome
+        operationRef: media.operation-slice.reconcile-job-outcome
+        operationKind: COMMAND
+        sourceCapabilityRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome
+        requestSchema:
+          type: object
+          additionalProperties: false
+          required:
+            - jobId
+            - requestId
+            - expectedJobVersion
+          properties:
+            jobId:
+              type: string
+              format: opaque-id
+              pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+              minLength: 1
+              maxLength: 128
+            requestId:
+              type: string
+              format: opaque-idempotency-key
+              pattern: ^[A-Za-z0-9][A-Za-z0-9._~:-]*$
+              minLength: 1
+              maxLength: 128
+              description: Idempotency identity for this reconciliation command; distinct from the original accepted job submission requestId.
+            expectedJobVersion:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+        resultSchema:
+          type: object
+          additionalProperties: false
+          required:
+            - operationRef
+            - outcome
+            - observedAt
+            - outputs
+          properties:
+            operationRef:
+              const: media.operation-slice.reconcile-job-outcome
+            outcome:
+              type: string
+              enum: [ SUCCEEDED, REJECTED, UNKNOWN_OUTCOME ]
+            observedAt:
+              type: string
+              format: date-time
+              pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$
+            requestId:
+              type: string
+              format: opaque-idempotency-key
+              pattern: ^[A-Za-z0-9][A-Za-z0-9._~:-]*$
+              minLength: 1
+              maxLength: 128
+            jobId:
+              type: string
+              format: opaque-id
+              pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+              minLength: 1
+              maxLength: 128
+            resolvedAttemptId:
+              type: string
+              format: opaque-id
+              pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+              minLength: 1
+              maxLength: 128
+            reconciliationRequestFingerprint:
+              type: string
+              pattern: ^sha256:[0-9a-f]{64}$
+            reconciliationReceiptRef:
+              type: string
+              format: opaque-versioned-reference
+              minLength: 1
+              maxLength: 512
+            acceptedRequestSnapshotRef:
+              type: string
+              format: opaque-versioned-reference
+              minLength: 1
+              maxLength: 512
+            originalSubmissionFingerprint:
+              type: string
+              pattern: ^sha256:[0-9a-f]{64}$
+            jobVersion:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+            outputs:
+              type: array
+              minItems: 0
+              maxItems: 1
+              items:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required:
+                      - artifactType
+                      - payload
+                    properties:
+                      artifactType:
+                        const: same-media-job-reference-and-registered-package-observation
+                      payload:
+                        type: object
+                        additionalProperties: false
+                        required:
+                          - jobId
+                          - attemptId
+                          - jobStatus
+                          - artifactId
+                          - artifactVersionId
+                          - sha256
+                          - outputManifestRef
+                          - outputManifestDigest
+                          - registrationReceiptRef
+                        properties:
+                          jobId: { type: string, format: opaque-id }
+                          attemptId: { type: string, format: opaque-id }
+                          jobStatus: { const: COMPLETED }
+                          artifactId: { type: string, format: opaque-id }
+                          artifactVersionId: { type: string, format: opaque-id }
+                          sha256: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+                          outputManifestRef: { type: string, format: opaque-versioned-reference }
+                          outputManifestDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+                          registrationReceiptRef: { type: string, format: opaque-versioned-reference }
+            error:
+              type: object
+              additionalProperties: false
+              required: [ code ]
+              properties:
+                code: { type: string, minLength: 1, maxLength: 96 }
+                message: { type: string, minLength: 1, maxLength: 512 }
+            uncertainty:
+              type: string
+              minLength: 1
+              maxLength: 256
+          allOf:
+            - if:
+                properties: { outcome: { const: SUCCEEDED } }
+                required: [ outcome ]
+              then:
+                required:
+                  - requestId
+                  - jobId
+                  - resolvedAttemptId
+                  - jobVersion
+                  - reconciliationRequestFingerprint
+                  - reconciliationReceiptRef
+                  - acceptedRequestSnapshotRef
+                  - originalSubmissionFingerprint
+                properties:
+                  outputs: { minItems: 1, maxItems: 1 }
+            - if:
+                properties: { outcome: { enum: [ REJECTED, UNKNOWN_OUTCOME ] } }
+                required: [ outcome ]
+              then:
+                properties: { outputs: { maxItems: 0 } }
+        scopeStatus: PXD-284-definition-only; current identity/policy/right/provider bindings and transport/runtime NOT_ADMITTED; independent-PDP1-review-open
     - id: media.operation-slice.create-project
       sourceOperation: J-01 project creation intent; capability media.project.create
       sourceRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#J-01
@@ -7944,7 +8255,7 @@ actionOperationDispositionInventory:
   acceptanceBoundary: This inventory classifies operation identity and
     source-backed non-operation roles; it does not establish UI/API parity,
     runtime admission, accessibility conformance, or independent acceptance.
-  exactSourceActionCount: 150
+  exactSourceActionCount: 151
   records:
     - actionId: media.action.select-artifact-source
       sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#media.action.select-artifact-source
@@ -8146,7 +8457,7 @@ actionOperationDispositionInventory:
         - media.operation-slice.inspect-project-source-metadata
       sourceEvidence:
         effect: observe-bounded-owner-source-metadata-and-pin-the-returned-opaque-version-and-separate-digest-for-review
-        finality: read-only-metadata-observation; no bytes or source-use authorization
+        finality: "read-only-metadata-observation"
         preconditions:
           - current-project-read-authority
           - current-artifact-read-authority
@@ -8155,19 +8466,21 @@ actionOperationDispositionInventory:
       ownerDefinitionStatus: Media-owner-definition-recorded;
         independent-PDP1-review-open; DEV_ONLY-transport-and-runtime-NOT_ADMITTED
     - actionId: media.action.restore-observed-project-revision
-      sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision
+      sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#media.action.restore-observed-project-revision
       domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
       exactOperationRefs:
         - media.operation.capability.media-project-restore
       sourceEvidence:
-        effect: restore-only-the-exact-previously-server-observed-immutable-project-revision-by-creating-one-new-successor-with-parent-equal-to-the-confirmed-current-head; preserve-all-prior-revisions-and-do-not-reverse-render-export-review-rights-or-delivery-effects
-        finality: DEV_ONLY-owner-revision-response-bound-to-the-same-project-target-expected-head-and-requestId-plus-exact-current-head-readback; DEV-revision-scope-response-is-not-the-P1-restoreReceipt
+        effect: "Restore only the exact previously server-observed immutable target revision by creating one new immutable ProjectRevision containing the selected target content. Set its parentRevisionId to the exact expectedHeadRevisionId and advance the project head only by atomic compare-and-set; preserve every prior revision and do not reverse render, export, review, rights, or delivery effects."
+        finality: "For the DEV_ONLY flow, join the exact owner revision response with the original request tuple (projectId, targetRevisionId, expectedHeadRevisionId, requestId), then read back the current head and verify project identity, the new revision, parentRevisionId equal to expectedHeadRevisionId, new revision identity distinct from target and prior head, and immutable content equal to the selected target snapshot. The DEV {revision,scope} response is not the P1 restoreReceipt and does not establish success by itself; transport acknowledgement alone is not success."
         preconditions:
-          - exact-target-revision-was-previously-server-observed-and-retained-in-the-same-active-workspace-session
-          - reread-only-the-exact-project-and-revision-under-current-caller-scope
-          - current-project-read-and-write-authority-for-pre-read-command-and-post-readback
-          - exact-current-head-confirmed-as-expectedHeadRevisionId-before-compare-and-set
-          - stable-requestId-bound-to-the-exact-project-target-and-expected-head
+          - "retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session"
+          - "reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore"
+          - "require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence"
+          - "confirm-current-project-restore-capability-at-effect-time"
+          - "read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set"
+          - "map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId"
+          - "map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision"
       classificationBasis: .product-experience/decision-log.md#PXD-280 binds the distinct committed restore action to the P1 v2 capability command; no P1 arbitrary-history query or production transport equivalence is implied.
       ownerDefinitionStatus: PXD-280-definition-only; P1-command-definition-source-current; DEV_ONLY-transport-and-runtime-NOT_ADMITTED
     - actionId: media.action.play-source
@@ -8255,6 +8568,25 @@ actionOperationDispositionInventory:
         wire/runtime admission is inferred.
       ownerDefinitionStatus: Media-owner-definition-recorded;
         independent-PDP1-and-PDP3-review-open; runtime-not-admitted
+    - actionId: media.action.reconcile-job-outcome
+      sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#media.action.reconcile-job-outcome
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs:
+        - media.operation-slice.reconcile-job-outcome
+      sourceEvidence:
+        effect: "reconcile-the-existing-job-through-exact-T04-and-T05-edges-and-atomically-register-only-the-exact-recovered-output-package-after-current-authority-rights-fence-and-terminal-readback-pass"
+        finality: "SUCCEEDED-only-after-the-exact-package-registration-receipt-T04-T05-terminal-commit-and-exact-terminal-readback; otherwise-preserve-DENIED-or-UNKNOWN-with-private-output"
+        preconditions:
+          - "stable-job-identity-and-current-tenant-context"
+          - "exact-existing-job-is-OUTCOME_UNKNOWN-at-the-requested-job-version"
+          - "action-is-present-only-in-the-current-host-projected-job-status-actionIntents"
+          - "current-media-job-reconcile-permission-covers-this-job-and-recovered-output-package-finalization"
+          - "host-resolves-the-exact-immutable-accepted-request-snapshot-and-original-submission-fingerprint"
+          - "host-resolves-one-exact-persisted-attempt-authoritative-provider-finality-current-source-rights-and-complete-output-manifest"
+          - "host-claims-and-rechecks-the-current-monotonic-reconciliation-fence-at-T04-and-atomic-T05-finalization"
+          - "same-reconciliation-requestId-and-identical-fingerprint-only; never-dispatch-or-create-an-attempt"
+      classificationBasis: PXD-284 refines the distinct effectful recovery command; it is not the read-only outcome query or retry action.
+      ownerDefinitionStatus: PXD-284-source-definition-only; independent-PDP1-and-PDP3-review-open; runtime-not-admitted
     - actionId: media.action.retry-job
       sourceRef: .product-experience/pdp-3-product-experience/action-registry.yaml#media.action.retry-job
       domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
@@ -10140,12 +10472,13 @@ actionOperationDispositionInventory:
       exactOperationRefs:
         - media.operation-slice.run-dev-only-simulation
       sourceEvidence:
-        effect: run-the-exact-PXD-244-source-free-J-15-DEV_ONLY-spring-example-and-register-only-its-local-result-output
-        finality: synchronous-DEV_ONLY-simulation-outcome; no-project-mutation-or-canonical-job-finality
+        effect: "Run the exact bounded scenario once and register its immutable DEV_ONLY result artifact and any optional exact-version media siblings."
+        finality: "Stored DEV_ONLY model output only; no project, processing-job, provider, or scientific finality is implied."
         preconditions:
-          - resolve-tenant-and-principal-from-the-authenticated-DEV_ONLY-host
-          - "require current DEV_ONLY permissions: media:project:dev:write, media:artifact:read, media:artifact:create"
-          - validate-the-closed-request-and-exact-scenario-before-solver-or-artifact-effects
+          - "exact-PXD-244-undamped-spring-scenario"
+          - "authenticated-DEV_ONLY-host-tenant-and-principal"
+          - "current-media-project-dev-write-and-artifact-read-create-permissions"
+          - "bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario"
       classificationBasis: PXD-273 binds this planned action to its distinct source-free DEV_ONLY operation; PXD-244 remains the exact input and analytic-oracle authority, and canonical submit-simulation semantics are unchanged.
       ownerDefinitionStatus: Media-owner-definition-recorded;
         independent-PDP1-and-PDP3-review-open; DEV_ONLY-transport-and-runtime-NOT_ADMITTED
@@ -15110,8 +15443,7 @@ ownerDefinedOperationContracts:
           - appendRecordId
           - ownerReceipt
           - observedAt
-        finality: append receipt confirms the exact review record only; it does not
-          imply approval or mutate the reviewed version
+        finality: append receipt confirms the exact review record only; it does not imply approval or mutate the reviewed version
       effectSemantics: Append the source action’s exact comment, follow-up, decision,
         or candidate record to the owner-issued review case for the exact
         version; reviewed content remains immutable.
@@ -15134,10 +15466,8 @@ ownerDefinedOperationContracts:
         - .product-experience/pdp-1-domain-data/domain-objects.yaml#canonicalIdentityAdjudication
         - .product-experience/pdp-1-domain-data/states.yaml#stateMachines
         - .product-experience/pdp-1-domain-data/authority.yaml#ownership
-      domainObjectRefs: &a76_scope_1_scope_1_scope_1_scope_1_scope_1
-        - media.domain.project
+      domainObjectRefs: &pxd287_review_subject_refs
         - media.domain.artifact-version
-        - media.domain.processing-job
       stateRefs: []
       authorityRefs:
         - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
@@ -15149,6 +15479,7 @@ ownerDefinedOperationContracts:
           - requestId
           - exactTarget
           - expectedParentOrRevision
+          - expectedCaseRevision
           - explicitConfirmation
           - payload
           - reviewSubjectRef
@@ -15159,20 +15490,36 @@ ownerDefinedOperationContracts:
             type: string
             tenantPrincipalScoped: true
           exactTarget:
-            type: string
-            allowedObjectRefs: *a76_scope_1_scope_1_scope_1_scope_1_scope_1
+            type: object
+            canonicalReference: true
+            additionalProperties: false
+            allowedObjectRefs: *pxd287_review_subject_refs
+            mustEqual: reviewSubjectRef
           expectedParentOrRevision:
-            type: opaque-version-or-parent-id
+            type: object
+            canonicalReference: true
+            additionalProperties: false
+            allowedObjectRefs: *pxd287_review_subject_refs
+            mustEqual: reviewSubjectRef
+            compareAndSet: false
+            semantics: Preserve the full typed identity of the exact immutable review subject; it equals exactTarget and reviewSubjectRef and is independent of the numeric review-case append revision. A historical comment may refer to a STALE subject.
+          expectedCaseRevision:
+            type: integer
+            minimum: 0
             compareAndSet: true
+            semantics: Current owner-issued review case revision. Append only if the current case still has this revision, then advance by exactly one.
           explicitConfirmation:
             type: confirmation
             mustMatchTargetAndEffect: true
           payload:
             type: ActionSpecificAppendPayload
             discriminator: media.action.record-review-comment
+            semantics: payload.commentText is the single authored comment text; payload.anchorRef preserves the declared review anchor within the exact artifact-version review context; payload.category remains part of the comment record.
           reviewSubjectRef:
-            type: string
-            allowedObjectRefs: *a76_scope_1_scope_1_scope_1_scope_1_scope_1
+            type: object
+            canonicalReference: true
+            additionalProperties: false
+            allowedObjectRefs: *pxd287_review_subject_refs
             mustNameExactVersion: true
           reviewCaseId:
             type: opaque-owner-issued-review-correlation-id
@@ -15180,12 +15527,13 @@ ownerDefinedOperationContracts:
             type: ActionSpecificReviewPayload
             discriminator: media.action.record-review-comment
             additionalProperties: false
+            semantics: reviewPayload.commentText repeats payload.commentText and must match exactly; disposition records review status. P1 does not currently define an annotation field.
         trustedContext:
           tenantId: authenticated-host-only
           principalId: authenticated-host-only
       sourceEffect: Request the explicitly named operation for the exact target only
         after fresh actor, capability, policy, and target checks.
-      sourceFinality: external-effect-or-request; owner-acknowledgment-required;
+      sourceFinality: append-only-comment-record; exact-append-receipt-required;
         unknown-is-not-failure
       sourceGuards: &a77_scope_1_scope_1_scope_1_scope_1_scope_1
         - resolve-the-current-workspace-and-exact-target-before-access-or-change
@@ -15199,19 +15547,22 @@ ownerDefinedOperationContracts:
       scopeStatus: Media-owner-definition-recorded; exact operation/request/result
         meaning selected; independent-PDP1-and-PDP3-review-open;
         transport/runtime-NOT_ADMITTED
+      ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-287
       resultSchema:
         fields:
           - requestId
           - reviewCaseId
           - reviewSubjectRef
           - appendRecordId
+          - caseRevision
+          - currentness
           - ownerReceipt
           - observedAt
-        finality: append receipt confirms the exact review record only; it does not
-          imply approval or mutate the reviewed version
-      effectSemantics: Append the source action’s exact comment, follow-up, decision,
-        or candidate record to the owner-issued review case for the exact
-        version; reviewed content remains immutable.
+        fieldSemantics:
+          caseRevision: positive integer revision of the owner-issued review case after the append
+          currentness: exact review subject currentness at append/readback; one of CURRENT or STALE
+        finality: append receipt confirms the exact review record and resulting case revision only; currentness is reported for the exact immutable review subject. It does not imply approval or mutate the reviewed version.
+      effectSemantics: Append only the explicitly confirmed comment to the owner-issued review case for the exact immutable review subject; reviewed content remains immutable and the receipt does not establish approval.
       resultSchemaRef: media.operation-profile.immutable-append.v1#resultEnvelope
       errorSchemaRef: media.operation-profile.immutable-append.v1#errors
       guardSemantics: *a77_scope_1_scope_1_scope_1_scope_1_scope_1
@@ -15219,7 +15570,7 @@ ownerDefinedOperationContracts:
         reconcile-unknown-effects-before-retry; never-substitute-a-newer-version
       requestIdempotency:
         scope: trusted tenant and principal plus requestId
-        fingerprint: canonical validated action payload and exact target identities
+        fingerprint: canonical validated action payload, expectedCaseRevision, owner-issued reviewCaseId, exact target and exact review subject
         replay: same payload returns original receipt; different payload is
           IDEMPOTENCY_CONFLICT
     - id: media.operation.action.record-review-follow-up
@@ -15305,9 +15656,7 @@ ownerDefinedOperationContracts:
           - observedAt
         finality: append receipt confirms the exact review record only; it does not
           imply approval or mutate the reviewed version
-      effectSemantics: Append the source action’s exact comment, follow-up, decision,
-        or candidate record to the owner-issued review case for the exact
-        version; reviewed content remains immutable.
+      effectSemantics: Append a new version or review record to the exact identified target; preserve prior versions and require an authoritative receipt.
       resultSchemaRef: media.operation-profile.immutable-append.v1#resultEnvelope
       errorSchemaRef: media.operation-profile.immutable-append.v1#errors
       guardSemantics: *a79_scope_1_scope_1_scope_1_scope_1_scope_1

@@ -21,21 +21,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 class AudioVideoMethodRbacRegistryTest {
 
     @Test
-    @DisplayName("av:user can transcribe")
-    void userCanTranscribe() {
-        assertThat(AudioVideoMethodRbacRegistry.isAllowed("com.ghatana.audio.video.stt.grpc.STTService/Transcribe", "av:user")).isTrue();
-    }
-
-    @Test
-    @DisplayName("av:admin can transcribe")
-    void adminCanTranscribe() {
-        assertThat(AudioVideoMethodRbacRegistry.isAllowed("com.ghatana.audio.video.stt.grpc.STTService/Transcribe", "av:admin")).isTrue();
-    }
-
-    @Test
     @DisplayName("av:readonly cannot transcribe")
     void readonlyCannotTranscribe() {
         assertThat(AudioVideoMethodRbacRegistry.isAllowed("com.ghatana.audio.video.stt.grpc.STTService/Transcribe", "av:readonly")).isFalse();
+    }
+
+    @Test
+    @DisplayName("Transcribe remains explicitly denied to user and admin until its wire binding is defined")
+    void transcribeRemainsExplicitlyDeniedToUserAndAdmin() {
+        String method = "com.ghatana.audio.video.stt.grpc.STTService/Transcribe";
+
+        assertThat(AudioVideoMethodRbacRegistry.methodDisposition(method))
+                .isEqualTo(AudioVideoMethodRbacRegistry.MethodDisposition.EXPLICIT_DENY);
+        assertThat(AudioVideoMethodRbacRegistry.isAllowed(method, "av:user")).isFalse();
+        assertThat(AudioVideoMethodRbacRegistry.isAllowed(method, "av:admin")).isFalse();
     }
 
     @Test
@@ -69,7 +68,7 @@ class AudioVideoMethodRbacRegistryTest {
     @DisplayName("isAllowedAny with multiple roles — at least one must match")
     void allowedAnyWithMultipleRoles() {
         Set<String> roles = Set.of("viewer", "av:user");
-        assertThat(AudioVideoMethodRbacRegistry.isAllowedAny("com.ghatana.audio.video.stt.grpc.STTService/Transcribe", roles)).isTrue();
+        assertThat(AudioVideoMethodRbacRegistry.isAllowedAny("com.ghatana.audio.video.tts.grpc.TTSService/Synthesize", roles)).isTrue();
     }
 
     @Test
@@ -85,7 +84,7 @@ class AudioVideoMethodRbacRegistryTest {
         Locale originalLocale = Locale.getDefault();
         try {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"));
-            String method = "com.ghatana.audio.video.stt.grpc.STTService/Transcribe";
+            String method = "com.ghatana.audio.video.tts.grpc.TTSService/Synthesize";
             assertThat(AudioVideoMethodRbacRegistry.isAllowed(method, "AV:USER")).isTrue();
             assertThat(AudioVideoMethodRbacRegistry.isAllowedAny(method, Set.of("AV:USER"))).isTrue();
         } finally {
@@ -96,7 +95,7 @@ class AudioVideoMethodRbacRegistryTest {
     @Test
     @DisplayName("isAllowedAny ignores null role members")
     void allowedAnyIgnoresNullRoleMembers() {
-        String method = "com.ghatana.audio.video.stt.grpc.STTService/Transcribe";
+        String method = "com.ghatana.audio.video.tts.grpc.TTSService/Synthesize";
         Set<String> roles = new HashSet<>();
         roles.add(null);
         assertThat(AudioVideoMethodRbacRegistry.isAllowedAny(method, roles)).isFalse();
@@ -108,7 +107,7 @@ class AudioVideoMethodRbacRegistryTest {
     @Test
     @DisplayName("null role returns false for protected method")
     void nullRoleReturnsFalse() {
-        assertThat(AudioVideoMethodRbacRegistry.isAllowed("com.ghatana.audio.video.stt.grpc.STTService/Transcribe", null)).isFalse();
+        assertThat(AudioVideoMethodRbacRegistry.isAllowed("com.ghatana.audio.video.tts.grpc.TTSService/Synthesize", null)).isFalse();
     }
 
     @Test
@@ -134,7 +133,7 @@ class AudioVideoMethodRbacRegistryTest {
                 .count();
 
         assertThat(dispositioned).hasSize(45);
-        assertThat(explicitDenials).isEqualTo(29);
+        assertThat(explicitDenials).isEqualTo(30);
         assertThat(AudioVideoMethodRbacRegistry.methodDisposition(
                 "com.ghatana.audio.video.tts.grpc.TTSService/CloneVoice"))
                 .isEqualTo(AudioVideoMethodRbacRegistry.MethodDisposition.EXPLICIT_DENY);

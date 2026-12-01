@@ -706,6 +706,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MediaLifecycleCheckpoint" }
+        "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "410": { $ref: "#/components/responses/Error" }
@@ -1861,7 +1862,7 @@ components:
         sha256:
           type: string
           pattern: "^[0-9a-fA-F]{64}$"
-          description: Full content digest used to derive the immutable artifact version.
+          description: Full content SHA-256 digest for integrity verification; it does not define or derive artifact version identity.
         objectReference:
           type: string
           minLength: 1

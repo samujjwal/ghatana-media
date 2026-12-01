@@ -165,7 +165,9 @@ test("P0 bounded invocation admission distinguishes inapplicable resources from 
   assert.doesNotMatch(profileSemantics.scopeNote, /pending integration with P0-003/u);
   assert.doesNotMatch(profileSemantics.profileResolutionRecord.capabilityBindingState, /pending-P0-003/u);
 
-  assert.equal(capabilities.capabilities.length, 469);
+  assert.equal(capabilities.capabilities.length, 470, "seven PXD-207 extensions and one PXD-283 successor remain outside the historical resource-bound population");
+  assert.ok(capabilities.capabilities.some(({ id }) => id === "media.job.reconcile-outcome"));
+  assert.equal(canonicalCapabilityIds.has("media.job.reconcile-outcome"), false, "PXD-283 does not expand the historical resource-bound population");
   assert.equal(canonicalCapabilities.length, 462);
   assert.ok(canonicalCapabilities.every(({ executionResourceRequirements }) =>
     /profile-semantics\.yaml#boundedInvocationAdmission/u.test(executionResourceRequirements)

@@ -466,6 +466,7 @@ export class MediaDevProjectTimelineClient {
       || revision.tenantId !== target.revision.tenantId
       || revision.parentRevisionId !== request.expectedHeadRevisionId
       || revision.revisionId === request.expectedHeadRevisionId
+      || revision.revisionId === request.targetRevisionId
       || !sameTimelineGraphState(revision, target.revision)) {
       throw invalidResponse("Restore response does not match the requested target revision and project head.");
     }

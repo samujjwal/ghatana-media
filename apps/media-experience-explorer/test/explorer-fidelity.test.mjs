@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -12,10 +13,13 @@ import {
   reduceMediaExperience,
 } from "../../../libs/media-experience-simulation/dist/index.js";
 
+const { parse } = createRequire(new URL("../../../package.json", import.meta.url))("yaml");
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(appRoot, "../..");
 const mainSource = readFileSync(resolve(appRoot, "src/main.ts"), "utf8");
 const viteConfigSource = readFileSync(resolve(appRoot, "vite.config.mjs"), "utf8");
+const specificationArtifacts = JSON.parse(readFileSync(resolve(appRoot, "specification-artifacts.json"), "utf8"));
+const canonicalScreenRegistry = parse(readFileSync(resolve(repoRoot, ".product-experience/pdp-3-product-experience/screen-registry.yaml"), "utf8"));
 
 function cspDirectives(name) {
   const match = viteConfigSource.match(new RegExp(`const ${name} = \\[([\\s\\S]*?)\\]\\.join\\("; "\\)`, "u"));
@@ -59,6 +63,28 @@ test("simulated state is always labeled and never implies backend admission", ()
   }
   assert.ok(!/fetch\(\s*["'`]\s*https?:/u.test(mainSource), "no fetch to an external origin");
   assert.ok(!mainSource.includes("/api/v1/"), "no live Media API endpoint usage");
+});
+
+test("Explorer screen preview matches the canonical registry and stays proposal-only", () => {
+  const specializationSuffix = "/artifact-verification-job-family.yaml";
+  const indexedScreenPaths = specificationArtifacts
+    .map(({ path }) => path)
+    .filter((path) => path.includes("/pdp-3-product-experience/screen-contracts/"));
+  const specializationPaths = indexedScreenPaths.filter((path) => path.endsWith(specializationSuffix));
+  const explorerScreenPaths = indexedScreenPaths.filter((path) => !path.endsWith(specializationSuffix));
+  const registryScreenEntries = [...canonicalScreenRegistry.screens, ...canonicalScreenRegistry.laneViews];
+  const registryScreenPaths = registryScreenEntries
+    .flatMap(({ contractRefs }) => contractRefs.map((path) => `.product-experience/pdp-3-product-experience/${path}`));
+
+  assert.equal(registryScreenEntries.length, 47, "canonical registry includes baseline screens and lane views");
+  assert.equal(new Set(registryScreenPaths).size, 47, "canonical screen contract refs are unique");
+  assert.equal(indexedScreenPaths.length, 48, "the index includes 47 screens and one view specialization");
+  assert.equal(specializationPaths.length, 1, "the view specialization is explicit and singular");
+  assert.deepEqual([...explorerScreenPaths].sort(), [...registryScreenPaths].sort());
+  assert.match(mainSource, /const screenContractArtifacts = specificationArtifacts\.filter\(\(artifact\) =>\s*artifact\.path\.includes\("\/screen-contracts\/"\) && !artifact\.path\.endsWith\("\/artifact-verification-job-family\.yaml"\)\);/u);
+  assert.match(mainSource, /Read-only view contract preview/u);
+  assert.match(mainSource, /Its actions are not connected to product behavior/u);
+  assert.match(mainSource, /view-preview-state">Proposal/u);
 });
 
 test("scenario replay is deterministic across every authored fixture id", () => {

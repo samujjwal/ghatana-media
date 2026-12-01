@@ -81,10 +81,33 @@ function validateActionPopulation(document, ownerOperations, definition = matrix
 test("all current UI actions have exact owner operation or non-operation semantics", () => {
   const ownerOperations = indexOwnerOperations(operations);
   assert.deepEqual([...ownerOperations.duplicates], [], "operation identities must resolve to a unique canonical source row");
-  assert.equal(actions.actions.length + actions.ownerDefinedActions.length, 148);
+  assert.equal(actions.actions.length, 151, "the current root action population is unchanged");
+  assert.equal(actions.ownerDefinedActions.length, 2, "the two separately owner-defined action identities are explicit");
+  assert.equal(actions.actions.length + actions.ownerDefinedActions.length, 153);
   assert.deepEqual(validateActionPopulation(actions, ownerOperations), []);
   assert.equal(matrix.excludedClaims.includes("transport-equivalence"), true);
   assert.equal(matrix.excludedClaims.includes("runtime-reachability"), true);
+});
+
+test("PXD-260 stream-open identity resolves only to its exact unadmitted canonical operation", () => {
+  const action = actions.ownerDefinedActions.find(({ id }) => id === "media.action.open-stream");
+  assert.ok(action);
+  assert.equal(action.sourceDefinitionDecisionRef, ".product-experience/decision-log.md#PXD-260");
+  assert.equal(action.operationRef, "media.operation.capability.media-stream-session-open");
+  assert.equal(action.operationKind, "COMMAND");
+  assert.equal(action.runtimeAdmission, "NOT_ADMITTED");
+  assert.equal(action.requestSemantics.requestDisposition,
+    "CREATE_NEW only; RESUME_EXISTING remains NOT_ADMITTED under PXD-260");
+  assert.deepEqual(action.requestSemantics.requiredInputs.requestBody, [
+    "input1.payload.sessionDisposition", "input1.payload.sourceRef", "input1.payload.sequenceStart",
+    "input1.payload.clockDomainRef", "input2.payload.purposeRef", "input2.payload.rightsEvidenceRefs",
+    "input2.payload.consentRef", "input2.payload.retentionPolicyRef", "input2.payload.policyDecisionRef", "requestId",
+  ]);
+  assert.equal(action.actionDefinitionSemantics.typedDefinition.reversibilityDisposition, "UNKNOWN");
+  assert.equal(action.actionDefinitionSemantics.typedDefinition.confirmationDisposition, "UNRESOLVED");
+  assert.match(action.finality, /committed CREATE_NEW OPEN session and V016 intent/u);
+  assert.match(action.effect, /no frame is sent/u);
+  assert.equal(validateActionPopulation(actions, indexOwnerOperations(operations)).length, 0);
 });
 
 test("action identity checks reject missing, foreign, and falsely domain-bound meanings", () => {

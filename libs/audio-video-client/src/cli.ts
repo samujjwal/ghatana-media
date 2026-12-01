@@ -134,8 +134,9 @@ function parseExactArtifactVersionRequest(raw: string): { artifactId: string; ar
   const artifactVersionId = request.artifactVersionId;
   if (typeof artifactId !== 'string' || !OPAQUE_ID_PATTERN.test(artifactId)
     || typeof artifactVersionId !== 'string' || !OPAQUE_ARTIFACT_VERSION_ID_PATTERN.test(artifactVersionId)
-    || SHA256_VERSION_ID_PATTERN.test(artifactVersionId)) {
-    throw new Error('--request-json must contain a valid artifactId and an opaque non-digest artifactVersionId.');
+    || SHA256_VERSION_ID_PATTERN.test(artifactVersionId)
+    || artifactVersionId === 'current' || artifactVersionId === 'latest') {
+    throw new Error('--request-json must contain a valid artifactId and an exact opaque non-digest artifactVersionId.');
   }
   return { artifactId, artifactVersionId };
 }

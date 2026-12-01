@@ -165,7 +165,7 @@ final class PostgresqlStoryboardPlanAuthority implements StoryboardPlanner.Scene
                 ProjectRow project;
                 try {
                     project = lockProject(connection, actor, request.projectId());
-                } catch (ProjectNotFoundException absentProject) {
+                } catch (ProjectNotFoundException | ProjectAccessDeniedException absentOrNotVisibleProject) {
                     connection.rollback();
                     return StoryboardSceneGraphResolver.negative(
                             StoryboardSceneGraphResolver.Resolution.NOT_FOUND_IN_CALLER_SCOPE, observedAt);

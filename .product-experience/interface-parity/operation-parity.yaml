@@ -71,7 +71,7 @@ ownerDefinedSourceTruthMatrix:
     sourceCollections:
       - .product-experience/pdp-3-product-experience/action-registry.yaml#/actions
       - .product-experience/pdp-3-product-experience/action-registry.yaml#/ownerDefinedActions
-    currentIdentityCount: 148
+    currentIdentityCount: 153
     exactSemanticFields:
       definition: actionDefinitionSemantics/typedDefinition
       role: domainOperationDisposition
@@ -105,7 +105,7 @@ ownerDefinedSourceTruthMatrix:
       sharedIdentityBoundary row must have no Media operation refs and must
       retain its explicit upstream handoff/observation boundary. Do not replace
       either class with a guessed Media operation based on the action label.
-    dispositionCounts: { operationIntent: 97, localOrSessionOnly: 49, sharedIdentityBoundary: 2 }
+    dispositionCounts: { operationIntent: 102, localOrSessionOnly: 49, sharedIdentityBoundary: 2 }
     excludedClaims:
       [
         transport-equivalence,
@@ -132,7 +132,7 @@ dispositions:
     a PDP-1 operation; no cross-interface binding or operation behavior accepted
 surfaces:
   - surface: UI action registry
-    denominator: 148
+    denominator: 153
     historicalSnapshot:
       denominator: 146
       source: action-registry.yaml#/actions
@@ -150,16 +150,16 @@ surfaces:
     source: .product-experience/pdp-3-product-experience/action-registry.yaml
     dispositionCounts:
       {
-        DOMAIN_COMMAND: 11,
-        DOMAIN_QUERY: 49,
+        DOMAIN_COMMAND: 15,
+        DOMAIN_QUERY: 50,
         CLIENT_ONLY: 48,
         NAVIGATION_OR_PRESENTATION: 11,
         NOT_ADMITTED: 29
       }
     operationBindingCounts:
       {
-        mappedProposal: 14,
-        ownerDefinedIntentOnly: 1,
+        mappedProposal: 18,
+        ownerDefinedIntentOnly: 2,
         ambiguous: 0,
         unresolved: 133
       }
@@ -175,6 +175,7 @@ surfaces:
         [
           media.action.view-job-status,
           media.action.check-job-outcome,
+          media.action.reconcile-job-outcome,
           media.action.request-cancellation,
           media.action.retry-job
         ]
@@ -183,6 +184,9 @@ surfaces:
       media.operation.caption-draft-write: [ media.action.correct-caption, media.action.align-caption-timing ]
       media.operation.caption-version-write: [ media.action.save-caption-version ]
       media.operation.caption-version-read: [ media.action.compare-caption-versions ]
+      media.operation-slice.inspect-project-source-metadata: [ media.action.select-project-source-version ]
+      media.operation.capability.media-project-restore: [ media.action.restore-observed-project-revision ]
+      media.operation-slice.run-dev-only-simulation: [ media.action.run-dev-only-simulation ]
     ownerApprovedActionIntentAssociations:
       decision: .product-experience/decision-log.md#PXD-029
       acceptanceInput: ACCEPT-INPUT-MEDIA-OWNER-PDP3-ACTION-INTENT-ASSOCIATIONS-20261008
@@ -197,12 +201,13 @@ surfaces:
         media.operation.caption-version-read: [ media.action.compare-caption-versions ]
     ambiguous: []
     canonicalRefs: .product-experience/pdp-1-domain-data/operations.yaml#/operations/*/actionRefs
-    bindingStatus: all 148 current action identities, including the one separately
-      owner-defined reconnect intent, have exact Media-owned operation-intent,
+    bindingStatus: all 153 current action identities, including the two separately
+      owner-defined stream intents, have exact Media-owned operation-intent,
       local/session-only, or Shared identity-handoff dispositions in
-      currentUiActionIdentityResolution. The 133 unresolved value is the current
-      cross-interface binding count; the historical 132 count remains only in
-      the immutable historical snapshot. Historical fourteen candidates, six
+      currentUiActionIdentityResolution. Eighteen exact operation refs are
+      proposals, and the 133 unresolved value is the current cross-interface
+      binding count; the historical 132 count remains only in the immutable
+      historical snapshot. Historical fourteen candidates, six
       PXD-029 intent associations, and PXD-077's separate intent disposition
       remain unchanged; zero cross-interface bindings are accepted and runtime
       reachability is not implied.
@@ -491,7 +496,7 @@ surfaces:
     rawRegistryRecordCount: 33
     source: .product-experience/pdp-3-product-experience/sdk/operation-registry.yaml
     sourceDeclarationCrosswalk: .product-experience/pdp-3-product-experience/sdk/declaration-crosswalk.v1.json
-    sourceDeclarationCensus: 60 public class-member declarations = 30 registry-backed + 2 overload signatures + 28 unregistered public surface; 3 registry rows are parser artifacts
+    sourceDeclarationCensus: 128 public class-member declarations = 30 registry-backed + 2 overload signatures + 96 unregistered public surface; 3 registry rows are parser artifacts
     proposedSemanticCandidates:
       job-lifecycle: []
       transcription: []
@@ -2355,7 +2360,7 @@ typedUiActionDispositions:
   source:
     - .product-experience/pdp-3-product-experience/action-registry.yaml#/actions
     - .product-experience/pdp-3-product-experience/action-registry.yaml#/ownerDefinedActions
-  denominator: 148
+  denominator: 153
   historicalSnapshot:
     denominator: 146
     source: .product-experience/pdp-3-product-experience/action-registry.yaml#/actions
@@ -2384,14 +2389,14 @@ typedUiActionDispositions:
   evidencePolicy: each-row-cites-its-action-contract-label-preconditions-effect-reversibility-finality;
     operationRef-is-present-only-for-an-exact-existing-PDP1-actionRef
   operationBindingCounts:
-    mappedProposal: 14
-    ownerDefinedIntentOnly: 1
+    mappedProposal: 18
+    ownerDefinedIntentOnly: 2
     ambiguous: 0
     unresolved: 133
   dispositionCounts:
     CLIENT_ONLY: 48
-    DOMAIN_COMMAND: 11
-    DOMAIN_QUERY: 49
+    DOMAIN_COMMAND: 15
+    DOMAIN_QUERY: 50
     NOT_ADMITTED: 29
     NAVIGATION_OR_PRESENTATION: 11
   entries:
@@ -2534,6 +2539,18 @@ typedUiActionDispositions:
         - finality
       classificationBasis: action contract declares an exact-object read or
         outcome-inspection effect with no-write finality
+    - identity: media.action.select-project-source-version
+      type: DOMAIN_QUERY
+      sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.select-project-source-version]
+      evidenceFields:
+        - label
+        - preconditions
+        - effect
+        - reversible
+        - finality
+      classificationBasis: action contract declares bounded owner-scoped source metadata
+        observation with read-only finality and an exact PDP-1 operation
+      operationRef: media.operation-slice.inspect-project-source-metadata
     - identity: media.action.play-source
       type: CLIENT_ONLY
       sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.play-source]
@@ -2604,6 +2621,18 @@ typedUiActionDispositions:
         - finality
       classificationBasis: action contract declares an exact-object read or
         outcome-inspection effect with no-write finality
+      operationRef: media.operation.job-lifecycle
+    - identity: media.action.reconcile-job-outcome
+      type: DOMAIN_COMMAND
+      sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.reconcile-job-outcome]
+      evidenceFields:
+        - label
+        - preconditions
+        - effect
+        - reversible
+        - finality
+      classificationBasis: action contract declares the exact existing-job recovered-output
+        finalization command; runtime and independent acceptance remain open
       operationRef: media.operation.job-lifecycle
     - identity: media.action.retry-job
       type: DOMAIN_COMMAND
@@ -3820,6 +3849,18 @@ typedUiActionDispositions:
         - finality
       classificationBasis: effect requests persistence or consequential operation
         without an exact PDP-1 operation; remains unadmitted
+    - identity: media.action.run-dev-only-simulation
+      type: DOMAIN_COMMAND
+      sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.run-dev-only-simulation]
+      evidenceFields:
+        - label
+        - preconditions
+        - effect
+        - reversible
+        - finality
+      classificationBasis: action contract defines the exact bounded DEV_ONLY model-output
+        command and an exact PDP-1 operation; runtime remains unadmitted
+      operationRef: media.operation-slice.run-dev-only-simulation
     - identity: media.action.submit-simulation
       type: NOT_ADMITTED
       sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.submit-simulation]
@@ -3864,6 +3905,18 @@ typedUiActionDispositions:
         - finality
       classificationBasis: action contract confines behavior to local selection,
         draft, playback, or editing state
+    - identity: media.action.restore-observed-project-revision
+      type: DOMAIN_COMMAND
+      sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.restore-observed-project-revision]
+      evidenceFields:
+        - label
+        - preconditions
+        - effect
+        - reversible
+        - finality
+      classificationBasis: action contract defines a non-reversible successor-revision
+        command bound to the exact P1 restore operation; runtime remains unadmitted
+      operationRef: media.operation.capability.media-project-restore
     - identity: media.action.update-repair-bounds
       type: CLIENT_ONLY
       sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.update-repair-bounds]
@@ -4060,6 +4113,27 @@ typedUiActionDispositions:
       operationAssociationStatus: owner-defined-operation-intent-only; not part of
         PXD-029 accepted set and not an accepted cross-interface binding
       ownerOperationIntentRef: media.operation.capability.media-stream-session-reconnect
+      runtimeAdmission: NOT_ADMITTED
+    - identity: media.action.open-stream
+      type: DOMAIN_COMMAND
+      sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#ownerDefinedActions[media.action.open-stream]
+      decisionRef: .product-experience/decision-log.md#PXD-260
+      evidenceFields:
+        - label
+        - preconditions
+        - effect
+        - requestSemantics
+        - authorityRefs
+        - failureRecovery
+        - reversible
+        - finality
+      classificationBasis: PXD-260 owner-defined command identity with exact
+        operation intent; CREATE_NEW source binding and fail-closed rights,
+        consent, clock, identity, and no-frame semantics are defined, while
+        external/provider effect and runtime admission remain unresolved
+      operationAssociationStatus: owner-defined-operation-intent-only; not part of
+        PXD-029 accepted set and not an accepted cross-interface binding
+      ownerOperationIntentRef: media.operation.capability.media-stream-session-open
       runtimeAdmission: NOT_ADMITTED
 
 typedHttpOperationContracts:
@@ -10716,6 +10790,75 @@ typedUiActionSemantics:
         classificationBasis: source-confirms-no-write-effect; a transport/domain query
           may still be needed and has no exact canonical ID
         runtimeAdmission: NOT_ADMITTED
+  - identity: media.action.select-project-source-version
+    sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.select-project-source-version]
+    definitionOnlyBoundary: PDP3 action intent and declared action-effect scope only; does not accept canonical
+      PDP1 operation semantics, wire/transport parity, runtime reachability, or admission.
+    actionDefinitionSemantics:
+      actionRef: media.action.select-project-source-version
+      operationRef: media.operation-slice.inspect-project-source-metadata
+      typedDefinition:
+        ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-272
+        semanticRole: DOMAIN_OPERATION
+        effectKind: domain-operation
+        reversibilityDisposition: REVERSIBLE
+        confirmationDisposition: NOT_REQUIRED
+        confirmationRequirement: null
+        actorRefs:
+          - media.editor
+        applicabilityGuards:
+          - current-project-read-authority
+          - current-artifact-read-authority
+          - exact-owner-project-and-artifact-scope
+        effect: observe-bounded-owner-source-metadata-and-pin-the-returned-opaque-version-and-separate-digest-for-review
+        sourceReversibleValue: true
+        finality: read-only-metadata-observation
+        failureRecovery: retain-prior-selection-and-explain-denied-unavailable-or-unknown-without-substitution
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation-slice.inspect-project-source-metadata
+        runtimeAdmission: NOT_ADMITTED
+        acceptanceLimit: Project-scoped source metadata observation only; it does not establish source-use rights,
+          availability, consent, or permission for any effect.
+        operationRef: media.operation-slice.inspect-project-source-metadata
+        orderedOperationRefs: []
+        canonicalOperationBindings:
+          sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.inspect-project-source-metadata
+          operations:
+            - operationRef: media.operation-slice.inspect-project-source-metadata
+              operationKind: QUERY
+              domainObjectRefs:
+                - media.domain.project
+                - media.domain.artifact-version
+              stateRefs: []
+              authorityRefs:
+                - current-project-read-authority
+                - current-artifact-read-authority
+              profileRef: null
+              transitionRefs: []
+              stateApplicabilitySource: null
+              stateApplicability: null
+              status: null
+              executionAdmission: NOT_ADMITTED
+          runtimeAdmission: NOT_ADMITTED
+      sourceEnvelope:
+        actorRefs:
+          - media.editor
+        preconditions:
+          - current-project-read-authority
+          - current-artifact-read-authority
+          - exact-owner-project-and-artifact-scope
+        effect: observe-bounded-owner-source-metadata-and-pin-the-returned-opaque-version-and-separate-digest-for-review
+        reversible: true
+        finality: read-only-metadata-observation
+        failure: retain-prior-selection-and-explain-denied-unavailable-or-unknown-without-substitution
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation-slice.inspect-project-source-metadata
+        ownerDefinitionStatus: Media-owner-definition-recorded; independent-PDP1-review-open; runtime-not-admitted
+        classificationBasis: Owner-current selector resolves one persisted owner artifact record to its exact opaque
+          version and separate digest; no bytes or source-use rights are returned.
+        runtimeAdmission: NOT_ADMITTED
   - identity: media.action.play-source
     sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.play-source]
     definitionOnlyBoundary: PDP3 action intent and declared action-effect scope
@@ -11079,6 +11222,90 @@ typedUiActionSemantics:
         classificationBasis: source-identity-scoped evidence collection is read-only and
           launches no new dispatch; unknown remains unknown without an
           authoritative observer
+        runtimeAdmission: NOT_ADMITTED
+  - identity: media.action.reconcile-job-outcome
+    sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.reconcile-job-outcome]
+    definitionOnlyBoundary: PDP3 action intent and declared action-effect scope only; does not accept canonical
+      PDP1 operation semantics, wire/transport parity, runtime reachability, or admission.
+    actionDefinitionSemantics:
+      actionRef: media.action.reconcile-job-outcome
+      operationRef: media.operation-slice.reconcile-job-outcome
+      typedDefinition:
+        ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-285
+        semanticRole: DOMAIN_OPERATION
+        effectKind: consequential-recovered-output-finalization-command
+        reversibilityDisposition: NOT_REVERSIBLE
+        confirmationDisposition: REQUIRED
+        confirmationRequirement: identify-the-exact-unknown-job-and-confirm-registering-only-its-already-produced-output;
+          no-provider-dispatch-or-new-attempt
+        actorRefs:
+          - media.creator
+          - media.editor
+          - media.operator
+        applicabilityGuards:
+          - stable-job-identity-and-current-tenant-context
+          - exact-existing-job-is-OUTCOME_UNKNOWN-at-the-requested-job-version
+          - host-projects-current-media-job-reconcile-availability-for-this-exact-job
+          - current-media-job-reconcile-permission-covers-the-exact-job-and-package-finalization-purpose
+          - exact-accepted-request-snapshot-submission-fingerprint-attempt-provider-rights-and-current-fence-are-rechecked-by-P1
+          - same-reconciliation-requestId-and-identical-fingerprint-only; never-dispatch-or-create-an-attempt
+        effect: invoke-only-media.operation-slice.reconcile-job-outcome-v2-with-closed-request-{jobId,requestId,expectedJobVersion}
+        sourceReversibleValue: false
+        finality: P1-SUCCEEDED-requires-exact-registered-package-receipt-T04-T05-commit-and-terminal-readback;
+          DENIED-and-UNKNOWN-have-no-package-claim
+        failureRecovery: DENIED-has-no-effect;
+          UNKNOWN-preserves-UNKNOWN-and-private-output-and-reuses-only-the-same-requestId-for-authorized-reconciliation;
+          never-blind-replay
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation-slice.reconcile-job-outcome
+        runtimeAdmission: NOT_ADMITTED
+        canonicalOperationBindings:
+          sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome
+          operationRef: media.operation-slice.reconcile-job-outcome
+          operationVersion: 2
+          operationKind: COMMAND
+          capabilityRef: media.job.reconcile-outcome
+          domainObjectRefs:
+            - media.domain.processing-job
+            - media.domain.job-attempt
+            - media.domain.artifact-version
+          stateRefs:
+            - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/@id=OUTCOME_UNKNOWN
+            - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/@id=RECONCILING
+            - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/@id=COMPLETED
+          transitionRefs:
+            - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T04
+            - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T05
+          authorityRefs:
+            - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile
+            - .product-experience/pdp-0-product-truth/policy-authority-model.yaml#productPolicy
+          requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+          resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/resultSchema
+          scopeStatus: PXD-285-source-binding-only; independent-PDP1-PDP3-review-open; runtime-NOT_ADMITTED
+          runtimeAdmission: NOT_ADMITTED
+        operationRef: media.operation-slice.reconcile-job-outcome
+        orderedOperationRefs:
+          - media.operation-slice.reconcile-job-outcome
+      sourceEnvelope:
+        actorRefs:
+          - media.creator
+          - media.editor
+          - media.operator
+        preconditions:
+          - exact-unknown-job-and-version
+          - host-projected-reconcile-availability
+          - current-media-job-reconcile-permission
+          - P1-rechecked-accepted-snapshot-attempt-provider-rights-output-and-fence
+        effect: atomically-finalize-only-the-exact-already-produced-output-package-with-T05
+        reversible: false
+        finality: exact-committed-P1-result-and-terminal-readback-only
+        failure: DENIED-no-effect; UNKNOWN-private-output-and-no-registration
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation-slice.reconcile-job-outcome
+        ownerDefinitionStatus: PXD-285-source-definition-only; independent-PDP3-and-PDP1-review-open; runtime-not-admitted
+        classificationBasis: PXD-285 binds one separate exact-output reconciliation command; it is not read-only job reconcile or retry.
         runtimeAdmission: NOT_ADMITTED
   - identity: media.action.retry-job
     sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.retry-job]
@@ -18602,6 +18829,64 @@ typedUiActionSemantics:
         classificationBasis: source-declares-an-exact-logical-operation-reference;
           transport-and-runtime-admission-remain-NOT_ADMITTED
         runtimeAdmission: NOT_ADMITTED
+  - identity: media.action.run-dev-only-simulation
+    sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.run-dev-only-simulation]
+    definitionOnlyBoundary: PDP3 action intent and declared action-effect scope only; does not accept canonical
+      PDP1 operation semantics, wire/transport parity, runtime reachability, or admission.
+    actionDefinitionSemantics:
+      actionRef: media.action.run-dev-only-simulation
+      operationRef: media.operation-slice.run-dev-only-simulation
+      typedDefinition:
+        ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-273
+        semanticRole: DOMAIN_OPERATION
+        effectKind: DEV_ONLY_MODEL_OUTPUT_CREATION
+        reversibilityDisposition: NOT_REVERSIBLE
+        confirmationDisposition: NOT_REQUIRED
+        confirmationRequirement: null
+        actorRefs:
+          - media.creator
+          - media.editor
+        applicabilityGuards:
+          - exact-PXD-244-undamped-spring-scenario
+          - authenticated-DEV_ONLY-host-tenant-and-principal
+          - current-media-project-dev-write-and-artifact-read-create-permissions
+          - bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario
+        effect: Run the exact bounded scenario once and register its immutable DEV_ONLY result artifact and any
+          optional exact-version media siblings.
+        sourceReversibleValue: false
+        finality: Stored DEV_ONLY model output only; no project, processing-job, provider, or scientific finality is
+          implied.
+        failureRecovery: deny missing authority or invalid scenario before solver/artifact effects; preserve typed
+          refusal, abstention, registration failure, and unknown outcome.
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation-slice.run-dev-only-simulation
+        runtimeAdmission: NOT_ADMITTED
+        acceptanceLimit: PXD-244 deterministic-model output only; no source rights, Shared membership, project/job
+          finality, measurement, qualification, production eligibility, or runtime admission is established.
+      sourceEnvelope:
+        actorRefs:
+          - media.creator
+          - media.editor
+        preconditions:
+          - exact-PXD-244-undamped-spring-scenario
+          - authenticated-DEV_ONLY-host-tenant-and-principal
+          - current-media-project-dev-write-and-artifact-read-create-permissions
+          - bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario
+        effect: Run the exact bounded scenario once and register its immutable DEV_ONLY result artifact and any
+          optional exact-version media siblings.
+        reversible: false
+        finality: Stored DEV_ONLY model output only; no project, processing-job, provider, or scientific finality is
+          implied.
+        failure: deny missing authority or invalid scenario before solver/artifact effects; preserve typed refusal,
+          abstention, registration failure, and unknown outcome.
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation-slice.run-dev-only-simulation
+        ownerDefinitionStatus: PXD-273 source-defined binding; independent-PDP3-and-PDP1-review-open; runtime-not-admitted
+        classificationBasis: This is a distinct DEV_ONLY source-free simulation action; the canonical versioned-world
+          submit-simulation operation remains unchanged and NOT_ESTABLISHED as equivalent.
+        runtimeAdmission: NOT_ADMITTED
   - identity: media.action.submit-simulation
     sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.submit-simulation]
     definitionOnlyBoundary: PDP3 action intent and declared action-effect scope
@@ -18875,6 +19160,116 @@ typedUiActionSemantics:
           independent-PDP3-and-PDP1-review-open; runtime-not-admitted
         classificationBasis: source-effect-and-finality-explicitly-limit-this-action-to-local-selection-draft-or-playback
         runtimeAdmission: NOT_ADMITTED
+  - identity: media.action.restore-observed-project-revision
+    sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.restore-observed-project-revision]
+    definitionOnlyBoundary: PDP3 action intent and declared action-effect scope only; does not accept canonical
+      PDP1 operation semantics, wire/transport parity, runtime reachability, or admission.
+    actionDefinitionSemantics:
+      actionRef: media.action.restore-observed-project-revision
+      typedDefinition:
+        ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-280
+        semanticRole: DOMAIN_OPERATION
+        effectKind: immutable-project-revision-restore
+        reversibilityDisposition: NOT_REVERSIBLE
+        confirmationDisposition: REQUIRED
+        confirmationRequirement: Show the exact target revision and current expected head, explain that restore
+          creates a new immutable successor, and require explicit confirmation before dispatch.
+        actorRefs:
+          - media.creator
+          - media.editor
+        applicabilityGuards:
+          - retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session
+          - reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore
+          - require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence
+          - confirm-current-project-restore-capability-at-effect-time
+          - read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set
+          - map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId
+          - map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId;
+            never-substitute-a-revision
+        effect: Restore only the exact previously server-observed immutable target revision by creating one new
+          immutable ProjectRevision containing the selected target content. Set its parentRevisionId to the exact
+          expectedHeadRevisionId and advance the project head only by atomic compare-and-set; preserve every prior
+          revision and do not reverse render, export, review, rights, or delivery effects.
+        sourceReversibleValue: false
+        finality: For the DEV_ONLY flow, join the exact owner revision response with the original request tuple
+          (projectId, targetRevisionId, expectedHeadRevisionId, requestId), then read back the current head and
+          verify project identity, the new revision, parentRevisionId equal to expectedHeadRevisionId, new
+          revision identity distinct from target and prior head, and immutable content equal to the selected
+          target snapshot. The DEV {revision,scope} response is not the P1 restoreReceipt and does not establish
+          success by itself; transport acknowledgement alone is not success.
+        failureRecovery: On UNKNOWN, hold further writes and reconcile the same requestId, target revision, and
+          expected head. Never issue a new request identity, silently rebase, enumerate history, or select a
+          substitute revision.
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation.capability.media-project-restore
+        runtimeAdmission: NOT_ADMITTED
+        acceptanceLimit: PXD-280 source definition only; the DEV_ONLY {revision,scope} response is not the P1
+          restoreReceipt or P1 result envelope. Exact transport, independent review, owner acceptance, runtime
+          admission, and journey acceptance remain separate and OPEN.
+        canonicalOperationBindings:
+          sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+          operationRef: media.operation.capability.media-project-restore
+          operationKind: COMMAND
+          capabilityRef: media.project.restore
+          domainObjectRefs:
+            - media.domain.project
+            - media.domain.project-revision
+          stateRefs: []
+          authorityRefs:
+            - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+            - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+          scopeStatus: P1 capability operation source-bound; DEV_ONLY {revision,scope} is not its P1 result envelope or
+            restoreReceipt; transport/runtime NOT_ADMITTED
+          runtimeAdmission: NOT_ADMITTED
+        operationRef: media.operation.capability.media-project-restore
+        orderedOperationRefs: []
+      sourceEnvelope:
+        operationContractRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore
+        operationRef: media.operation.capability.media-project-restore
+        operationKind: COMMAND
+        capabilityRef: media.project.restore
+        domainObjectRefs:
+          - media.domain.project
+          - media.domain.project-revision
+        stateRefs: []
+        authorityRefs:
+          - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+          - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+        requirementRefs: []
+        scopeStatus: PXD-280 definition-only; P1 command binding source-current; DEV_ONLY response is not the P1
+          result envelope or restoreReceipt; runtime NOT_ADMITTED
+        implementationState: UNKNOWN
+        qualificationState: NOT_EVALUATED
+        runtimeAdmission: NOT_ADMITTED
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation.capability.media-project-restore
+        actorRefs:
+          - media.creator
+          - media.editor
+        preconditions:
+          - retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session
+          - reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore
+          - require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence
+          - confirm-current-project-restore-capability-at-effect-time
+          - read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set
+          - map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId
+          - map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId;
+            never-substitute-a-revision
+        effect: Restore only the exact previously server-observed immutable target revision by creating one new
+          immutable ProjectRevision containing the selected target content. Set its parentRevisionId to the exact
+          expectedHeadRevisionId and advance the project head only by atomic compare-and-set; preserve every prior
+          revision and do not reverse render, export, review, rights, or delivery effects.
+        finality: For the DEV_ONLY flow, join the exact owner revision response with the original request tuple
+          (projectId, targetRevisionId, expectedHeadRevisionId, requestId), then read back the current head and
+          verify project identity, the new revision, parentRevisionId equal to expectedHeadRevisionId, new
+          revision identity distinct from target and prior head, and immutable content equal to the selected
+          target snapshot. The DEV {revision,scope} response is not the P1 restoreReceipt and does not establish
+          success by itself; transport acknowledgement alone is not success.
+        failure: On UNKNOWN, hold further writes and reconcile the same requestId, target revision, and expected head.
+          Never issue a new request identity, silently rebase, enumerate history, or select a substitute revision.
+        reversible: false
   - identity: media.action.update-repair-bounds
     sourceRecord: .product-experience/pdp-3-product-experience/action-registry.yaml#actions[media.action.update-repair-bounds]
     definitionOnlyBoundary: PDP3 action intent and declared action-effect scope

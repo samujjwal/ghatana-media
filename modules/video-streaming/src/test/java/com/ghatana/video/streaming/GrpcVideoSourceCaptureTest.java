@@ -288,6 +288,8 @@ class GrpcVideoSourceCaptureTest {
         // The capture adapter must keep the received transport bytes stable while it
         // validates and sends the frame to the canonical writer.
         java.util.Arrays.fill(transportBytes, (byte) 0);
+        byte[] exposedSourcePayload = sourceFrame.payload();
+        java.util.Arrays.fill(exposedSourcePayload, (byte) 1);
         FakePort port = new FakePort();
         FakeSource source = new FakeSource(new GrpcVideoSourceCapture.Batch(List.of(sourceFrame), false));
 

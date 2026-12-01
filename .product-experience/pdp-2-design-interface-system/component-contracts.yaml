@@ -2197,6 +2197,7 @@ components:
   - media.action.view-job-status
   - media.action.request-cancellation
   - media.action.check-job-outcome
+  - media.action.reconcile-job-outcome
   - media.action.retry-job
   identityRules:
   - show-an-owner-issued-job-identity-only-when-returned-by-its-contract
@@ -2205,7 +2206,7 @@ components:
   keyboard: actions-have-explicit-names-and-reasons
   narrowLayout: status-and-next-action-precede-secondary-evidence
   accessibility: status-change-announced-once; progress-updates-are-throttled
-  prohibitedUse: must-not-offer-retry-for-an-unknown-outcome-or-without-a-classified-retryable-attempt-and-current-authority-policy-and-budget; must-not-infer-artifact-availability-from-job-completion-alone
+  prohibitedUse: must-not-offer-retry-for-an-unknown-outcome-or-without-a-classified-retryable-attempt-and-current-authority-policy-and-budget; must-not-offer-reconcile-outcome-without-exact-OUTCOME_UNKNOWN-state-and-current-host-authenticated-media:job:reconcile-permission-for-that-job-and-package-finalization-purpose; action-availability-is-not-effect-authorization; must-not-infer-artifact-availability-from-job-completion-alone
   semanticRole: Shows one processing job, its authoritative state and finality, and the safe next action.
   hierarchy:
   - job identity and purpose
@@ -2227,12 +2228,14 @@ components:
   - media.job.view-status
   - media.job.cancel
   - media.job.check-outcome
+  - media.job.reconcile-outcome
   - media.job.retry
-  actionBindingState: bound-to-existing-PDP-3-actions
+  actionBindingState: existing-PDP-3-action-bindings; reconcile-job-outcome-PDP-3-source-pending
   actionIntents:
   - view status for one exact job
   - request cancellation for the existing job
   - check the outcome of the same job when it is unknown
+  - reconcile the exact recovered result for the existing job under current rights and fence, registering the exact package only after authoritative evidence and without redispatch or a new attempt
   - retry the same job after a prior attempt is classified as retryable and current policy allows it
   actionIntentBindings:
   - intent: view status for one exact job
@@ -2244,6 +2247,10 @@ components:
   - intent: check the outcome of the same job when it is unknown
     actionRefs: [media.action.check-job-outcome]
     bindingState: proposed-reference; action-authority-and-owner-review-pending
+  - intent: reconcile the exact recovered result for the existing job under current rights and fence, registering the exact package only after authoritative evidence and without redispatch or a new attempt
+    actionRefs: [media.action.reconcile-job-outcome]
+    bindingState: proposed-reference; PXD-284-defined; PDP-3-source-and-cross-channel-review-pending
+    availability: host-projected-only-when-exact-job-state-is-OUTCOME_UNKNOWN-and-current-authenticated-media:job:reconcile-permission-allows-this-exact-job-and-package-finalization-purpose; availability-is-not-effect-authorization-and-every-P1-guard-is-rechecked-on-invocation
   - intent: retry the same job after a prior attempt is classified as retryable and current policy allows it
     actionRefs: [media.action.retry-job]
     bindingState: proposed-reference; action-authority-and-owner-review-pending
@@ -2263,7 +2270,22 @@ components:
       - ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.view-job-status"
       - ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.request-cancellation"
       - ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.check-job-outcome"
+      - ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome"
       - ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.retry-job"
+      - ".product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome"
+      - ".product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome"
+      - ".product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome/preconditions"
+      - ".product-experience/pdp-0-product-truth/capability-leaf-review.yaml#currentVersionExtensionOwnerAndTrust/pdp0SourceSuccessors/ownerAdjudications/@capabilityRef=media.job.reconcile-outcome/channelApplicability"
+      - ".product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile"
+      - ".product-experience/decision-log.md#PXD-284"
+    actionAvailability:
+      projectedField: actionIntents
+      actionRef: media.action.reconcile-job-outcome
+      rule: Only project this action for the exact outcome-unknown job when the host verifies current authenticated authority media:job:reconcile for that exact job and recovered-output package-finalization purpose; unknown, stale, or denied state or permission omits the action.
+      permissionSourceRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome/preconditions/0
+      stateSourceRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome/preconditions/1
+      webChannelApplicabilityRef: .product-experience/pdp-0-product-truth/capability-leaf-review.yaml#currentVersionExtensionOwnerAndTrust/pdp0SourceSuccessors/ownerAdjudications/@capabilityRef=media.job.reconcile-outcome/channelApplicability/@channelRef=media.channel.web
+      invocationRule: Availability is presentation only, not effect authorization. On invocation, recheck the exact immutable accepted request snapshot and submission fingerprint; exact persisted attempt and authoritative provider finality; current source rights; complete output manifest; current fence; atomic package metadata registration and T05 commit; and exact terminal readback.
     props:
       - name: "jobRef"
         type: "OpaqueJobRef"
@@ -2289,10 +2311,6 @@ components:
         type: "Array<ExactArtifactVersionRef>"
         required: true
         meaning: "Exact output versions only when canonical evidence reports them."
-      - name: "allowedRecoveryActions"
-        type: "Array<ActionIntentRef>"
-        required: true
-        meaning: "Only state- and guard-authorized recovery intents; observation stop is not cancellation."
       - name: "state"
         type: "Enum<media.component.job-status-card.typedDefinition.states>"
         required: true
@@ -2304,7 +2322,7 @@ components:
       - name: "actionIntents"
         type: "Array<media.component.job-status-card.typedDefinition.actions[number]>"
         required: true
-        meaning: "Only the exact action intent identifiers declared by this component; an empty source action list means the array must be empty."
+        meaning: "Exact host-projected visible action intents declared by this component; reconciliation availability uses the source-backed state and current-permission rule in actionAvailability and is not effect authorization."
       - name: "keyboardBehavior"
         type: "KeyboardBehaviorContract"
         required: true
@@ -2333,11 +2351,6 @@ components:
           items:
             $ref: media.component-value-types.v1#/$defs/ExactArtifactVersionRef
           description: Typed array of ExactArtifactVersionRef values.
-        allowedRecoveryActions:
-          type: array
-          items:
-            $ref: media.component-value-types.v1#/$defs/ActionIntentRef
-          description: Typed array of ActionIntentRef values.
         state:
           type: string
           enum:
@@ -2370,6 +2383,7 @@ components:
               - media.action.view-job-status
               - media.action.request-cancellation
               - media.action.check-job-outcome
+              - media.action.reconcile-job-outcome
               - media.action.retry-job
           uniqueItems: true
         keyboardBehavior:
@@ -2380,7 +2394,6 @@ components:
         - jobState
         - effectFinality
         - outputVersionRefs
-        - allowedRecoveryActions
         - state
         - variant
         - actionIntents
@@ -2479,7 +2492,6 @@ components:
       - "effectFinality"
       - "progress"
       - "outputVersionRefs"
-      - "allowedRecoveryActions"
     allowedStateVariantPairs:
       - {state: "queued", variant: "queued"}
       - {state: "running", variant: "running"}
@@ -2490,7 +2502,7 @@ components:
       - {state: "outcome-unknown", variant: "outcome-unknown"}
       - {state: "reconciling", variant: "reconciling"}
       - {state: "cancelled", variant: "cancelled"}
-    positiveFixture: {"jobRef":"job-a","attempts":[],"jobState":"queued","effectFinality":"not-started","outputVersionRefs":[],"allowedRecoveryActions":[],"state":"queued","variant":"queued","actionIntents":["media.action.view-job-status"],"keyboardBehavior":"actions-have-explicit-names-and-reasons"}
+    positiveFixture: {"jobRef":"job-a","attempts":[],"jobState":"queued","effectFinality":"not-started","outputVersionRefs":[],"state":"queued","variant":"queued","actionIntents":["media.action.view-job-status"],"keyboardBehavior":"actions-have-explicit-names-and-reasons"}
     states:
       - "queued"
       - "running"
@@ -2515,16 +2527,18 @@ components:
       - "media.action.view-job-status"
       - "media.action.request-cancellation"
       - "media.action.check-job-outcome"
+      - "media.action.reconcile-job-outcome"
       - "media.action.retry-job"
     errors:
-      - {code: "FAILED", state: "failed", meaning: "The exact failed state is visible with a textual reason; only explicitly allowed recovery intents remain available."}
-      - {code: "OUTCOME_UNKNOWN", state: "outcome-unknown", meaning: "The exact outcome-unknown state is visible with a textual reason; only explicitly allowed recovery intents remain available."}
+      - {code: "FAILED", state: "failed", meaning: "The exact failed state is visible with a textual reason; only source-backed host-projected action intents remain available."}
+      - {code: "OUTCOME_UNKNOWN", state: "outcome-unknown", meaning: "The exact outcome-unknown state is visible with a textual reason; only source-backed host-projected action intents remain available."}
       - {code: UNRECOGNIZED_STATE, condition: input is not an exact member of states, meaning: reject the state and expose no consequential action.}
     keyboard:
       requirement: "actions-have-explicit-names-and-reasons"
       status: Media-owned behavior definition only; keyboard and assistive-technology verification remains pending.
     invariants:
       - "A request receipt is not completion; cancellation requested is not cancelled; unknown finality forbids blind retry."
+      - "Project reconcile-job-outcome only for an exact OUTCOME_UNKNOWN job when current authenticated media:job:reconcile authority covers that job and package-finalization purpose; this is not effect authorization, and P1 guards are rechecked on invocation."
     nonClaims: [Shared export, package consumption, implementation, runtime behavior, rendered conformance, independent acceptance]
 
 - id: media.component.provenance-summary

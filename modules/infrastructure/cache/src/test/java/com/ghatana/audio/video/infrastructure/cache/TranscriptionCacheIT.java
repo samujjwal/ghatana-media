@@ -21,6 +21,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -354,6 +355,78 @@ class TranscriptionCacheIT {
         // Initial miss checks before lookup, before/after persistence, and before
         // disclosure. The restarted-client hit checks before lookup and disclosure.
         assertThat(authorityReads).hasValue(6);
+    }
+
+    @Test
+    @DisplayName("A revoked scoped entry is denied and evicted after Redis client restart")
+    void shouldRejectAndEvictRevokedScopedTranscriptAfterClientRestart() {
+        String tenantId = "tenant-scoped-revoked-restart";
+        UUID revokedId = UUID.randomUUID();
+        UUID unrelatedId = UUID.randomUUID();
+        var revokedScope = scopedScope(tenantId, "principal-revoked", "policy-epoch-7");
+        var unrelatedScope = scopedScope(tenantId, "principal-current", "policy-epoch-8");
+        TranscriptionEntity revokedSource = buildEntityWithIdAndText(
+                tenantId, revokedId, "previously authorized scoped transcript");
+        revokedSource.setVersion(14L);
+        TranscriptionEntity unrelatedSource = buildEntityWithIdAndText(
+                tenantId, unrelatedId, "unrelated current scoped transcript");
+        unrelatedSource.setVersion(9L);
+        var currentAuthority = (AudioVideoCache.ScopedAuthority) checked ->
+                AsyncOperation.success(AudioVideoCache.ScopedAuthorityResult.current(
+                        checked, java.time.Instant.now().plusSeconds(3600)));
+        String revokedKey = new AudioVideoCache<String, String>(cachePort, "transcription")
+                .buildScopedKey(revokedScope, revokedId.toString());
+        String unrelatedKey = new AudioVideoCache<String, String>(cachePort, "transcription")
+                .buildScopedKey(unrelatedScope, unrelatedId.toString());
+
+        TranscriptionEntity initialRevoked = await(cacheService.getOrLoadTranscriptionWithScopedSnapshot(
+                revokedScope, revokedId, currentAuthority, id -> AsyncOperation.success(Optional.of(
+                        new TranscriptionCacheService.ScopedTranscriptionSnapshot(
+                                revokedScope, id, revokedSource)))));
+        TranscriptionEntity initialUnrelated = await(cacheService.getOrLoadTranscriptionWithScopedSnapshot(
+                unrelatedScope, unrelatedId, currentAuthority, id -> AsyncOperation.success(Optional.of(
+                        new TranscriptionCacheService.ScopedTranscriptionSnapshot(
+                                unrelatedScope, id, unrelatedSource)))));
+        assertThat(initialRevoked.getText()).isEqualTo("previously authorized scoped transcript");
+        assertThat(initialUnrelated.getText()).isEqualTo("unrelated current scoped transcript");
+        assertThat(await(cachePort.get(revokedKey))).isPresent();
+        assertThat(await(cachePort.get(unrelatedKey))).isPresent();
+
+        // Recreate only Media's client/service; Redis retains both protected entries.
+        redisBackend.close();
+        redisBackend = new AsyncRedisCacheBackend(
+                REDIS.getHost(), REDIS.getFirstMappedPort(), null, 0, 2_000);
+        cachePort = new DistributedCacheService(redisBackend, "transcription-cache-it");
+        cacheService = new TranscriptionCacheService(cachePort, objectMapper);
+        assertThat(await(cachePort.get(revokedKey))).isPresent();
+        assertThat(await(cachePort.get(unrelatedKey))).isPresent();
+
+        AtomicInteger revokedSourceLoads = new AtomicInteger();
+        var revokedAuthority = (AudioVideoCache.ScopedAuthority) checked ->
+                AsyncOperation.success(AudioVideoCache.ScopedAuthorityResult.rejected(checked));
+        assertThatThrownBy(() -> await(cacheService.getOrLoadTranscriptionWithScopedSnapshot(
+                revokedScope, revokedId, revokedAuthority, id -> {
+                    revokedSourceLoads.incrementAndGet();
+                    return AsyncOperation.success(Optional.of(
+                            new TranscriptionCacheService.ScopedTranscriptionSnapshot(
+                                    revokedScope, id, revokedSource)));
+                })))
+                .hasRootCauseInstanceOf(SecurityException.class)
+                .hasRootCauseMessage("Current cache authority is denied or unknown");
+
+        assertThat(revokedSourceLoads).hasValue(0);
+        assertThat(await(cachePort.get(revokedKey))).isEmpty();
+        assertThat(await(cachePort.get(unrelatedKey))).isPresent();
+
+        AtomicInteger unrelatedSourceLoads = new AtomicInteger();
+        TranscriptionEntity stillCurrent = await(cacheService.getOrLoadTranscriptionWithScopedSnapshot(
+                unrelatedScope, unrelatedId, currentAuthority, id -> {
+                    unrelatedSourceLoads.incrementAndGet();
+                    return AsyncOperation.success(Optional.of(new TranscriptionCacheService.ScopedTranscriptionSnapshot(
+                            unrelatedScope, id, unrelatedSource)));
+                }));
+        assertThat(stillCurrent.getText()).isEqualTo("unrelated current scoped transcript");
+        assertThat(unrelatedSourceLoads).hasValue(0);
     }
 
     private String cacheKey(String tenantId, UUID transcriptionId) {

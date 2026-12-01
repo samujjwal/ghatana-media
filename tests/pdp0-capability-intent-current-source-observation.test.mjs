@@ -28,6 +28,7 @@ test("P0 owner intent binding observation pins the exact 462-leaf source delta w
   const campaignExtensions = parse(read(".product-experience/pdp-0-product-truth/campaign-extensions.yaml").toString("utf8"));
   const canonicalIds = new Set(ownerLeafReview.ownerCapabilityLeafAdjudication.records.map(({ capabilityRef }) => capabilityRef));
   const extensionIds = new Set(campaignExtensions.currentDefinitionPopulation.records.map(({ capabilityId }) => capabilityId));
+  const sourceSuccessorIds = new Set(campaignExtensions.currentDefinitionPopulation.pdp0SourceSuccessors.records.map(({ capabilityId }) => capabilityId));
   const leaves = capabilities.capabilities.filter(({ id }) => canonicalIds.has(id));
   const sha = (value) => createHash("sha256").update(value).digest("hex");
   const ids = leaves.map(({ id }) => id).sort();
@@ -45,11 +46,17 @@ test("P0 owner intent binding observation pins the exact 462-leaf source delta w
   assert.equal(semanticReview.source.historicalComparison.parsedPathDelta, "NOT_ASSERTED");
   assert.equal(observation.source.path, sourcePath);
   assert.equal(observation.source.recordPopulation.count, 462);
-  assert.equal(capabilities.capabilities.length, 469, "seven proposals remain separate from the historical owner-adjudicated set");
+  assert.equal(capabilities.capabilities.length, 470, "the seven proposals and PXD-283 source successor remain separate from the historical owner-adjudicated set");
   assert.equal(extensionIds.size, 7);
   assert.ok([...extensionIds].every((id) => !canonicalIds.has(id)), "proposal IDs are not represented as owner adjudications");
-  assert.equal(new Set([...canonicalIds, ...extensionIds]).size, capabilities.capabilities.length,
-    "the canonical and proposal populations exactly cover the current definition catalog");
+  assert.deepEqual([...sourceSuccessorIds], ["media.job.reconcile-outcome"], "PXD-283 contributes exactly one current source successor identity");
+  assert.ok([...sourceSuccessorIds].every((id) => !canonicalIds.has(id) && !extensionIds.has(id)),
+    "the PXD-283 source successor is disjoint from both historical adjudications and PXD-207 extensions");
+  const currentCatalogIds = new Set(capabilities.capabilities.map(({ id }) => id));
+  const representedIds = new Set([...canonicalIds, ...extensionIds, ...sourceSuccessorIds]);
+  assert.equal(representedIds.size, 470, "historical, PXD-207, and PXD-283 populations are disjoint");
+  assert.deepEqual([...representedIds].sort(), [...currentCatalogIds].sort(),
+    "the historical, PXD-207, and PXD-283 populations exactly cover the current definition catalog");
   assert.equal(ids.length, 462);
   assert.equal(new Set(ids).size, 462);
   assert.equal(sha(`${ids.join("\n")}\n`), observation.source.recordPopulation.sortedIdentitySetSha256);

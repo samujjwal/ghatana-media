@@ -4,7 +4,7 @@ status: Definition of exact guard facts and derivation boundaries;
 sourceAuthority: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml
 decisionRef: .product-experience/decision-log.md#PXD-119
 guardContracts:
-  count: 65
+  count: 69
   records:
     - id: media.pdp3.guard-fact.resolve-the-current-workspace-and-exact-target-before-access-or-change.v1
       guardRef: resolve-the-current-workspace-and-exact-target-before-access-or-change
@@ -2643,8 +2643,116 @@ guardContracts:
       fullPredicateEvaluatorStatus: SOURCE_RULE_ONLY; TYPED_RUNTIME_EVALUATOR_NOT_BOUND
       sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/applicabilityGuards
       sourceActionGuardExpected: map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision
+    - id: media.pdp3.guard-fact.current-reconciliation-authority-and-host-projected-availability.v1
+      guardRef: current-reconciliation-authority-is-host-projected-and-rechecked
+      factFamily: AUTHORITY_OR_ADMISSION
+      semanticRule: Require host-projected action availability for this exact OUTCOME_UNKNOWN job and current media:job:reconcile authority; projection is not authority, and P1 must recheck current permission before the effect and at finalization.
+      stepRefs: [.product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7]
+      sourceActionRef: media.action.reconcile-job-outcome
+      sourceOperationRefs: [media.operation-slice.reconcile-job-outcome]
+      sourceOperationContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome]
+      sourceGuardMatchedByCanonicalOperation: true
+      sourceGuardRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/guards
+      requiredObservationContractRef: null
+      requiredObservationValidationRef: null
+      typedSourceEvidenceStatus: HOST_RESOLVED_CURRENT_PERMISSION_AND_JOB_SCOPE_REQUIRED
+      sourceRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+      sourceEffect: register-only-exact-recovered-output-after-current-authority-and-fence-checks
+      sourceRecovery: DENIED-no-effect; UNKNOWN-private-output-and-same-request-replay-only
+      truthRules:
+        "true": current exact job scope and media:job:reconcile permission pass; projection is availability only
+        "false": current exact permission is denied
+        unknown: host identity, current permission, or exact job scope is missing, stale, or unavailable
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceEffect: none
+      sourceGuardExpected: current-media-job-reconcile-permission-covers-the-exact-job-and-package-finalization-purpose
+      sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome
+      fullPredicateEvaluatorStatus: DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
+      sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+      sourceActionGuardExpected: current-media-job-reconcile-permission-covers-the-exact-job-and-package-finalization-purpose
+    - id: media.pdp3.guard-fact.expected-current-job-version.v1
+      guardRef: expected-job-version-matches-current
+      factFamily: VERSION_OR_CURRENTNESS
+      semanticRule: expectedJobVersion is a positive integer exact current job-version compare-and-set precondition; it is not an artifact version or identity field.
+      stepRefs: [.product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7]
+      sourceActionRef: media.action.reconcile-job-outcome
+      sourceOperationRefs: [media.operation-slice.reconcile-job-outcome]
+      sourceOperationContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome]
+      sourceGuardMatchedByCanonicalOperation: true
+      sourceGuardRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/guards
+      requiredObservationContractRef: null
+      requiredObservationValidationRef: null
+      typedSourceEvidenceStatus: EXACT_CURRENT_JOB_VERSION_PRECONDITION
+      sourceRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+      sourceEffect: T04-compare-and-set-before-any-reconciliation-effect
+      sourceRecovery: version-mismatch-denied-without-effect; no-registration-or-replay
+      truthRules:
+        "true": positive integer equals exact current job version
+        "false": current exact job version contradicts expectedJobVersion
+        unknown: version or current job read is missing, malformed, stale, or unavailable
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceEffect: none
+      sourceGuardExpected: exact-existing-job-is-OUTCOME_UNKNOWN-at-the-requested-job-version
+      sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome
+      fullPredicateEvaluatorStatus: DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
+      sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+      sourceActionGuardExpected: exact-existing-job-is-OUTCOME_UNKNOWN-at-the-requested-job-version
+    - id: media.pdp3.guard-fact.exact-accepted-snapshot-attempt-rights-provider-and-fence.v1
+      guardRef: exact-accepted-snapshot-attempt-rights-provider-finality-and-fence-are-current
+      factFamily: JOB_EFFECT_AND_RECOVERY
+      semanticRule: Host must resolve and match the immutable accepted request snapshot and submission fingerprint, exact existing attempt, authoritative provider finality, current source rights and package purpose, and current monotonic fence; historical snapshot authority is never current authority.
+      stepRefs: [.product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7]
+      sourceActionRef: media.action.reconcile-job-outcome
+      sourceOperationRefs: [media.operation-slice.reconcile-job-outcome]
+      sourceOperationContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome]
+      sourceGuardMatchedByCanonicalOperation: true
+      sourceGuardRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/guards
+      requiredObservationContractRef: null
+      requiredObservationValidationRef: null
+      typedSourceEvidenceStatus: EXACT_HOST_RESOLVED_SNAPSHOT_ATTEMPT_RIGHTS_PROVIDER_AND_FENCE
+      sourceRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+      sourceEffect: atomically-register-only-the-exact-recovered-output-with-T05
+      sourceRecovery: any-gap-preserves-UNKNOWN-and-private-output; no-registration-event-redispatch-or-new-attempt
+      truthRules:
+        "true": all exact snapshot, fingerprint, attempt, provider, current-rights, and fence facts pass
+        "false": authoritative current fact contradicts the exact expected binding
+        unknown: any required source is missing, stale, unavailable, or contradictory
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceEffect: none
+      sourceGuardExpected: exact-accepted-request-snapshot-submission-fingerprint-attempt-provider-rights-and-current-fence-are-rechecked-by-P1
+      sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome
+      fullPredicateEvaluatorStatus: DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
+      sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+      sourceActionGuardExpected: exact-accepted-request-snapshot-submission-fingerprint-attempt-provider-rights-and-current-fence-are-rechecked-by-P1
+    - id: media.pdp3.guard-fact.same-command-replay-and-no-redispatch.v1
+      guardRef: same-request-replay-only-no-redispatch-or-new-attempt
+      factFamily: JOB_EFFECT_AND_RECOVERY
+      semanticRule: Reconciliation requestId and fingerprint identify this command separately from original submission; same-key/same-fingerprint replay returns or resumes one durable receipt, while changed binding conflicts without provider dispatch or attempt creation.
+      stepRefs: [.product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7]
+      sourceActionRef: media.action.reconcile-job-outcome
+      sourceOperationRefs: [media.operation-slice.reconcile-job-outcome]
+      sourceOperationContractRefs: [.product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome]
+      sourceGuardMatchedByCanonicalOperation: true
+      sourceGuardRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/idempotency
+      requiredObservationContractRef: null
+      requiredObservationValidationRef: null
+      typedSourceEvidenceStatus: DURABLE_RECONCILIATION_REQUEST_FINGERPRINT_AND_RECEIPT
+      sourceRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+      sourceEffect: same-command-only-reconciliation-finalization
+      sourceRecovery: identical-durable-receipt-or-resume-same-request; never-new-attempt-or-provider-dispatch
+      truthRules:
+        "true": exact same command requestId and fingerprint
+        "false": same requestId is bound to a different fingerprint
+        unknown: durable request receipt/fingerprint is missing or unreadable
+      runtimeAdmission: NOT_ADMITTED
+      acceptanceEffect: none
+      sourceGuardExpected: same-reconciliation-requestId-and-identical-fingerprint-only
+      sourceActionDefinitionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome
+      fullPredicateEvaluatorStatus: DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
+      sourceActionGuardRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome/actionDefinitionSemantics/typedDefinition/applicabilityGuards
+      sourceActionGuardExpected: same-reconciliation-requestId-and-identical-fingerprint-only
 stepBindings:
-  count: 98
+  count: 99
   records:
     - id: media.pdp3.step-guard-binding.j-05-j-05-step-01.v1
       stepRef: .product-experience/pdp-3-product-experience/journey-contracts/analyze-image-video-geometry-and-tracks.yaml#/steps/0
@@ -3303,6 +3411,18 @@ stepBindings:
         - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.existing-job-is-outcome-unknown.v1
       sourceBindingRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/@id=J-20/steps/@id=J-20.step-07
       coverageStatus: TYPED_DEFINITION_PREDICATE_AVAILABLE; RUNTIME_ADAPTER_NOT_ADMITTED
+      runtimeAdmission: NOT_ADMITTED
+    - id: media.pdp3.step-guard-binding.j-20-j-20-step-08.v1
+      stepRef: .product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7
+      actionRef: media.action.reconcile-job-outcome
+      operationRefs: [media.operation-slice.reconcile-job-outcome]
+      guardFactContractRefs:
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.current-reconciliation-authority-and-host-projected-availability.v1
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.expected-current-job-version.v1
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.exact-accepted-snapshot-attempt-rights-provider-and-fence.v1
+        - .product-experience/pdp-3-product-experience/step-guard-fact-contracts.yaml#guardContracts/records/@id=media.pdp3.guard-fact.same-command-replay-and-no-redispatch.v1
+      sourceBindingRef: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/@id=J-20/steps/@id=J-20.step-08
+      coverageStatus: SOURCE_DEFINED_TYPED_GUARDS; RUNTIME_ADAPTER_NOT_ADMITTED
       runtimeAdmission: NOT_ADMITTED
     - id: media.pdp3.step-guard-binding.j-17-j-17-step-03.v1
       stepRef: .product-experience/pdp-3-product-experience/journey-contracts/mix-and-master-music-and-effects.yaml#/steps/2
@@ -16454,12 +16574,12 @@ predicateDefinitions:
       - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.resume-artifact-upload/actionDefinitionSemantics/typedDefinition/applicabilityGuards
     readAuthorityRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.resume-artifact-upload/actionDefinitionSemantics/typedDefinition/applicabilityGuards
 counts:
-  guardedSteps: 98
-  guardInstances: 267
-  uniqueGuardContracts: 65
+  guardedSteps: 99
+  guardInstances: 272
+  uniqueGuardContracts: 69
   exactTypedQueryBindings: 3
   fullTrustedFactEvaluators: 0
-  sourceGuardRulesWithPendingFactEvaluator: 0
+  sourceGuardRulesWithPendingFactEvaluator: 4
   definitionFixturePredicateEvaluators: 65
   definitionPredicateInstances: 267
 runtimeAdmission: NOT_ADMITTED

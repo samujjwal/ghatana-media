@@ -35,8 +35,9 @@ operationRefs:
   - media.operation.action.apply-admitted-edit
   - media.operation.action.save-new-revision
   - media.operation.capability.media-project-restore
-requirementRefs: []
-requirementBindingStatus: no-direct-action-capability-requirement-crosswalk
+requirementRefs:
+  - MEDIA-REQ-CAP-PROJECT
+requirementBindingStatus: exact-union-of-registered-action-capability-requirement-links
 operationBindingStatus: Exact action registry and journey-step operation refs; runtime NOT_ADMITTED
 stateRefs: []
 stateBindingStatus: pending-PDP-1-state-binding; local-UI-state-labels-not-promoted
@@ -272,7 +273,8 @@ actionConsequences:
   - actionId: media.action.restore-observed-project-revision
     capabilityRefs:
       - media.project.restore
-    requirementRefs: []
+    requirementRefs:
+      - MEDIA-REQ-CAP-PROJECT
     referenceBindingStatus: PXD-280_EXACT_P1_CAPABILITY_OPERATION_AND_ACTION_DEFINITION; RUNTIME_NOT_ADMITTED
     operationRef: media.operation.capability.media-project-restore
     effectRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition

@@ -227,6 +227,25 @@ class GrpcAudioSourceCaptureTest {
     }
 
     @Test
+    void sourceFramePayloadCannotBeMutatedThroughInputOrAccessorArrays() {
+        byte[] transportBytes = new byte[] {0, (byte) 0xff, 0x23, (byte) 0x80, 0x7f};
+        byte[] expectedBytes = transportBytes.clone();
+        var sourceFrame = new GrpcAudioSourceCapture.SourceFrame(
+                "source@v7", 10, 0, 1234L, transportBytes);
+        java.util.Arrays.fill(transportBytes, (byte) 0);
+        byte[] exposedSourcePayload = sourceFrame.payload();
+        java.util.Arrays.fill(exposedSourcePayload, (byte) 1);
+        FakePort port = new FakePort();
+        FakeSource source = new FakeSource(new GrpcAudioSourceCapture.Batch(List.of(sourceFrame), false));
+
+        var result = new GrpcAudioSourceCapture(port, source).capture(REQUEST);
+
+        assertThat(result.disposition()).isEqualTo(GrpcAudioSourceCapture.Disposition.ACCEPTED);
+        assertThat(port.offeredFrames).singleElement()
+                .satisfies(delivered -> assertThat(delivered.payload()).containsExactly(expectedBytes));
+    }
+
+    @Test
     void reconnectStartsAtDurableNextSourceCursorAndRejectsUnboundLegacyAck() {
         FakePort bound = new FakePort();
         bound.lastAck = 4;

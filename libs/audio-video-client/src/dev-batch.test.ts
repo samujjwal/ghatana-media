@@ -43,7 +43,9 @@ function outcome(value: unknown, exitCode = 0): BatchItemOutcome {
 }
 
 function failure(code: string, exitCode = 1): BatchItemOutcome {
-  return { exitCode, stdout: '', stderr: `${JSON.stringify({ schemaVersion: 'media.cli-error.v1', code, message: 'typed failure' })}\n` };
+  return { exitCode, stdout: '', stderr: `${JSON.stringify({
+    schemaVersion: 'media.cli-error.v1', commandId: 'media.cli.local-development.job.submit', code, message: 'typed failure',
+  })}\n` };
 }
 
 const runOptions = {
@@ -175,6 +177,18 @@ describe('DEV_ONLY J-24 job submission batch', () => {
     expect(denied.document.items).toMatchObject([
       { id: 'first', status: 'ERROR', finality: null, error: { code: 'FORBIDDEN' } },
       { id: 'second', status: 'NOT_RUN' },
+    ]);
+
+    const unboundError = await runBatch(items.slice(0, 1), {
+      ...runOptions,
+      dispatch: async () => ({ exitCode: 4, stdout: '', stderr: `${JSON.stringify({
+        schemaVersion: 'media.cli-error.v1', commandId: 'media.cli.local-development.artifact.inspect',
+        code: 'FORBIDDEN', message: 'unrelated command error',
+      })}\n` }),
+    });
+    expect(unboundError.exitCode).toBe(10);
+    expect(unboundError.document.items).toMatchObject([
+      { status: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN', error: { code: 'OUTCOME_UNKNOWN' } },
     ]);
 
     const mismatch = await runBatch(items.slice(0, 1), {

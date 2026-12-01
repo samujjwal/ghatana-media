@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.ghatana.media.integration.MediaTestHarnessCatalogTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-01T02:25:09.195Z" hostname="samujjwal-ThinkPad-P17-Gen-1" time="1.784">
+  <properties/>
+  <testcase name="outcomeJourneySelectorsAndExplicitUnrepresentedStatusAreReconciled()" classname="com.ghatana.media.integration.MediaTestHarnessCatalogTest" time="1.099"/>
+  <testcase name="directlyConstructedProfilesRejectBlankSelectorsAndSources()" classname="com.ghatana.media.integration.MediaTestHarnessCatalogTest" time="0.013"/>
+  <testcase name="externalAssetsAndComposeImagesRemainExplicitlyGated()" classname="com.ghatana.media.integration.MediaTestHarnessCatalogTest" time="0.012"/>
+  <testcase name="sourceFreeCanonicalRuntimeProfileSelectsOnlyInstalledGrantDenialUnknownAndRestartCases()" classname="com.ghatana.media.integration.MediaTestHarnessCatalogTest" time="0.011"/>
+  <testcase name="catalogExposesThreeTiersAndRunnableGradleSelectors()" classname="com.ghatana.media.integration.MediaTestHarnessCatalogTest" time="0.395"/>
+  <testcase name="unknownCatalogTierIsRejected()" classname="com.ghatana.media.integration.MediaTestHarnessCatalogTest" time="0.016"/>
+  <testcase name="inMemoryProviderLifecycleFixtureIsNotMarkedAsProductionEvidence()" classname="com.ghatana.media.integration.MediaTestHarnessCatalogTest" time="0.049"/>
+  <testcase name="malformedCatalogEntriesFailClosed()" classname="com.ghatana.media.integration.MediaTestHarnessCatalogTest" time="0.009"/>
+  <testcase name="catalogScaffoldsStayDisabledAndComposeSuitesStayImageGated()" classname="com.ghatana.media.integration.MediaTestHarnessCatalogTest" time="0.084"/>
+  <testcase name="explorerBrowserRenderProfileBindsOnlyTheJ12J13AndJ14Selectors()" classname="com.ghatana.media.integration.MediaTestHarnessCatalogTest" time="0.021"/>
+  <testcase name="devHostSelectorsUseExistingIsolatedContainerProfile()" classname="com.ghatana.media.integration.MediaTestHarnessCatalogTest" time="0.02"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

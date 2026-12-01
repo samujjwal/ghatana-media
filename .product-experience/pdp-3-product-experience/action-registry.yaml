@@ -1810,6 +1810,107 @@ actions:
     - sourceRef: .product-experience/pdp-3-product-experience/screen-contracts/transcription-progress.yaml
       capabilityRefs: [media.job.check-outcome]
       requirementRefs: [MEDIA-REQ-CAP-JOB]
+- id: media.action.reconcile-job-outcome
+  label: Reconcile recovered job outcome
+  actorRefs: [media.creator, media.editor, media.operator]
+  intentRefs: [media.intent.resolve-job]
+  capabilityRefs: [media.job.reconcile-outcome]
+  viewRefs: [media.view.job-status]
+  journeyRefs: [J-20]
+  preconditions:
+    - stable-job-identity-and-current-tenant-context
+    - exact-existing-job-is-OUTCOME_UNKNOWN-at-the-requested-job-version
+    - action-is-present-only-in-the-current-host-projected-job-status-actionIntents
+    - current-media-job-reconcile-permission-covers-this-job-and-recovered-output-package-finalization
+    - host-resolves-the-exact-immutable-accepted-request-snapshot-and-original-submission-fingerprint
+    - host-resolves-one-exact-persisted-attempt-authoritative-provider-finality-current-source-rights-and-complete-output-manifest
+    - host-claims-and-rechecks-the-current-monotonic-reconciliation-fence-at-T04-and-atomic-T05-finalization
+    - same-reconciliation-requestId-and-identical-fingerprint-only; never-dispatch-or-create-an-attempt
+  confirmation: identify-the-exact-unknown-job-and-confirm-registering-only-its-already-produced-output; no-provider-dispatch-or-new-attempt
+  effect: reconcile-the-existing-job-through-exact-T04-and-T05-edges-and-atomically-register-only-the-exact-recovered-output-package-after-current-authority-rights-fence-and-terminal-readback-pass
+  affectedObjects: existing-logical-job-current-reconciliation-receipt-and-exact-recovered-output-package
+  reversible: false
+  finality: SUCCEEDED-only-after-the-exact-package-registration-receipt-T04-T05-terminal-commit-and-exact-terminal-readback; otherwise-preserve-DENIED-or-UNKNOWN-with-private-output
+  failure: missing-denied-stale-contradictory-or-unavailable-authority-snapshot-attempt-provider-rights-version-output-fence-or-readback-means-no-public-registration-or-completion; preserve-UNKNOWN-and-private-output
+  retry: same-requestId-and-identical-fingerprint-only; exact-committed-replay-returns-the-same-durable-reconciliation-receipt; UNKNOWN-may-resume-only-under-the-same-request-identity-and-current-fence; never-dispatch-or-create-an-attempt
+  componentRefs: [media.component.job-status-card, media.component.cli-output]
+  componentBindingState: PXD-285-definition-only; host-projected-availability-and-runtime-NOT_ADMITTED
+  actionDefinitionSemantics:
+    actionRef: media.action.reconcile-job-outcome
+    operationRef: media.operation-slice.reconcile-job-outcome
+    typedDefinition:
+      ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-285
+      semanticRole: DOMAIN_OPERATION
+      effectKind: consequential-recovered-output-finalization-command
+      reversibilityDisposition: NOT_REVERSIBLE
+      confirmationDisposition: REQUIRED
+      confirmationRequirement: identify-the-exact-unknown-job-and-confirm-registering-only-its-already-produced-output; no-provider-dispatch-or-new-attempt
+      actorRefs: [media.creator, media.editor, media.operator]
+      applicabilityGuards:
+        - stable-job-identity-and-current-tenant-context
+        - exact-existing-job-is-OUTCOME_UNKNOWN-at-the-requested-job-version
+        - action-is-present-only-in-the-current-host-projected-job-status-actionIntents
+        - current-media-job-reconcile-permission-covers-this-job-and-recovered-output-package-finalization
+        - host-resolves-the-exact-immutable-accepted-request-snapshot-and-original-submission-fingerprint
+        - host-resolves-one-exact-persisted-attempt-authoritative-provider-finality-current-source-rights-and-complete-output-manifest
+        - host-claims-and-rechecks-the-current-monotonic-reconciliation-fence-at-T04-and-atomic-T05-finalization
+        - same-reconciliation-requestId-and-identical-fingerprint-only; never-dispatch-or-create-an-attempt
+      effect: reconcile-the-existing-job-through-exact-T04-and-T05-edges-and-atomically-register-only-the-exact-recovered-output-package-after-current-authority-rights-fence-and-terminal-readback-pass
+      sourceReversibleValue: false
+      finality: "SUCCEEDED-only-after-the-exact-package-registration-receipt-T04-T05-terminal-commit-and-exact-terminal-readback; otherwise-preserve-DENIED-or-UNKNOWN-with-private-output"
+      failureRecovery: "missing-denied-stale-contradictory-or-unavailable-authority-snapshot-attempt-provider-rights-version-output-fence-or-readback-means-no-public-registration-or-completion; preserve-UNKNOWN-and-private-output"
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs: [media.operation-slice.reconcile-job-outcome]
+      runtimeAdmission: NOT_ADMITTED
+      canonicalOperationBindings:
+        sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome
+        operationRef: media.operation-slice.reconcile-job-outcome
+        operationVersion: 2
+        operationKind: COMMAND
+        capabilityRef: media.job.reconcile-outcome
+        domainObjectRefs: [media.domain.processing-job, media.domain.job-attempt, media.domain.artifact-version]
+        stateRefs:
+          - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/@id=OUTCOME_UNKNOWN
+          - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/@id=RECONCILING
+          - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/@id=COMPLETED
+        transitionRefs:
+          - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T04
+          - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T05
+        authorityRefs:
+          - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile
+          - .product-experience/pdp-0-product-truth/policy-authority-model.yaml#productPolicy
+        requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+        resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/resultSchema
+        scopeStatus: PXD-285-source-binding-only; independent-PDP1-PDP3-review-open; runtime-NOT_ADMITTED
+        runtimeAdmission: NOT_ADMITTED
+      operationRef: media.operation-slice.reconcile-job-outcome
+      orderedOperationRefs: [media.operation-slice.reconcile-job-outcome]
+    sourceEnvelope:
+      actorRefs: [media.creator, media.editor, media.operator]
+      preconditions:
+        - stable-job-identity-and-current-tenant-context
+        - exact-existing-job-is-OUTCOME_UNKNOWN-at-the-requested-job-version
+        - action-is-present-only-in-the-current-host-projected-job-status-actionIntents
+        - current-media-job-reconcile-permission-covers-this-job-and-recovered-output-package-finalization
+        - host-resolves-the-exact-immutable-accepted-request-snapshot-and-original-submission-fingerprint
+        - host-resolves-one-exact-persisted-attempt-authoritative-provider-finality-current-source-rights-and-complete-output-manifest
+        - host-claims-and-rechecks-the-current-monotonic-reconciliation-fence-at-T04-and-atomic-T05-finalization
+        - same-reconciliation-requestId-and-identical-fingerprint-only; never-dispatch-or-create-an-attempt
+      effect: "reconcile-the-existing-job-through-exact-T04-and-T05-edges-and-atomically-register-only-the-exact-recovered-output-package-after-current-authority-rights-fence-and-terminal-readback-pass"
+      reversible: false
+      finality: "SUCCEEDED-only-after-the-exact-package-registration-receipt-T04-T05-terminal-commit-and-exact-terminal-readback; otherwise-preserve-DENIED-or-UNKNOWN-with-private-output"
+      failure: "missing-denied-stale-contradictory-or-unavailable-authority-snapshot-attempt-provider-rights-version-output-fence-or-readback-means-no-public-registration-or-completion; preserve-UNKNOWN-and-private-output"
+      domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+      exactOperationRefs: [media.operation-slice.reconcile-job-outcome]
+      ownerDefinitionStatus: PXD-285-source-definition-only; independent-PDP3-and-PDP1-review-open; runtime-not-admitted
+      classificationBasis: PXD-285 binds one separate exact-output reconciliation command; it is not read-only job reconcile or retry.
+      runtimeAdmission: NOT_ADMITTED
+  requirementRefs: [MEDIA-REQ-CAP-JOB]
+  capabilityBindingStatus: EXACT_P0_CAPABILITY_AND_P1_OPERATION_CROSSWALK; REVIEW_OPEN
+  capabilityCrosswalkSources:
+    - sourceRef: .product-experience/pdp-3-product-experience/screen-contracts/job-status.yaml
+      capabilityRefs: [media.job.reconcile-outcome]
+      requirementRefs: [MEDIA-REQ-CAP-JOB]
 - id: media.action.retry-job
   label: Retry this job
   actorRefs:
@@ -8611,9 +8712,7 @@ actions:
         operationRef: media.operation.action.record-review-comment
         operationKind: COMMAND
         domainObjectRefs:
-          - media.domain.project
           - media.domain.artifact-version
-          - media.domain.processing-job
         stateRefs: []
         authorityRefs:
           - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
@@ -14379,9 +14478,9 @@ actions:
         new revision identity distinct from target and prior head, and immutable content equal to the
         selected target snapshot. The DEV {revision,scope} response is not the P1 restoreReceipt and
         does not establish success by itself; transport acknowledgement alone is not success.
-      failureRecovery: On UNKNOWN, hold further writes and reconcile the same requestId, target
-        revision, and expected head. Never issue a new request identity, silently rebase, enumerate
-        history, or select a substitute revision.
+      failureRecovery: Preserve the exact target, expected head, and request identity. A stale head or inaccessible
+        target fails without head mutation or global-existence disclosure; unknown owner response or readback
+        remains UNKNOWN and cannot be reported as success.
       domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
       exactOperationRefs:
         - media.operation.capability.media-project-restore
@@ -14449,17 +14548,19 @@ actions:
         new revision identity distinct from target and prior head, and immutable content equal to the
         selected target snapshot. The DEV {revision,scope} response is not the P1 restoreReceipt and
         does not establish success by itself; transport acknowledgement alone is not success.
-      failure: On UNKNOWN, hold further writes and reconcile the same requestId, target revision, and
-        expected head. Never issue a new request identity, silently rebase, enumerate history, or
-        select a substitute revision.
+      failure: Preserve the exact target, expected head, and request identity. A stale head or inaccessible
+        target fails without head mutation or global-existence disclosure; unknown owner response or readback
+        remains UNKNOWN and cannot be reported as success.
       reversible: false
-  requirementRefs: []
+  requirementRefs:
+    - MEDIA-REQ-CAP-PROJECT
   capabilityBindingStatus: EXACT_SCREEN_ACTION_CONSEQUENCE_CROSSWALK; PXD-280_DEFINITION_ONLY; RUNTIME_NOT_ADMITTED
   capabilityCrosswalkSources:
     - sourceRef: .product-experience/pdp-3-product-experience/screen-contracts/edit-media.yaml
       capabilityRefs:
         - media.project.restore
-      requirementRefs: []
+      requirementRefs:
+        - MEDIA-REQ-CAP-PROJECT
 - id: media.action.update-repair-bounds
   label: Update repair bounds
   intentTexts:
@@ -16725,6 +16826,179 @@ ownerDefinedActions:
         exactOperationRefs:
           - media.operation.capability.media-stream-session-reconnect
         operationRef: media.operation.capability.media-stream-session-reconnect
+        orderedOperationRefs: []
+        runtimeAdmission: NOT_ADMITTED
+        ownerDefinitionScope: DEFINITION_ONLY; NO_RUNTIME_OR_PHASE_ACCEPTANCE
+  - id: media.action.open-stream
+    label: Open a new stream session
+    actorRefs:
+      - media.creator
+      - media.operator
+    sourceRef: .product-experience/pdp-3-product-experience/api/api-registry.yaml#ownerDefinedCanonicalBindings/@id=media.http.open-stream.v2
+    actionRole: EXPLICIT_USER_REQUEST
+    semanticRole: DOMAIN_OPERATION
+    capabilityRefs: [media.stream.session.open]
+    requirementRefs: [MEDIA-REQ-CAP-STREAM]
+    domainObjectRefs:
+      - media.domain.stream-session
+    stateRefs:
+      - .product-experience/pdp-1-domain-data/states.yaml#media-stream-session
+    authorityRefs:
+      - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes.identityScope
+      - .product-experience/pdp-1-domain-data/privacy.yaml#ownerDefinedPdp10Boundary.effectBoundary
+      - .product-experience/pdp-1-domain-data/privacy.yaml#ownerDefinedPdp10Boundary.duplicateEffectPrevention
+      - .product-experience/pdp-1-domain-data/privacy.yaml#ownerDefinedPdp10Boundary.consentRevocation
+    operationRef: media.operation.capability.media-stream-session-open
+    operationKind: COMMAND
+    requestSemantics:
+      requiredInputs:
+        hostContext:
+          - field: tenantId
+            source: HOST_ATTESTED_TRUSTED_CONTEXT
+          - field: principalId
+            source: HOST_ATTESTED_TRUSTED_CONTEXT
+          - field: delegationRefs
+            source: HOST_ATTESTED_TRUSTED_CONTEXT
+        requestBody:
+          - input1.payload.sessionDisposition
+          - input1.payload.sourceRef
+          - input1.payload.sequenceStart
+          - input1.payload.clockDomainRef
+          - input2.payload.purposeRef
+          - input2.payload.rightsEvidenceRefs
+          - input2.payload.consentRef
+          - input2.payload.retentionPolicyRef
+          - input2.payload.policyDecisionRef
+          - requestId
+        serverDerived:
+          - field: requestFingerprint
+            source: SERVER_COMPUTED_FROM_TRUSTED_IDENTITY_AND_CANONICAL_REQUEST_BODY
+            callerMaySupply: false
+      identityScope: trusted tenant/principal and exact request identity from the host; no caller-body identity
+      sourceContractRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-stream-session-open
+      requestDisposition: CREATE_NEW only; RESUME_EXISTING remains NOT_ADMITTED under PXD-260
+    effect: Request a new stream session only with sessionDisposition CREATE_NEW and all exact source, initial-sequence, clock-domain, rights, consent, and current authority inputs. A session fact is created only when the owner commits the new OPEN session and its V016 intent together; no frame is sent by this action.
+    finality: An authoritative receipt for the exact committed CREATE_NEW OPEN session and V016 intent is required to establish media.stream.opened. Dispatch, transport acknowledgement, RESUME_EXISTING, idempotent replay, failed insert, or a missing or ambiguous receipt establishes no new open fact; preserve UNKNOWN_OUTCOME where finality is unknown.
+    failureRecovery: Missing, unknown, stale, denied, or conflicting source, clock, rights, consent, trusted identity, or policy evidence fails closed before effect. After an ambiguous result, reconcile the same requestId and canonical payload fingerprint; never blind-retry or send a frame.
+    sourceDefinitionDecisionRef: .product-experience/decision-log.md#PXD-260
+    runtimeAdmission: NOT_ADMITTED
+    independentAcceptance: OPEN
+    preconditions:
+      - request uses CREATE_NEW; RESUME_EXISTING remains NOT_ADMITTED
+      - host supplies trusted tenant, principal, and required delegation context
+      - exact sourceRef, sequenceStart, and clockDomainRef are present and validated
+      - sourceRef is preserved as an exact opaque versioned identity, not normalized into an artifact digest, cursor, clock, or rights claim
+      - sequenceStart is the first Media frame sequence and is independent of source cursor and acknowledgement revision
+      - clockDomainRef is identity only and does not qualify clock accuracy or mapping
+      - purpose, current rights evidence, consent, and policy decision are present and current at the effect boundary
+      - capability, profile, license, policy, resource, and deployment admission are checked before effect
+      - unknown or unavailable evidence holds before effect; no provider or runtime admission is inferred
+    reversible: null
+    failure: Missing, unknown, stale, denied, or conflicting source, clock, rights, consent, trusted identity, or policy evidence fails closed before effect. After an ambiguous result, reconcile the same requestId and canonical payload fingerprint; never blind-retry or send a frame.
+    confirmation:
+      required: null
+      requirement: UNRESOLVED; source does not define a user-confirmation requirement for this action.
+    actionDefinitionSemantics:
+      actionRef: media.action.open-stream
+      operationRef: media.operation.capability.media-stream-session-open
+      sourceDecisionRef: .product-experience/decision-log.md#PXD-260
+      reviewDecisionRef: null
+      grammarDecisionRef: null
+      runtimeAdmission: NOT_ADMITTED
+      reversibility:
+        kind: UNKNOWN
+        scope: PXD-260 defines source identity and initial sequence binding only; it does not establish whether session creation is reversible.
+      publicBooleanDisposition: PUBLIC_BOOLEAN_NOT_REPRESENTABLE
+      publicEffect: null
+      publicFinality: null
+      sourceEnvelope:
+        operationContractRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts.records/media.operation.capability.media-stream-session-open
+        operationRef: media.operation.capability.media-stream-session-open
+        operationKind: COMMAND
+        capabilityRef: media.stream.session.open
+        domainObjectRefs:
+          - media.domain.stream-session
+        stateRefs:
+          - .product-experience/pdp-1-domain-data/states.yaml#media-stream-session
+        authorityRefs:
+          - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes.identityScope
+          - .product-experience/pdp-1-domain-data/privacy.yaml#ownerDefinedPdp10Boundary.effectBoundary
+          - .product-experience/pdp-1-domain-data/privacy.yaml#ownerDefinedPdp10Boundary.duplicateEffectPrevention
+          - .product-experience/pdp-1-domain-data/privacy.yaml#ownerDefinedPdp10Boundary.consentRevocation
+        requirementRefs: [MEDIA-REQ-CAP-STREAM]
+        profileRef: media.capability-profile.media-stream
+        requiredInputBindings:
+          hostContext:
+            - tenantId: HOST_ATTESTED_TRUSTED_CONTEXT
+            - principalId: HOST_ATTESTED_TRUSTED_CONTEXT
+            - delegationRefs: HOST_ATTESTED_TRUSTED_CONTEXT
+          requestBody:
+            - input1.payload.sessionDisposition
+            - input1.payload.sourceRef
+            - input1.payload.sequenceStart
+            - input1.payload.clockDomainRef
+            - input2.payload.purposeRef
+            - input2.payload.rightsEvidenceRefs
+            - input2.payload.consentRef
+            - input2.payload.retentionPolicyRef
+            - input2.payload.policyDecisionRef
+            - requestId
+          serverDerived:
+            requestFingerprint: SERVER_COMPUTED_FROM_TRUSTED_IDENTITY_AND_CANONICAL_BODY; CALLER_MAY_NOT_SUPPLY
+        sourceEffect: Request a new stream session only with sessionDisposition CREATE_NEW and all exact source, initial-sequence, clock-domain, rights, consent, and current authority inputs. A session fact is created only when the owner commits the new OPEN session and its V016 intent together; no frame is sent by this action.
+        sourceFinality: An authoritative receipt for the exact committed CREATE_NEW OPEN session and V016 intent is required to establish media.stream.opened. Dispatch, transport acknowledgement, RESUME_EXISTING, idempotent replay, failed insert, or a missing or ambiguous receipt establishes no new open fact; preserve UNKNOWN_OUTCOME where finality is unknown.
+        sourceRecovery: Missing, unknown, stale, denied, or conflicting source, clock, rights, consent, trusted identity, or policy evidence fails closed before effect. After an ambiguous result, reconcile the same requestId and canonical payload fingerprint; never blind-retry or send a frame.
+        scopeStatus: PXD-260-source-binding-only; independent-PDP1-PDP3-review-open; runtime-NOT_ADMITTED
+        implementationState: UNKNOWN
+        qualificationState: NOT_EVALUATED
+        runtimeAdmission: NOT_ADMITTED
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation.capability.media-stream-session-open
+        actorRefs:
+          - media.creator
+          - media.operator
+        preconditions:
+          - request uses CREATE_NEW; RESUME_EXISTING remains NOT_ADMITTED
+          - host supplies trusted tenant, principal, and required delegation context
+          - exact sourceRef, sequenceStart, and clockDomainRef are present and validated
+          - sourceRef is preserved as an exact opaque versioned identity, not normalized into an artifact digest, cursor, clock, or rights claim
+          - sequenceStart is the first Media frame sequence and is independent of source cursor and acknowledgement revision
+          - clockDomainRef is identity only and does not qualify clock accuracy or mapping
+          - purpose, current rights evidence, consent, and policy decision are present and current at the effect boundary
+          - capability, profile, license, policy, resource, and deployment admission are checked before effect
+          - unknown or unavailable evidence holds before effect; no provider or runtime admission is inferred
+        effect: Request a new stream session only with sessionDisposition CREATE_NEW and all exact source, initial-sequence, clock-domain, rights, consent, and current authority inputs. A session fact is created only when the owner commits the new OPEN session and its V016 intent together; no frame is sent by this action.
+        finality: An authoritative receipt for the exact committed CREATE_NEW OPEN session and V016 intent is required to establish media.stream.opened. Dispatch, transport acknowledgement, RESUME_EXISTING, idempotent replay, failed insert, or a missing or ambiguous receipt establishes no new open fact; preserve UNKNOWN_OUTCOME where finality is unknown.
+        failure: Missing, unknown, stale, denied, or conflicting source, clock, rights, consent, trusted identity, or policy evidence fails closed before effect. After an ambiguous result, reconcile the same requestId and canonical payload fingerprint; never blind-retry or send a frame.
+      typedDefinition:
+        ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-260
+        semanticRole: DOMAIN_OPERATION
+        effectKind: UNRESOLVED_PUBLIC_TAXONOMY
+        reversibilityDisposition: UNKNOWN
+        confirmationDisposition: UNRESOLVED
+        confirmationRequirement: null
+        actorRefs:
+          - media.creator
+          - media.operator
+        applicabilityGuards:
+          - request uses CREATE_NEW; RESUME_EXISTING remains NOT_ADMITTED
+          - host supplies trusted tenant, principal, and required delegation context
+          - exact sourceRef, sequenceStart, and clockDomainRef are present and validated
+          - sourceRef is preserved as an exact opaque versioned identity, not normalized into an artifact digest, cursor, clock, or rights claim
+          - sequenceStart is the first Media frame sequence and is independent of source cursor and acknowledgement revision
+          - clockDomainRef is identity only and does not qualify clock accuracy or mapping
+          - purpose, current rights evidence, consent, and policy decision are present and current at the effect boundary
+          - capability, profile, license, policy, resource, and deployment admission are checked before effect
+          - unknown or unavailable evidence holds before effect; no provider or runtime admission is inferred
+        effect: Request a new stream session only with sessionDisposition CREATE_NEW and all exact source, initial-sequence, clock-domain, rights, consent, and current authority inputs. A session fact is created only when the owner commits the new OPEN session and its V016 intent together; no frame is sent by this action.
+        sourceReversibleValue: null
+        finality: An authoritative receipt for the exact committed CREATE_NEW OPEN session and V016 intent is required to establish media.stream.opened. Dispatch, transport acknowledgement, RESUME_EXISTING, idempotent replay, failed insert, or a missing or ambiguous receipt establishes no new open fact; preserve UNKNOWN_OUTCOME where finality is unknown.
+        failureRecovery: Missing, unknown, stale, denied, or conflicting source, clock, rights, consent, trusted identity, or policy evidence fails closed before effect. After an ambiguous result, reconcile the same requestId and canonical payload fingerprint; never blind-retry or send a frame.
+        domainOperationDisposition: OWNER_DEFINED_EXACT_OPERATION_REFERENCE
+        exactOperationRefs:
+          - media.operation.capability.media-stream-session-open
+        operationRef: media.operation.capability.media-stream-session-open
         orderedOperationRefs: []
         runtimeAdmission: NOT_ADMITTED
         ownerDefinitionScope: DEFINITION_ONLY; NO_RUNTIME_OR_PHASE_ACCEPTANCE

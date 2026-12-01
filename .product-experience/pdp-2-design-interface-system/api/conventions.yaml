@@ -284,6 +284,32 @@ ownerDefinedDevelopmentOnlyApiCandidate:
           scope: J-13 local GLB download/readback only; this does not add an operation to PXD-232's seven route/SDK pairs
           runtimeAdmission: NOT_ADMITTED
           journeyAcceptance: OPEN
+    - path: /dev/v1/artifacts/uploads/{uploadId}/completion
+      disposition: J-02 DEV_ONLY projection of the existing P1 completion owner result; supporting route outside PXD-232's seven canonical route/SDK pairs
+      ownerDefinedConsumerBindings:
+        - id: media.dev.http-support.j02-exact-version-handoff.v1
+          decisionRef: .product-experience/decision-log.md#PXD-286
+          journeyRef: J-02
+          operationRef: media.operation-slice.complete-upload
+          method: POST
+          request:
+            pathInput: uploadId of the same tenant/principal-owned J-02 upload
+            body: absent
+            query: absent
+            trustedScope: verified DEV_ONLY host tenant and principal; caller identity fields are not accepted
+            endpointConstraint: HTTP-or-HTTPS-loopback-only
+            currentPermissions: [media:artifact:write, media:artifact:read]
+          ownerResult:
+            sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.complete-upload/ownerWireSchema/resultSchema
+            projection: preserve the exact P1 result envelope; expose only the artifact-version-reference-only-after-owner-confirmed-registration output with required artifactId and opaque versionId
+            effectBoundary: invoke the existing P1 completion command; first-call finalization retains its existing effect, while response projection adds no separate mutation
+            replay: call the same P1 completion operation for the same uploadId; a completed replay returns the original owner tuple
+            unknown: preserve UNKNOWN_OUTCOME with no artifact output; reconcile only the same uploadId
+          refusal: missing current upload-write or artifact-read permission, caller-scope absence, incomplete/rejected upload, malformed owner result, or unavailable completion prevents version exposure
+          negativeCases: [caller-supplied-tenant-or-principal, caller-supplied-version-or-digest, latest-alias, sha-derived-versionId, different-upload-after-unknown, bytes-or-objectReference-exposure, metadata-as-source-use-authority]
+          canonicalApi: unchanged
+          runtimeAdmission: NOT_ADMITTED
+          journeyAcceptance: OPEN
     - path: /dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata
       disposition: project-scoped DEV_ONLY metadata selector read; excluded from PXD-232's seven route/SDK operation pairs
       ownerDefinedConsumerBindings:
@@ -546,6 +572,104 @@ ownerDefinedDevelopmentOnlyApiCandidate:
           journeyAcceptance: OPEN
     - path: /dev/v1/creative-outputs/{audio-repairs,simulations,spatial-glb}
       disposition: creative-output creation routes; excluded from PXD-232's seven operations
+    - path: /dev/v1/jobs/{jobId}/reconcile-outcome
+      disposition: supporting J-20 recovered-result reconciliation command; excluded from PXD-232 route/SDK pairs and every production manifest
+      ownerDefinedConsumerBindings:
+        - id: media.dev.http-support.j20-reconcile-job-outcome.v1
+          decisionRef: .product-experience/decision-log.md#PXD-284
+          journeyRef: J-20
+          screenRef: media.view.job-status
+          actionRef: media.action.reconcile-job-outcome
+          operationRef: media.operation-slice.reconcile-job-outcome
+          method: POST
+          path: /dev/v1/jobs/{jobId}/reconcile-outcome
+          requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+          resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/resultSchema
+          request:
+            contentType: application/json
+            requiredFields: [requestId, expectedJobVersion]
+            additionalProperties: false
+            pathJobId: exact existing OUTCOME_UNKNOWN job targeted by the command; it is the jobId in the P1 owner request and is never repeated or overridden in the body
+            body: closed object containing only requestId and expectedJobVersion
+            trustedScope: tenant and principal come only from the currently verified DEV_ONLY host identity; caller identity headers and body fields are forbidden
+            hostProfile: loopback-only DEV_ONLY host
+            currentPermissions: [media:job:reconcile]
+            permissionSourceRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome/preconditions/0
+            authorizationSourceRef: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile
+            enforcement: recheck current permission for the exact authenticated tenant/principal, jobId, operation, and recovered-output package-finalization purpose at invocation and atomically at package metadata registration and T05 terminal finalization
+            currentAuthority: host independently verifies job scope, exact persisted accepted request snapshot/fingerprint, exact persisted attempt, authoritative provider finality, current source-use rights for the exact persisted input version and package purpose, package-registration authority, and current host-owned fence; no evidence is caller supplied
+          effect: reconcile only the exact already-produced provider result, register its exact package/output manifest under current authority, and commit the existing job through T04/T05 after exact terminal readback; never dispatch provider work or create an attempt
+          response:
+            schema: exact P1 reconcile-job-outcome result schema
+            finality: SUCCEEDED only after exact output manifest, registration receipt, T04/T05 transition, and terminal readback agree; REJECTED and UNKNOWN_OUTCOME claim no output or package registration
+            omittedCallerAuthority: [tenant, principal, attemptId, providerReceipt, sourceRightsDecision, outputManifest, artifactVersion, terminalStatus]
+          refusal:
+            INVALID_REQUEST: malformed-or-extra-body-field-or-invalid-path-jobId
+            ACCESS_DENIED: missing-or-untrusted-current-identity-or-current-effect-authority
+            JOB_NOT_FOUND_IN_CALLER_SCOPE: absent-or-foreign-job-without-global-existence-detail
+            VERSION_CONFLICT: expectedJobVersion-or-current-fence-is-stale
+            IDEMPOTENCY_CONFLICT: same-tenant-principal-job-requestId-reused-with-different-fingerprint
+            PROVIDER_OUTCOME_UNKNOWN: exact-provider-finality-is-not-authoritatively-SUCCEEDED
+            RIGHTS_OR_CONSENT_DENIED: exact-current-source-rights-or-package-registration-authority-is-missing-or-denied
+            UNKNOWN_OUTCOME: registration-or-terminal-readback-cannot-be-confirmed; preserve-private-output-and-do-not-redispatch
+            UNAVAILABLE: required-owner-or-evidence-source-is-unavailable
+          boundary: DEV_ONLY supporting transport for the PXD-284 owner operation; it is not a status query, retry, canonical route, or permission to claim production behavior
+          canonicalApi: unchanged; no route or schema is added to /api/v1
+          productionManifest: excluded from config/route-manifest.json and contracts/openapi/media.yaml
+          pairCount: excluded from PXD-232 route/SDK pair population
+          runtimeAdmission: NOT_ADMITTED
+          journeyAcceptance: OPEN
+  supportingRoutes:
+    - id: media.api.dev-review-comment.v1
+      authorityDecisionRef: .product-experience/decision-log.md#PXD-287
+      disposition: DEV_ONLY supporting comment append candidate for the existing exact-version review screen; not one of the seven PXD-232 route/SDK pairs
+      operationRef: media.operation.action.record-review-comment
+      method: POST
+      path: /dev/v1/reviews/{caseId}/comments
+      request:
+        additionalProperties: false
+        requiredFields: [requestId, expectedCaseRevision, text, disposition]
+        optionalFields: [annotation]
+        bindingFieldLimits: annotation is accepted by the raw route but is not defined by P1 and must be absent for this operation binding; P1 payload.category has no route field and payload.anchorRef has no route mapping, so both remain unrepresented.
+        fieldConstraints: {requestId: tenant-principal-scoped opaque key, expectedCaseRevision: integer >= 0, text: nonblank sanitized text up to 10000 characters, disposition: [OPEN, RESOLVED, NEEDS_OWNER_RESPONSE]}
+        annotationShape: optional closed object containing timeRange (exact rational time pair) and/or roi (normalized x/y/width/height); no extra fields
+        bindingScope: J-21 maps ARTIFACT_VERSION review cases only. The DEV_ONLY handler also accepts PROJECT_REVISION cases, but that behavior is outside this binding; admission requires server-side enforcement of the artifact-only scope.
+        pathCaseId: owner-issued reviewCaseId resolved under the authenticated tenant/principal; no caller case substitution
+        expectedCaseRevision: nonnegative integer compare-and-set against the current review case revision; independent of the immutable artifactVersionId
+        payloadMapping: adapt P1 payload.commentText once to runtime text; require reviewPayload.commentText to match it exactly; map reviewPayload.disposition to runtime disposition. P1 payload.category has no route field and payload.anchorRef has no route mapping; raw-route annotation has no P1 source. Do not drop, default, or infer these fields; request parity is NOT_EQUIVALENT until explicit source-backed mappings are defined.
+        targetMapping: exactTarget, expectedParentOrRevision, reviewSubjectRef, and reviewCaseId are resolved from the scoped owner-issued review case; the exact target and review subject must equal the same immutable ArtifactVersionRef
+        explicitConfirmation: client-intent convention; the client must show the exact ArtifactVersionRef and append effect before the Record Comment POST. The handler does not verify UI provenance and currently supplies confirmed=true internally, so this does not satisfy host-enforced P1 confirmation
+        trustedScope: tenant and principal come only from the verified DEV_ONLY host identity; caller identity headers and body fields are forbidden
+        hostProfile: require a loopback-only DEV_ONLY review host binding; MediaDevReviewRoutes itself does not enforce loopback
+        currentPermissions: media:project:dev:write and media:artifact:read for this artifact-version binding
+        reviewerAuthority: require the case owner or a currently assigned, unexpired reviewer allowed to append a comment; recheck authority at the effect boundary
+        currentness: retain CURRENT or STALE for the exact immutable subject; UNKNOWN or unavailable currentness remains unresolved and cannot be represented as current
+        idempotency: authenticated tenant/principal plus requestId; same fingerprint returns the original append record and resulting caseRevision; changed request conflicts
+      response:
+        rawDevelopmentFields: [requestId, reviewCaseId, subject, appendRecordId, caseRevision, currentness, establishesApproval, replayed, observedAt]
+        auxiliaryFields: [schema, note, scope]
+        observedAtMeaning: timestamp of the original persisted append record; replay returns the same record time
+        finality: confirms only the append record and resulting case revision; establishesApproval is always false; a comment never authorizes delivery or mutates the reviewed version
+        p1EnvelopeParity: NOT_EQUIVALENT; the existing route flattens receipt fields and lacks the closed P1 ownerReceipt envelope, so an exact adapter and independent transport verification are required before operation admission
+      refusal:
+        INVALID_REQUEST: malformed, extra, or invalid body/path fields
+        REVIEW_ACCESS_DENIED: caller is not authorized for the scoped review case or exact subject
+        REVIEWER_NOT_ASSIGNED: reviewer assignment is missing or revoked
+        REVIEW_ASSIGNMENT_EXPIRED: reviewer assignment has expired
+        ARTIFACT_PERMISSION_REQUIRED: current artifact-read permission is missing for an artifact-version case
+        REVIEW_CASE_NOT_FOUND: case is absent from the caller's tenant/principal scope
+        REVIEW_SUBJECT_NOT_FOUND: the exact immutable subject cannot be resolved
+        REVIEW_CASE_REVISION_CONFLICT: expectedCaseRevision is stale
+        REVIEW_REQUEST_ID_REUSED: requestId is reused with a different canonical comment fingerprint
+        REVIEW_AUTHORITY_CHANGED: reviewer authority changed during the append
+        REVIEW_REVISION_EXHAUSTED: the case revision cannot advance
+        REVIEW_UNAVAILABLE: append/currentness outcome is not confirmable; reconcile only with the same requestId and fingerprint
+        hostErrors: shared DEV_ONLY handler may also return UNAUTHENTICATED, RUNTIME_NOT_READY, DEV_ONLY_TOKEN_FORBIDDEN, FORBIDDEN, METHOD_NOT_ALLOWED, or NOT_FOUND
+      boundary: supporting development transport only; canonical /api/v1 routes and schemas are unchanged
+      productionManifest: excluded from config/route-manifest.json and contracts/openapi/media.yaml
+      pairCount: excluded from PXD-232's seven route/SDK pairs
+      runtimeAdmission: NOT_ADMITTED
+      journeyAcceptance: OPEN
   acceptanceEffect: none
   productionAdmission: NOT_ADMITTED
   implementationStatus: NOT_ASSERTED

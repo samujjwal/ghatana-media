@@ -45,7 +45,7 @@ function expectedSourcePreservation(leaf) {
     && !/(intent|query|context|request|condition)/iu.test(sourceType));
   const outputs = leaf.outputArtifactTypes.join(" ");
   const sourceDerivedOutput = /(derived-|candidate-|versioned-animation|versioned-composition|versioned-edited|alignment-map-and-derived|source-grounded-cross-modal|transcript-draft)/iu.test(outputs)
-    || ["media.artifact.derive", "media.artifact.output.register"].includes(leaf.id);
+    || ["media.artifact.derive", "media.artifact.output.register", "media.project.restore"].includes(leaf.id);
   return requiredSource && sourceDerivedOutput;
 }
 function validateJobSubmitIdempotencyExpiry(leaf) {
@@ -129,6 +129,21 @@ const metricOutputByCapability = new Map([
 const sourceCache = new Map();
 function resolveSourceRef(ref) {
   const [sourcePath, pointer = ""] = ref.split("#", 2);
+  if (ref === ".product-experience/decision-log.md#PXD-279") {
+    const source = readFileSync(resolve(root, sourcePath), "utf8");
+    const heading = /^### PXD-279 — Define exact project-revision restore semantics$/mu;
+    const match = heading.exec(source);
+    if (!match) return undefined;
+    const nextDecision = source.indexOf("\n### ", match.index + match[0].length);
+    return source.slice(match.index, nextDecision < 0 ? source.length : nextDecision);
+  }
+  if (ref === ".product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.project-revision/timelineSnapshotBinding/restore") {
+    if (!sourceCache.has(sourcePath)) {
+      sourceCache.set(sourcePath, parse(readFileSync(resolve(root, sourcePath), "utf8")));
+    }
+    const projectRevision = sourceCache.get(sourcePath).objects?.find((object) => object.id === "media.domain.project-revision");
+    return projectRevision?.timelineSnapshotBinding?.restore;
+  }
   if (!sourcePath.startsWith(".product-experience/pdp-0-product-truth/")) return undefined;
   if (!sourceCache.has(sourcePath)) {
     sourceCache.set(sourcePath, parse(readFileSync(resolve(root, sourcePath), "utf8")));
@@ -147,6 +162,14 @@ function resolveSourceRef(ref) {
 const canonicalCapabilityIds = new Set(resolveSourceRef(".product-experience/pdp-0-product-truth/capability-leaf-review.yaml#ownerCapabilityLeafAdjudication/records")
   .map(({ capabilityRef }) => capabilityRef));
 const canonicalCapabilities = (catalog) => catalog.capabilities.filter(({ id }) => canonicalCapabilityIds.has(id));
+
+test("resolves the exact external project-restore source anchors", () => {
+  const decision = resolveSourceRef(".product-experience/decision-log.md#PXD-279");
+  const restore = resolveSourceRef(".product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.project-revision/timelineSnapshotBinding/restore");
+  assert.match(decision, /^### PXD-279 — Define exact project-revision restore semantics/mu);
+  assert.match(decision, /Restore one exact committed target ProjectRevision/u);
+  assert.equal(restore, "restore-creates-one-successor-ProjectRevision-containing-the-selected-historical-project-content; changed-timeline-content-gets-a-new-semanticVersionId");
+});
 
 function validateOutcomePopulation(catalog, actorCatalog) {
   const definitions = catalog?.capabilities;
@@ -244,7 +267,9 @@ test("P0 capability outcomes state exact result meaning without operation claims
   assert.equal(validateOutcomePopulation(catalog, actors), true);
   const canonicalLeaves = canonicalCapabilities(catalog);
   assert.equal(canonicalLeaves.length, 462);
-  assert.equal(catalog.capabilities.length, 469, "seven proposals remain outside the owner-adjudicated outcome population");
+  assert.equal(catalog.capabilities.length, 470, "seven PXD-207 proposals and one PXD-283 successor remain outside the historical 462-row outcome population");
+  assert.ok(catalog.capabilities.some(({ id }) => id === "media.job.reconcile-outcome"));
+  assert.equal(canonicalCapabilityIds.has("media.job.reconcile-outcome"), false, "PXD-283 does not expand the historical outcome population");
   assert.equal(new Set(canonicalLeaves.map(({ outcome }) => outcome)).size, 462);
   assert.equal(canonicalLeaves.filter(({ outcome }) => outcome.includes(genericOutcome)).length, 0);
   assert.equal(canonicalLeaves.filter(({ ownerDefinition }) =>

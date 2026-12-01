@@ -419,21 +419,29 @@ export function resolvePdp0CurrentCapabilityPopulation({capabilityLeafReview, ca
   const futureIdSet = new Set(futureIds);
   const capabilityIds = new Set(capabilities.map(({id}) => id));
   const currentCapabilityIds = [...capabilityIds].filter(id => !futureIdSet.has(id));
+  const sourceSuccessorPopulation = campaignExtensionsDocument?.currentDefinitionPopulation?.pdp0SourceSuccessors ?? {};
+  const sourceSuccessorRows = sourceSuccessorPopulation.records ?? [];
+  const sourceSuccessorIds = sourceSuccessorRows.map(({capabilityId}) => capabilityId).filter(Boolean);
   const currentExtensionIds = version.currentVersionExtensionCapabilityIds ?? [];
   const extensionReview = capabilityLeafReview?.currentVersionExtensionOwnerAndTrust;
   const extensionOwnerRows = extensionReview?.ownerAdjudications ?? [];
   const extensionTrustRows = extensionReview?.trustReconstructionDispositions ?? [];
+  const sourceSuccessorReview = extensionReview?.pdp0SourceSuccessors;
+  const sourceSuccessorOwnerRows = sourceSuccessorReview?.ownerAdjudications ?? [];
+  const sourceSuccessorTrustRows = sourceSuccessorReview?.trustReconstructionDispositions ?? [];
   const declaredCurrentCount = version.currentVersionCapabilityLeaves;
-  const declaredTotalCount = version.totalSourceCapabilityDefinitions;
-  // The canonical source currently has no extension promoted into the current
-  // version. The additive AUD-SPEC-002 proposal may select exactly the compile
-  // extension while keeping its owner/trust rows outside the historical 462.
-  // Accept those two explicit states; reject any other population shape.
+  const declaredTotalCount = version.totalSourceCapabilityDefinitions
+    + (sourceSuccessorPopulation.successorCapabilityCount ?? 0);
+  // PXD-226's capability population remains an immutable 469-definition
+  // snapshot. PXD-283 adds one separately counted current P0 source successor
+  // while retaining all 462 historical owner-adjudication rows.
   const expectedCurrentExtensionIds = currentExtensionIds.length === 0
     ? []
     : ['media.recipe.specification.compile'];
   const expectedFutureCount = 7 - expectedCurrentExtensionIds.length;
-  const expectedCurrentCount = 462 + expectedCurrentExtensionIds.length;
+  const expectedPxd226CurrentCount = 462 + expectedCurrentExtensionIds.length;
+  const expectedCurrentCount = expectedPxd226CurrentCount
+    + sourceSuccessorPopulation.successorCapabilityCount;
   const hasCurrentExtension = expectedCurrentExtensionIds.length === 1;
   const expectedDecisionRefs = hasCurrentExtension
     ? ['.product-experience/decision-log.md#PXD-220', '.product-experience/decision-log.md#PXD-221', '.product-experience/decision-log.md#PXD-226']
@@ -459,28 +467,63 @@ export function resolvePdp0CurrentCapabilityPopulation({capabilityLeafReview, ca
   if (JSON.stringify(version.decisionRefs ?? []) !== JSON.stringify(expectedDecisionRefs)) {
     diagnostics.push('version decision refs must include PXD-226 exactly when the compile extension is current');
   }
-  if (declaredTotalCount !== capabilities.length || declaredCurrentCount !== currentCapabilityIds.length
+  const expectedSuccessorIds = ['media.job.reconcile-outcome'];
+  if (sourceSuccessorIds.length !== sourceSuccessorRows.length
+      || JSON.stringify(sourceSuccessorIds) !== JSON.stringify(expectedSuccessorIds)
+      || sourceSuccessorIds.some(id => !capabilityIds.has(id) || futureIdSet.has(id) || currentExtensionIds.includes(id))) {
+    diagnostics.push('PXD-283 source successors must identify the exact additive current capability IDs');
+  }
+  if (sourceSuccessorPopulation.sourceDecisionRef !== '.product-experience/decision-log.md#PXD-283'
+      || sourceSuccessorPopulation.historicalOwnerAdjudicationDenominator !== 462
+      || sourceSuccessorPopulation.successorCapabilityCount !== 1
+      || sourceSuccessorPopulation.aggregateCurrentCapabilityCount !== expectedCurrentCount
+      || sourceSuccessorPopulation.aggregateCapabilityDefinitionCount !== declaredTotalCount) {
+    diagnostics.push('PXD-283 source successor counts must preserve the historical base and exact current additive count');
+  }
+  const extensionReviewMismatch = hasCurrentExtension
+    ? extensionReview?.schemaVersion !== 'media.pdp0.current-version-extension-owner-and-trust.v1'
+      || extensionReview?.population?.historicalBaseCount !== 462
+      || extensionReview?.population?.currentVersionExtensionCount !== 1
+      || extensionReview?.population?.futureVersionExtensionCount !== expectedFutureCount
+      || extensionReview?.population?.currentVersionTotal !== expectedPxd226CurrentCount
+      || extensionOwnerRows.length !== 1 || extensionTrustRows.length !== 1
+      || extensionOwnerRows[0]?.capabilityRef !== 'media.recipe.specification.compile'
+      || extensionTrustRows[0]?.capabilityRef !== 'media.recipe.specification.compile'
+    : extensionReview?.schemaVersion !== 'media.pdp0.current-version-extension-owner-and-trust.v1'
+      || extensionReview?.population?.historicalBaseCount !== 462
+      || extensionReview?.population?.currentVersionExtensionCount !== 0
+      || extensionReview?.population?.futureVersionExtensionCount !== expectedFutureCount
+      || extensionReview?.population?.currentVersionTotal !== expectedPxd226CurrentCount
+      || extensionOwnerRows.length !== 0 || extensionTrustRows.length !== 0;
+  if (declaredTotalCount !== capabilities.length || declaredCurrentCount + sourceSuccessorPopulation.successorCapabilityCount !== currentCapabilityIds.length
       || version.historicalCanonicalCapabilityLeaves !== declaredCurrentCount - currentExtensionIds.length
       || JSON.stringify(currentExtensionIds) !== JSON.stringify(expectedCurrentExtensionIds)
       || version.futureVersionProposalCapabilityLeaves !== expectedFutureCount
       || currentExtensionIds.some(id => futureIdSet.has(id) || !capabilityIds.has(id))
-      || (hasCurrentExtension && (extensionReview?.schemaVersion !== 'media.pdp0.current-version-extension-owner-and-trust.v1'
-        || extensionReview?.population?.historicalBaseCount !== 462 || extensionReview?.population?.currentVersionExtensionCount !== 1
-        || extensionReview?.population?.futureVersionExtensionCount !== expectedFutureCount || extensionReview?.population?.currentVersionTotal !== expectedCurrentCount
-        || extensionOwnerRows.length !== 1 || extensionTrustRows.length !== 1
-        || extensionOwnerRows[0]?.capabilityRef !== 'media.recipe.specification.compile'
-        || extensionTrustRows[0]?.capabilityRef !== 'media.recipe.specification.compile'))
-      || (!hasCurrentExtension && (extensionReview !== undefined || extensionOwnerRows.length !== 0 || extensionTrustRows.length !== 0))) {
+      || extensionReviewMismatch) {
     diagnostics.push('current-version and future-version capability populations do not match the source definitions');
+  }
+  if (sourceSuccessorReview?.sourceOwnerDecisionRef !== '.product-experience/decision-log.md#PXD-283'
+      || sourceSuccessorReview?.population?.historicalBaseCount !== 462
+      || sourceSuccessorReview?.population?.pxd226CurrentVersionTotal !== expectedPxd226CurrentCount
+      || sourceSuccessorReview?.population?.pxd226TotalCapabilityDefinitions !== 469
+      || sourceSuccessorReview?.population?.successorCapabilityCount !== 1
+      || sourceSuccessorReview?.population?.aggregateCurrentVersionTotal !== expectedCurrentCount
+      || sourceSuccessorReview?.population?.aggregateCapabilityDefinitions !== declaredTotalCount
+      || sourceSuccessorOwnerRows.length !== 1 || sourceSuccessorTrustRows.length !== 1
+      || sourceSuccessorOwnerRows[0]?.capabilityRef !== 'media.job.reconcile-outcome'
+      || sourceSuccessorTrustRows[0]?.capabilityRef !== 'media.job.reconcile-outcome') {
+    diagnostics.push('PXD-283 source successor owner and trust records must bind the exact additive current capability');
   }
   const historicalOwnerRows = capabilityLeafReview?.ownerCapabilityLeafAdjudication?.records ?? [];
   if (historicalOwnerRows.length !== 462) diagnostics.push('historical owner-adjudication population must remain exactly 462');
-  const ownerRows = [...historicalOwnerRows, ...extensionOwnerRows];
+  const ownerRows = [...historicalOwnerRows, ...extensionOwnerRows, ...sourceSuccessorOwnerRows];
   const currentRows = ownerRows.filter(row => currentCapabilityIds.includes(row.capabilityRef));
   const nonCurrentRows = ownerRows.filter(row => !currentCapabilityIds.includes(row.capabilityRef));
   if (nonCurrentRows.length) diagnostics.push('active owner adjudications include deferred or unknown capability IDs');
   return {ok: diagnostics.length === 0, diagnostics, capabilities, capabilityIds, currentCapabilityIds, declaredCurrentCount,
     declaredTotalCount, futureIds, futureIdSet, currentExtensionIds, extensionOwnerRows, extensionTrustRows,
+    sourceSuccessorIds, sourceSuccessorOwnerRows, sourceSuccessorTrustRows,
     historicalOwnerRows, ownerRows, currentRows, nonCurrentRows};
 }
 

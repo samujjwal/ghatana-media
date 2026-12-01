@@ -25,6 +25,40 @@ export function resolveExperienceDefinitionSemantics(actions, recoveryContracts,
     ['media.action.save-caption-version', 'media.operation.caption-version-write'],
     ['media.action.compare-caption-versions', 'media.operation.caption-version-read'],
   ]);
+  const pxd281ActionMappings = new Map([
+    ['media.action.select-project-source-version', {
+      ownerDecisionRef: '.product-experience/decision-log.md#PXD-272',
+      operationRef: 'media.operation-slice.inspect-project-source-metadata',
+      operationKind: 'QUERY',
+    }],
+    ['media.action.run-dev-only-simulation', {
+      ownerDecisionRef: '.product-experience/decision-log.md#PXD-273',
+      operationRef: 'media.operation-slice.run-dev-only-simulation',
+      operationKind: 'COMMAND',
+    }],
+    ['media.action.restore-observed-project-revision', {
+      ownerDecisionRef: '.product-experience/decision-log.md#PXD-280',
+      operationRef: 'media.operation.capability.media-project-restore',
+      operationKind: 'COMMAND',
+    }],
+  ]);
+  const pxd281DecisionRef = '.product-experience/decision-log.md#PXD-281';
+  const pxd285ActionMappings = new Map([
+    ['media.action.reconcile-job-outcome', {
+      ownerDecisionRef: '.product-experience/decision-log.md#PXD-285',
+      operationRef: 'media.operation-slice.reconcile-job-outcome',
+      operationKind: 'COMMAND',
+    }],
+  ]);
+  const pxd285DecisionRef = '.product-experience/decision-log.md#PXD-285';
+  const pxd260ActionMappings = new Map([
+    ['media.action.open-stream', {
+      ownerDecisionRef: '.product-experience/decision-log.md#PXD-260',
+      operationRef: 'media.operation.capability.media-stream-session-open',
+      operationKind: 'COMMAND',
+    }],
+  ]);
+  const pxd260DecisionRef = '.product-experience/decision-log.md#PXD-260';
   // These three records are previously reviewed, bounded public projections.
   // Typed PDP-075 overlays may extend the source, but may not rewrite their
   // historical identity, evidence chain, or accepted public records.
@@ -59,6 +93,8 @@ export function resolveExperienceDefinitionSemantics(actions, recoveryContracts,
   for (const action of actions) {
     const definition = action.actionDefinitionSemantics;
     if (!definition) continue;
+    const pxd260ActionMapping = pxd260ActionMappings.get(action.id);
+    const pxd285ActionMapping = pxd285ActionMappings.get(action.id);
     const typed = definition.typedDefinition;
     if (typed) {
       const envelope = definition.sourceEnvelope;
@@ -80,9 +116,39 @@ export function resolveExperienceDefinitionSemantics(actions, recoveryContracts,
         && typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-280'
         && typed.exactOperationRefs?.length === 1
         && typed.exactOperationRefs[0] === 'media.operation.capability.media-project-restore';
+      const pendingJobOutcomeReconciliationDefinition = action.id === 'media.action.reconcile-job-outcome'
+        && typed.ownerDefinitionDecisionRef === pxd285DecisionRef
+        && typed.semanticRole === 'DOMAIN_OPERATION'
+        && typed.domainOperationDisposition === 'OWNER_DEFINED_EXACT_OPERATION_REFERENCE'
+        && typed.exactOperationRefs?.join('\0') === pxd285ActionMapping.operationRef
+        && definition.operationRef === pxd285ActionMapping.operationRef
+        && typed.applicabilityGuards?.join('\0') === action.preconditions?.join('\0')
+        && typed.effect === action.effect
+        && typed.finality === action.finality
+        && typed.failureRecovery === action.failure
+        && typed.operationRef === pxd285ActionMapping.operationRef
+        && typed.canonicalOperationBindings?.sourceRef
+          === '.product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=' + pxd285ActionMapping.operationRef
+        && typed.canonicalOperationBindings?.operationRef === pxd285ActionMapping.operationRef
+        && typed.canonicalOperationBindings?.operationVersion === 2
+        && typed.canonicalOperationBindings?.operationKind === pxd285ActionMapping.operationKind
+        && typed.canonicalOperationBindings?.runtimeAdmission === 'NOT_ADMITTED';
+      const pendingStreamOpenDefinition = Boolean(pxd260ActionMapping)
+        && typed.ownerDefinitionDecisionRef === pxd260ActionMapping.ownerDecisionRef
+        && typed.semanticRole === 'DOMAIN_OPERATION'
+        && typed.domainOperationDisposition === 'OWNER_DEFINED_EXACT_OPERATION_REFERENCE'
+        && typed.exactOperationRefs?.join('\0') === pxd260ActionMapping.operationRef
+        && definition.operationRef === pxd260ActionMapping.operationRef
+        && action.operationKind === pxd260ActionMapping.operationKind
+        && typed.applicabilityGuards?.join('\0') === action.preconditions?.join('\0')
+        && typed.effect === action.effect
+        && typed.finality === action.finality
+        && typed.failureRecovery === action.failureRecovery
+        && typed.runtimeAdmission === 'NOT_ADMITTED';
       if ((typed.ownerDefinitionDecisionRef !== '.product-experience/decision-log.md#PXD-075'
         && !pendingReconnectDefinition && !pendingFallbackSelectionDefinition && !pendingProjectSourceVersionSelectionDefinition
-        && !pendingDevOnlySimulationDefinition && !pendingObservedProjectRevisionRestoreDefinition)
+        && !pendingDevOnlySimulationDefinition && !pendingObservedProjectRevisionRestoreDefinition
+        && !pendingJobOutcomeReconciliationDefinition && !pendingStreamOpenDefinition)
         || definition.actionRef !== action.id
         || !envelope
         || role !== typed.semanticRole
@@ -93,9 +159,7 @@ export function resolveExperienceDefinitionSemantics(actions, recoveryContracts,
         || typed.effect !== action.effect
         || typed.sourceReversibleValue !== action.reversible
         || typed.finality !== action.finality
-        || (pendingObservedProjectRevisionRestoreDefinition
-          ? typed.failureRecovery !== action.recovery
-          : typed.failureRecovery !== action.failure)
+        || typed.failureRecovery !== action.failure
         || typed.domainOperationDisposition !== envelope.domainOperationDisposition
         || typed.domainOperationDisposition !== envelope.domainOperationDisposition
         || typed.exactOperationRefs?.join('\0') !== envelope.exactOperationRefs?.join('\0')
@@ -134,12 +198,134 @@ export function resolveExperienceDefinitionSemantics(actions, recoveryContracts,
         continue;
       }
       const mapping = taxonomyByAction.get(action.id);
+      const pxd281ActionMapping = pxd281ActionMappings.get(action.id);
+      if (pxd260ActionMapping) {
+        const expectedOperationRefs = [pxd260ActionMapping.operationRef];
+        const operationFactsMatch = Array.isArray(mapping?.canonicalOperationFacts)
+          && mapping.canonicalOperationFacts.length === 1
+          && mapping.canonicalOperationFacts[0]?.operationRef === pxd260ActionMapping.operationRef
+          && mapping.canonicalOperationFacts[0]?.operationKind === pxd260ActionMapping.operationKind;
+        const envelopeOperationFactsMatch = Array.isArray(mapping?.sourceEnvelopeFacts?.operationKindFacts)
+          && mapping.sourceEnvelopeFacts.operationKindFacts.length === 1
+          && mapping.sourceEnvelopeFacts.operationKindFacts[0]?.operationRef === pxd260ActionMapping.operationRef
+          && mapping.sourceEnvelopeFacts.operationKindFacts[0]?.operationKind === pxd260ActionMapping.operationKind;
+        const pxd260CandidateValid = mapping
+          && typed.ownerDefinitionDecisionRef === pxd260ActionMapping.ownerDecisionRef
+          && definition.sourceDecisionRef === pxd260ActionMapping.ownerDecisionRef
+          && typed.semanticRole === 'DOMAIN_OPERATION'
+          && typed.domainOperationDisposition === 'OWNER_DEFINED_EXACT_OPERATION_REFERENCE'
+          && typed.exactOperationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.actionRef === action.id
+          && mapping.mappingReviewStatus === 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW'
+          && mapping.mappingDecisionRef === pxd260DecisionRef
+          && mapping.publicTaxonomyDisposition === 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW'
+          && mapping.runtimeAdmission === 'NOT_ADMITTED'
+          && mapping.semanticRole === typed.semanticRole
+          && mapping.domainOperationDisposition === typed.domainOperationDisposition
+          && mapping.operationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.sourceEnvelopeOperationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.sourceEnvelopeFacts?.domainOperationDisposition === typed.domainOperationDisposition
+          && mapping.sourceEnvelopeFacts?.operationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.sourceEnvelopeFacts?.runtimeAdmission === 'NOT_ADMITTED'
+          && operationFactsMatch
+          && envelopeOperationFactsMatch
+          && mapping.reversibilityDisposition === 'UNKNOWN'
+          && mapping.confirmationDisposition === 'UNRESOLVED'
+          && mapping.publicEffectCandidate?.kind === 'external-call'
+          && mapping.publicEffectCandidate?.reversibilityDisposition === 'UNKNOWN'
+          && mapping.publicFinalityCandidate?.confirmationDisposition === 'UNRESOLVED'
+          && mapping.publicFinalityCandidate?.undoabilityDisposition === 'UNKNOWN';
+        if (!pxd260CandidateValid) fail(`invalid exact PXD-260 stream-open taxonomy candidate ${action.id}`);
+      }
+      if (pxd281ActionMapping) {
+        const expectedOperationRefs = [pxd281ActionMapping.operationRef];
+        const operationFactsMatch = Array.isArray(mapping?.canonicalOperationFacts)
+          && mapping.canonicalOperationFacts.length === 1
+          && mapping.canonicalOperationFacts[0]?.operationRef === pxd281ActionMapping.operationRef
+          && mapping.canonicalOperationFacts[0]?.operationKind === pxd281ActionMapping.operationKind;
+        const envelopeOperationFactsMatch = Array.isArray(mapping?.sourceEnvelopeFacts?.operationKindFacts)
+          && mapping.sourceEnvelopeFacts.operationKindFacts.length === 1
+          && mapping.sourceEnvelopeFacts.operationKindFacts[0]?.operationRef === pxd281ActionMapping.operationRef
+          && mapping.sourceEnvelopeFacts.operationKindFacts[0]?.operationKind === pxd281ActionMapping.operationKind;
+        const pxd281CandidateValid = mapping
+          && typed.ownerDefinitionDecisionRef === pxd281ActionMapping.ownerDecisionRef
+          && typed.semanticRole === 'DOMAIN_OPERATION'
+          && typed.domainOperationDisposition === 'OWNER_DEFINED_EXACT_OPERATION_REFERENCE'
+          && typed.exactOperationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.actionRef === action.id
+          && mapping.mappingReviewStatus === 'BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED'
+          && mapping.mappingDecisionRef === pxd281DecisionRef
+          && mapping.publicTaxonomyDisposition === 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW'
+          && mapping.runtimeAdmission === 'NOT_ADMITTED'
+          && mapping.semanticRole === typed.semanticRole
+          && mapping.domainOperationDisposition === typed.domainOperationDisposition
+          && mapping.operationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.sourceEnvelopeOperationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.sourceEnvelopeFacts?.domainOperationDisposition === typed.domainOperationDisposition
+          && mapping.sourceEnvelopeFacts?.operationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.sourceEnvelopeFacts?.runtimeAdmission === 'NOT_ADMITTED'
+          && operationFactsMatch
+          && envelopeOperationFactsMatch
+          && mapping.reversibilityDisposition === typed.reversibilityDisposition
+          && mapping.confirmationDisposition === typed.confirmationDisposition
+          && mapping.publicEffectCandidate?.kind === 'external-call'
+          && mapping.publicEffectCandidate?.reversibilityDisposition === typed.reversibilityDisposition
+          && mapping.publicFinalityCandidate?.confirmationDisposition === typed.confirmationDisposition
+          && mapping.publicFinalityCandidate?.undoabilityDisposition === typed.reversibilityDisposition;
+        if (!pxd281CandidateValid) fail(`invalid exact PXD-281 taxonomy candidate ${action.id}`);
+      }
+      if (pxd285ActionMapping) {
+        const expectedOperationRefs = [pxd285ActionMapping.operationRef];
+        const operationFactsMatch = Array.isArray(mapping?.canonicalOperationFacts)
+          && mapping.canonicalOperationFacts.length === 1
+          && mapping.canonicalOperationFacts[0]?.operationRef === pxd285ActionMapping.operationRef
+          && mapping.canonicalOperationFacts[0]?.operationKind === pxd285ActionMapping.operationKind;
+        const envelopeOperationFactsMatch = Array.isArray(mapping?.sourceEnvelopeFacts?.operationKindFacts)
+          && mapping.sourceEnvelopeFacts.operationKindFacts.length === 1
+          && mapping.sourceEnvelopeFacts.operationKindFacts[0]?.operationRef === pxd285ActionMapping.operationRef
+          && mapping.sourceEnvelopeFacts.operationKindFacts[0]?.operationKind === pxd285ActionMapping.operationKind;
+        const pxd285CandidateValid = mapping
+          && typed.ownerDefinitionDecisionRef === pxd285ActionMapping.ownerDecisionRef
+          && typed.semanticRole === 'DOMAIN_OPERATION'
+          && typed.domainOperationDisposition === 'OWNER_DEFINED_EXACT_OPERATION_REFERENCE'
+          && typed.exactOperationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.actionRef === action.id
+          && mapping.mappingReviewStatus === 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW'
+          && mapping.mappingDecisionRef === pxd285DecisionRef
+          && mapping.publicTaxonomyDisposition === 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW'
+          && mapping.runtimeAdmission === 'NOT_ADMITTED'
+          && mapping.semanticRole === typed.semanticRole
+          && mapping.domainOperationDisposition === typed.domainOperationDisposition
+          && mapping.operationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.sourceEnvelopeOperationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.sourceEnvelopeFacts?.domainOperationDisposition === typed.domainOperationDisposition
+          && mapping.sourceEnvelopeFacts?.operationRefs?.join('\0') === expectedOperationRefs.join('\0')
+          && mapping.sourceEnvelopeFacts?.runtimeAdmission === 'NOT_ADMITTED'
+          && operationFactsMatch
+          && envelopeOperationFactsMatch
+          && mapping.reversibilityDisposition === typed.reversibilityDisposition
+          && mapping.confirmationDisposition === typed.confirmationDisposition
+          && mapping.publicEffectCandidate?.kind === 'external-call'
+          && mapping.publicEffectCandidate?.reversibilityDisposition === typed.reversibilityDisposition
+          && mapping.publicFinalityCandidate?.confirmationDisposition === typed.confirmationDisposition
+          && mapping.publicFinalityCandidate?.undoabilityDisposition === typed.reversibilityDisposition;
+        if (!pxd285CandidateValid) fail(`invalid exact PXD-285 taxonomy candidate ${action.id}`);
+      }
       const expectedMappingDecisionRef = action.id === 'media.action.request-live-session-reconnect'
         ? '.product-experience/decision-log.md#PXD-077'
         : action.id === 'media.action.confirm-selected-fallback'
         ? '.product-experience/decision-log.md#PXD-163'
+        : pxd260ActionMapping
+        ? pxd260DecisionRef
+        : pxd281ActionMapping
+        ? pxd281DecisionRef
+        : pxd285ActionMapping
+        ? pxd285DecisionRef
         : '.product-experience/decision-log.md#PXD-078';
-      if (!mapping || mapping.mappingReviewStatus !== 'BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED'
+      const expectedMappingReviewStatus = pxd285ActionMapping || pxd260ActionMapping
+        ? 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW'
+        : 'BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED';
+      if (!mapping || mapping.mappingReviewStatus !== expectedMappingReviewStatus
         || mapping.mappingDecisionRef !== expectedMappingDecisionRef
         || mapping.runtimeAdmission !== 'NOT_ADMITTED'
         || !mapping.publicEffectCandidate || !mapping.publicFinalityCandidate) {

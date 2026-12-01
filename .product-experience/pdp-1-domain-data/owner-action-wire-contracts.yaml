@@ -3705,12 +3705,16 @@ resultProjectionBindings:
     mappingStatus: OWNER_DECLARED_NORMALIZED_PROJECTION; no producer-payload or field-value equivalence is implied
     sourceDeclaredFields:
       - appendRecordId
+      - caseRevision
+      - currentness
       - observedAt
       - ownerReceipt
       - requestId
       - reviewCaseId
       - reviewSubjectRef
     normalizedSuccessFields:
+      - caseRevision
+      - currentness
       - ownerReceipt
       - requestId
       - targetRefs
@@ -3718,6 +3722,12 @@ resultProjectionBindings:
       - sourceField: appendRecordId
         wireField: null
         disposition: NOT_EXPOSED_IN_NORMALIZED_BRANCH
+      - sourceField: caseRevision
+        wireField: caseRevision
+        disposition: NAME_MATCH_ONLY
+      - sourceField: currentness
+        wireField: currentness
+        disposition: NAME_MATCH_ONLY
       - sourceField: observedAt
         wireField: null
         disposition: NOT_EXPOSED_IN_NORMALIZED_BRANCH
@@ -10634,7 +10644,7 @@ records:
     sourceActionRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.record-review-comment
     sourceEffect: Request the explicitly named operation for the exact target only after fresh actor, capability,
       policy, and target checks.
-    sourceFinality: external-effect-or-request; owner-acknowledgment-required; unknown-is-not-failure
+    sourceFinality: append-only-comment-record; exact-append-receipt-required; unknown-is-not-failure
     sourceGuards:
       - resolve-the-current-workspace-and-exact-target-before-access-or-change
       - confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects
@@ -10642,17 +10652,14 @@ records:
     sourceRecovery: retain-the-exact-context-and-request-identity; reconcile-unknown-effects-before-retry;
       never-substitute-a-newer-version
     domainObjectRefs:
-      - media.domain.project
       - media.domain.artifact-version
-      - media.domain.processing-job
     allowedSubjectObjectRefs:
-      - media.domain.project
       - media.domain.artifact-version
-      - media.domain.processing-job
     sourceRequiredProperties:
       - requestId
       - exactTarget
       - expectedParentOrRevision
+      - expectedCaseRevision
       - explicitConfirmation
       - payload
       - reviewSubjectRef
@@ -10668,6 +10675,7 @@ records:
         - requestId
         - exactTarget
         - expectedParentOrRevision
+        - expectedCaseRevision
         - explicitConfirmation
         - payload
         - reviewSubjectRef
@@ -10685,27 +10693,23 @@ records:
           maxLength: 128
         exactTarget:
           oneOf:
-            - $ref: "#/$defs/canonicalReferences/media_domain_project"
             - $ref: "#/$defs/canonicalReferences/media_domain_artifact-version"
-            - $ref: "#/$defs/canonicalReferences/media_domain_processing-job"
+          mustEqual: reviewSubjectRef
         expectedParentOrRevision:
           oneOf:
-            - $ref: "#/$defs/canonicalReferences/media_domain_project-revision"
             - $ref: "#/$defs/canonicalReferences/media_domain_artifact-version"
-            - $ref: "#/$defs/canonicalReferences/media_domain_timeline"
-            - $ref: "#/$defs/canonicalReferences/media_domain_composition-config"
-            - $ref: "#/$defs/canonicalReferences/media_domain_scene-plan"
-            - $ref: "#/$defs/canonicalReferences/media_domain_scene-graph"
-            - $ref: "#/$defs/canonicalReferences/media_domain_animation-graph"
+          mustEqual: reviewSubjectRef
+        expectedCaseRevision:
+          type: integer
+          minimum: 0
         explicitConfirmation:
           $ref: "#/$defs/targetBoundConfirmation"
         payload:
           $ref: "#/$defs/actionPayloads/media_action_record-review-comment"
+          semantics: payload.commentText is the single authored comment text; payload.anchorRef preserves the declared review anchor within the exact artifact-version review context; payload.category remains part of the comment record.
         reviewSubjectRef:
           oneOf:
-            - $ref: "#/$defs/canonicalReferences/media_domain_project"
             - $ref: "#/$defs/canonicalReferences/media_domain_artifact-version"
-            - $ref: "#/$defs/canonicalReferences/media_domain_processing-job"
         reviewCaseId:
           type: string
           minLength: 1
@@ -10713,6 +10717,7 @@ records:
           pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$
         reviewPayload:
           $ref: "#/$defs/reviewPayloads/media_action_record-review-comment"
+          semantics: reviewPayload.commentText repeats payload.commentText and must match exactly; disposition records review status. P1 does not currently define an annotation field.
     resultSchema:
       type: object
       oneOf:
@@ -10723,6 +10728,8 @@ records:
             - actionRef
             - outcome
             - requestId
+            - caseRevision
+            - currentness
             - targetRefs
             - ownerReceipt
           properties:
@@ -10737,6 +10744,11 @@ records:
               minLength: 1
               maxLength: 256
               pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$
+            caseRevision:
+              type: integer
+              minimum: 1
+            currentness:
+              enum: [CURRENT, STALE]
             targetRefs:
               type: array
               items:
@@ -10809,6 +10821,8 @@ records:
         - reviewCaseId
         - reviewSubjectRef
         - appendRecordId
+        - caseRevision
+        - currentness
         - ownerReceipt
         - observedAt
       effectKind: GOVERNED_MUTATION_OR_REQUEST

@@ -231,6 +231,9 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
 
   const mutationResult = async (pending: PendingMutation, result: DevRevisionRead): Promise<{ project: DevProject; revision: DevProjectRevision }> => {
     const next = result.revision;
+    if (pending.kind === "restore" && next.revisionId === pending.targetRevisionId) {
+      throw new Error("Restore response must identify a distinct successor revision.");
+    }
     if (result.scope !== "DEV_ONLY" || next.projectId !== project.projectId || next.tenantId !== project.tenantId
       || next.parentRevisionId !== pending.baseRevisionId || next.revisionId === pending.baseRevisionId) {
       throw new Error("The mutation response did not match the DEV_ONLY project head request.");
@@ -327,17 +330,12 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
     }
   };
 
-  const effectPresent = (pending: PendingMutation, current: DevProjectRevision): boolean => {
+  const effectPresent = (pending: Extract<PendingMutation, { readonly kind: "timeline" | "edit" }>, current: DevProjectRevision): boolean => {
     // An effect visible after the base head changed is not enough to attribute
     // it to this request. Another writer may have produced the same graph.
     // Only the exact CAS successor can resolve an ambiguous local dispatch.
     if (current.revisionId === pending.baseRevisionId || current.parentRevisionId !== pending.baseRevisionId) return false;
     if (pending.kind === "timeline") return graphFor(current, pending.timelineId) !== undefined;
-    if (pending.kind === "restore") {
-      const target = readback?.revisionId === pending.targetRevisionId ? readback : null;
-      return target !== null && current.revisionId !== pending.baseRevisionId
-        && current.parentRevisionId === pending.baseRevisionId && sameGraph(target, current);
-    }
     const currentGraph = graphFor(current, pending.timelineId);
     if (!currentGraph) return false;
     const edit = pending.edit;
@@ -352,6 +350,13 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
   const reconcile = async (): Promise<void> => {
     if (view.kind !== "unknown") return;
     const pending = view.pending;
+    if (pending.kind === "restore") {
+      // A matching graph on the current head cannot prove that this restore
+      // request created it. Replay the same owner command and let its response
+      // plus the exact head readback resolve the UNKNOWN outcome.
+      await restoreObserved(pending.targetRevisionId, pending, pending.historyAction);
+      return;
+    }
     setBusy("Reading the current project head to resolve the outstanding operation…");
     try {
       const current = await acceptedProjectRead();
@@ -364,17 +369,14 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
         return;
       }
       if (effectPresent(pending, current.revision)) {
-        setReadback(current.revision); setActiveTimelineId(pending.kind === "edit" ? pending.timelineId : pending.kind === "timeline" ? pending.timelineId : activeTimelineId);
-        if (pending.kind === "restore") recordHistoryRestore(pending.historyAction, view.revision);
-        else recordCommittedEdit(view.revision);
+        setReadback(current.revision); setActiveTimelineId(pending.timelineId);
+        recordCommittedEdit(view.revision);
         const message = pending.kind === "timeline" ? `Timeline outcome reconciled: ${pending.timelineId} is present in owner head ${current.revision.revisionId}.`
-          : pending.kind === "edit" ? `Graph edit outcome reconciled: ${pending.edit.type} is present in owner head ${current.revision.revisionId}.`
-            : `Restore outcome reconciled: owner head ${current.revision.revisionId} has the exact graph state from ${pending.targetRevisionId}.`;
+          : `Graph edit outcome reconciled: ${pending.edit.type} is present in owner head ${current.revision.revisionId}.`;
         setReady(current.project, current.revision, message);
       } else if (current.revision.revisionId === pending.baseRevisionId) {
         const message = pending.kind === "timeline" ? "A retry with this same ID is now available after confirming absence from the owner head."
-          : pending.kind === "edit" ? "Owner head confirms this graph edit is absent. You may retry that same action."
-            : "Owner head confirms the restore is not present. You may retry the restore.";
+          : "Owner head confirms this graph edit is absent. You may retry that same action.";
         save({ kind: "unknown", project: current.project, revision: current.revision, pending, retryConfirmed: true, message });
       } else {
         clearHistory();
@@ -512,7 +514,7 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
         requestId: pending.requestId,
       };
       const result = await client.restoreRevision(project.projectId, {
-        expectedHeadRevisionId: current.revision.revisionId, targetRevisionId, requestId: pending.requestId,
+        expectedHeadRevisionId: pending.baseRevisionId, targetRevisionId, requestId: pending.requestId,
       });
       const restored = await mutationResult(pending, result);
       if (!sameGraph(target, restored.revision)) {
@@ -525,7 +527,8 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
         : `Restored exact graph state from ${targetRevisionId} as new head ${restored.revision.revisionId}; prior revisions remain available.`);
     } catch (error) {
       if (await recoverRevisionConflict(error, pending, "Restore")) return;
-      save({ kind: "unknown", project: view.project, revision: view.revision, pending, retryConfirmed: false, message: `OUTCOME_UNKNOWN: restore is still unresolved for ${targetRevisionId}. Reconcile before retrying.` });
+      save({ kind: "unknown", project: view.project, revision: view.revision, pending, retryConfirmed: false,
+        message: `OUTCOME_UNKNOWN: restore is still unresolved for ${targetRevisionId}. Reconcile by replaying the exact same restore request.` });
     }
   };
 
@@ -615,7 +618,9 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
     <p id="workspace-status" role="status" aria-live="polite" aria-atomic="true" aria-busy={busy} data-state={view.kind}>{busy ? view.message : view.message}</p>
     {view.kind === "unknown" && <div>
       <button type="button" onClick={() => void reconcile()} disabled={busy}>
-        {view.pending.kind === "reopen" ? "Read current project head" : "Reconcile timeline outcome"}
+        {view.pending.kind === "reopen" ? "Read current project head"
+          : view.pending.kind === "restore" ? "Reconcile by replaying exact restore request"
+            : "Reconcile timeline outcome"}
       </button>
       {view.retryConfirmed && view.pending.kind !== "reopen" && <button type="button" onClick={() => void retryPending()} disabled={busy}>Retry after absence confirmed</button>}
     </div>}

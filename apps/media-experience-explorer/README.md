@@ -60,15 +60,17 @@ effect before allowing another write. Reading an exact immutable revision
 enables restore as a new project head; undo and redo append CAS successors and
 keep earlier graph snapshots available. An ambiguous restore response is
 reconciled against the owner head before another write is enabled. Vite proxies
-only allowlisted `/dev/v1` routes and the exact artifact read/upload routes to
+only allowlisted `/dev/v1` routes and the exact artifact content/upload routes to
 `127.0.0.1:8093`; the browser cannot set a remote host. To attach a clip, first
 upload or locate an artifact through the
 existing `/dev-artifact-intake.html` local intake flow and copy its exact
-artifact ID. In the timeline page, read that exact owner artifact through
-`GET /api/v1/artifacts/{id}`; this requires the verified DEV_ONLY identity to
-have `media:artifact:read` and the response must match its tenant and principal.
-Choose the exact artifact version, then attach or remove the clip through the
-isolated project-head compare-and-set (CAS) edit. Source in/out and story
+artifact ID. In the timeline page, observe that artifact through
+`GET /dev/v1/projects/{projectId}/source-artifacts/{artifactId}/metadata`.
+This DEV_ONLY read requires `media:artifact:read` and verifies the selected
+project owner/workspace plus the artifact's tenant and principal. It returns the
+opaque artifact version ID separately from its SHA-256 digest. Choose the exact
+artifact version, then attach or remove the clip through the isolated
+project-head compare-and-set (CAS) edit. Source in/out and story
 start/duration are decimal-string rational coordinates; the timeline records
 them as declared values and creates immutable successor revisions. Reopen the
 exact revision after restarting the launcher to verify persistence.

@@ -61,7 +61,7 @@ class AudioVideoMethodPolicyCensusTest {
         assertThat(methodsByService.get("com.ghatana.audio.video.tts.grpc.TTSService")).isEqualTo(11);
         assertThat(methodsByService.get("com.ghatana.audio.video.vision.grpc.VisionService")).isEqualTo(12);
         assertThat(methodsByService.get("com.ghatana.audio.video.multimodal.grpc.MultimodalService")).isEqualTo(10);
-        assertThat(grants).isEqualTo(16);
-        assertThat(explicitDenials).isEqualTo(29);
+        assertThat(grants).isEqualTo(15);
+        assertThat(explicitDenials).isEqualTo(30);
     }
 }

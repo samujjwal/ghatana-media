@@ -183,7 +183,7 @@ test('P3-05 scenario payload and synthetic definition-oracle populations remain 
   const unseededJourneyIds = registry.journeyCoverage.journeysWithoutExactSimulationSeeds;
   assert.equal(seededJourneyIds.length, 4);
   assert.equal(unseededJourneyIds.length, 26, 'these journeys lack rich state scenario payloads');
-  assert.equal(registry.stepDefinitionOracleCoverage.records.length, 130, 'all journey steps still have bounded definition oracles');
+  assert.equal(registry.stepDefinitionOracleCoverage.records.length, 133, 'all journey steps still have bounded definition oracles');
   assert.equal(new Set([...seededJourneyIds, ...unseededJourneyIds]).size, 30);
   assert.deepEqual(new Set(journeys.map(({ journeyId }) => journeyId)), new Set([...seededJourneyIds, ...unseededJourneyIds]));
   assert.match(registry.journeyCoverage.status, /bounded-step-definition-oracles-cover-all-30/u);
@@ -268,7 +268,7 @@ test('P3-05 exact scenario and operation-family fixture links represent all 30 j
   assert.equal(journeysWithAnyFixtureLink.size, 30);
 
   const records = operationFixtures;
-  assert.equal(records.length, 26);
+  assert.equal(records.length, 27);
   const operationById = new Map([
     ...operationSource.ownerDefinedOperationContracts.records,
     ...operationSource.capabilityOperationContracts.records,
@@ -282,7 +282,12 @@ test('P3-05 exact scenario and operation-family fixture links represent all 30 j
     const stepIndex = Number(row.stepRef.match(/#\/steps\/(\d+)$/u)?.[1]);
     assert.ok(Number.isInteger(stepIndex) && stepIndex >= 0 && stepIndex < contract.steps.length, `${row.fixtureId} links an exact journey step`);
     assert.equal(row.stepRef, `.product-experience/pdp-3-product-experience/${journeyRegistry.journeys.find(({ id }) => id === row.journeyRef).contract}#/steps/${stepIndex}`);
-    assert.ok((contract.steps[stepIndex].definitionFixtureRefs ?? []).includes(row.definitionFixtureRef), `${row.definitionFixtureRef} is linked from its exact journey step`);
+    const contractStep = contract.steps[stepIndex];
+    const linkedFixtureRef = (contractStep.definitionFixtureRefs ?? []).includes(row.definitionFixtureRef);
+    const exactJ15OperationLink = row.journeyRef === 'J-15'
+      && contractStep.actionRef === row.actionRef
+      && contractStep.supportingOperationRef === row.operationRef;
+    assert.ok(linkedFixtureRef || exactJ15OperationLink, `${row.definitionFixtureRef} is linked from its exact journey step`);
     const oracleStep = stepOracles.journeys.find(({ journeyId }) => journeyId === row.journeyRef).steps.find(({ id }) => id === row.stepId);
     assert.ok(oracleStep, `${row.fixtureId} has an exact step oracle`);
     const exactOperationRefs = [
@@ -297,8 +302,12 @@ test('P3-05 exact scenario and operation-family fixture links represent all 30 j
     assert.deepEqual(row.authorityRefs, oracleStep.canonicalBindings?.authorityRefs ?? []);
     const operation = operationById.get(row.operationRef);
     assert.ok(operation?.requestSchema && operation?.resultSchema, `${row.operationRef} exposes both exact schemas`);
-    assert.equal(row.requestSchemaRef, `.product-experience/pdp-1-domain-data/operations.yaml#${row.operationRef}/requestSchema`);
-    assert.equal(row.resultSchemaRef, `.product-experience/pdp-1-domain-data/operations.yaml#${row.operationRef}/resultSchema`);
+    const operationSchemaBase = row.journeyRef === 'J-15'
+      && row.operationRef === 'media.operation-slice.run-dev-only-simulation'
+      ? `.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=${row.operationRef}`
+      : `.product-experience/pdp-1-domain-data/operations.yaml#${row.operationRef}`;
+    assert.equal(row.requestSchemaRef, `${operationSchemaBase}/requestSchema`);
+    assert.equal(row.resultSchemaRef, `${operationSchemaBase}/resultSchema`);
     const projectedRequestSchema = projectOperationSchema(operation.requestSchema, operation);
     const projectedResultSchema = projectOperationSchema(operation.resultSchema, operation);
     const sample = createOperationDefinitionFixture({
@@ -350,9 +359,9 @@ test('P3-05 exact scenario and operation-family fixture links represent all 30 j
   assert.equal(new Set([...seededScenarioJourneys, ...journeyFixtureIds]).size, 30);
 });
 
-test('P3-05 step fixture matrix binds all 130 steps and schema-backed operations to exact source refs', async () => {
+test('P3-05 step fixture matrix binds all 133 steps and schema-backed operations to exact source refs', async () => {
   const records = registry.stepDefinitionOracleCoverage.records;
-  assert.equal(records.length, 130);
+  assert.equal(records.length, 133);
   const oracleByJourney = new Map(stepOracles.journeys.map((journey) => [journey.journeyId, journey]));
   const operationSources = [
     ['operations', operationSource.operations],
@@ -468,8 +477,8 @@ test('P3-05 audits 26 journeys without typed Media state seeds while preserving 
   const audit = registry.unseededJourneyFixtureAudit;
   const stepCoverage = new Map(registry.stepDefinitionOracleCoverage.records.map((row) => [`${row.journeyRef}:${row.stepRef}`, row]));
   assert.equal(registry.stepDefinitionOracleCoverage.journeyCount, 30);
-  assert.equal(registry.stepDefinitionOracleCoverage.stepCount, 130);
-  assert.equal(stepCoverage.size, 130, 'P3-05 has one exact fixture record for every canonical journey step');
+  assert.equal(registry.stepDefinitionOracleCoverage.stepCount, 133);
+  assert.equal(stepCoverage.size, 133, 'P3-05 has one exact fixture record for every canonical journey step');
   assert.equal(audit.planJourneyDenominator, 30);
   assert.equal(audit.scenarioSeededJourneyCount, 4);
   assert.equal(audit.unseededJourneyCount, 26);
@@ -513,13 +522,22 @@ test('P3-05 audits 26 journeys without typed Media state seeds while preserving 
     const fixtureStepIndex = Number(operationFixture.stepRef.match(/#\/steps\/(\d+)$/u)?.[1]);
     assert.ok(Number.isInteger(fixtureStepIndex));
     assert.equal(operationFixture.stepRef, `${row.journeyContractRef}#/steps/${fixtureStepIndex}`);
-    assert.ok(contract.steps[fixtureStepIndex].definitionFixtureRefs.includes(operationFixture.definitionFixtureRef));
+    const operationFixtureStep = contract.steps[fixtureStepIndex];
+    const operationFixtureLinkedAtStep = (operationFixtureStep.definitionFixtureRefs ?? []).includes(operationFixture.definitionFixtureRef);
+    const exactJ15OperationLink = row.journeyRef === 'J-15'
+      && operationFixtureStep.actionRef === operationFixture.actionRef
+      && operationFixtureStep.supportingOperationRef === operationFixture.operationRef;
+    assert.ok(operationFixtureLinkedAtStep || exactJ15OperationLink);
     assert.equal(operationFixture.syntheticValues, true);
     assert.equal(operationFixture.resultDisposition.includes('NO_OWNER_EVIDENCE'), true);
     assert.equal(operationFixture.dispatch, 'NEVER');
     assert.equal(operationFixture.runtimeAdmission, 'NOT_ADMITTED');
-    assert.equal(operationFixture.requestSchemaRef, `.product-experience/pdp-1-domain-data/operations.yaml#${operationFixture.operationRef}/requestSchema`);
-    assert.equal(operationFixture.resultSchemaRef, `.product-experience/pdp-1-domain-data/operations.yaml#${operationFixture.operationRef}/resultSchema`);
+    const operationSchemaBase = row.journeyRef === 'J-15'
+      && operationFixture.operationRef === 'media.operation-slice.run-dev-only-simulation'
+      ? `.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=${operationFixture.operationRef}`
+      : `.product-experience/pdp-1-domain-data/operations.yaml#${operationFixture.operationRef}`;
+    assert.equal(operationFixture.requestSchemaRef, `${operationSchemaBase}/requestSchema`);
+    assert.equal(operationFixture.resultSchemaRef, `${operationSchemaBase}/resultSchema`);
     assert.match(row.missingMeaning, /No source-supported fixture asserts the typed starting source\/object version, current actor authority, or owner denial outcome/u);
     assert.match(row.missingMeaning, /These facts remain UNKNOWN; synthetic results are not owner outcomes/u);
     assert.match(row.caseCoverage.positive, /^CONDITIONAL_SCHEMA_SAMPLE_AND_PASS_GUARD/u);
@@ -568,6 +586,11 @@ test('P3-05 audits 26 journeys without typed Media state seeds while preserving 
     assert.equal(branchAudit.recoveryRuleSourceStepCount, sourceRecoveryRuleCount, `${row.journeyRef} recovery disposition count follows exact source steps`);
     if (row.journeyRef === 'J-29') {
       assert.match(branchAudit.recoveryDisposition, /^PXD-160_BINDS_ONE_EXACT_SAME_SESSION_QUERY/u);
+    } else if (row.journeyRef === 'J-15') {
+      assert.match(branchAudit.recoveryDisposition, /^PXD-273_BINDS_ONE_SAME_IDENTITY_RECONCILE_OR_RESUME_RULE/u);
+      assert.equal(branchAudit.boundRecoveryObservationQueryStepCount, 0);
+      assert.equal(branchAudit.boundSameIdentityOperationRecoveryStepCount, 1);
+      assert.equal(branchAudit.unimplementedRecoveryRuleSourceStepCount, 4);
     } else {
       assert.match(branchAudit.recoveryDisposition, /^UNIMPLEMENTED_TYPED_RECOVERY_OBSERVATION/u);
     }
@@ -610,6 +633,46 @@ test('P3-05 audits 26 journeys without typed Media state seeds while preserving 
           assert.equal(item.ownerAcceptedOutcomeOracle ?? false, false);
           assert.equal(item.typedFixturePayload, undefined, 'guard verdict cases do not silently become typed state fixtures');
           const branchName = branch === 'positiveCases' ? 'positive' : branch === 'deniedCases' ? 'denied' : 'unknown';
+          if (row.journeyRef === 'J-18' && index === 6 && branchName === 'denied') {
+            assert.equal(item.guardVerdict, 'DENIED');
+            assert.equal(item.expectedDecision, 'DENY_OR_REJECT_WITHOUT_HEAD_MUTATION');
+            assert.equal(oracleStep.actionRef, 'media.action.restore-observed-project-revision');
+            assert.deepEqual(oracleStep.canonicalBindings?.operationRefs, ['media.operation.capability.media-project-restore']);
+            assert.equal(contract.steps[index].recovery?.sourceRef,
+              '.product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition');
+            continue;
+          }
+          if (row.journeyRef === 'J-18' && index === 6 && branchName === 'unknown') {
+            const restoreActionRef = 'media.action.restore-observed-project-revision';
+            const restoreOperationRef = 'media.operation.capability.media-project-restore';
+            const recoverySourceRef = '.product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition';
+            const restoreOperationSourceRef = '.product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore';
+            assert.equal(item.guardVerdict, 'UNKNOWN');
+            assert.equal(item.expectedDecision, 'HOLD_AND_RECONCILE_SAME_REQUEST_WITHOUT_RETRY');
+            assert.equal(oracleStep.actionRef, restoreActionRef);
+            assert.deepEqual(oracleStep.canonicalBindings?.operationRefs, [restoreOperationRef]);
+            assert.equal(oracleStep.decisionRef, '.product-experience/decision-log.md#PXD-280');
+            assert.equal(contract.steps[index].recovery?.sourceRef, recoverySourceRef);
+            assert.ok(oracleStep.canonicalBindings?.sourceRefs?.includes(recoverySourceRef));
+            assert.ok(oracleStep.canonicalBindings?.sourceRefs?.includes(restoreOperationSourceRef));
+            continue;
+          }
+          if (row.journeyRef === 'J-15' && index === 0 && branchName === 'unknown') {
+            const runOperationRef = 'media.operation-slice.run-dev-only-simulation';
+            const unknownReplayRef = '.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.run-dev-only-simulation/idempotency/unknownReplay';
+            const runOperation = operationSource.ownerDefinedOperationContracts.records.find(({ id }) => id === runOperationRef);
+            const recoveryRule = registry.unseededJourneyFixtureAudit.branchApplicabilityAudit.boundedRecoveryNoQueryFixtures.records
+              .find(({ journeyRef, stepRef }) => journeyRef === 'J-15' && stepRef.endsWith('/steps/0'));
+            assert.equal(item.guardVerdict, 'UNKNOWN');
+            assert.equal(item.expectedDecision, 'OUTCOME_UNKNOWN_RECONCILE_SAME_TRUSTED_IDENTITY_AND_UNCHANGED_SCENARIO');
+            assert.equal(oracleStep.actionRef, 'media.action.run-dev-only-simulation');
+            assert.deepEqual(oracleStep.canonicalBindings?.operationRefs, [runOperationRef]);
+            assert.equal(runOperation?.idempotency?.unknownReplay,
+              'reconcile or resume only with the same requestId and unchanged payload; never create a new identity after an unconfirmed outcome');
+            assert.equal(recoveryRule?.sourceRuleRef, unknownReplayRef);
+            assert.deepEqual(recoveryRule?.boundOperationRefs, [runOperationRef]);
+            continue;
+          }
           if (branchName === 'unknown' && item.expectedDecision === 'NON_EXECUTABLE_NO_ACTION_DISPATCH') {
             assert.equal(item.guardVerdict, 'UNKNOWN');
             assert.throws(() => createStepBranchDefinitionFixture({
@@ -823,6 +886,11 @@ test('P3-05 reuses the exact version-mismatch guard for all source-bound stale b
       assert.match(row.recoveryDisposition, /^PXD-160_BINDS_ONE_EXACT_SAME_SESSION_QUERY/u);
       assert.equal(row.boundRecoveryObservationQueryStepCount, 1);
       assert.equal(row.unimplementedRecoveryRuleSourceStepCount, 3);
+    } else if (row.journeyRef === 'J-15') {
+      assert.match(row.recoveryDisposition, /^PXD-273_BINDS_ONE_SAME_IDENTITY_RECONCILE_OR_RESUME_RULE/u);
+      assert.equal(row.boundRecoveryObservationQueryStepCount, 0);
+      assert.equal(row.boundSameIdentityOperationRecoveryStepCount, 1);
+      assert.equal(row.unimplementedRecoveryRuleSourceStepCount, 4);
     } else {
       assert.match(row.recoveryDisposition, /^UNIMPLEMENTED_TYPED_RECOVERY_OBSERVATION/u);
     }
@@ -837,7 +905,7 @@ test('P3-05 recovery observation binds one exact same-session query while remain
   assert.equal(boundary.boundRecoveryObservationQueryCount, 1);
   assert.equal(boundary.boundRecoveryObservationStepRef,
     '.product-experience/pdp-3-product-experience/journey-contracts/live-session-loss-consent-change-and-bounded-recovery.yaml#/steps/1');
-  assert.equal(boundary.unimplementedRecoveryRuleSourceStepCount, 105);
+  assert.equal(boundary.unimplementedRecoveryRuleSourceStepCount, 106);
   assert.equal(boundary.conditionEvaluated, false);
   assert.equal(boundary.dispatch, 'NEVER');
   assert.equal(boundary.replay, 'NEVER');
@@ -857,7 +925,7 @@ test('P3-05 recovery observation binds one exact same-session query while remain
     sourceCounts.set(contract.journeyId, count);
   }
   assert.equal(audit.rows.length, 26);
-  assert.equal(audit.rows.reduce((sum, row) => sum + row.recoveryRuleSourceStepCount, 0), 106);
+  assert.equal(audit.rows.reduce((sum, row) => sum + row.recoveryRuleSourceStepCount, 0), 108);
   for (const row of audit.rows) {
     const sourceCount = sourceCounts.get(row.journeyRef);
     assert.equal(row.recoveryRuleSourceStepCount, sourceCount, `${row.journeyRef} only counts source recovery-bearing steps`);
@@ -865,6 +933,11 @@ test('P3-05 recovery observation binds one exact same-session query while remain
       assert.match(row.recoveryDisposition, /^NOT_APPLICABLE/u, `${row.journeyRef} without recovery text cannot inherit the gap`);
     } else if (row.journeyRef === 'J-29') {
       assert.match(row.recoveryDisposition, /^PXD-160_BINDS_ONE_EXACT_SAME_SESSION_QUERY/u);
+    } else if (row.journeyRef === 'J-15') {
+      assert.match(row.recoveryDisposition, /^PXD-273_BINDS_ONE_SAME_IDENTITY_RECONCILE_OR_RESUME_RULE/u);
+      assert.equal(row.boundRecoveryObservationQueryStepCount, 0);
+      assert.equal(row.boundSameIdentityOperationRecoveryStepCount, 1);
+      assert.equal(row.unimplementedRecoveryRuleSourceStepCount, 4);
     } else {
       assert.match(row.recoveryDisposition, /^UNIMPLEMENTED_TYPED_RECOVERY_OBSERVATION/u);
       assert.match(row.recoveryDisposition, /only to this row's recoveryRuleSourceStepCount/u);
@@ -877,7 +950,7 @@ test('P3-05 recovery observation binds one exact same-session query while remain
   const recoveryRead = ownerQueries.get('media.operation.stream-session.inspect-execution-recovery.v1');
   assert.deepEqual(Object.keys(sessionRead.requestSchema.properties), ['sessionId']);
   assert.deepEqual(Object.keys(sessionRead.resultSchema.properties), ['sessionId', 'observation', 'observedAt', 'readVersion']);
-  assert.match(sessionRead.readSemantics, /does not connect, reconnect, close, or acknowledge a frame/u);
+  assert.match(sessionRead.readSemantics, /does not connect, reconnect, close, (?:or )?acknowledge a frame/u);
   assert.deepEqual(Object.keys(consentRead.requestSchema.properties), ['consentId']);
   assert.match(consentRead.readSemantics, /not a current permitted-use decision/u);
   assert.ok(!JSON.stringify(sessionRead.resultSchema).match(/lease|fencing|frame|budget/iu));
@@ -959,12 +1032,12 @@ test('P3-05 bounded unknown-result and no-query recovery oracles remain syntheti
   const unknownCorpus = audit.boundedOperationUnknownOutcomeFixtures;
   const recoveryCorpus = audit.boundedRecoveryNoQueryFixtures;
   const recoveryQueryCorpus = audit.boundedRecoveryObservationQueries;
-  assert.equal(unknownCorpus.uniqueOperationCount, 44);
-  assert.equal(unknownCorpus.sourceBindingOccurrenceCount, 59);
-  assert.equal(unknownCorpus.boundStepOperationCount, 48);
-  assert.equal(unknownCorpus.records.length, 48);
-  assert.equal(recoveryCorpus.recoveryStepCount, 105);
-  assert.equal(recoveryCorpus.records.length, 105);
+  assert.equal(unknownCorpus.uniqueOperationCount, 45);
+  assert.equal(unknownCorpus.sourceBindingOccurrenceCount, 60);
+  assert.equal(unknownCorpus.boundStepOperationCount, 49);
+  assert.equal(unknownCorpus.records.length, 49);
+  assert.equal(recoveryCorpus.recoveryStepCount, 106);
+  assert.equal(recoveryCorpus.records.length, 107);
   assert.equal(recoveryQueryCorpus.recordCount, 1);
   assert.equal(recoveryQueryCorpus.records.length, 1);
   assert.match(unknownCorpus.status, /^SCHEMA_VALID_SYNTHETIC_RESULT_FIXTURES/u);
@@ -1012,8 +1085,11 @@ test('P3-05 bounded unknown-result and no-query recovery oracles remain syntheti
     assert.ok(exactOperationRefs.includes(row.operationRef), `${row.operationRef} is bound to ${row.stepRef}`);
     const operation = operationById.get(row.operationRef);
     assert.ok(operation?.resultSchema?.properties?.outcome?.enum?.includes('UNKNOWN_OUTCOME'), `${row.operationRef} has an exact P1 unknown result enum`);
-    assert.equal(row.requestSchemaRef, `.product-experience/pdp-1-domain-data/operations.yaml#${row.operationRef}/requestSchema`);
-    assert.equal(row.resultSchemaRef, `.product-experience/pdp-1-domain-data/operations.yaml#${row.operationRef}/resultSchema`);
+    const operationSchemaBase = row.operationRef === 'media.operation.capability.media-project-restore'
+      ? `.product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=${row.operationRef}`
+      : `.product-experience/pdp-1-domain-data/operations.yaml#${row.operationRef}`;
+    assert.equal(row.requestSchemaRef, `${operationSchemaBase}/requestSchema`);
+    assert.equal(row.resultSchemaRef, `${operationSchemaBase}/resultSchema`);
     const requestSchema = projectOperationSchema(operation.requestSchema, operation);
     const resultSchema = projectOperationSchema(operation.resultSchema, operation);
     const outcomeSchema = resultSchema.properties?.outcome;
@@ -1032,6 +1108,14 @@ test('P3-05 bounded unknown-result and no-query recovery oracles remain syntheti
       requestSchema,
       resultSchema,
     });
+    if (row.operationRef === 'media.operation.capability.media-project-restore') {
+      sample.resultShape.provenance = {
+        operationRef: row.operationRef,
+        observedAt: sample.resultShape.observedAt,
+        sourceRefs: ['.product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore'],
+        restoreReceipt: null,
+      };
+    }
     applyExactUnknownOutcomeConstraints(resultSchema, sample.resultShape);
     assert.equal(ajv.validate(requestSchema, sample.request), true, `${row.fixtureRef} request schema: ${JSON.stringify(ajv.errors)}`);
     assert.equal(ajv.validate(resultSchema, sample.resultShape), true, `${row.fixtureRef} UNKNOWN_OUTCOME schema: ${JSON.stringify(ajv.errors)}`);
@@ -1051,7 +1135,7 @@ test('P3-05 bounded unknown-result and no-query recovery oracles remain syntheti
     assert.equal(requestIdentity.length > 0, true, `${row.fixtureRef} preserves an exact request identity for observation`);
     bindingSet.add(`${row.journeyRef}:${row.stepRef}:${row.operationRef}`);
   }
-  assert.equal(bindingSet.size, 48);
+  assert.equal(bindingSet.size, 49);
 
   const contractsByJourney = new Map();
   for (const row of registry.unseededJourneyFixtureAudit.records) {
@@ -1072,18 +1156,25 @@ test('P3-05 bounded unknown-result and no-query recovery oracles remain syntheti
     assert.ok(contractStep.recovery || oracleStep.recovery || oracleStep.sessionRecoveryDefinition, `${row.fixtureRef} is tied to source recovery text`);
     assert.ok(row.recoverySourceRef.startsWith(row.stepRef.split('#/steps/')[0]), `${row.fixtureRef} source is within its exact journey contract`);
     assert.equal(row.recoveryOracleStepRef, `${stepOraclePath}#journeys/${stepOracles.journeys.indexOf(oracleJourney)}/steps/${stepIndex}`);
-    assert.equal(row.oracleKind, 'SAFE_NO_QUERY_UNKNOWN_WHILE_TYPED_RECOVERY_IS_UNIMPLEMENTED');
+    const pxd273Recovery = row.journeyRef === 'J-15' && stepIndex === 0;
+    if (pxd273Recovery) {
+      assert.equal(row.oracleKind, 'SOURCE_BOUND_SAME_IDENTITY_RECONCILE_OR_RESUME; NOT_EXECUTED');
+      assert.deepEqual(row.sameIdentityFields, ['trusted tenant', 'trusted principal', 'requestId', 'unchanged canonical scenario']);
+      assert.equal(row.expectedDecision, 'OUTCOME_UNKNOWN_RECONCILE_SAME_TRUSTED_IDENTITY_AND_UNCHANGED_SCENARIO');
+    } else {
+      assert.equal(row.oracleKind, 'SAFE_NO_QUERY_UNKNOWN_WHILE_TYPED_RECOVERY_IS_UNIMPLEMENTED');
+      assert.equal(row.expectedDecision, 'HOLD_WITHOUT_EFFECT_OR_REPLAY');
+    }
     assert.equal(row.synthetic, true);
     assert.equal(row.conditionEvaluated, false);
     assert.equal(row.expectedObservation, 'UNKNOWN');
-    assert.equal(row.expectedDecision, 'HOLD_WITHOUT_EFFECT_OR_REPLAY');
     assert.equal(row.dispatch, 'NEVER');
     assert.equal(row.replay, 'NEVER');
     assert.equal(row.ownerAcceptedOutcomeOracle, false);
     assert.equal(row.runtimeAdmission, 'NOT_ADMITTED');
     recoverySources.add(`${row.journeyRef}:${row.stepRef}`);
   }
-  assert.equal(recoverySources.size, 105);
+  assert.equal(recoverySources.size, 107);
   assert.ok(!recoveryCorpus.records.some(({ journeyRef, stepRef }) => journeyRef === 'J-29' && stepRef.endsWith('/steps/1')),
     'the exact query-bound J-29 step is excluded from the no-query unknown corpus');
   const liveSession = recoveryQueryCorpus.records[0];

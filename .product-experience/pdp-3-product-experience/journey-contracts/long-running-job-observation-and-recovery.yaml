@@ -123,6 +123,26 @@ pdp1ResultEvidence:
       transitionDisposition: "No exact from-state or transition ID is defined; retry request alone does not establish dispatch or outcome."
       exactResult: The durable new fenced attempt identity under the same logical job; it does not establish provider dispatch or processing outcome and is conditional on current authority, eligibility, and budget.
       unknownDisposition: UNKNOWN requires reconciliation of the same request identity before any new request; UNKNOWN does not authorize replay.
+    - journeyStepRef: .product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7
+      journeyPurposeBindingRef: .product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j20-step-08.v1
+      operationRef: media.operation-slice.reconcile-job-outcome
+      operationVersion: 2
+      operationVersionRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/contractVersion
+      operationSourceRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome
+      requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+      resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/resultSchema
+      journeyStateApplicabilityRef: .product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7/stepDefinitionSemantics/transitionApplicability
+      operationStateSemanticsRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/stateSemantics
+      stateRefs:
+        - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/OUTCOME_UNKNOWN
+        - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/RECONCILING
+        - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED
+      transitionRef: .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T04
+      additionalTransitionRefs:
+        - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T05
+      transitionDisposition: T04 claims the host reconciliation fence; T05 is the sole terminal RECONCILING-to-COMPLETED edge and is atomic with exact package metadata registration and durable receipt commit.
+      exactResult: The P1 v2 typed result and durable reconciliation receipt for this command requestId; completion requires exact terminal job, attempt, package metadata, and receipt readback.
+      unknownDisposition: Preserve UNKNOWN and private output; exact same-request replay may resume current checks but cannot create a new attempt or dispatch provider work.
 completionDisposition:
   status: SOURCE_BOUND_DEFINITION_ONLY; RUNTIME_NOT_ADMITTED; OWNER_EVIDENCE_NOT_ASSERTED
   sourceRefs:
@@ -2997,6 +3017,72 @@ steps:
       - .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
     scenarioRefs:
       - media.scenario.job-retry-ineligible
+  - view: media.view.job-status
+    screenContractRef: screen-contracts/job-status.yaml
+    action: media.action.reconcile-job-outcome
+    actionBindingStatus: PXD-285 exact P3 action binding; runtime NOT_ADMITTED
+    capabilityRefs: [ media.job.reconcile-outcome ]
+    result: Reconcile only the exact recovered output of the existing attempt and accepted request snapshot. The closed P1 v2 request is {jobId, requestId, expectedJobVersion}; requestId identifies this command and is distinct from the original submission requestId. Tenant, principal, attempt, rights, provider evidence, and monotonic fence are host resolved and current-checked. PASS requires T04 fence claim then atomic T05 completion, package metadata, durable receipt, and exact readback. DENIED has no effect; UNKNOWN keeps output private with no registration, terminal event, redispatch, or new attempt. Exact same-request replay returns or resumes the same result only.
+    surfaceRefs: []
+    objectRefs: [media.domain.processing-job, media.domain.job-attempt, media.domain.artifact-version]
+    stateRefs:
+      - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/OUTCOME_UNKNOWN
+      - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/RECONCILING
+      - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED
+    canonicalOperationRef: media.operation-slice.reconcile-job-outcome
+    canonicalOperationVersion: 2
+    authorityRef: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile
+    decisionRef: .product-experience/decision-log.md#PXD-285
+    transitionRef: .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T04
+    additionalTransitionRefs:
+      - .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T05
+    handoffRef: null
+    success:
+      status: EXACT_OPERATION_RESULT_DEFINED
+      scope: exact-recovered-output-of-existing-attempt
+      sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/resultSchema
+      resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/resultSchema
+      operationRef: media.operation-slice.reconcile-job-outcome
+      meaning: PASS requires the exact P1 SUCCEEDED result, current checks, T04 fence claim, atomic package metadata plus T05 COMPLETED and durable receipt, and exact terminal readback.
+      evidenceBoundary: Definition-grade source binding only; runtimeAdmission NOT_ADMITTED and no actual package/receipt is asserted.
+    failure:
+      status: SOURCE_DEFINED_DENIED_OR_UNKNOWN
+      scope: exact-command
+      sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/errors
+      denied: Current permission denial, expected-version conflict, changed fingerprint, or superseded fence yields no registration, terminal event, redispatch, or new attempt.
+      unknown: Missing, stale, unavailable, mismatched, or contradictory evidence remains UNKNOWN; keep output private and retain the same command request identity.
+    degradedBehavior:
+      status: SOURCE_BACKED_UNKNOWN_HOLD
+      sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/recovery
+      disposition: Exact same-request replay only; resume current checks and return the durable receipt if already committed, otherwise no package visibility or effect.
+      runtimeAdmission: NOT_ADMITTED
+      dispatch: NEVER
+      ownerAcceptedOutcomeOracle: false
+    postconditions:
+      - SUCCEEDED is reported only after exact package registration, T05 terminal commit, durable receipt, and exact terminal readback for the existing attempt and accepted request snapshot.
+      - REJECTED carries no output or registration claim and performs no package effect; a changed request binding conflicts without mutation.
+      - UNKNOWN_OUTCOME preserves private output without registration, public exposure, completion event, redispatch, or a new attempt; only the same command request identity may resume reconciliation.
+      - Exact replay of the same request ID and fingerprint returns or resumes the same durable receipt; changed expected version or resolved attempt conflicts without effect.
+      - Retry remains unavailable until the existing attempt has an authoritative finality classification.
+    recovery:
+      status: SOURCE_DEFINED_SAME_REQUEST_REPLAY_ONLY
+      scope: exact-command-fingerprint-and-accepted-snapshot
+      sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerDefinition/recovery
+      proposal: Reinvoke the same requestId and expectedJobVersion; recheck all current authority and evidence; return the exact durable receipt if committed; do not allocate an attempt or dispatch provider work.
+    requirementRefs: [ MEDIA-REQ-CAP-JOB ]
+    verification:
+      status: not-run
+      requiredChecks: [duplicate-key-safe YAML parse, focused J20 definition/reference check]
+      actualEvidence: []
+    bindingStatus:
+      surfaceRefs: P2 exact DEV_ONLY route and separate CLI command source-bound; runtime admission remains NOT_ADMITTED
+      objectRefs: Exact existing job, recovered attempt, and output artifact-version
+      stateRefs: Exact OUTCOME_UNKNOWN, RECONCILING, and COMPLETED states
+      canonicalOperationRef: P1 reconcile-job-outcome contractVersion 2
+      authorityRef: Current exact media:job:reconcile permission, separate from cancel
+      decisionRef: PXD-285; independent review remains open
+      transitionRef: Exact T04 fence claim and T05 atomic terminal/package/receipt finalization
+      handoffRef: none
 terminalSuccess: The actor observes owner-confirmed completion or cancellation,
   or leaves the same job visibly uncertain with a safe outcome-check path;
   already completed work remains available.

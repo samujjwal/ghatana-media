@@ -415,8 +415,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-2-design-interface-system/gui/semantic-component-bindings.yaml",
-      "sha256": "66ce7f3ab3d5f2f8bb46fcfd70e5103228f9ba8e8e9382ee741db53dab203934",
-      "bytes": 51234,
+      "sha256": "89364e5c531b816faaac03189f549fbeb1b056097ff15be8a9f488ebfd4af827",
+      "bytes": 51751,
       "format": "yaml",
       "schemaVersion": "media.gui-semantic-component-bindings.v1",
       "authority": "semantic aliases are defined in ../media-token-aliases.yaml; Shared owns primitive token values and styling behavior",
@@ -428,6 +428,7 @@
         "definitionBindingReview",
         "definitionBindings",
         "dependencyGapResolutionRule",
+        "embeddedSurfaceBindings",
         "normativeRuleRecords",
         "packagingClassificationBoundary",
         "principles",
@@ -438,6 +439,7 @@
       ],
       "declaredIds": [
         "media.gui.dependency-gap-resolution.v1",
+        "media.gui.embedded-surface.interactive-demo-player.v1",
         "media.gui.no-duplicate-business-state-or-external-schema.v1",
         "media.gui.packaging-classification-boundary.v1",
         "media.gui.renderer-adapter.contract-screen.v1",
@@ -526,8 +528,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-2-design-interface-system/component-contracts.yaml",
-      "sha256": "6bcd90f59bee7df018bcbff57776fa53290e22eac1cf18519c4759551d71bb63",
-      "bytes": 351998,
+      "sha256": "cef219e94ff4c26efe323587c008d36e5cca64443aa1023f5b2ba64426d2eb0b",
+      "bytes": 358664,
       "format": "yaml",
       "schemaVersion": "media.component-contracts.v1",
       "authority": "Media component anatomy and behavior; Shared owns generic component primitives",
@@ -1392,7 +1394,7 @@
       }
     ],
     "createdAt": "2026-10-23T18:03:46.711Z",
-    "updatedAt": "2026-10-23T18:03:46.711Z"
+    "updatedAt": "2026-11-30T20:08:15.349Z"
   },
   "candidateMappingReview": {
     "generationTimestampSemantics": "createdAt/updatedAt record this candidate projection build only; they are not canonical Media authority timestamps.",

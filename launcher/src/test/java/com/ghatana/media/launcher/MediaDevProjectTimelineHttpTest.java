@@ -189,8 +189,18 @@ class MediaDevProjectTimelineHttpTest {
                     PRINCIPAL, TENANT, Set.of("media:artifact:read"), true);
             assertThat(missingProjectRead.statusCode()).isEqualTo(403);
 
+            String foreignProjectPath = "/dev/v1/projects/" + foreignProjectId
+                    + "/source-artifacts/" + artifactId + "/metadata";
+            HttpResponse<String> rejectedQuery = send(base, "GET", foreignProjectPath + "?latest=true", null,
+                    PRINCIPAL, TENANT, projectAndArtifactRead, true);
+            assertThat(rejectedQuery.statusCode()).as(rejectedQuery.body()).isEqualTo(400);
+            assertThat(rejectedQuery.body()).contains("INVALID_REQUEST")
+                    .doesNotContain(foreignProjectId, artifactId, "INTERNAL_ERROR",
+                            expectedArtifact.versionId(), expectedArtifact.sha256(),
+                            "objectReference", "source-content-not-to-be-returned");
+
             HttpResponse<String> foreignProject = send(base, "GET",
-                    "/dev/v1/projects/" + foreignProjectId + "/source-artifacts/" + artifactId + "/metadata",
+                    foreignProjectPath,
                     null, PRINCIPAL, TENANT, projectAndArtifactRead, true);
             assertThat(foreignProject.statusCode()).isEqualTo(403);
             assertThat(foreignProject.body()).doesNotContain(foreignProjectId, artifactId);

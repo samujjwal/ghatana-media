@@ -72,6 +72,32 @@ test("API experience mappings use exact action and operation identities and reus
   }
 });
 
+test("PXD-260 binds the headless canonical stream API without changing the legacy inventory", async () => {
+  const binding = p3ApiRegistry.ownerDefinedCanonicalBindings.bindings.find(({ id }) => id === "media.http.open-stream.v2");
+  const action = actionRegistry.ownerDefinedActions.find(({ id }) => id === "media.action.open-stream");
+  const adapterDoc = await readFile(
+    ".product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml", "utf8",
+  ).then(parse);
+  const adapter = adapterDoc.records.find(({ id }) => id === "media.http.adapter.open-stream.v2");
+  const legacy = p3ApiRegistry.operations.find(({ id }) => id === "media.http.openMediaStream");
+  assert.ok(binding && action && adapter && legacy);
+  assert.equal(binding.decisionRef, ".product-experience/decision-log.md#PXD-260");
+  assert.equal(binding.actionRef, action.id);
+  assert.equal(binding.operationRef, action.operationRef);
+  assert.deepEqual([binding.method, binding.path], ["POST", "/api/v2/streams"]);
+  assert.deepEqual(adapter.canonicalHttpOperation, {
+    method: "POST", path: "/api/v2/streams", operationRef: binding.operationRef,
+  });
+  assert.equal(binding.requestDisposition, "CREATE_NEW only; RESUME_EXISTING remains NOT_ADMITTED under PXD-260");
+  assert.match(binding.failClosed, /unknown.*rights.*consent.*rejects before effect/u);
+  assert.match(binding.successBoundary, /committed CREATE_NEW OPEN session and its V016 intent/u);
+  assert.match(binding.frameBoundary, /No frame is sent/u);
+  assert.equal(binding.runtimeAdmission, "NOT_ADMITTED");
+  assert.equal(binding.productionRouteManifest, "NOT_ASSERTED");
+  assert.equal(legacy.path, "/api/v1/streams");
+  assert.equal(p3ApiRegistry.operations.length, 34);
+});
+
 test("PXD-232 keeps seven DEV_ONLY route operations one-to-one with their canonical SDK methods", () => {
   const api = p3ApiRegistry.developmentOnlyCatalog;
   const sdk = sdkRegistry.developmentOnlyMethods;

@@ -19,7 +19,9 @@ const p1Ref = /pdp-1-domain-data|operationContractRef|typed(Input|Output)SchemaI
 
 test("P0 quality applicability is complete from capability intent and semantic artifact types alone", () => {
   assert.equal(capabilities.size, 462);
-  assert.equal(capabilitySource.capabilities.length, 469, "seven separate PDP-0 proposals do not expand the quality owner-adjudication denominator");
+  assert.equal(capabilitySource.capabilities.length, 470, "seven PXD-207 proposals and one PXD-283 successor do not expand the quality owner-adjudication denominator");
+  assert.ok(capabilitySource.capabilities.some(({ id }) => id === "media.job.reconcile-outcome"));
+  assert.equal(canonicalCapabilityIds.has("media.job.reconcile-outcome"), false, "PXD-283 does not expand the historical quality owner-adjudication denominator");
   assert.equal(review.records.length, 462);
   assert.equal(crosswalk.records.length, 462);
   assert.equal(rows.size, 462);

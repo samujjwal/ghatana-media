@@ -328,6 +328,30 @@ operations:
     requestSchema: none
     responseStatuses: [200, 400, 403, 404, 503]
     experienceBinding: pending-owner-review
+ownerDefinedCanonicalBindings:
+  status: PXD-260-source-bound-headless-api-candidate; production-route-inventory-unchanged
+  runtimeAdmission: NOT_ADMITTED
+  bindings:
+    - id: media.http.open-stream.v2
+      decisionRef: .product-experience/decision-log.md#PXD-260
+      actionRef: media.action.open-stream
+      operationRef: media.operation.capability.media-stream-session-open
+      method: POST
+      path: /api/v2/streams
+      p2AdapterRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#operations/@id=media.http.adapter.open-stream.v2
+      p1RequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-stream-session-open/requestSchema
+      p1ResultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-stream-session-open/resultSchema
+      legacyRouteRef: .product-experience/pdp-3-product-experience/api/api-registry.yaml#/operations/@id=media.http.openMediaStream
+      requestDisposition: CREATE_NEW only; RESUME_EXISTING remains NOT_ADMITTED under PXD-260
+      trustedContext: Host-attested tenantId, principalId, and delegationRefs; caller-supplied body identity is not authority.
+      exactInputs: [sessionDisposition, sourceRef, sequenceStart, clockDomainRef, purposeRef, rightsEvidenceRefs, consentRef, retentionPolicyRef, policyDecisionRef, requestId]
+      failClosed: Missing, unknown, stale, denied, or conflicting source, clock, rights, consent, policy, or trusted identity evidence rejects before effect.
+      successBoundary: Only the exact committed CREATE_NEW OPEN session and its V016 intent together establish media.stream.opened; dispatch, replay, RESUME_EXISTING, or failed insert do not create a new fact.
+      frameBoundary: No frame is sent by session open.
+      implementationState: UNKNOWN
+      qualificationState: NOT_EVALUATED
+      runtimeAdmission: NOT_ADMITTED
+      productionRouteManifest: NOT_ASSERTED
 developmentOnlyCatalog:
   id: media.dev.api-candidate-catalog.v1
   authorityDecisionRef: .product-experience/decision-log.md#PXD-232
@@ -401,3 +425,24 @@ developmentOnlyCatalog:
       responseStatuses: [200, 401, 403, 404]
       sdkMethodRef: media.sdk.dev.getCreativeOutput
       pdp2BindingRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/routeSdkBindings/@apiOperationId=media.dev.http.getCreativeOutput
+ownerDefinedSupportingRoutes:
+  sourceStatus: PXD-285 exact DEV_ONLY J-20 supporting route; production and canonical API unchanged
+  runtimeAdmission: NOT_ADMITTED
+  routes:
+    - id: media.dev.http-support.j20-reconcile-job-outcome.v1
+      decisionRef: .product-experience/decision-log.md#PXD-285
+      journeyRef: J-20
+      actionRef: media.action.reconcile-job-outcome
+      operationRef: media.operation-slice.reconcile-job-outcome
+      operationVersion: 2
+      method: POST
+      path: /dev/v1/jobs/{jobId}/reconcile-outcome
+      p2BindingRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/ownerDefinedConsumerBindings/@id=media.dev.http-support.j20-reconcile-job-outcome.v1
+      requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+      requestBodyFields: [requestId, expectedJobVersion]
+      pathJobId: exact jobId bound to P1 request; cannot be overridden by body
+      currentPermissions: [media:job:reconcile]
+      canonicalApi: unchanged
+      pdp232Population: excluded; PXD-232 seven route/SDK pairs unchanged
+      productionRouteManifest: excluded
+      runtimeAdmission: NOT_ADMITTED

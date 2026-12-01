@@ -562,13 +562,15 @@ export function resolvePdp0FeatureReviewApplicability({ applicability, requireme
   const leafRows = capabilityCrosswalk?.records;
   const extensionPopulation = sourceDocuments?.[".product-experience/pdp-0-product-truth/campaign-extensions.yaml"]?.currentDefinitionPopulation;
   const extensionRows = extensionPopulation?.records;
+  const sourceSuccessorPopulation = extensionPopulation?.pdp0SourceSuccessors;
+  const sourceSuccessorRows = sourceSuccessorPopulation?.records;
   if (!Array.isArray(dimensions) || dimensions.length !== 15 || !unique(dimensions.map(({ id }) => id))) fail("dimension population must be 15 unique records");
   if (!Array.isArray(requirementRows) || requirementRows.length !== 38 || !unique(requirementRows.map(({ id }) => id))) fail("requirement population must be 38 unique types");
   if (!Array.isArray(leafRows) || leafRows.length !== 462 || !unique(leafRows.map(({ capabilityRef }) => capabilityRef))) fail("leaf crosswalk must cover 462 unique leaves");
   if (!Array.isArray(capabilityRows) || !unique(capabilityRows.map(({ id }) => id))) fail("capability definitions must have unique identities");
   if (!Array.isArray(extensionRows) || extensionRows.length !== 7
       || extensionPopulation?.historicalCapabilityLeavesPreserved !== 462
-      || extensionPopulation?.currentCapabilityDefinitions !== capabilityRows.length
+      || extensionPopulation?.currentCapabilityDefinitions !== 469
       || extensionPopulation?.definitionExtensionCapabilityLeaves !== extensionRows.length
       || extensionPopulation?.ownerAdjudications !== leafRows.length
       || extensionPopulation?.extensionDisposition !== "ONE_CURRENT_VERSION_EXTENSION_AND_SIX_FUTURE_VERSION_PROPOSALS; ALL_SEVEN_EXTENSION_IDENTITIES_RETAINED; INDEPENDENT_ACCEPTANCE_NOT_CLAIMED"
@@ -578,13 +580,14 @@ export function resolvePdp0FeatureReviewApplicability({ applicability, requireme
   }
   const canonicalCapabilityIds = new Set(leafRows.map(({ capabilityRef }) => capabilityRef));
   const extensionCapabilityIds = new Set(extensionRows.map(({ capabilityId }) => capabilityId));
+  const sourceSuccessorIds = new Set((Array.isArray(sourceSuccessorRows) ? sourceSuccessorRows : []).map(({ capabilityId }) => capabilityId));
   const versionDisposition = extensionPopulation?.versionDisposition;
   const currentVersionExtensionIds = versionDisposition?.currentVersionExtensionCapabilityIds;
   const futureVersionProposals = versionDisposition?.futureVersionProposals;
+  const sourceSuccessor = sourceSuccessorRows?.[0];
+  const sourceSuccessorCapability = sourceSuccessor && capabilityRows.find(({ id }) => id === sourceSuccessor.capabilityId);
   if (canonicalCapabilityIds.size !== 462 || extensionCapabilityIds.size !== 7
       || [...extensionCapabilityIds].some((id) => canonicalCapabilityIds.has(id) || !capabilityRows.some(({ id: candidate }) => candidate === id))
-      || capabilityRows.length !== canonicalCapabilityIds.size + extensionCapabilityIds.size
-      || capabilityRows.some(({ id }) => !canonicalCapabilityIds.has(id) && !extensionCapabilityIds.has(id))
       || versionDisposition?.historicalCanonicalCapabilityLeaves !== 462
       || versionDisposition?.currentVersionCapabilityLeaves !== 463
       || versionDisposition?.futureVersionProposalCapabilityLeaves !== 6
@@ -594,6 +597,35 @@ export function resolvePdp0FeatureReviewApplicability({ applicability, requireme
       || futureVersionProposals.some(({ capabilityId }) => !extensionCapabilityIds.has(capabilityId) || currentVersionExtensionIds.includes(capabilityId))
       || currentVersionExtensionIds.some((id) => !extensionCapabilityIds.has(id) || canonicalCapabilityIds.has(id))) {
     fail("the 462 historical owner-leaf crosswalk and seven source extensions must retain the PXD-226 463-current/6-future version split");
+  }
+  if (!Array.isArray(sourceSuccessorRows) || sourceSuccessorRows.length !== 1 || sourceSuccessorIds.size !== 1
+      || sourceSuccessorPopulation?.sourceDecisionRef !== ".product-experience/decision-log.md#PXD-283"
+      || sourceSuccessorPopulation?.historicalOwnerAdjudicationDenominator !== 462
+      || sourceSuccessorPopulation?.successorCapabilityCount !== 1
+      || sourceSuccessorPopulation?.aggregateCurrentCapabilityCount !== 464
+      || sourceSuccessorPopulation?.aggregateCapabilityDefinitionCount !== 470
+      || sourceSuccessorPopulation?.applicabilityMatrixDisposition !== "ADDITIVE_TO_PXD-207_SEVEN_ROW_MATRIX; REUSES_THE_EXISTING_J20_PHYSICAL_AND_COMPOSITE_SURFACE_BINDING_WITHOUT_NEW_SURFACE_IDENTITIES"
+      || sourceSuccessorPopulation?.ownerApproval !== "NOT_CLAIMED"
+      || sourceSuccessorPopulation?.independentAcceptance !== "NOT_CLAIMED"
+      || sourceSuccessorPopulation?.runtimeAdmission !== "NOT_ADMITTED"
+      || extensionPopulation?.additiveCurrentPdp0SourceSuccessorCapabilityDefinitions !== 1
+      || extensionPopulation?.aggregateCurrentCapabilityDefinitionsIncludingSourceSuccessors !== 470
+      || sourceSuccessor?.capabilityId !== "media.job.reconcile-outcome"
+      || sourceSuccessor?.capabilityRef !== ".product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome"
+      || sourceSuccessor?.decisionRef !== ".product-experience/decision-log.md#PXD-283"
+      || sourceSuccessor?.ownerApproval !== "NOT_CLAIMED"
+      || sourceSuccessor?.independentAcceptance !== "NOT_CLAIMED"
+      || sourceSuccessor?.implementationState !== "UNKNOWN"
+      || sourceSuccessor?.qualificationState !== "NOT_EVALUATED"
+      || sourceSuccessor?.runtimeAvailability !== "UNKNOWN"
+      || sourceSuccessor?.executionAdmission !== "NOT_ADMITTED"
+      || !sourceSuccessorCapability
+      || sourceSuccessorCapability.id !== "media.job.reconcile-outcome"
+      || resolveSelector(sourceSuccessor.capabilityRef, sourceDocuments) !== sourceSuccessorCapability
+      || [...sourceSuccessorIds].some((id) => canonicalCapabilityIds.has(id) || extensionCapabilityIds.has(id))
+      || capabilityRows.length !== canonicalCapabilityIds.size + extensionCapabilityIds.size + sourceSuccessorIds.size
+      || capabilityRows.some(({ id }) => !canonicalCapabilityIds.has(id) && !extensionCapabilityIds.has(id) && !sourceSuccessorIds.has(id))) {
+    fail("PXD-283 must add one separate current PDP-0 source successor to the unchanged PXD-226 population");
   }
   const canonicalCapabilityRows = capabilityRows.filter(({ id }) => canonicalCapabilityIds.has(id));
   if (!Array.isArray(channels) || channels.length !== 11 || !unique(channels.map(({ id }) => id))) fail("active definition channel union must contain 11 unique IDs");

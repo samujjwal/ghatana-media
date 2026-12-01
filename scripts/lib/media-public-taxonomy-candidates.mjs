@@ -53,8 +53,25 @@ export function validateMediaPublicTaxonomyCandidates({ taxonomy, actions, opera
       confirmationDisposition: 'REQUIRED',
     }],
   ]);
+  const pxd285ActionFacts = new Map([
+    ['media.action.reconcile-job-outcome', {
+      operationRef: 'media.operation-slice.reconcile-job-outcome',
+      operationKind: 'COMMAND',
+      contractVersion: 2,
+      reversibilityDisposition: 'NOT_REVERSIBLE',
+      confirmationDisposition: 'REQUIRED',
+    }],
+  ]);
+  const pxd260ActionFacts = new Map([
+    ['media.action.open-stream', {
+      operationRef: 'media.operation.capability.media-stream-session-open',
+      operationKind: 'COMMAND',
+      reversibilityDisposition: 'UNKNOWN',
+      confirmationDisposition: 'UNRESOLVED',
+    }],
+  ]);
   const expectedPxd078ActionIds = new Set([...originalIds].filter((id) =>
-    !sharedActionIds.has(id) && !ownerDefinedOriginalActionIds.has(id) && !pxd281ActionFacts.has(id)));
+    !sharedActionIds.has(id) && !ownerDefinedOriginalActionIds.has(id) && !pxd281ActionFacts.has(id) && !pxd285ActionFacts.has(id)));
   const operationById = operationIndex(operations);
   const records = taxonomy.records ?? [];
   if (records.length !== allActions.length) fail(`expected ${allActions.length} taxonomy records, got ${records.length}`);
@@ -64,7 +81,9 @@ export function validateMediaPublicTaxonomyCandidates({ taxonomy, actions, opera
   let reviewedOriginal = 0;
   const reviewedOriginalIds = new Set();
   let reviewedFallbackSelection = 0;
+  const reviewedPxd260Ids = new Set();
   const reviewedPxd281Ids = new Set();
+  const reviewedPxd285Ids = new Set();
   for (const record of records) {
     const action = actionById.get(record.actionRef);
     if (!action) fail(`unknown action identity ${record.actionRef}`);
@@ -81,7 +100,7 @@ export function validateMediaPublicTaxonomyCandidates({ taxonomy, actions, opera
       sourceDecisionRef: actionSemantics.sourceDecisionRef ?? null,
       grammarDecisionRef: actionSemantics.grammarDecisionRef ?? null,
       reviewDecisionRef: actionSemantics.reviewDecisionRef ?? null,
-      operationRef: actionSemantics.operationRef ?? null,
+      operationRef: record.actionRef === 'media.action.reconcile-job-outcome' ? null : actionSemantics.operationRef ?? null,
       publicEffectId: actionSemantics.publicEffect?.id ?? null,
       publicFinalityId: actionSemantics.publicFinality?.id ?? null,
     };
@@ -150,6 +169,34 @@ export function validateMediaPublicTaxonomyCandidates({ taxonomy, actions, opera
       continue;
     }
 
+    if (pxd260ActionFacts.has(record.actionRef)) {
+      const expected = pxd260ActionFacts.get(record.actionRef);
+      if (typed?.ownerDefinitionDecisionRef !== '.product-experience/decision-log.md#PXD-260'
+        || actionSemantics.sourceDecisionRef !== '.product-experience/decision-log.md#PXD-260'
+        || actionSemantics.operationRef !== expected.operationRef
+        || record.mappingReviewStatus !== 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW'
+        || record.mappingDecisionRef !== '.product-experience/decision-log.md#PXD-260'
+        || record.semanticRole !== 'DOMAIN_OPERATION'
+        || record.operationRefs.join('\0') !== expected.operationRef
+        || record.canonicalOperationFacts.length !== 1
+        || record.canonicalOperationFacts[0].operationRef !== expected.operationRef
+        || record.canonicalOperationFacts[0].operationKind !== expected.operationKind
+        || record.reversibilityDisposition !== expected.reversibilityDisposition
+        || record.confirmationDisposition !== expected.confirmationDisposition
+        || record.publicEffectCandidate?.kind !== 'external-call'
+        || record.publicEffectCandidate?.reversibilityDisposition !== expected.reversibilityDisposition
+        || record.publicFinalityCandidate?.confirmationDisposition !== expected.confirmationDisposition
+        || record.publicFinalityCandidate?.undoabilityDisposition !== expected.reversibilityDisposition
+        || record.publicTaxonomyDisposition !== 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW'
+        || record.runtimeAdmission !== 'NOT_ADMITTED'
+        || !record.reason.includes('PXD-260')
+        || !record.reason.includes('no operation success or runtime admission is inferred')) {
+        fail(`${record.actionRef} exceeds its exact PXD-260 source-bound taxonomy candidate`);
+      }
+      reviewedPxd260Ids.add(record.actionRef);
+      continue;
+    }
+
     if (pxd281ActionFacts.has(record.actionRef)) {
       const expected = pxd281ActionFacts.get(record.actionRef);
       if (record.mappingReviewStatus !== 'BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED'
@@ -175,6 +222,36 @@ export function validateMediaPublicTaxonomyCandidates({ taxonomy, actions, opera
       continue;
     }
 
+    if (pxd285ActionFacts.has(record.actionRef)) {
+      const expected = pxd285ActionFacts.get(record.actionRef);
+      const operation = operationById.get(expected.operationRef);
+      if (typed?.ownerDefinitionDecisionRef !== '.product-experience/decision-log.md#PXD-285'
+        || actionSemantics.operationRef !== expected.operationRef
+        || record.mappingReviewStatus !== 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW'
+        || record.mappingDecisionRef !== '.product-experience/decision-log.md#PXD-285'
+        || record.semanticRole !== 'DOMAIN_OPERATION'
+        || record.operationRefs.join('\0') !== expected.operationRef
+        || record.canonicalOperationFacts.length !== 1
+        || record.canonicalOperationFacts[0].operationRef !== expected.operationRef
+        || record.canonicalOperationFacts[0].operationKind !== expected.operationKind
+        || record.reversibilityDisposition !== expected.reversibilityDisposition
+        || record.confirmationDisposition !== expected.confirmationDisposition
+        || record.publicEffectCandidate?.kind !== 'external-call'
+        || record.publicEffectCandidate?.reversibilityDisposition !== expected.reversibilityDisposition
+        || record.publicFinalityCandidate?.confirmationDisposition !== expected.confirmationDisposition
+        || record.publicFinalityCandidate?.undoabilityDisposition !== expected.reversibilityDisposition
+        || record.publicTaxonomyDisposition !== 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW'
+        || record.runtimeAdmission !== 'NOT_ADMITTED'
+        || operation?.operationKind !== expected.operationKind
+        || operation?.ownerDefinition?.contractVersion !== expected.contractVersion
+        || !record.reason.includes('PXD-285')
+        || !record.reason.includes('No operation success or runtime admission is inferred')) {
+        fail(`${record.actionRef} exceeds its exact PXD-285 source-bound owner-definition candidate`);
+      }
+      reviewedPxd285Ids.add(record.actionRef);
+      continue;
+    }
+
     if (record.semanticRole === 'LOCAL_SELECTION_OR_SESSION_DRAFT') {
       if (record.operationRefs.length !== 0 || record.publicEffectCandidate?.kind !== 'state-change') fail(`${record.actionRef} local draft must have no operation and a local state-change candidate`);
     } else if (['DOMAIN_OPERATION', 'ORDERED_DOMAIN_WORKFLOW'].includes(record.semanticRole)) {
@@ -197,6 +274,8 @@ export function validateMediaPublicTaxonomyCandidates({ taxonomy, actions, opera
   if (reviewedOriginal !== 144) fail(`expected 144 PXD-078 mapped original actions, got ${reviewedOriginal}`);
   if (reviewedOriginalIds.size !== expectedPxd078ActionIds.size || [...expectedPxd078ActionIds].some((id) => !reviewedOriginalIds.has(id))) fail('PXD-078 mapped original action membership differs from the frozen 144-action cohort after excluding the two Shared handoffs, PXD-163 fallback selection, and exact PXD-281 action set');
   if (reviewedFallbackSelection !== 1) fail(`expected exactly one PXD-163 bounded fallback-selection mapping, got ${reviewedFallbackSelection}`);
+  if (reviewedPxd260Ids.size !== 1 || [...pxd260ActionFacts.keys()].some((id) => !reviewedPxd260Ids.has(id))) fail('PXD-260 must map exactly the one source-defined stream-open action identity');
   if (reviewedPxd281Ids.size !== 3 || [...pxd281ActionFacts.keys()].some((id) => !reviewedPxd281Ids.has(id))) fail('PXD-281 mappings must contain exactly the three source-defined action identities');
-  return { actionCount: records.length, reviewedOriginalCount: reviewedOriginal, reviewedReconnectCount: 1, reviewedFallbackSelectionCount: reviewedFallbackSelection, reviewedPxd281Count: reviewedPxd281Ids.size };
+  if (reviewedPxd285Ids.size !== 1 || [...pxd285ActionFacts.keys()].some((id) => !reviewedPxd285Ids.has(id))) fail('PXD-285 must map exactly the one source-defined J-20 reconciliation action');
+  return { actionCount: records.length, reviewedOriginalCount: reviewedOriginal, reviewedReconnectCount: 1, reviewedFallbackSelectionCount: reviewedFallbackSelection, reviewedPxd260Count: reviewedPxd260Ids.size, reviewedPxd281Count: reviewedPxd281Ids.size, reviewedPxd285Count: reviewedPxd285Ids.size };
 }

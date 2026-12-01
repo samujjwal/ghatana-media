@@ -14,16 +14,16 @@ const [actionRegistry, recoveryRegistry, taxonomy] = await Promise.all([
 
 test('PDP-3 typed action semantics project only exact owner definitions', () => {
   const result = resolveExperienceDefinitionSemantics(actionRegistry.actions, recoveryRegistry.contracts, taxonomy);
-  assert.equal(actionRegistry.actions.length, 147);
-  assert.equal(result.effects.length, 145, 'bounded PXD-078 candidates project with enum reversibility dispositions');
-  assert.equal(result.finality.length, 145, 'bounded PXD-078 candidates project with enum confirmation/undoability dispositions');
+  assert.equal(actionRegistry.actions.length, 151);
+  assert.equal(result.effects.length, 149, 'bounded PXD-078 plus exact PXD-281/PXD-285 candidates project with enum reversibility dispositions');
+  assert.equal(result.finality.length, 149, 'bounded PXD-078 plus exact PXD-281/PXD-285 candidates project with enum confirmation/undoability dispositions');
   assert.equal(result.unmappedPublicActions.length, 2, 'the exact Shared identity handoffs remain unmapped');
   assert.deepEqual(result.explicitUnadmittedExternalOwnerActions.sort(), [
     'media.action.select-identity-confirmed-workspace', 'media.action.start-upstream-identity-handoff',
   ], 'Shared identity actions retain their explicit external-owner role without a fabricated Media effect');
   assert.deepEqual(result.unmappedApplicableActions, [], 'explicit external-owner roles are not applicable Media effect/finality gaps');
-  assert.equal(result.effects.length + result.unmappedPublicActions.length, 147,
-    'every original action is either mapped or remains explicitly unmapped');
+  assert.equal(result.effects.length + result.unmappedPublicActions.length, 151,
+    'every current root action is either mapped or remains explicitly unmapped');
   assert.ok(!result.conditionalActions.includes('media.action.begin-artifact-upload'), 'conditional enum values are representable without boolean coercion');
   assert.ok(!result.conditionalActions.includes('media.action.request-transcription'));
   assert.ok(!result.effectRefsByAction.has('media.action.attach-source-asset') || result.effectRefsByAction.get('media.action.attach-source-asset').length === 1);
@@ -72,6 +72,42 @@ test('PDP-3 typed action mapping rejects stale decision, effect, role, and opera
     const action = actions.find((entry) => ['CONDITIONAL', 'UNKNOWN'].includes(entry.actionDefinitionSemantics.typedDefinition.reversibilityDisposition));
     action.actionDefinitionSemantics.publicEffect = { id: 'bad', name: 'bad', kind: 'state-change', description: 'bad', reversible: false };
   }, /conditional boolean coercion|unbounded historical public record/u);
+});
+
+test('PXD-285 reconciliation action mirrors its exact current P3 definition and P1 v2 command', () => {
+  const source = actionRegistry.actions.find((action) => action.id === 'media.action.reconcile-job-outcome');
+  assert.ok(source);
+  const project = (action) => resolveExperienceDefinitionSemantics(
+    [action], recoveryRegistry.contracts, taxonomy);
+  const projected = project(source);
+  assert.equal(projected.effects.length, 1);
+  assert.equal(projected.finality.length, 1);
+
+  for (const [label, mutate] of [
+    ['guards', (action) => { action.actionDefinitionSemantics.typedDefinition.applicabilityGuards.push('invented-guard'); }],
+    ['effect', (action) => { action.actionDefinitionSemantics.typedDefinition.effect = 'invented-effect'; }],
+    ['finality', (action) => { action.actionDefinitionSemantics.typedDefinition.finality = 'invented-finality'; }],
+    ['failure recovery', (action) => { action.actionDefinitionSemantics.typedDefinition.failureRecovery = 'invented-recovery'; }],
+    ['P1 operation version', (action) => { action.actionDefinitionSemantics.typedDefinition.canonicalOperationBindings.operationVersion = 1; }],
+  ]) {
+    const altered = structuredClone(source);
+    mutate(altered);
+    assert.throws(() => project(altered), /typed action definition mismatch/u, label);
+  }
+});
+
+test('PXD-280 maps failure independently from same-request recovery', () => {
+  const source = actionRegistry.actions.find((action) => action.id === 'media.action.restore-observed-project-revision');
+  assert.ok(source);
+  assert.notEqual(source.failure, source.recovery);
+  assert.equal(source.actionDefinitionSemantics.typedDefinition.failureRecovery, source.failure);
+  assert.equal(source.actionDefinitionSemantics.sourceEnvelope.failure, source.failure);
+  assert.doesNotThrow(() => resolveExperienceDefinitionSemantics([source], recoveryRegistry.contracts, taxonomy));
+
+  const stale = structuredClone(source);
+  stale.actionDefinitionSemantics.typedDefinition.failureRecovery = stale.recovery;
+  assert.throws(() => resolveExperienceDefinitionSemantics([stale], recoveryRegistry.contracts, taxonomy),
+    /typed action definition mismatch/u);
 });
 
 test('PDP-3 external-owner exceptions fail closed when the exact role, no-mutation, or non-admission boundary drifts', () => {

@@ -39,8 +39,12 @@ intelligibility, codec/container support or speech quality.
 
 ## States and invariants
 
-- No synthesized audio is produced on any current path; unsupported
-  encodings and unqualified voices reject before engine access.
+- No synthesized audio is produced by the public gRPC operations on any
+  current path; unsupported encodings and unqualified voices reject before
+  engine access.
+- A separate DEV_ONLY `/dev/v1/speech/syntheses` lane supports stock-voice
+  synthetic output. That local lane does not admit the public gRPC operations
+  or establish production voice qualification.
 - Runtime `TtsConfig` uses the exact default voice captured in the candidate
   evaluated by provider admission; it does not reread a mutable environment
   value after admission. This binds configuration identity and does not prove

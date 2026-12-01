@@ -730,6 +730,34 @@ describe("Media DEV_ONLY project timeline client", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects a restore response that reuses the exact target revision identity", async () => {
+    const targetRevision = {
+      tenantId: project.tenantId,
+      projectId: project.projectId,
+      revisionId: "revision-target",
+      parentRevisionId: "revision-previous",
+      timelines: [{
+        semanticVersionId: "timeline-version-target",
+        graph: { timelineId: "timeline-main", scenes: [], tracks: [], clips: [] },
+      }],
+    };
+    const reusedTargetRevision = {
+      ...targetRevision,
+      parentRevisionId: "revision-head",
+    };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ revision: targetRevision, scope: "DEV_ONLY" }))
+      .mockResolvedValueOnce(jsonResponse({ revision: reusedTargetRevision, scope: "DEV_ONLY" }, 201));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+
+    await expect(client.restoreRevision("project-1", {
+      expectedHeadRevisionId: "revision-head",
+      targetRevisionId: "revision-target",
+      requestId: "timeline-restore-reused-target-1",
+    })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects a restore response that changes the exact target tenant", async () => {
     const targetRevision = {
       tenantId: project.tenantId,

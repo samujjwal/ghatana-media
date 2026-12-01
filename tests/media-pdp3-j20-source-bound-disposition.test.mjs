@@ -43,3 +43,19 @@ test('J20 source-bound completion disposition preserves exact identity and UNKNO
   assert.ok(scopedQuery.resultEnvelope.absence.includes('never global absence'));
   assert.ok(outcomes.outcomes.some(({ id }) => id === 'UNKNOWN_OUTCOME'));
 });
+
+test('J20 reconciliation step binds success, rejection, and UNKNOWN postconditions to P1', () => {
+  const step = journey.steps[7];
+  assert.equal(step.action, 'media.action.reconcile-job-outcome');
+  assert.equal(step.canonicalOperationRef, 'media.operation-slice.reconcile-job-outcome');
+  assert.equal(step.canonicalOperationVersion, 2);
+  assert.equal(step.postconditions.length, 5);
+  assert.match(step.postconditions[0], /package registration, T05 terminal commit, durable receipt, and exact terminal readback/u);
+  assert.match(step.postconditions[1], /REJECTED carries no output or registration claim/u);
+  assert.match(step.postconditions[1], /changed request binding conflicts without mutation/u);
+  assert.match(step.postconditions[2], /UNKNOWN_OUTCOME preserves private output/u);
+  assert.match(step.postconditions[2], /only the same command request identity may resume/u);
+  assert.match(step.postconditions[3], /same request ID and fingerprint returns or resumes the same durable receipt/u);
+  assert.match(step.postconditions[4], /Retry remains unavailable until the existing attempt has an authoritative finality classification/u);
+  assert.equal(step.bindingStatus.decisionRef, 'PXD-285; independent review remains open');
+});

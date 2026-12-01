@@ -5,7 +5,7 @@ sourceRefs:
   - .product-experience/pdp-3-product-experience/local-step-effect-contracts.yaml
   - .product-experience/pdp-1-domain-data/domain-objects.yaml
   - .product-experience/pdp-1-domain-data/operations.yaml
-recordCount: 132
+recordCount: 133
 records:
   - id: media.step-version-binding.j-05-01.v1
     journeyRef: J-05
@@ -2154,7 +2154,7 @@ records:
             semanticDisposition: EXACT_CURRENT_PROJECT_HEAD_PRECONDITION
             versionRule: Bind the exact current head from a fresh authorized read; any stale or mismatched head fails closed without silent rebase.
             requiredVersionBinding: OWNER_ISSUED_EXACT_HEAD_REVISION_ID; COMPARE_AND_SET_REQUIRED
-        coverageDisposition: EXACT_TARGET_AND_EXPECTED_HEAD_REQUEST_TUPLES_BOUND; DEV_RESULT_READBACK_SEMANTICS_SEPARATE
+        coverageDisposition: EXACT_VERSION_REQUEST_FIELD_BOUND
         exactVersionTupleRequirement:
           - tenantId
           - projectId
@@ -6361,6 +6361,62 @@ records:
       or substituted-latest identity is UNKNOWN; it cannot authorize a consequential effect.
     runtimeAdmission: NOT_ADMITTED
     decisionRef: .product-experience/decision-log.md#PXD-119
+    acceptanceEffect: none
+  - id: media.step-version-binding.j-20-08.v1
+    journeyRef: J-20
+    ordinal: 8
+    stepRef: .product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7
+    stepSemanticDefinitionId: J-20.step-08
+    actionRef: media.action.reconcile-job-outcome
+    operationBindings:
+      - operationRef: media.operation-slice.reconcile-job-outcome
+        contractRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome
+        requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+        requestReferenceFields:
+          - fieldSelector: /properties/jobId
+            allowedObjectRefs: [media.domain.processing-job]
+            versionRule: resolve exact tenant-scoped job; never infer identity from requestId
+        requestSemanticFields:
+          - fieldSelector: /properties/requestId
+            semanticRule: reconciliation command idempotency key; distinct from original submission requestId
+          - fieldSelector: /properties/expectedJobVersion
+            semanticRule: required positive integer concurrency precondition equal to the current job version; mismatch is conflict with no effect
+        resultVersionFields: []
+        resultSemanticsRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/resultSchema
+        affectedObjectRefs: [media.domain.processing-job, media.domain.job-attempt, media.domain.artifact-version]
+        disposition: P1_V2_CLOSED_REQUEST_AND_EXACT_CURRENT_JOB_VERSION_PRECONDITION
+    objectBindings:
+      - objectRef: media.domain.processing-job
+        identityContractRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.processing-job
+        identityTupleFields: [tenantId, jobId]
+        identityTupleComponentsRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.processing-job/identityComponents
+        versionTupleFields: []
+        disposition: Exact stable job identity; expectedJobVersion is a concurrency token, not an identity field or artifact version.
+    versionFieldBindings:
+      - id: media.step-version-job-binding.j-20-08.expected-job-version.v1
+        objectRef: media.domain.processing-job
+        fields:
+          - direction: REQUEST
+            operationRef: media.operation-slice.reconcile-job-outcome
+            requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+            fieldSelector: /properties/expectedJobVersion
+            versionRule: positive-integer-current-job-version-equality-precondition; no caller attempt/fence/version identity
+            requiredVersionBinding: EXACT_CURRENT_JOB_VERSION_COMPARE_AND_SET; mismatch DENIED_WITHOUT_EFFECT
+        coverageDisposition: EXACT_TYPED_CONCURRENCY_VERSION_BOUND
+        exactVersionTupleRequirement: []
+        transitiveVersionJoins: []
+        canonicalVersionIdentityRequirement: null
+        sourceBoundaryRefs: [.product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T04, .product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T05]
+        deferredVersionBinding: null
+        logicalVersionJoin: null
+        applicabilityContract: null
+        runtimeObservationDisposition: DEFINITION_FIELD_ONLY; runtime NOT_ADMITTED
+        acceptanceEffect: none
+    localDraftRevisionContractRef: null
+    versionDisposition: EXACT_CURRENT_JOB_VERSION_PRECONDITION; NOT_AN_ARTIFACT_VERSION_ID
+    versionBindingRule: expectedJobVersion is a positive integer compare-and-set precondition; stale or mismatched values deny without effect, and this field never substitutes for an immutable artifact version identity.
+    runtimeAdmission: NOT_ADMITTED
+    decisionRef: .product-experience/decision-log.md#PXD-285
     acceptanceEffect: none
   - id: media.step-version-binding.j-17-01.v1
     journeyRef: J-17

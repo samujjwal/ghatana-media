@@ -44,6 +44,7 @@ import static org.mockito.Mockito.when;
 class AudioVideoRequestContextInterceptorTest {
 
     private static final String TRANSCRIBE_METHOD = "com.ghatana.audio.video.stt.grpc.STTService/Transcribe";
+    private static final String TTS_SYNTHESIZE_METHOD = "com.ghatana.audio.video.tts.grpc.TTSService/Synthesize";
     private static final String HEALTH_METHOD = "/grpc.health.v1.Health/Check";
 
     private LinkedBlockingQueue<AuditRecord> emittedQueue;
@@ -221,7 +222,7 @@ class AudioVideoRequestContextInterceptorTest {
                     .filter(method -> AudioVideoMethodRbacRegistry.methodDisposition(method)
                             == AudioVideoMethodRbacRegistry.MethodDisposition.EXPLICIT_DENY)
                     .collect(java.util.stream.Collectors.toUnmodifiableSet());
-            assertThat(explicitDenials).hasSize(29);
+            assertThat(explicitDenials).hasSize(30).contains(TRANSCRIBE_METHOD);
 
             Set<String> coveredMethods = new HashSet<>();
             for (String method : explicitDenials) {
@@ -249,7 +250,7 @@ class AudioVideoRequestContextInterceptorTest {
                     coveredMethods.add(method);
                 }
             }
-            assertThat(coveredMethods).hasSize(29).containsExactlyInAnyOrderElementsOf(explicitDenials);
+            assertThat(coveredMethods).hasSize(30).containsExactlyInAnyOrderElementsOf(explicitDenials);
         }
 
         @Test
@@ -312,20 +313,20 @@ class AudioVideoRequestContextInterceptorTest {
         @DisplayName("dispatches a source-granted method using the verified role")
         @SuppressWarnings("unchecked")
         void verifiedRoleAllowsGrantedMethodAndAuditsDecision() throws InterruptedException {
-            ServerCall<Object, Object> call = mockCall(TRANSCRIBE_METHOD);
+            ServerCall<Object, Object> call = mockCall(TTS_SYNTHESIZE_METHOD);
             Metadata headers = rolesHeader("av:admin");
             ServerCallHandler<Object, Object> handler = mockHandler();
             when(handler.startCall(any(), any())).thenReturn(mock(ServerCall.Listener.class));
 
-            verifiedContext("verified-transcriber", "tenant-transcribe", Set.of("av:user"))
+            verifiedContext("verified-synthesizer", "tenant-synthesize", Set.of("av:user"))
                     .run(() -> interceptor.interceptCall(call, headers, handler));
 
             verify(call, never()).close(any(), any());
             verify(handler).startCall(any(), any());
             AuditRecord record = awaitRecord();
-            assertThat(record.grpcMethod()).isEqualTo(TRANSCRIBE_METHOD);
-            assertThat(record.tenantId()).isEqualTo("tenant-transcribe");
-            assertThat(record.principal()).isEqualTo("verified-transcriber");
+            assertThat(record.grpcMethod()).isEqualTo(TTS_SYNTHESIZE_METHOD);
+            assertThat(record.tenantId()).isEqualTo("tenant-synthesize");
+            assertThat(record.principal()).isEqualTo("verified-synthesizer");
             assertThat(record.roles()).isEqualTo("av:user");
             assertThat(record.outcome()).isEqualTo(Outcome.ALLOWED);
         }

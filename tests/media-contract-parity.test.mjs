@@ -479,10 +479,10 @@ test("typed UI action dispositions reconcile current and historical action ident
     ...[...actionRegistry.matchAll(/^- id: (media\.action\.[^\n]+)/gmu)].map((m) => m[1]),
     ...[...(actionRegistry.split(/^ownerDefinedActions:\s*$/mu)[1] ?? "").matchAll(/^\s{2}- id: (media\.action\.[^\n]+)/gmu)].map((m) => m[1]),
   ];
-  assert.equal(sourceIds.length, 148, "the current action registry and owner-defined actions establish the live denominator");
+  assert.equal(sourceIds.length, 153, "the current action registry and owner-defined actions establish the live denominator");
   const ui = parity.split("\ntypedUiActionDispositions:\n")[1];
   assert.ok(ui, "typed UI action disposition section is present");
-  assert.match(ui, /^  denominator: 148$/mu);
+  assert.match(ui, /^  denominator: 153$/mu);
   assert.match(ui, /^    denominator: 146$/mu);
   const entriesText = ui.split("\n  entries:\n")[1].split(/\n(?=[a-zA-Z][\w-]*:)/u)[0];
   const entries = entriesText.trimEnd().split(/(?=^    - identity: )/mu).map((text) => {
@@ -490,8 +490,8 @@ test("typed UI action dispositions reconcile current and historical action ident
     return [text, identity, body];
   });
   const typedIds = entries.map((entry) => entry[1]);
-  assert.equal(typedIds.length, 148);
-  assert.equal(new Set(typedIds).size, 148, "current typed identities are unique");
+  assert.equal(typedIds.length, 153);
+  assert.equal(new Set(typedIds).size, 153, "current typed identities are unique");
   assert.deepEqual([...typedIds].sort(), [...sourceIds].sort());
 
   const allowed = new Set([
@@ -503,10 +503,10 @@ test("typed UI action dispositions reconcile current and historical action ident
     const type = body.match(/^      type: ([A-Z_]+)$/mu)?.[1];
     assert.ok(allowed.has(type), `${identity} has an approved typed disposition`);
     counts[type] = (counts[type] ?? 0) + 1;
-    const operationRef = body.match(/^      operationRef: (media\.operation\.[^\n]+)$/mu)?.[1];
-    const ownerOperationIntentRef = body.match(/^      ownerOperationIntentRef: (media\.operation\.[^\n]+)$/mu)?.[1];
+    const operationRef = body.match(/^      operationRef: (media\.operation(?:-slice)?\.[^\n]+)$/mu)?.[1];
+    const ownerOperationIntentRef = body.match(/^      ownerOperationIntentRef: (media\.operation(?:-slice)?\.[^\n]+)$/mu)?.[1];
     if (type === "DOMAIN_COMMAND") {
-      const ownerDefinedExactOperationRef = body.match(/^      ownerDefinedExactOperationRef: (media\.operation\.[^\n]+)$/mu)?.[1];
+      const ownerDefinedExactOperationRef = body.match(/^      ownerDefinedExactOperationRef: (media\.operation(?:-slice)?\.[^\n]+)$/mu)?.[1];
       assert.ok(operationRef || ownerOperationIntentRef || ownerDefinedExactOperationRef, `${identity} command has an exact PDP-1 operation intent`);
       if (ownerDefinedExactOperationRef) {
         assert.equal(identity, "media.action.confirm-selected-fallback");
@@ -522,7 +522,7 @@ test("typed UI action dispositions reconcile current and historical action ident
     for (const field of ["label", "preconditions", "effect", "reversible", "finality"]) assert.match(body, new RegExp(`    - ${field}\\n`, "u"));
   }
   assert.deepEqual(counts, {
-    CLIENT_ONLY: 48, DOMAIN_COMMAND: 11, DOMAIN_QUERY: 49,
+    CLIENT_ONLY: 48, DOMAIN_COMMAND: 15, DOMAIN_QUERY: 50,
     NOT_ADMITTED: 29, NAVIGATION_OR_PRESENTATION: 11,
   });
   for (const [actionId, operationId] of [
@@ -540,6 +540,10 @@ test("typed UI action dispositions reconcile current and historical action ident
   assert.match(reconnectEntry, /^      ownerOperationIntentRef: media\.operation\.capability\.media-stream-session-reconnect$/mu);
   assert.match(reconnectEntry, /operationAssociationStatus: owner-defined-operation-intent-only; not part of\s+PXD-029 accepted set/u);
   assert.match(reconnectEntry, /^      runtimeAdmission: NOT_ADMITTED$/mu);
+  const openStreamEntry = entries.find(([, identity]) => identity === "media.action.open-stream")?.[2];
+  assert.match(openStreamEntry, /^      ownerOperationIntentRef: media\.operation\.capability\.media-stream-session-open$/mu);
+  assert.match(openStreamEntry, /^      decisionRef: \.product-experience\/decision-log\.md#PXD-260$/mu);
+  assert.match(openStreamEntry, /^      runtimeAdmission: NOT_ADMITTED$/mu);
 });
 
 test("the two UI action binding views reconcile exact PDP-1 refs and preserve every other action unresolved", () => {
@@ -554,7 +558,7 @@ test("the two UI action binding views reconcile exact PDP-1 refs and preserve ev
   assert.ok(sourceSection, "source-denominator UI action section is present");
   const sourceDenominatorSection = operations.match(/uiProductActions:\n([\s\S]*?)\n  httpOperations:/u)?.[1];
   assert.ok(sourceDenominatorSection, "PDP-1 source denominator and exact refs are present");
-  assert.match(sourceDenominatorSection, /^    count: 147$/mu, "PDP-1 denominator covers the current root action registry");
+  assert.match(sourceDenominatorSection, /^    count: 151$/mu, "PDP-1 denominator covers the current root action registry");
   const typedSection = parity.match(/\ntypedUiActionDispositions:\n([\s\S]*?)(?=\n[a-zA-Z][\w-]*:)/u)?.[1];
   assert.ok(typedSection, "typed UI action section ends at the next top-level artifact section");
   assert.ok(typedSection, "typed UI action section is present");
@@ -569,26 +573,26 @@ test("the two UI action binding views reconcile exact PDP-1 refs and preserve ev
   };
   const sourceCounts = parseCounts(sourceSection);
   const typedCounts = parseCounts(typedSection);
-  assert.deepEqual(sourceCounts, { mappedProposal: 14, ownerDefinedIntentOnly: 1, ambiguous: 0, unresolved: 133 });
+  assert.deepEqual(sourceCounts, { mappedProposal: 18, ownerDefinedIntentOnly: 2, ambiguous: 0, unresolved: 133 });
   assert.deepEqual(typedCounts, sourceCounts, "both views of the UI action denominator agree");
-  assert.match(sourceSection, /^\s+denominator: 148$/mu, "the interface parity snapshot covers current actions and owner-defined action intent");
-  assert.match(typedSection, /^  denominator: 148$/mu, "the typed parity snapshot covers current actions and owner-defined action intent");
+  assert.match(sourceSection, /^\s+denominator: 153$/mu, "the interface parity snapshot covers current actions and owner-defined action intent");
+  assert.match(typedSection, /^  denominator: 153$/mu, "the typed parity snapshot covers current actions and owner-defined action intent");
   assert.match(sourceSection, /historicalSnapshot:\n\s+denominator: 146/u);
   assert.match(typedSection, /historicalSnapshot:\n\s+denominator: 146/u);
 
-  const explicitOperationIds = new Map([...sourceDenominatorSection.matchAll(/^      (media\.action\.[^\n:]+): (media\.operation\.[^\n]+)$/gmu)]
+  const explicitOperationIds = new Map([...sourceDenominatorSection.matchAll(/^      (media\.action\.[^\n:]+): (media\.operation(?:-slice)?\.[^\n]+)$/gmu)]
     .map((match) => [match[1], match[2]]));
   const typedEntries = typedSection.trimEnd().split(/(?=^    - identity: )/mu).flatMap((body) => {
     const identity = body.match(/^    - identity: ([^\n]+)/mu)?.[1];
     if (!identity) return [];
-    const operationRef = body.match(/^      operationRef: (media\.operation\.[^\n]+)$/mu)?.[1];
+    const operationRef = body.match(/^      operationRef: (media\.operation(?:-slice)?\.[^\n]+)$/mu)?.[1];
     const type = body.match(/^      type: ([A-Z_]+)$/mu)?.[1];
     return [{ identity, operationRef, type, body }];
   });
   const typedRefs = new Map(typedEntries.filter((entry) => entry.operationRef).map(({ identity, operationRef }) => [identity, operationRef]));
   assert.deepEqual([...typedRefs].sort(), [...explicitOperationIds].sort(), "typed refs match only exact source-denominator mappings");
-  assert.equal(typedRefs.size, 14);
-  assert.equal(explicitOperationIds.size, 14);
+  assert.equal(typedRefs.size, 18);
+  assert.equal(explicitOperationIds.size, 18);
   assert.match(sourceDenominatorSection, /^    ambiguousOperationCandidates: \[\]$/mu);
   const ownerAssociations = sourceSection.match(/ownerApprovedActionIntentAssociations:\n([\s\S]*?)(?=\n    ambiguous:)/u)?.[1] ?? "";
   const ownerAssociationIds = [...ownerAssociations.matchAll(/media\.action\.[a-z0-9.-]+/gu)].filter((match) => match[0] !== "media.action").map((match) => match[0]);
@@ -617,7 +621,8 @@ test("the two UI action binding views reconcile exact PDP-1 refs and preserve ev
   const unresolvedText = sourceDenominatorSection.split("    unresolvedActionIds:\n")[1] ?? "";
   const unresolvedIds = [...unresolvedText.matchAll(/^      - (media\.action\.[^\n]+)$/gmu)].map(([, id]) => id);
   const expectedUnresolved = sourceIds.filter((identity) => !explicitOperationIds.has(identity)
-    && identity !== "media.action.request-live-session-reconnect");
+    && identity !== "media.action.request-live-session-reconnect"
+    && identity !== "media.action.open-stream");
   assert.equal(unresolvedIds.length, 133);
   assert.equal(new Set(unresolvedIds).size, 133);
   assert.deepEqual([...unresolvedIds].sort(), [...expectedUnresolved].sort(), "all identities without exact refs remain unresolved");

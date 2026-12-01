@@ -92,6 +92,7 @@ families:
       - media.job.outputs.inspect
       - media.job.history.inspect
       - media.job.schedule.manage
+      - media.job.reconcile-outcome
   - id: media.stream
     scopeStatus: TARGET
     masterPlanSection: §6.2
@@ -124712,6 +124713,241 @@ capabilities:
         - UNKNOWN_OUTCOME
       idempotency: Repeated candidate preparation over the same exact source, effect, parameter, and chain versions does not create duplicate consequential effects.
       recovery: Reconcile exact candidate identity after uncertain persistence; never infer rendering, commit, quality, or external dispatch.
+      availability:
+        implementationState: UNKNOWN
+        licenseAdmissionState: UNKNOWN
+        qualificationState: NOT_EVALUATED
+        runtimeAvailability: UNKNOWN
+        executionAdmission: NOT_ADMITTED
+  - id: media.job.reconcile-outcome
+    scopeStatus: TARGET
+    familyId: media.job
+    operation: reconcile-outcome
+    label: Reconcile a recovered job outcome
+    definitionState: IN_SCOPE_DRAFT
+    outcome: Reconcile one existing unknown job from exact current owner evidence and register only its already-produced output package when every current authority and finality check succeeds.
+    sourceScope:
+      masterPlanSection: §6.2
+      sourcePhrase: PXD-283 additive J-20 capability for current-authority recovery of an existing recovered job outcome.
+    relatedMasterPlanSections:
+      - §6.1
+      - §11.1–11.6
+      - §18.2–18.3
+    actorRoles: *a36
+    actorBindingState: resolved-to-proposed-canonical-actor-and-role-refs; owner-acceptance-pending
+    inputArtifactTypes:
+      - tenant-scoped-media-job-reference
+      - stable-reconciliation-request-identity
+      - expected-current-job-version
+      - persisted-original-accepted-request-snapshot-with-submission-fingerprint
+      - exact-persisted-recovered-attempt-and-authoritative-provider-finality
+      - current-source-rights-evidence-for-exact-persisted-source-version
+    outputArtifactTypes:
+      - reconciled-job-with-exact-registered-output-package-and-terminal-finality-evidence
+    preconditions:
+      - The caller has fresh authenticated tenant/principal context and current media:job:reconcile permission for this exact job and package-finalization purpose.
+      - The existing caller-scoped job is OUTCOME_UNKNOWN and exactly one persisted recovered attempt and output identity resolve.
+      - The host resolves the exact immutable request snapshot accepted for the original submission and verifies its submission fingerprint; caller data and mutable job fields cannot replace it.
+      - Exact provider finality and current source-use rights for the exact persisted source artifact version are independently resolved.
+      - The complete output manifest, package registration authority, expected current job version, and current reconciliation fence are valid before effects.
+    supportedParameters: P0 defines no additional parameter fields in ownerDefinition.parameterSchema; this leaf's P0 ownerDefinition.typedInputSlots carry request meaning. No additional fields are implied; support, qualification, and runtime availability remain separate decisions.
+    constraints:
+      - This is an effectful reconciliation of one existing recovered attempt, not a read-only outcome query or new submission.
+      - Register only the exact already-produced output after current source rights, provider finality, original request snapshot/fingerprint, and current fence are verified.
+      - Unknown, missing, stale, denied, contradictory, mismatched, or unavailable evidence preserves OUTCOME_UNKNOWN and the private provider output; no package, completion event, attempt, or redispatch is allowed.
+      - Retry remains a separate action and is unavailable while effect finality is unknown.
+    actionStateReferences:
+      action: operation-and-effect-defined-by-this-record
+      stateCoverage:
+        - outcome-unknown
+        - reconciling
+        - completed
+      stateModelBindingState: bound-to-proposed-family-state-models; owner-acceptance-pending
+      stateModelRefs: *a42
+    requiredAuthority:
+      - identity-and-tenant-context
+      - current-media-job-reconciliation-authority
+      - operation-specific-policy-and-rights
+      - artifact-write-permission-for-exact-package-registration
+      - authoritative-provider-finality-for-exact-persisted-attempt
+    rightsPrivacyImplications:
+      - Persisted submitter identity and prior policy decisions are not current authorization; resolve fresh authority at the package effect boundary.
+      - Package registration applies only to the exact source version with current source-use rights for this purpose; unknown source or derivative rights remain UNKNOWN.
+      - Preserve provider output as private while finality or authority is unresolved; expose no package or sensitive provider data through an error or event.
+    qualityFidelityContract: This capability registers an existing produced output and makes no new quality, fidelity, completeness, or transformation claim beyond the exact accepted request and output manifest.
+    cancellationRetryReconciliation: Reconcile only the same existing request, exact accepted request snapshot/fingerprint, and persisted attempt. Preserve OUTCOME_UNKNOWN without package exposure when evidence is insufficient; do not redispatch or create an attempt. Retry requires a separate authoritative classification.
+    executionResourceRequirements: Resolve this leaf under .product-experience/pdp-0-product-truth/profile-semantics.yaml#boundedInvocationAdmission. The bounded package-registration/readback path requires a finite byte/output bound and ongoing enforcement; UNKNOWN applicability or an incomplete APPLICABLE bound blocks before registration. This product definition selects no numeric limit and claims no runtime availability.
+    accessibilityRepresentation: Interactive controls and outputs require a semantic, keyboard-operable representation; headless channels require typed outcomes and explicit unknown/error states.
+    provenance:
+      - Bind the exact original accepted request snapshot to its immutable submission fingerprint; do not reconstruct it from mutable or caller-supplied fields.
+      - Bind the exact job, request, recovered attempt, provider-operation receipt, source artifact version, current rights decision, output manifest, package registration receipt, and terminal readback.
+      - A provider receipt, request identifier, persisted submitter, spool path, or content digest alone establishes neither current authority nor package completion.
+    ghatanaReuseDisposition: Prefer the owning Ghatana public identity, policy, provider-finality, and artifact-registration contracts; no private source import or copied platform mechanics.
+    externalDependencies: []
+    requirementIds:
+      - MEDIA-REQ-CAP-JOB
+    acceptanceCases:
+      - given: One existing OUTCOME_UNKNOWN job has an exact persisted accepted request snapshot/fingerprint, one recovered attempt, authoritative provider success, current reconciliation authority, current source rights, and a complete exact output manifest.
+        when: An authorized caller reconciles the same job with a stable request ID and matching expected version.
+        then: Register only the already-produced package, commit completion under the current fence, and return it only after exact terminal readback.
+      - given: The original accepted request snapshot/fingerprint, current permission, source rights, provider receipt, output manifest, registration, fence, or readback is missing, stale, denied, conflicting, mismatched, or unavailable.
+        when: Reconciliation is attempted.
+        then: Preserve OUTCOME_UNKNOWN and private provider output without package registration, exposure, completion event, new attempt, or redispatch.
+      - given: A reconciliation request was durably committed or a request ID is reused with changed expected version or resolved attempt.
+        when: The same request is replayed or conflicts.
+        then: Exact replay returns the original committed result; changed payload conflicts without mutation.
+    qualificationDimensions:
+      - operation-and-contract-version
+      - input-format-and-size
+      - quality/fidelity-and-uncertainty
+      - rights/privacy/security-policy
+      - resource/hardware/execution-location
+      - cancellation/recovery/reproducibility
+      - accessibility/delivery-compatibility
+    supportedChannels:
+      - web
+      - http-api
+      - cli
+    channelDispositionState: J-20 channels are source-defined proposals; applicability is not runtime support or admission.
+    explicitUnsupportedCases:
+      - Any caller-selected attempt, provider receipt, source version, rights decision, output, manifest, package, or terminal state.
+      - Any missing, stale, mismatched, or non-authoritative original request snapshot/fingerprint or current permission/right/provider evidence.
+      - Any provider dispatch, new attempt, package registration, output exposure, or completion claim while outcome or authority remains unknown.
+    supportDimensions:
+      implementationState: UNKNOWN
+      licenseAdmissionState: UNKNOWN
+      qualificationState: NOT_EVALUATED
+      runtimeAvailability: UNKNOWN
+      observationRule: source documents/code are preserved as observations in capability-preservation-crosswalk.yaml and do not promote these leaf statuses
+    actorRefs:
+      - media.automation-client
+      - media.creator
+      - media.operator
+    responsibilityRoleRefs:
+      - media.role.automation-client
+      - media.role.creator
+      - media.role.operator
+    unresolvedActorRoleLabels: []
+    pendingActorRoleAppointments: []
+    intentRefs:
+      - media.intent.resolve-job
+    outcomeRefs:
+      - media.goal.resolve-safely
+    coverageDisposition: JOURNEY_STEP
+    coverageDecisionRef: PXD-283
+    coverageRationale: This additive source successor binds one exact J-20 recovery action to the existing resolve-job intent; the reference is a coverage trace, not journey acceptance.
+    intentBindingState: P0_OWNER_DEFINED_CAPABILITY_INTENT; independent P0-010 semantic acceptance remains pending
+    stateModelRefs: *a42
+    stateModelBindingState: bound-to-proposed-family-state-models; owner-acceptance-pending
+    requirementTraceState: P0_OWNER_DEFINED_EXACT_FAMILY_REQUIREMENT_TRACE; independent P0-010 semantic acceptance remains pending
+    semanticReferenceScope: media.capability-intent.owner-binding.v1
+    stateModelBindings:
+      - modelId: media-attempt
+        sourceFile: state-models.yaml
+        modeledStateSets:
+          states:
+            - CLAIMED
+            - DISPATCH_INTENT_RECORDED
+            - DISPATCHED
+            - RUNNING
+            - CANCEL_REQUESTED
+            - SUCCEEDED
+            - FAILED
+            - CANCEL_CONFIRMED
+            - OUTCOME_UNKNOWN
+            - SUPERSEDED
+      - modelId: media-job
+        sourceFile: state-models.yaml
+        modeledStateSets:
+          states:
+            - QUEUED
+            - RUNNING
+            - RETRY_PENDING
+            - OUTCOME_UNKNOWN
+            - RECONCILING
+            - COMPLETED
+            - PARTIALLY_SUCCEEDED
+            - FAILED
+            - CANCELLED
+    unresolvedStateModelBindings: []
+    journeyRefs:
+      - J-20
+    ownerDefinition:
+      decisionId: PXD-283
+      capabilityIntentId: media.job.reconcile-outcome
+      ownerDisposition: JOURNEY_STEP_CAPABILITY
+      decisionAuthority: user-delegated-Media-technical-product-owner-under-explicit-user-authorization-for-appropriate-follow-up-tasks
+      familyProfileRef: media.capability-profile.media-job
+      boundsRef: media.capability-bounds.media-job-reconcile-outcome
+      channelApplicabilityRef: .product-experience/pdp-0-product-truth/capability-leaf-review.yaml#currentVersionExtensionOwnerAndTrust/pdp0SourceSuccessors/ownerAdjudications/@capabilityRef=media.job.reconcile-outcome/channelApplicability
+      typedInputSlots:
+        - slotId: input1
+          sourceType: tenant-scoped-media-job-reference
+          cardinality: EXACTLY_ONE
+          required: true
+        - slotId: input2
+          sourceType: stable-reconciliation-request-identity
+          cardinality: EXACTLY_ONE
+          required: true
+        - slotId: input3
+          sourceType: expected-current-job-version
+          cardinality: EXACTLY_ONE
+          required: true
+      parameterSchema:
+        type: object
+        additionalProperties: false
+        required: []
+        properties: {}
+        emptyDisposition: NO_ADDITIONAL_PARAMETERS_REQUIRED_INPUTS_CARRY_THE_TYPED_INTENT_AND_REFERENCES
+      successOutputs:
+        - artifactType: reconciled-job-with-exact-registered-output-package-and-terminal-finality-evidence
+          requiredOnSuccess: true
+      nonSuccessOutputs:
+        REJECTED: []
+        UNKNOWN_OUTCOME: []
+      semanticOutcomeContract:
+        result: Reconcile one existing recovered job outcome only from exact current identity, request, provider, rights, output, and fence evidence; uncertainty remains an explicit outcome.
+        outputDistinctions:
+          - Success requires exact registration and terminal readback for the original attempt and accepted request snapshot/fingerprint.
+          - Unknown is valid when any required current authority, original snapshot/fingerprint, or finality evidence is insufficient; it is neither success nor proven failure.
+        unknownDisposition: Preserve OUTCOME_UNKNOWN and private output, with no registered/exposed package, completion event, new attempt, or redispatch.
+        sourceRefs:
+          - .product-experience/decision-log.md#PXD-269
+          - .product-experience/decision-log.md#PXD-283
+          - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome/preconditions
+          - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome/inputArtifactTypes
+          - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome/outputArtifactTypes
+          - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome/constraints
+      effect:
+        semanticOutcome: Reconcile one existing recovered job outcome only from exact current identity, request, provider, rights, output, and fence evidence; uncertainty remains an explicit outcome.
+        sourcePreservationRequired: true
+        noSilentFallback: true
+        effectIntentScope: CANONICAL_PRODUCT_STATE_CHANGE
+      guards:
+        preconditions:
+          - The caller has fresh authenticated identity and current media:job:reconcile authority for the exact job and package purpose.
+          - The host resolves the exact original accepted request snapshot and validates the immutable submission fingerprint.
+          - The exact persisted recovered attempt, provider finality, exact source-version rights, complete output manifest, and current fence are valid.
+        authorityRefs:
+          - identity-and-tenant-context
+          - current-media-job-reconciliation-authority
+          - operation-specific-policy-and-rights
+          - artifact-write-permission-for-exact-package-registration
+          - authoritative-provider-finality-for-exact-persisted-attempt
+        stateModelRefs:
+          - media-attempt
+          - media-job
+      errors:
+        - INVALID_REQUEST
+        - ACCESS_DENIED
+        - RIGHTS_OR_CONSENT_DENIED
+        - CONFLICT
+        - VERSION_CONFLICT
+        - PROVIDER_OUTCOME_UNKNOWN
+        - UNKNOWN_OUTCOME
+        - UNAVAILABLE
+      idempotency: Durable identity is tenantId-plus-principalId-plus-jobId-plus-requestId; fingerprint binds expectedJobVersion and host-resolved attempt. Exact replay returns the original committed result; changed payload conflicts without mutation.
+      recovery: Reconcile only the same request identity and exact persisted attempt; never create another attempt or dispatch provider work.
       availability:
         implementationState: UNKNOWN
         licenseAdmissionState: UNKNOWN

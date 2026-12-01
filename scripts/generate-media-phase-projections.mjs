@@ -983,7 +983,10 @@ const definitions = [
         .filter(({ actorStatus, initiatingActorRef }) => actorStatus === "resolved" && typeof initiatingActorRef === "string");
       const p3JourneyCoverage = journeys.coverageObservation ?? {};
       const journeyStepBindings = p3JourneyCoverage.stepBindings ?? {};
-      const p3Steps = p3JourneyCoverage.orderedStepCount ?? 0;
+      const journeyContracts = sources
+        .filter((source) => source.sourceRef.startsWith(".product-experience/pdp-3-product-experience/journey-contracts/") && source.content?.journeyId)
+        .map((source) => source.content);
+      const p3Steps = journeyContracts.reduce((count, contract) => count + (contract.steps?.length ?? 0), 0);
       const journeyStepGapCounts = {
         stepViewLinked: journeyStepBindings.screenContractRef?.linked ?? 0,
         stepViewUnresolved: journeyStepBindings.screenContractRef?.unresolved ?? 0,
@@ -1008,9 +1011,6 @@ const definitions = [
       const screenContractByViewId = new Map(sources
         .filter((source) => source.sourceRef.startsWith(".product-experience/pdp-3-product-experience/screen-contracts/") && source.content?.screenId)
         .map((source) => [source.content.screenId, source.content]));
-      const journeyContracts = sources
-        .filter((source) => source.sourceRef.startsWith(".product-experience/pdp-3-product-experience/journey-contracts/") && source.content?.journeyId)
-        .map((source) => source.content);
       const journeyScenarioReferenceCount = new Set(journeyContracts.flatMap((contract) => [
         ...(contract.scenarioRefs ?? []),
         ...(contract.steps ?? []).flatMap((step) => step.scenarioRefs ?? []),
@@ -1438,9 +1438,9 @@ const definitions = [
             interactions: { status: "DIRECT_INTERACTION_AND_ACTION_PRECONDITION_MAPPING", source: "interaction-registry.yaml#interactions; action-registry.yaml#actions[].preconditions" },
             states: { status: `PDP0_DOMAIN_STATE_PROPOSALS_PLUS_${localViewStates.length}_TYPED_LOCAL_VIEW_OBSERVATION_STATES; CANONICAL_PDP1_STATE_ACCEPTANCE_SEPARATE`, source: "state-models.yaml#models[].states; view-observation-predicates.yaml#predicates joined to view-observation-input-contracts.yaml#factSchemas" },
             transitions: { status: `EXACT_SOURCE_EDGE_CANDIDATES_${projectedTransitions.length}; UNRESOLVED_APPLICABLE_COMMANDS_${journeyProjectionAudit.sourceNullTransitions.filter((step) => step.disposition === "UNRESOLVED_APPLICABLE_COMMAND").length}`, source: "transitions.yaml#transitionRecords joined to state-transition-bindings.yaml#ownerTransitionProjectionCandidates.records and effective journey-step transition dispositions" },
-            actions: { status: `DIRECT_UI_PROPOSAL_MAPPING; ${candidateActions.filter((action) => action.producesEffectRefs.length).length}_BOUNDED_PUBLIC_TAXONOMY_CANDIDATES; TWO_SHARED_HANDOFFS_EXPLICITLY_UNADMITTED_EXTERNAL_OWNER_ROLES`, source: "action-registry.yaml#actions and #ownerDefinedActions; public-effect-finality-taxonomy.yaml#records" },
-            effects: { status: `${definedSemantics.effects.length}_BOUNDED_ENUM_CANDIDATES_PLUS_HISTORICAL_PUBLIC_RECORDS; RUNTIME_AND_PHASE_ACCEPTANCE_PENDING`, source: "public-effect-finality-taxonomy.yaml#records[].publicEffectCandidate" },
-            finality: { status: `${finalityMappings.length}_BOUNDED_ENUM_CANDIDATES_PLUS_HISTORICAL_PUBLIC_RECORDS; RUNTIME_AND_PHASE_ACCEPTANCE_PENDING`, source: "public-effect-finality-taxonomy.yaml#records[].publicFinalityCandidate" },
+            actions: { status: `DIRECT_UI_PROPOSAL_MAPPING; ${candidateActions.filter((action) => action.producesEffectRefs.length).length}_BOUNDED_PUBLIC_TAXONOMY_CANDIDATES_INCLUDING_THREE_PXD-281_ACTIONS; TWO_SHARED_HANDOFFS_EXPLICITLY_UNADMITTED_EXTERNAL_OWNER_ROLES`, source: "action-registry.yaml#actions and #ownerDefinedActions; public-effect-finality-taxonomy.yaml#records" },
+            effects: { status: `${definedSemantics.effects.length}_BOUNDED_ENUM_CANDIDATES_INCLUDING_THREE_PXD-281_ACTIONS_PLUS_HISTORICAL_PUBLIC_RECORDS; RUNTIME_AND_PHASE_ACCEPTANCE_PENDING`, source: "public-effect-finality-taxonomy.yaml#records[].publicEffectCandidate" },
+            finality: { status: `${finalityMappings.length}_BOUNDED_ENUM_CANDIDATES_INCLUDING_THREE_PXD-281_ACTIONS_PLUS_HISTORICAL_PUBLIC_RECORDS; RUNTIME_AND_PHASE_ACCEPTANCE_PENDING`, source: "public-effect-finality-taxonomy.yaml#records[].publicFinalityCandidate" },
             recovery: { status: recoveryMappingComplete ? "OWNER_ACCEPTED_DEFINITION_RECORDS; RUNTIME_AND_INDEPENDENT_ACCEPTANCE_NOT_ADMITTED" : "SOURCE_PROPOSALS_AND_CROSS-REFERENCES_RECORDED; PUBLIC_BOOLEAN_BINDINGS_UNRESOLVED", source: "recovery-finality-contracts.yaml#contracts[].definitionSemantics.publicRecovery; experience-source-bindings.yaml#recoveryCrossReferences" },
             scenarios: { status: `DIRECT_${scenarioRecords.length}_OF_${scenarioFixtures.fixtures?.length ?? 0}_SCENARIO_START_BINDINGS; CANONICAL_AND_LOCAL_SYNTHETIC_CONTEXTS_EXPLICITLY_DISTINCT`, source: "scenario-fixture-registry.yaml#fixtures; experience-source-bindings.yaml#scenarioStartingStateBindings and #scenarioStartingContextBindings.records; journey-contracts/*.yaml#scenarioRefs" },
             fixtures: { status: `DIRECT_${scenarioRecords.length}_OF_${scenarioFixtures.fixtures?.length ?? 0}_EXECUTABLE_SOURCE_FIXTURE_BINDINGS`, source: "scenario-fixture-registry.yaml#fixtures; libs/media-experience-simulation/src/fixtures.ts" },
@@ -1509,6 +1509,7 @@ const definitions = [
             projectedSourceRows: journeyProjectionAudit.projected,
             omittedJourneys: journeyProjectionAudit.omitted.filter((entry) => !entry.stepOrdinal),
             stepBindingCounts: journeyStepGapCounts,
+            stepBindingCountsBasis: "HISTORICAL_COVERAGE_OBSERVATION_NOT_CURRENT; inventory counts are not acceptance or gap-closure evidence",
             stepViewBindingSourceAudit: journeyStepBindings.screenContractRef ?? {},
             journeyScenarioReferenceCounts: {
               withRefs: p3JourneysWithScenarioRefs,
@@ -1519,7 +1520,7 @@ const definitions = [
             remainingGap: journeyProjectionBlocker,
           },
           ownerDecisionStatus: "PENDING; directly projected records and schema validation do not establish semantic acceptance or phase closure.",
-          definitionSemantics: { projectedEffects: definedSemantics.effects.length, projectedExplicitFinality: definedSemantics.finality.length, conditionalOrUnknownActions: definedSemantics.conditionalActions, unmappedPublicActions: definedSemantics.unmappedPublicActions, unmappedApplicableActions: definedSemantics.unmappedApplicableActions, explicitUnadmittedExternalOwnerActions: definedSemantics.explicitUnadmittedExternalOwnerActions, projectedRecoveries: definedSemantics.recoveries.length, recoverySourceCount: (recovery.contracts ?? []).length, recoveryMappingComplete, mappingDecisionRef: ".product-experience/decision-log.md#PXD-078", admission: "NOT_ADMITTED; DEFINITION_ONLY" },
+          definitionSemantics: { projectedEffects: definedSemantics.effects.length, projectedExplicitFinality: definedSemantics.finality.length, conditionalOrUnknownActions: definedSemantics.conditionalActions, unmappedPublicActions: definedSemantics.unmappedPublicActions, unmappedApplicableActions: definedSemantics.unmappedApplicableActions, explicitUnadmittedExternalOwnerActions: definedSemantics.explicitUnadmittedExternalOwnerActions, projectedRecoveries: definedSemantics.recoveries.length, recoverySourceCount: (recovery.contracts ?? []).length, recoveryMappingComplete, mappingDecisionRef: ".product-experience/decision-log.md#PXD-078", additionalMappingDecisionRefs: [".product-experience/decision-log.md#PXD-281"], mappingDecisionScope: "PXD-078 keeps its original 144-action cohort; PXD-281 maps exactly three named actions; Shared handoffs remain explicitly unmapped external-owner roles.", admission: "NOT_ADMITTED; DEFINITION_ONLY" },
           componentSourceDispositions,
           recoverySourceProposals,
           recoverySourceCrossReferences: experienceBindings.recoveryCrossReferences ?? [],

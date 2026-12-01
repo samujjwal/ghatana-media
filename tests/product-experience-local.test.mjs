@@ -71,7 +71,7 @@ test("Product Definition local invariant check covers all phase denominators", (
   });
 
   assert.match(output, /Media Product Definition local check passed/u);
-  assert.match(output, /469 current PDP-0 capability definitions/u);
+  assert.match(output, /470 current PDP-0 capability definitions/u);
   assert.match(output, /462 historical owner adjudications remain canonical/u);
   assert.match(output, /AUD-SPEC-020 remains a separate campaign extension/u);
   assert.match(output, /31 PDP-2 components/u);
@@ -79,8 +79,8 @@ test("Product Definition local invariant check covers all phase denominators", (
   assert.match(output, /28 baseline plus J-29\/J-30 extensions/u);
   assert.match(output, /currentness\.yaml is absent/u);
   assert.match(output, /47 required shapes/u);
-  assert.match(output, /21 of 47 screen views have direct action-capability requirement crosswalks/u);
-  assert.match(output, /20 of 20 action-bearing journey steps map through direct Action Registry capability refs/u);
+  assert.match(output, /23 of 47 screen views have direct action-capability requirement crosswalks/u);
+  assert.match(output, /21 of 21 action-bearing journey steps map through direct Action Registry capability refs/u);
   assert.match(output, /Tools Product Definition\/Experience validation and lifecycle currentness outputs are not bound in this checkout/u);
 });
 

@@ -112,6 +112,27 @@ test("capability leaf review distinguishes active P0 authority from retained his
   assert.equal(currentExtension.population.phaseCellCount, 216);
   assert.equal(currentExtension.ownerAdjudications.length, 1);
   assert.equal(currentExtension.trustReconstructionDispositions.length, 1);
+  const sourceSuccessor = currentExtension.pdp0SourceSuccessors;
+  assert.equal(sourceSuccessor.sourceOwnerDecisionRef, ".product-experience/decision-log.md#PXD-283");
+  assert.deepEqual(sourceSuccessor.population, {
+    historicalBaseCount: 462,
+    pxd226CurrentVersionTotal: 463,
+    pxd226TotalCapabilityDefinitions: 469,
+    successorCapabilityCount: 1,
+    aggregateCurrentVersionTotal: 464,
+    aggregateCapabilityDefinitions: 470,
+  });
+  assert.equal(sourceSuccessor.ownerAdjudications.length, 1);
+  assert.equal(sourceSuccessor.ownerAdjudications[0].capabilityRef, "media.job.reconcile-outcome");
+  assert.deepEqual(sourceSuccessor.ownerAdjudications[0].channelApplicability
+    .filter(({ disposition }) => disposition === "SOURCE_DECLARED_DEFINITION_APPLICABLE")
+    .map(({ channelRef }) => channelRef), ["media.channel.web", "media.channel.http-api", "media.channel.cli"]);
+  assert.equal(sourceSuccessor.trustReconstructionDispositions.length, 1);
+  assert.equal(sourceSuccessor.trustReconstructionDispositions[0].capabilityRef, "media.job.reconcile-outcome");
+  assert.equal(sourceSuccessor.phaseStatusEffect, "NONE");
+  assert.equal(sourceSuccessor.ownerAcceptance, "NOT_CLAIMED");
+  assert.equal(sourceSuccessor.independentAcceptance, "NOT_CLAIMED");
+  assert.equal(sourceSuccessor.trustReconstructionDispositions[0].runtimeAdmission, "NOT_ADMITTED");
   assert.equal(currentExtension.qualityApplicability.status,
     "SOURCE_OWNER_DECIDED_DEFINITION_ONLY");
   assert.equal(currentExtension.qualityApplicability.sourceOwnerDecisionRef,

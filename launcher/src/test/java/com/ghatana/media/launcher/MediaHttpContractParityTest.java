@@ -123,6 +123,11 @@ class MediaHttpContractParityTest {
         assertThat(consentList.path("responses").has("400"))
                 .as("consent lists must document invalid limit requests")
                 .isTrue();
+        JsonNode lifecycleCheckpoint = openApi.path("paths")
+                .path("/api/v1/lifecycle-events/checkpoint").path("get");
+        assertThat(lifecycleCheckpoint.path("responses").has("400"))
+                .as("lifecycle checkpoint reads must document unsupported query requests")
+                .isTrue();
         boolean hasRequestId = false;
         for (JsonNode parameter : jobRead.path("parameters")) {
             if ("requestId".equals(parameter.path("name").asText())
@@ -153,6 +158,11 @@ class MediaHttpContractParityTest {
         assertThat(artifactRead.path("responses").has("400"))
                 .as("artifact reads must document invalid path/query requests")
                 .isTrue();
+        String artifactDigestDescription = openApi.path("components").path("schemas")
+                .path("MediaArtifact").path("properties").path("sha256").path("description").asText();
+        assertThat(artifactDigestDescription)
+                .contains("integrity verification")
+                .doesNotContain("derive the immutable artifact version");
         boolean hasArtifactQuery = false;
         for (JsonNode parameter : artifactRead.path("parameters")) {
             if ("query".equals(parameter.path("in").asText())) {

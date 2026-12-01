@@ -64,13 +64,48 @@ test('PXD-230 preserves the 54 status preimage and all 56 topology identities in
   assert.equal(successor.independentAcceptance, 'NOT_CLAIMED');
 });
 
-test('keeps seven PXD-207 extensions outside the 462 owner denominator and resolves all 11 × 56 applicability cells', () => {
+test('preserves PXD-226 and PXD-207 populations while binding the PXD-283 successor to its direct channels', () => {
   const { registry, topology, authority } = cloneSources();
   const result = validatePdp0SurfaceDenominator(registry, topology, authority);
   const applicability = result.proposalApplicability;
-  assert.equal(authority.capabilities.capabilities.length, 469);
+  const pxd226Population = authority.capabilityLeafReview.currentVersionExtensionOwnerAndTrust.population;
+  const pxd283Successor = authority.capabilityLeafReview.currentVersionExtensionOwnerAndTrust.pdp0SourceSuccessors;
+  assert.equal(authority.capabilities.capabilities.length, 470);
+  assert.equal(pxd226Population.totalCapabilityDefinitions, 469);
+  assert.equal(pxd283Successor.population.pxd226TotalCapabilityDefinitions, 469);
+  assert.equal(pxd283Successor.population.successorCapabilityCount, 1);
+  assert.equal(pxd283Successor.population.aggregateCapabilityDefinitions, 470);
+  assert.deepEqual(result.capabilityPopulation, {
+    pxd226CapabilityDefinitions: 469,
+    pxd283SourceSuccessorDefinitions: 1,
+    aggregateCapabilityDefinitions: 470,
+  });
+  assert.deepEqual(pxd283Successor.ownerAdjudications.map(row => row.capabilityRef), ['media.job.reconcile-outcome']);
+  const pxd283Channels = pxd283Successor.ownerAdjudications[0].channelApplicability;
+  assert.equal(pxd283Channels.length, 11);
+  assert.deepEqual(
+    pxd283Channels.filter(row => row.disposition === 'SOURCE_DECLARED_DEFINITION_APPLICABLE').map(row => row.channelRef).sort(),
+    ['media.channel.cli', 'media.channel.http-api', 'media.channel.web'],
+  );
+  assert.equal(pxd283Channels.every(row => row.executionAdmission === 'NOT_ADMITTED'), true);
+  const invalidMatrix = cloneSources();
+  invalidMatrix.authority.capabilityLeafReview.currentVersionExtensionOwnerAndTrust.pdp0SourceSuccessors.ownerAdjudications[0]
+    .channelApplicability.find(row => row.channelRef === 'media.channel.grpc-api').disposition = 'SOURCE_DECLARED_DEFINITION_APPLICABLE';
+  const invalidMatrixResult = validatePdp0SurfaceDenominator(invalidMatrix.registry, invalidMatrix.topology, invalidMatrix.authority);
+  assert.equal(invalidMatrixResult.ok, false);
+  assert.ok(codes(invalidMatrixResult).includes('PDP0_SOURCE_SUCCESSOR_AUTHORITY'));
   assert.equal(authority.capabilityLeafReview.ownerCapabilityLeafAdjudication.records.length, 462);
   assert.equal(authority.campaignExtensions.currentDefinitionPopulation.records.length, 7);
+  const scopeBySurface = new Map(result.consumerScopes.map(row => [row.surfaceId, row]));
+  assert.deepEqual(
+    result.consumerScopes.filter(row => row.capabilityIntentRefs.includes('media.job.reconcile-outcome')).map(row => row.surfaceId).sort(),
+    ['media.surface.cli', 'media.surface.public-http', 'media.surface.web'],
+  );
+  for (const surfaceId of ['media.surface.service-grpc', 'media.surface.types-library', 'media.surface.ui-library', 'media.surface.agent-tools']) {
+    assert.equal(scopeBySurface.get(surfaceId).capabilityIntentRefs.includes('media.job.reconcile-outcome'), false);
+  }
+  assert.equal(scopeBySurface.get('media.surface.agent-tools').capabilityIntentRefs.length, 14);
+  assert.equal(scopeBySurface.get('media.surface.agent-tools').capabilityIntentRefs.includes('media.multimodal.analyze.cross-modal'), true);
   assert.equal(applicability.records.length, 7 * 11 * 56);
   assert.equal(applicability.surfaceCellCount, 7 * 56);
   assert.equal(applicability.channelCount, 11);
@@ -92,6 +127,7 @@ test('keeps seven PXD-207 extensions outside the 462 owner denominator and resol
   assert.equal(applicability.records.every(row => row.decisionRef === '.product-experience/decision-log.md#PXD-207'), true);
   assert.equal(applicability.records.every(row => row.ownerApproval === 'NOT_CLAIMED'
     && row.independentAcceptance === 'NOT_CLAIMED' && row.executionAdmission === 'NOT_ADMITTED'), true);
+  assert.equal(applicability.records.some(row => row.capabilityRef === 'media.job.reconcile-outcome'), false);
   assert.equal(applicability.records.some(row => row.disposition === 'UNKNOWN_PENDING_OWNER_DECISION' || row.disposition === 'NOT_APPLICABLE' || row.disposition === 'N/A'), false);
   assert.deepEqual(
     [...new Set(applicability.records.filter(row => ['OWNER_DECIDED_APPLICABLE', 'DERIVED_AGGREGATE_OWNER_DECISION'].includes(row.disposition)).map(row => row.capabilityRef))].sort(),

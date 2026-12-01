@@ -109,12 +109,84 @@ export function validatePdp0SurfaceDenominator(registry, topology, authority = r
     else declarativeAcceptanceClauseById.set(clause.id, clause);
   }
   const assignedDeclarativeAcceptanceCaseIds = new Map();
-  const leafApplicableToChannel = (id, channelRef) => channelRef === 'media.channel.web' ? webApplicableIds.has(id) : applicableLeafDispositions.has(channelDisposition(leafById.get(id), channelRef));
+  const leafApplicableToChannel = (id, channelRef) => {
+    if (id === 'media.job.reconcile-outcome') {
+      return pxd283ChannelDispositionByChannel.get(channelRef) === 'SOURCE_DECLARED_DEFINITION_APPLICABLE';
+    }
+    return channelRef === 'media.channel.web' ? webApplicableIds.has(id) : applicableLeafDispositions.has(channelDisposition(leafById.get(id), channelRef));
+  };
   const leafIds = leafRecords.map((leaf) => leaf.capabilityRef);
   const capabilityIds = capabilityCatalog.map((capability) => capability.id);
   const canonicalCapabilityIds = capabilityIds.filter((id) => leafById.has(id));
   const proposalApplicability = projectPdp0DefinitionExtensionApplicability(registry, topology, authority);
   let globalScopeIntegrity = true;
+  const pxd226Source = authority?.capabilityLeafReview?.currentVersionExtensionOwnerAndTrust;
+  const pxd283SourceSuccessor = pxd226Source?.pdp0SourceSuccessors;
+  const pxd283Adjudications = pxd283SourceSuccessor?.ownerAdjudications ?? [];
+  const pxd283SuccessorIds = pxd283Adjudications.map((record) => record.capabilityRef);
+  const expectedPxd283SuccessorIds = ['media.job.reconcile-outcome'];
+  const pxd283Successor = pxd283Adjudications.find((record) => record.capabilityRef === expectedPxd283SuccessorIds[0]);
+  const pxd283ChannelRows = pxd283Successor?.channelApplicability ?? [];
+  const pxd283ChannelDispositionByChannel = new Map(pxd283ChannelRows.map((row) => [row.channelRef, row.disposition]));
+  const expectedPxd283ChannelDispositions = new Map([
+    ['media.channel.web', 'SOURCE_DECLARED_DEFINITION_APPLICABLE'],
+    ['media.channel.api', 'OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF'],
+    ['media.channel.embedded', 'OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF'],
+    ['media.channel.http-api', 'SOURCE_DECLARED_DEFINITION_APPLICABLE'],
+    ['media.channel.grpc-api', 'OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF'],
+    ['media.channel.sdk', 'OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF'],
+    ['media.channel.cli', 'SOURCE_DECLARED_DEFINITION_APPLICABLE'],
+    ['media.channel.product-integration', 'OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF'],
+    ['media.channel.legacy-desktop', 'EXCLUDED_FROM_ACTIVE_PRODUCT_SCOPE'],
+    ['media.channel.agent', 'OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF'],
+    ['media.channel.event', 'NOT_A_CAPABILITY_INVOCATION_CHANNEL'],
+  ]);
+  const pxd283ChannelMatrixValid = pxd283ChannelRows.length === knownChannels.size
+    && knownChannels.size === expectedPxd283ChannelDispositions.size
+    && [...knownChannels].every((channelRef) => expectedPxd283ChannelDispositions.has(channelRef))
+    && unique(pxd283ChannelRows.map((row) => row.channelRef))
+    && JSON.stringify([...pxd283ChannelRows.map((row) => row.channelRef)].sort()) === JSON.stringify([...knownChannels].sort())
+    && pxd283ChannelRows.every((row) => expectedPxd283ChannelDispositions.get(row.channelRef) === row.disposition
+      && row.phase0Admission === 'pending'
+      && row.executionAdmission === 'NOT_ADMITTED'
+      && (row.disposition === 'SOURCE_DECLARED_DEFINITION_APPLICABLE'
+        ? row.sourceLabel === row.channelRef.slice('media.channel.'.length) && row.ruleRef === 'J-20-PROPOSED-CHANNEL'
+        : row.sourceLabel === null));
+  const pxd283Capability = capabilityById.get(expectedPxd283SuccessorIds[0]);
+  const pxd283CapabilityRef = `.product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=${expectedPxd283SuccessorIds[0]}`;
+  const pxd283ApplicabilityRef = `.product-experience/pdp-0-product-truth/capability-leaf-review.yaml#currentVersionExtensionOwnerAndTrust/pdp0SourceSuccessors/ownerAdjudications/@capabilityRef=${expectedPxd283SuccessorIds[0]}/channelApplicability`;
+  const pxd283Population = pxd283SourceSuccessor?.population;
+  const pxd283SourceBound = pxd226Source?.sourceOwnerDecisionRef === '.product-experience/decision-log.md#PXD-226'
+    && pxd226Source?.population?.historicalBaseCount === 462
+    && pxd226Source?.population?.currentVersionExtensionCount === 1
+    && pxd226Source?.population?.futureVersionExtensionCount === 6
+    && pxd226Source?.population?.currentVersionTotal === 463
+    && pxd226Source?.population?.allDefinitionExtensions === 7
+    && pxd226Source?.population?.totalCapabilityDefinitions === 469
+    && pxd283SourceSuccessor?.sourceOwnerDecisionRef === '.product-experience/decision-log.md#PXD-283'
+    && pxd283SourceSuccessor?.status === 'ADDITIVE_CURRENT_PDP0_SOURCE_SUCCESSOR; HISTORICAL_462_AND_PXD-226_POPULATION_UNCHANGED'
+    && pxd283Population?.historicalBaseCount === 462
+    && pxd283Population?.pxd226CurrentVersionTotal === 463
+    && pxd283Population?.pxd226TotalCapabilityDefinitions === 469
+    && pxd283Population?.successorCapabilityCount === 1
+    && pxd283Population?.aggregateCurrentVersionTotal === 464
+    && pxd283Population?.aggregateCapabilityDefinitions === 470
+    && pxd283Adjudications.length === 1
+    && pxd283Successor?.recordKind === 'ADDITIVE_PDP0_SOURCE_SUCCESSOR'
+    && pxd283Successor?.capabilitySourceRef === pxd283CapabilityRef
+    && pxd283Successor?.decisionRefs?.includes('.product-experience/decision-log.md#PXD-283')
+    && pxd283Successor?.sourceRefs?.includes(pxd283CapabilityRef)
+    && JSON.stringify([...new Set(pxd283Successor?.requirementRefs ?? [])].sort()) === JSON.stringify([...new Set(pxd283Capability?.requirementIds ?? [])].sort())
+    && pxd283ChannelMatrixValid
+    && pxd283Capability?.scopeStatus === 'TARGET'
+    && pxd283Capability?.ownerDefinition?.decisionId === 'PXD-283'
+    && pxd283Capability?.ownerDefinition?.capabilityIntentId === expectedPxd283SuccessorIds[0]
+    && pxd283Capability?.ownerDefinition?.channelApplicabilityRef === pxd283ApplicabilityRef
+    && !extensionById.has(expectedPxd283SuccessorIds[0]);
+  if (!pxd283SourceBound) {
+    error(findings, 'PDP0_SOURCE_SUCCESSOR_AUTHORITY', 'PDP-0', 'PXD-283 must bind exactly one separate J-20 successor while preserving the frozen 469-definition PXD-226 population and the 470-definition aggregate catalog.');
+    globalScopeIntegrity = false;
+  }
   if (leafRecords.length !== 462) {
     error(findings, 'PDP0_LEAF_DENOMINATOR', 'PDP-0', `Expected the exact 462-leaf authority denominator; found ${leafRecords.length}.`);
     globalScopeIntegrity = false;
@@ -139,11 +211,12 @@ export function validatePdp0SurfaceDenominator(registry, topology, authority = r
     globalScopeIntegrity = false;
   }
   const expectedExtensionIds = definitionExtensions.map((record) => record.capabilityId);
-  const exactCatalogIds = [...leafIds, ...expectedExtensionIds].sort();
+  const exactCatalogIds = [...leafIds, ...expectedExtensionIds, ...expectedPxd283SuccessorIds].sort();
   if (!unique(leafIds) || !unique(capabilityIds) || !unique(expectedExtensionIds)
       || JSON.stringify([...leafIds].sort()) !== JSON.stringify([...canonicalCapabilityIds].sort())
+      || JSON.stringify([...pxd283SuccessorIds].sort()) !== JSON.stringify(expectedPxd283SuccessorIds)
       || JSON.stringify([...capabilityIds].sort()) !== JSON.stringify(exactCatalogIds)) {
-    error(findings, 'PDP0_LEAF_IDENTITY_SET', 'PDP-0', 'The capability catalog must equal the 462 historical owner-adjudicated leaf set plus the separately recorded seven PDP-0 definition extensions.');
+    error(findings, 'PDP0_LEAF_IDENTITY_SET', 'PDP-0', 'The aggregate capability catalog must equal the 462 historical owner-adjudicated leaves, seven PXD-226 definition extensions, and the separately source-bound PXD-283 J-20 successor.');
     globalScopeIntegrity = false;
   }
   if (definitionExtensions.length !== 7 || [...extensionById.keys()].some((id) => leafById.has(id))) {
@@ -247,11 +320,12 @@ export function validatePdp0SurfaceDenominator(registry, topology, authority = r
     for (const id of ids) {
       const leaf = leafById.get(id);
       const capability = capabilityById.get(id);
-      if (!leaf || !capability) {
+      const pxd283SuccessorRef = id === expectedPxd283SuccessorIds[0] && pxd283SourceBound;
+      if ((!leaf && !pxd283SuccessorRef) || !capability) {
         error(findings, 'CONSUMER_PDP0_LEAF_UNKNOWN', owner, `Capability leaf is not in the exact P0 source denominator: ${id}`);
         continue;
       }
-      const leafRequirements = [...new Set(leaf.requirementRefs ?? [])].sort();
+      const leafRequirements = [...new Set((leaf?.requirementRefs ?? pxd283Successor?.requirementRefs) ?? [])].sort();
       const capabilityRequirements = [...new Set(capability.requirementIds ?? [])].sort();
       if (JSON.stringify(leafRequirements) !== JSON.stringify(capabilityRequirements)) error(findings, 'CONSUMER_PDP0_REQUIREMENT_BINDING', owner, `${id} requirementRefs disagree with its canonical capability requirementIds.`);
       for (const requirementId of leafRequirements) if (!requirementIds.has(requirementId)) error(findings, 'CONSUMER_PDP0_REQUIREMENT_UNKNOWN', owner, `${id} references unknown PDP-0 requirement ${requirementId}.`);
@@ -268,7 +342,10 @@ export function validatePdp0SurfaceDenominator(registry, topology, authority = r
       if (phase?.disposition !== 'APPLICABLE') continue;
       ids.push(...(phase.capabilityIntentIds ?? []));
     }
-    const exact = [...new Set(ids)].sort();
+    // J-20's PXD-283 successor is bound by its direct channel scopes below.
+    // Broad physical package capability lists do not establish a surface-level
+    // binding for gRPC, inherited libraries, or other physical-union consumers.
+    const exact = [...new Set(ids)].filter((id) => id !== expectedPxd283SuccessorIds[0]).sort();
     assertLeafRefs(owner, exact);
     return exact;
   };
@@ -278,7 +355,7 @@ export function validatePdp0SurfaceDenominator(registry, topology, authority = r
   };
   const activeConsumers = consumers.filter((consumer) => consumer.bindingState !== 'ARCHIVED' && byRegistryId.get(consumer.surfaceId)?.applicabilityDisposition !== 'NOT_ACTIVE_ARCHIVED');
   const expectedScopeLeafCounts = new Map([
-    ['media.surface.agent-tools', 13],
+    ['media.surface.agent-tools', 14],
     ['media.surface.grpc.stt', 16],
     ['media.surface.grpc.tts', 17],
     ['media.surface.grpc.vision', 22],
@@ -337,6 +414,12 @@ export function validatePdp0SurfaceDenominator(registry, topology, authority = r
           }
           if (applicableLeafDispositions.has(rows[0].disposition)) selectedLeafIds.push(leaf.capabilityRef);
         }
+        selectedLeafIds.sort();
+      }
+      const pxd283ChannelApplies = pxd283ChannelDispositionByChannel.get(channelRef) === 'SOURCE_DECLARED_DEFINITION_APPLICABLE';
+      const surfaceIsMappedCandidate = (mappingByChannel.get(channelRef)?.candidateSurfaceRefs ?? []).includes(surfaceId);
+      if (pxd283SourceBound && pxd283ChannelApplies && surfaceIsMappedCandidate) {
+        selectedLeafIds.push(expectedPxd283SuccessorIds[0]);
         selectedLeafIds.sort();
       }
       if (selectedLeafIds.length === 0) error(findings, 'CONSUMER_PDP0_EMPTY_SCOPE', surfaceId, 'Direct channel scope resolves to no applicable capability leaves.');
@@ -477,7 +560,9 @@ export function validatePdp0SurfaceDenominator(registry, topology, authority = r
         capabilityIntentRefs: [...selectedLeafIds].sort(),
         profileCapabilityIntentRefs: mode === 'RECORDER_PROFILE_CAPABILITY_BINDING' ? [...profileLeafIds].sort() : [...selectedLeafIds].sort(),
         declarativeAcceptanceCaseRefs: [...(record.declarativeAcceptanceCaseRefs ?? [])].sort(),
-        requirementRefs: [...new Set(selectedLeafIds.flatMap((id) => leafById.get(id)?.requirementRefs ?? []))].sort(),
+        requirementRefs: [...new Set(selectedLeafIds.flatMap((id) => leafById.get(id)?.requirementRefs
+          ?? (id === expectedPxd283SuccessorIds[0] ? pxd283Successor?.requirementRefs : [])
+          ?? []))].sort(),
       });
     }
   }
@@ -590,7 +675,12 @@ export function validatePdp0SurfaceDenominator(registry, topology, authority = r
     noImplementationAdmittedPhysicalPdp0: physical.filter((item) => item.phaseApplicability?.['PDP-0']?.disposition === 'NO_IMPLEMENTATION_ADMITTED').length,
     denominator: physical.length + compositions.length + consumers.length,
   };
-  return { ok: findings.length === 0, stats, findings, consumerScopes: resolvedConsumerScopes, proposalApplicability };
+  const capabilityPopulation = {
+    pxd226CapabilityDefinitions: pxd226Source?.population?.totalCapabilityDefinitions ?? null,
+    pxd283SourceSuccessorDefinitions: pxd283Adjudications.length,
+    aggregateCapabilityDefinitions: capabilityIds.length,
+  };
+  return { ok: findings.length === 0, stats, capabilityPopulation, findings, consumerScopes: resolvedConsumerScopes, proposalApplicability };
 }
 
 export function projectPdp0DefinitionExtensionApplicability(registry, topology, authority) {

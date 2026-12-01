@@ -110,6 +110,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private final MediaDevCreativeOutputRoutes devCreative;
     private MediaDevArtifactContentRoutes devArtifactContent;
     private MediaDevArtifactVersionMetadataRoutes devArtifactVersionMetadata;
+    private MediaDevUploadCompletionRoutes devUploadCompletion;
     private MediaDevSpeechRoutes devSpeech;
     private MediaDevRequestOutcomeRoutes devRequestOutcomes;
     private MediaDevVisionRoutes devVision;
@@ -200,6 +201,7 @@ public final class MediaHttpHandler implements HttpHandler {
         this.devArtifactContent = new MediaDevArtifactContentRoutes(runtime,
                 MediaDevArtifactContentRoutes.ceilingFrom(System.getenv()));
         this.devArtifactVersionMetadata = new MediaDevArtifactVersionMetadataRoutes(runtime);
+        this.devUploadCompletion = new MediaDevUploadCompletionRoutes(runtime);
         this.devCreative = devCreative == null ? null : new MediaDevCreativeOutputRoutes(devCreative, runtime);
         this.devReview = devReview == null ? null : new MediaDevReviewRoutes(devReview, () -> this.devArtifactContent);
         this.runtime = java.util.Objects.requireNonNull(runtime, "runtime");
@@ -785,6 +787,19 @@ public final class MediaHttpHandler implements HttpHandler {
                         "schemaVersion", "media.dev.artifact-upload-policy.v1",
                         "scope", "DEV_ONLY",
                         "maxChunkBytes", runtime.config().maximumChunkBytes()));
+                return;
+            }
+            if (MediaDevUploadCompletionRoutes.handles(path)) {
+                devUploadCompletion.handle(exchange, path, method, tenantId, principalId,
+                        new MediaDevCreativeOutputRoutes.Responder() {
+                            @Override public void json(HttpExchange e, int status, Object body) throws IOException {
+                                MediaHttpHandler.this.json(e, status, body);
+                            }
+                            @Override public void error(HttpExchange e, int status, String code, String message,
+                                                        Map<String, ?> details) throws IOException {
+                                MediaHttpHandler.this.error(e, status, code, message, details);
+                            }
+                        });
                 return;
             }
             if (MediaDevArtifactVersionMetadataRoutes.handles(path)) {

@@ -559,6 +559,7 @@ requirements:
       - media.job.outputs.inspect
       - media.job.history.inspect
       - media.job.schedule.manage
+      - media.job.reconcile-outcome
     kind: functional
     priority: must
     traceToIntentIds:
@@ -624,6 +625,11 @@ requirements:
         when: Media prepares or updates the scheduled-work definition.
         then: Return a versioned schedule candidate and define each occurrence or batch item as a separate Media job request with its own stable occurrence identity and fresh admission; schedule acceptance does not imply that any child job has run or produced output.
         rejection: Reject inaccessible or ambiguous source scope, unbounded or invalid recurrence, duplicate semantic occurrences, implicit child execution, cancellation of active jobs through schedule update, synthetic success, or provider/cloud fallback after the selected machine, checkpoint, license, capability, or profile is unavailable or denied; unknown authority, rights, qualification, or resource admission remains UNKNOWN or blocked.
+      - id: MEDIA-REQ-CAP-JOB-AC-05
+        given: One existing OUTCOME_UNKNOWN job has an exact persisted accepted request snapshot and recovered attempt, and current reconciliation permission, source rights, authoritative provider finality, package evidence, and fence may be independently resolved.
+        when: The caller reconciles that same job using a stable command request ID and matching expected version.
+        then: Report success only after the exact already-produced package is registered under the current fence and exact terminal readback succeeds; exact same-request replay may resume the same reconciliation.
+        rejection: If required evidence is missing, stale, denied, conflicting, mismatched, or unavailable, preserve UNKNOWN and private output without package registration, public exposure, completion event, provider redispatch, or a new attempt; a changed request binding conflicts without mutation, and retry remains unavailable until the prior effect is authoritatively classified.
     relatedExternalContract: Record the owning public contract in dependency-contracts.yaml when P0-007 maps this family; do not invent a new external endpoint or duplicate owner schema.
     downstreamMappings:
       journeys: pending-P0-009

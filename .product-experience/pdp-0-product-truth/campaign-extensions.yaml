@@ -6,10 +6,12 @@ canonicalDenominator:
   intents: 19
   ownerAdjudications: 462
 currentDefinitionPopulation:
-  meaning: The 462 historical owner-adjudicated capability leaves remain the preserved base. One source extension, media.recipe.specification.compile, is selected for this current version by PXD-226; six existing extension identities remain future-version proposals. The seven extension definitions and all 469 capability definitions remain in the source catalog. This version classification is not implementation, runtime, independent acceptance, or phase status.
+  meaning: The 462 historical owner-adjudicated capability leaves remain the preserved base. One source extension, media.recipe.specification.compile, is selected for the PXD-226 version population; six existing extension identities remain future-version proposals. PXD-283 adds one separately counted current PDP-0 source successor without changing the PXD-226 snapshot or the seven PXD-207 applicability rows. These definitions are not implementation, runtime, independent acceptance, or phase status.
   historicalCapabilityLeavesPreserved: 462
   currentCapabilityDefinitions: 469
   definitionExtensionCapabilityLeaves: 7
+  additiveCurrentPdp0SourceSuccessorCapabilityDefinitions: 1
+  aggregateCurrentCapabilityDefinitionsIncludingSourceSuccessors: 470
   ownerAdjudications: 462
   extensionDisposition: ONE_CURRENT_VERSION_EXTENSION_AND_SIX_FUTURE_VERSION_PROPOSALS; ALL_SEVEN_EXTENSION_IDENTITIES_RETAINED; INDEPENDENT_ACCEPTANCE_NOT_CLAIMED
   versionDisposition:
@@ -48,6 +50,33 @@ currentDefinitionPopulation:
         scopeStatus: DEFERRED
         version: later-governed-version
         decisionRef: .product-experience/decision-log.md#PXD-221
+  pdp0SourceSuccessors:
+    sourceDecisionRef: .product-experience/decision-log.md#PXD-283
+    historicalOwnerAdjudicationDenominator: 462
+    successorCapabilityCount: 1
+    aggregateCurrentCapabilityCount: 464
+    aggregateCapabilityDefinitionCount: 470
+    applicabilityMatrixDisposition: ADDITIVE_TO_PXD-207_SEVEN_ROW_MATRIX; REUSES_THE_EXISTING_J20_PHYSICAL_AND_COMPOSITE_SURFACE_BINDING_WITHOUT_NEW_SURFACE_IDENTITIES
+    ownerApproval: NOT_CLAIMED
+    independentAcceptance: NOT_CLAIMED
+    runtimeAdmission: NOT_ADMITTED
+    records:
+      - capabilityId: media.job.reconcile-outcome
+        capabilityRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome
+        requirementRef: .product-experience/pdp-0-product-truth/requirements.yaml#requirements/@id=MEDIA-REQ-CAP-JOB
+        familyRef: .product-experience/pdp-0-product-truth/capabilities.yaml#families/@id=media.job
+        intentRef: .product-experience/pdp-0-product-truth/goals-jtbd.yaml#/intents/12
+        journeyRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#/journeys/19
+        channelApplicabilityRef: .product-experience/pdp-0-product-truth/capability-leaf-review.yaml#currentVersionExtensionOwnerAndTrust/pdp0SourceSuccessors/ownerAdjudications/@capabilityRef=media.job.reconcile-outcome/channelApplicability
+        surfaceApplicabilityRef: .product-experience/surfaces/media-physical-topology.v1.json
+        surfaceApplicabilityDisposition: INHERITS_EXISTING_J20_PHYSICAL_AND_COMPOSITE_SURFACES; NO_NEW_SURFACE_DENOMINATOR
+        decisionRef: .product-experience/decision-log.md#PXD-283
+        ownerApproval: NOT_CLAIMED
+        independentAcceptance: NOT_CLAIMED
+        implementationState: UNKNOWN
+        qualificationState: NOT_EVALUATED
+        runtimeAvailability: UNKNOWN
+        executionAdmission: NOT_ADMITTED
   ownerApproval: NOT_CLAIMED
   independentAcceptance: NOT_CLAIMED
   records:

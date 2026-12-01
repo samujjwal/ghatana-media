@@ -79,6 +79,26 @@ commands:
     options: [--job]
     actionRef: media.action.check-job-outcome
     result: check-the-existing-job-outcome; never-dispatch-new-work
+  - id: media.cli.job.reconcile-recovered-outcome
+    label: Reconcile recovered job output
+    canonicalCommand: ghatana-media job reconcile-recovered-outcome --request-json <closed-json>
+    options: [--request-json]
+    actionRef: media.action.reconcile-job-outcome
+    operationRef: media.operation-slice.reconcile-job-outcome
+    operationVersion: 2
+    requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/requestSchema
+    resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome/ownerWireSchema/resultSchema
+    transportBindingRef: .product-experience/pdp-2-design-interface-system/cli-language.yaml#ownerDefinedCanonicalCommandContracts/commands/@id=media.cli.command.job-reconcile-recovered-outcome.v1
+    devOnlyRouteRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/ownerDefinedConsumerBindings/@id=media.dev.http-support.j20-reconcile-job-outcome.v1
+    requestShape: {jobId, requestId, expectedJobVersion}
+    requestIdMeaning: this command's idempotency identity, distinct from original submission requestId
+    hostContext: current authenticated tenant/principal; host resolves exact attempt, snapshot, current permission, rights, provider evidence, and fence; caller supplies no authority or fence fields
+    result: exact durable reconciliation receipt for the existing job and attempt; same-request replay returns/resumes the same result
+    finality: atomic T04/T05 fenced reconciliation, exact package registration, receipt, and terminal readback
+    dispatch: NEVER
+    newAttempt: NEVER
+    admissionState: NOT_ADMITTED
+    decisionRef: .product-experience/decision-log.md#PXD-285
   - id: media.cli.job.retry
     label: Retry this job
     canonicalCommand: ghatana-media job retry

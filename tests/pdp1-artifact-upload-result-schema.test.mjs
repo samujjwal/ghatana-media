@@ -28,3 +28,14 @@ test("begin-upload success carries the exact owner-acknowledged upload state pay
   assert.equal(payload?.properties?.value?.properties?.expectedByteLength?.maximum, 2_147_483_648);
   assert.equal(payload?.properties?.value?.properties?.verificationRef, undefined);
 });
+
+test("complete-upload success carries only the registered artifact's opaque version reference", () => {
+  const operation = operations.individualOperationContracts.records.find(({ id }) => id === "media.operation-slice.complete-upload");
+  const branch = operation?.ownerWireSchema?.resultSchema?.properties?.outputs?.items?.oneOf?.find(
+    ({ properties }) => properties?.artifactType?.const === "artifact-version-reference-only-after-owner-confirmed-registration",
+  );
+  const payload = branch?.properties?.payload;
+  assert.deepEqual(payload?.required, ["artifactId", "versionId"]);
+  assert.equal(payload?.properties?.versionId?.format, "opaque-version-id");
+  assert.equal(payload?.properties?.sha256, undefined);
+});

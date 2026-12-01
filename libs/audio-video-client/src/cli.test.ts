@@ -16,7 +16,7 @@ const localDevEndpoint = 'http://127.0.0.1:43127';
 const token = 'test-secret-do-not-print';
 const timestamp = '2026-10-08T12:00:00.000Z';
 const artifact = {
-  tenantId: 'tenant-a', principalId: 'principal-a', artifactId: 'artifact-a', artifactVersionId: 'av1_cli_fixture_1', fileName: 'clip.wav',
+  tenantId: 'tenant-a', principalId: 'principal-a', artifactId: 'artifact-a', fileName: 'clip.wav',
   contentType: 'audio/wav', sizeBytes: 42, sha256: 'a'.repeat(64), objectReference: 'opaque://stored/object',
   classification: 'INTERNAL', createdAt: timestamp, expiresAt: '2026-11-08T12:00:00.000Z', metadata: { purpose: 'inspect' },
 };
@@ -1128,6 +1128,20 @@ describe('ghatanamedia-api-dev local-development executable', () => {
       expect(invalid.status).toBe(2);
       expect(invalid.stdout).toBe('');
       expect(JSON.parse(invalid.stderr)).toMatchObject({ code: 'INVALID_INVOCATION' });
+
+      for (const artifactVersionId of ['current', 'latest']) {
+        const alias = await invokeDev([
+          'artifact', 'get', '--endpoint', localDevEndpoint, '--tenant', 'tenant-a', '--principal', 'principal-a',
+          '--request-json', JSON.stringify({ artifactId: 'artifact-a', artifactVersionId }),
+        ], devOnlyToken, { CLI_ARTIFACT_GET_LOG: requestLogPath }, artifactGetFetchFixture);
+        expect(alias.status).toBe(2);
+        expect(alias.stdout).toBe('');
+        expect(JSON.parse(alias.stderr)).toMatchObject({
+          schemaVersion: 'media.cli-error.v1',
+          commandId: 'media.cli.local-development.artifact.get',
+          code: 'INVALID_INVOCATION',
+        });
+      }
 
       const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
       expect(requests).toHaveLength(2);

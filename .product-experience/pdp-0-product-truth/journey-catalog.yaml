@@ -226,8 +226,20 @@ journeys:
       acknowledgedIndexesBeforeLauncherKill: [0, 1, 2]
       restartObservation: {status: OPEN, nextChunkIndex: 3, bytesReceived: 1572864}
       resume: Append only indexes 3 through the final chunk; never resend acknowledged chunks automatically.
-      completion: Duplicate finalization preserves the original artifact ID; exact size and digest are read back from PostgreSQL and LocalStack S3.
+      completion: Duplicate finalization preserves the original artifactId and opaque versionId; SHA-256 remains a separate integrity value and exact bytes are read back from PostgreSQL and LocalStack S3.
       technicalInspection: Independent ffprobe agrees on H.264 640x360 video, AAC 44100 Hz audio, and approximately 8 second duration.
+    exactVersionHandoff:
+      decisionRef: PXD-286
+      purpose: Resolve the existing complete-upload owner result's exact artifactId and opaque versionId for J-02 step 5, including same-upload replay after restart or lost response.
+      method: POST
+      path: /dev/v1/artifacts/uploads/{uploadId}/completion
+      p1OperationRef: media.operation-slice.complete-upload
+      p1ResultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.complete-upload/ownerWireSchema/resultSchema
+      permissions: [media:artifact:write, media:artifact:read]
+      identity: verified DEV_ONLY host tenant and principal only
+      canonicalApi: unchanged
+      runtimeAdmission: NOT_ADMITTED
+      journeyAcceptance: OPEN
     negativeCases: [corrupt-chunk-digest, malformed-digest, gap, negative-index, conflicting-overlap, oversize, incomplete-finalize, wrong-tenant-or-principal]
     evidenceRefs:
       - integration-tests/src/test/java/com/ghatana/media/integration/MediaDevResumableIntakeIT.java

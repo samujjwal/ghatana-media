@@ -16,7 +16,7 @@ const generatedProjection = JSON.parse(await readFile('.product-experience/pdp-3
 
 test('PDP-3 public effect and finality candidates cover every action without coercing unresolved truth', () => {
   const actions = [...actionsDoc.actions, ...(actionsDoc.ownerDefinedActions ?? [])];
-  assert.equal(actions.length, 151);
+  assert.equal(actions.length, 153);
   assert.equal(taxonomy.records.length, actions.length);
   assert.equal(new Set(taxonomy.records.map((record) => record.id)).size, actions.length);
   assert.equal(new Set(taxonomy.records.map((record) => record.actionRef)).size, actions.length);
@@ -57,11 +57,17 @@ test('PDP-3 public effect and finality candidates cover every action without coe
       assert.equal(record.publicFinalityCandidate.confirmationDisposition, record.confirmationDisposition);
       assert.equal('undoable' in record.publicFinalityCandidate, false, `${record.actionRef} must not coerce undoability`);
       assert.equal('confirmationRequired' in record.publicFinalityCandidate, false, `${record.actionRef} must not coerce confirmation`);
-      assert.equal(record.mappingReviewStatus, 'BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED');
+      assert.equal(record.mappingReviewStatus, ['media.action.reconcile-job-outcome', 'media.action.open-stream'].includes(record.actionRef)
+        ? 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW'
+        : 'BOUNDED_MEDIA_OWNER_MAPPING_REVIEWED');
       assert.equal(record.mappingDecisionRef, record.actionRef === 'media.action.request-live-session-reconnect'
         ? '.product-experience/decision-log.md#PXD-077'
         : record.actionRef === 'media.action.confirm-selected-fallback'
         ? '.product-experience/decision-log.md#PXD-163'
+        : record.actionRef === 'media.action.open-stream'
+        ? '.product-experience/decision-log.md#PXD-260'
+        : record.actionRef === 'media.action.reconcile-job-outcome'
+        ? '.product-experience/decision-log.md#PXD-285'
         : ['media.action.select-project-source-version', 'media.action.run-dev-only-simulation', 'media.action.restore-observed-project-revision'].includes(record.actionRef)
         ? '.product-experience/decision-log.md#PXD-281'
         : '.product-experience/decision-log.md#PXD-078');
@@ -78,6 +84,8 @@ test('PDP-3 public effect and finality candidates cover every action without coe
   assert.equal(taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-077').length, 1);
   assert.equal(taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-163').length, 1);
   assert.equal(taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-281').length, 3);
+  assert.equal(taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-285').length, 1);
+  assert.equal(taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-260').length, 1);
   assert.equal(taxonomy.toolsSchemaBoundary.effectDefinition.reversibilityDispositionEnum.includes('UNKNOWN'), true);
   assert.equal(taxonomy.toolsSchemaBoundary.finalityDefinition.confirmationDispositionEnum.includes('UNRESOLVED'), true);
 });
@@ -108,7 +116,7 @@ test('PXD-281 maps exactly three source-defined actions without implying success
     assert.equal(record.confirmationDisposition, typed.confirmationDisposition);
     assert.equal(record.publicTaxonomyDisposition, 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW');
     assert.equal(record.runtimeAdmission, 'NOT_ADMITTED');
-    assert.match(record.reason, /No operation success or runtime admission is inferred/u);
+    assert.match(record.reason, /[Nn]o operation success or runtime admission is inferred/u);
     assert.match(record.reason, /no public effect is inferred/u);
     assert.equal(record.sourceEnvelopeRef,
       `.product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=${record.actionRef}/actionDefinitionSemantics/sourceEnvelope`);
@@ -116,15 +124,16 @@ test('PXD-281 maps exactly three source-defined actions without implying success
   }
 });
 
-test('generated experience candidate projects 149 bounded mappings and preserves the three historical public IDs', () => {
+test('generated experience candidate projects 151 bounded mappings across 153 identities and preserves the three historical public IDs', () => {
   const model = generatedProjection.candidateModel;
   assert.equal(generatedProjection.projectionKind, 'experience-specification');
   assert.equal(generatedProjection.validation.schemaValid, true);
   assert.equal(generatedProjection.validation.publicValidatorPassed, true);
-  assert.equal(model.actions.length, 151);
-  assert.equal(model.effects.length, 149);
-  assert.equal(model.finality.length, 149);
-  assert.equal(model.actions.filter((action) => action.producesEffectRefs.length).length, 149);
+  assert.deepEqual(generatedProjection.validation.publicValidatorBlockers, []);
+  assert.equal(model.actions.length, 153);
+  assert.equal(model.effects.length, 151);
+  assert.equal(model.finality.length, 151);
+  assert.equal(model.actions.filter((action) => action.producesEffectRefs.length).length, 151);
   assert.deepEqual(model.effects.filter((effect) => effect.id.startsWith('media.effect.')).map((effect) => effect.id).sort(), [
     'media.effect.attach-source-version', 'media.effect.create-empty-project', 'media.effect.register-caption-version',
   ]);
@@ -152,9 +161,9 @@ test('generated experience candidate projects 149 bounded mappings and preserves
   assert.equal(generatedProjection.acceptance, 'NOT_CLAIMED');
 });
 
-test('PXD-078 candidate validation rejects forged or stale source mapping mutations', () => {
+test('PXD-078 and PXD-285 candidate validation rejects forged or stale source mapping mutations', () => {
   const source = { actions: actionsDoc, operations: operationsDoc };
-  assert.deepEqual(validateMediaPublicTaxonomyCandidates({ taxonomy, ...source }), { actionCount: 151, reviewedOriginalCount: 144, reviewedReconnectCount: 1, reviewedFallbackSelectionCount: 1, reviewedPxd281Count: 3 });
+  assert.deepEqual(validateMediaPublicTaxonomyCandidates({ taxonomy, ...source }), { actionCount: 153, reviewedOriginalCount: 144, reviewedReconnectCount: 1, reviewedFallbackSelectionCount: 1, reviewedPxd260Count: 1, reviewedPxd281Count: 3, reviewedPxd285Count: 1 });
   const clone = () => structuredClone(taxonomy);
   const mapped = taxonomy.records.find((record) => record.publicEffectCandidate);
   const query = taxonomy.records.find((record) => record.canonicalOperationFacts.some((fact) => fact.operationKind === 'QUERY'));
@@ -193,18 +202,20 @@ test('PXD-078 candidate validation rejects forged or stale source mapping mutati
   assert.throws(() => validateMediaPublicTaxonomyCandidates({ taxonomy: altered, ...source }), /Shared identity role was fabricated/u);
 });
 
-test('PXD-078 stays at its frozen 144 actions while PXD-077, PXD-163 and PXD-281 mappings remain separate', () => {
+test('PXD-078 stays at its frozen 144 actions while PXD-077, PXD-163, PXD-281 and PXD-285 mappings remain separate', () => {
   const source = { actions: actionsDoc, operations: operationsDoc };
   const originalActionIds = new Set(actionsDoc.actions.map((action) => action.id));
   const sharedIds = new Set(['media.action.select-identity-confirmed-workspace', 'media.action.start-upstream-identity-handoff']);
   const ownerDefinedOriginalIds = new Set(['media.action.confirm-selected-fallback']);
   const pxd281Ids = new Set(['media.action.select-project-source-version', 'media.action.run-dev-only-simulation', 'media.action.restore-observed-project-revision']);
-  const expected078 = new Set([...originalActionIds].filter((id) => !sharedIds.has(id) && !ownerDefinedOriginalIds.has(id) && !pxd281Ids.has(id)));
+  const pxd285Ids = new Set(['media.action.reconcile-job-outcome']);
+  const expected078 = new Set([...originalActionIds].filter((id) => !sharedIds.has(id) && !ownerDefinedOriginalIds.has(id) && !pxd281Ids.has(id) && !pxd285Ids.has(id)));
   const actual078 = new Set(taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-078').map((record) => record.actionRef));
   assert.deepEqual(actual078, expected078);
   assert.deepEqual(taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-077').map((record) => record.actionRef), ['media.action.request-live-session-reconnect']);
   assert.deepEqual(taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-163').map((record) => record.actionRef), ['media.action.confirm-selected-fallback']);
   assert.deepEqual(new Set(taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-281').map((record) => record.actionRef)), pxd281Ids);
+  assert.deepEqual(new Set(taxonomy.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-285').map((record) => record.actionRef)), pxd285Ids);
 
   const altered = structuredClone(taxonomy);
   const transcription = altered.records.find((record) => record.actionRef === 'media.action.request-transcription');
@@ -219,6 +230,57 @@ test('PXD-078 stays at its frozen 144 actions while PXD-077, PXD-163 and PXD-281
   shared.mappingDecisionRef = '.product-experience/decision-log.md#PXD-078';
   assert.equal(altered.records.filter((record) => record.mappingDecisionRef === '.product-experience/decision-log.md#PXD-078').length, 144, 'substitution preserves the mapping count');
   assert.throws(() => validateMediaPublicTaxonomyCandidates({ taxonomy: altered, ...source }), /Shared identity role was fabricated or coerced|exact PXD-078 original action set|coerces or misstates reversibility/u);
+});
+
+test('PXD-260 stream-open taxonomy preserves unknown effects and exact CREATE_NEW finality', () => {
+  const action = actionsDoc.ownerDefinedActions.find(({ id }) => id === 'media.action.open-stream');
+  const record = taxonomy.records.find(({ actionRef }) => actionRef === 'media.action.open-stream');
+  assert.ok(action && record);
+  assert.equal(record.mappingDecisionRef, '.product-experience/decision-log.md#PXD-260');
+  assert.equal(record.mappingReviewStatus, 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW');
+  assert.equal(record.operationRefs.join('\0'), 'media.operation.capability.media-stream-session-open');
+  assert.deepEqual(record.canonicalOperationFacts, [{
+    operationRef: 'media.operation.capability.media-stream-session-open', operationKind: 'COMMAND',
+  }]);
+  assert.equal(record.reversibilityDisposition, 'UNKNOWN');
+  assert.equal(record.confirmationDisposition, 'UNRESOLVED');
+  assert.equal(record.publicEffectCandidate.kind, 'external-call');
+  assert.equal(record.publicEffectCandidate.reversibilityDisposition, 'UNKNOWN');
+  assert.equal(record.publicFinalityCandidate.undoabilityDisposition, 'UNKNOWN');
+  assert.equal(record.publicFinalityCandidate.confirmationDisposition, 'UNRESOLVED');
+  assert.equal(record.runtimeAdmission, 'NOT_ADMITTED');
+  assert.match(action.effect, /no frame is sent/u);
+  assert.match(action.finality, /CREATE_NEW OPEN session and V016 intent/u);
+  assert.match(record.reason, /external\/provider effect, reversibility, confirmation, and finality remain unresolved/u);
+  assert.match(record.reason, /no operation success or runtime admission is inferred/u);
+  assert.equal(record.sourceEnvelopeSha256,
+    createHash('sha256').update(JSON.stringify(action.actionDefinitionSemantics.sourceEnvelope)).digest('hex'));
+  assert.equal(validateMediaPublicTaxonomyCandidates({ taxonomy, actions: actionsDoc, operations: operationsDoc }).reviewedPxd260Count, 1);
+});
+
+test('PXD-285 maps only the exact recovered-outcome command as an unadmitted owner-definition candidate', () => {
+  const source = { actions: actionsDoc, operations: operationsDoc };
+  const action = actionsDoc.actions.find((entry) => entry.id === 'media.action.reconcile-job-outcome');
+  const record = taxonomy.records.find((entry) => entry.actionRef === 'media.action.reconcile-job-outcome');
+  const operation = operationsDoc.individualOperationContracts.records.find((entry) => entry.id === 'media.operation-slice.reconcile-job-outcome');
+  assert.ok(action);
+  assert.ok(record);
+  assert.ok(operation);
+  assert.equal(operation.ownerDefinition.contractVersion, 2);
+  assert.equal(record.mappingReviewStatus, 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW');
+  assert.equal(record.mappingDecisionRef, '.product-experience/decision-log.md#PXD-285');
+  assert.equal(record.semanticRole, 'DOMAIN_OPERATION');
+  assert.deepEqual(record.operationRefs, ['media.operation-slice.reconcile-job-outcome']);
+  assert.deepEqual(record.canonicalOperationFacts, [{ operationRef: 'media.operation-slice.reconcile-job-outcome', operationKind: 'COMMAND' }]);
+  assert.equal(record.reversibilityDisposition, 'NOT_REVERSIBLE');
+  assert.equal(record.confirmationDisposition, 'REQUIRED');
+  assert.equal(record.publicEffectCandidate.kind, 'external-call');
+  assert.equal(record.publicTaxonomyDisposition, 'OWNER_DEFINITION_CANDIDATE_PENDING_REVIEW');
+  assert.equal(record.runtimeAdmission, 'NOT_ADMITTED');
+  assert.equal(record.sourceEnvelopeRef, '.product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome/actionDefinitionSemantics/sourceEnvelope');
+  assert.equal(record.sourceEnvelopeSha256, createHash('sha256').update(JSON.stringify(action.actionDefinitionSemantics.sourceEnvelope)).digest('hex'));
+  assert.equal(record.sourceHistoricalPublicBinding.operationRef, null);
+  assert.equal(validateMediaPublicTaxonomyCandidates({ taxonomy, ...source }).reviewedPxd285Count, 1);
 });
 
 test('PDP-3 taxonomy candidates never claim runtime admission or operation success', () => {

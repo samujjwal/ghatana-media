@@ -27,7 +27,7 @@ steps:
   - view: media.view.explore-simulation
     legacyViewRef: M-SIMULATION
     screenContractRef: screen-contracts/explore-simulation.yaml
-    viewIntent: Run the exact PXD-244 source-free hosted spring example and observe its exact DEV_ONLY result.
+    viewIntent: Run the exact PXD-244 primaryHosted source-free DEV_ONLY example and observe its exact operation result only.
     actionRef: media.action.run-dev-only-simulation
     actionBindingState: PXD-273 source-defined action binding; independent review and runtime admission remain open
     stateRefs: []

@@ -169,7 +169,7 @@ test("PDP-1 state meanings and transitions preserve all source dimensions, guard
   assert.equal(transitionIsDefined(transitions, "media-rights-and-consent", "consent", "PENDING_VERIFICATION", "ACTIVE"), true);
 });
 
-test("all 147 action identities have a source-backed operation or non-operation disposition", () => {
+test("all 151 current action identities have a source-backed operation or non-operation disposition", () => {
   const operations = readYaml(paths.operations);
   const sourceActions = readYaml(paths.sourceActions).actions;
   const inventory = operations.actionOperationDispositionInventory.records;

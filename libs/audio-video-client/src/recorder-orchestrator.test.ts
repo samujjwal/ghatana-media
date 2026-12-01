@@ -1129,7 +1129,10 @@ describe("publishFinalRender", () => {
 
   it("fails closed when trusted codec/probe or canonical artifact client is absent", async () => {
     const client = fakeClient();
-    await expect(publishFinalRender(request(), undefined, muxer, client)).resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
+    const uncheckedMuxer = { muxAndVerify: vi.fn(muxer.muxAndVerify) };
+    await expect(publishFinalRender(request(), undefined, uncheckedMuxer, client))
+      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
+    expect(uncheckedMuxer.muxAndVerify).not.toHaveBeenCalled();
     expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession).not.toHaveBeenCalled();
   });
 

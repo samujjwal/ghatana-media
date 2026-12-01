@@ -77,8 +77,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/journey-registry.yaml",
-      "sha256": "45fad668f42010258596be4729938b75c6f344d785080f5bb3aff5cbbfe39cb4",
-      "bytes": 19897,
+      "sha256": "970b232786d8b962a2ae069f553d14e467d37ffc1fcceba6c22c7bc84c3a20a4",
+      "bytes": 19898,
       "format": "yaml",
       "schemaVersion": "media.journey-registry.v1",
       "authority": null,
@@ -235,8 +235,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/step-definition-oracles.yaml",
-      "sha256": "81f2e8c1dbe22c8fd2666f36df5379abbf9963118331e4e1f4a08ce92cb6201a",
-      "bytes": 765901,
+      "sha256": "a6f4ac03c8d6271dc3a09e57cd539ab81e73cf0dc5188e92c1141420c321d58f",
+      "bytes": 791852,
       "format": "yaml",
       "schemaVersion": "media.pdp-3-step-definition-oracles.v1",
       "authority": null,
@@ -319,6 +319,7 @@
         "J-14.step-02",
         "J-14.step-03",
         "J-14.step-04",
+        "J-15.run-dev-only-simulation",
         "J-15.step-01",
         "J-15.step-02",
         "J-15.step-03",
@@ -338,6 +339,7 @@
         "J-18.step-04",
         "J-18.step-05",
         "J-18.step-06",
+        "J-18.step-07",
         "J-19.step-01",
         "J-19.step-02",
         "J-19.step-03",
@@ -349,6 +351,7 @@
         "J-20.step-05",
         "J-20.step-06",
         "J-20.step-07",
+        "J-20.step-08",
         "J-21.step-01",
         "J-21.step-02",
         "J-21.step-03",
@@ -391,8 +394,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml",
-      "sha256": "439016ffe0962889992fb0f2c4b9d0be9082d2d52b6c0e251a0bea2d76b2544a",
-      "bytes": 448228,
+      "sha256": "ae8789da8819b0f49cd5b3083c42fd05e1d259b919e373da3f77e9358f04c56f",
+      "bytes": 460865,
       "format": "yaml",
       "schemaVersion": "media.pdp3-step-purpose-bindings.v1",
       "authority": null,
@@ -479,6 +482,7 @@
         "media.pdp3.step-purpose-binding.j14-step-02.v1",
         "media.pdp3.step-purpose-binding.j14-step-03.v1",
         "media.pdp3.step-purpose-binding.j14-step-04.v1",
+        "media.pdp3.step-purpose-binding.j15-run-dev-only-simulation.v1",
         "media.pdp3.step-purpose-binding.j15-step-01.v1",
         "media.pdp3.step-purpose-binding.j15-step-02.v1",
         "media.pdp3.step-purpose-binding.j15-step-03.v1",
@@ -498,6 +502,7 @@
         "media.pdp3.step-purpose-binding.j18-step-04.v1",
         "media.pdp3.step-purpose-binding.j18-step-05.v1",
         "media.pdp3.step-purpose-binding.j18-step-06.v1",
+        "media.pdp3.step-purpose-binding.j18-step-07.v1",
         "media.pdp3.step-purpose-binding.j19-step-01.v1",
         "media.pdp3.step-purpose-binding.j19-step-02.v1",
         "media.pdp3.step-purpose-binding.j19-step-03.v1",
@@ -509,6 +514,7 @@
         "media.pdp3.step-purpose-binding.j20-step-05.v1",
         "media.pdp3.step-purpose-binding.j20-step-06.v1",
         "media.pdp3.step-purpose-binding.j20-step-07.v1",
+        "media.pdp3.step-purpose-binding.j20-step-08.v1",
         "media.pdp3.step-purpose-binding.j21-step-01.v1",
         "media.pdp3.step-purpose-binding.j21-step-02.v1",
         "media.pdp3.step-purpose-binding.j21-step-03.v1",
@@ -549,8 +555,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/step-version-binding-contracts.yaml",
-      "sha256": "14da23592262a95ddcc2b9c0bd96e38cb6185ba116deef1a563712293b4c06d6",
-      "bytes": 686286,
+      "sha256": "11bb5e5f0e65c7a72841276d04fffe730d3a0cfd1908de0158fa5af9695dc78c",
+      "bytes": 706094,
       "format": "yaml",
       "schemaVersion": "media.pdp-3-step-version-binding-contracts.v1",
       "authority": null,
@@ -632,6 +638,7 @@
         "media.step-version-binding.j-15-02.v1",
         "media.step-version-binding.j-15-03.v1",
         "media.step-version-binding.j-15-04.v1",
+        "media.step-version-binding.j-15-run-dev-only-simulation.v1",
         "media.step-version-binding.j-16-01.v1",
         "media.step-version-binding.j-16-02.v1",
         "media.step-version-binding.j-16-03.v1",
@@ -647,6 +654,7 @@
         "media.step-version-binding.j-18-04.v1",
         "media.step-version-binding.j-18-05.v1",
         "media.step-version-binding.j-18-06.v1",
+        "media.step-version-binding.j-18-07.v1",
         "media.step-version-binding.j-19-01.v1",
         "media.step-version-binding.j-19-02.v1",
         "media.step-version-binding.j-19-03.v1",
@@ -658,6 +666,7 @@
         "media.step-version-binding.j-20-05.v1",
         "media.step-version-binding.j-20-06.v1",
         "media.step-version-binding.j-20-07.v1",
+        "media.step-version-binding.j-20-08.v1",
         "media.step-version-binding.j-21-01.v1",
         "media.step-version-binding.j-21-02.v1",
         "media.step-version-binding.j-21-03.v1",
@@ -694,6 +703,7 @@
         "media.step-version-binding.j-30-02.v1",
         "media.step-version-binding.j-30-03.v1",
         "media.step-version-binding.j-30-04.v1",
+        "media.step-version-job-binding.j-20-08.expected-job-version.v1",
         "media.step-version-logical-join.j-03-08.caption-source.v1",
         "media.step-version-logical-join.j-29-01.consent-reference.v1",
         "media.step-version-logical-join.j-29-02.consent-reference.v1",
@@ -759,6 +769,7 @@
         "media.step-version-object-binding.j-15-03.artifact-version.v1",
         "media.step-version-object-binding.j-15-03.quality-assessment.v1",
         "media.step-version-object-binding.j-15-04.artifact-version.v1",
+        "media.step-version-object-binding.j-15-run-dev-only-simulation.artifact-version.v1",
         "media.step-version-object-binding.j-16-01.artifact-version.v1",
         "media.step-version-object-binding.j-16-03.artifact-version.v1",
         "media.step-version-object-binding.j-16-03.caption-version.v1",
@@ -771,6 +782,7 @@
         "media.step-version-object-binding.j-18-04.caption-version.v1",
         "media.step-version-object-binding.j-18-04.transcript-version.v1",
         "media.step-version-object-binding.j-18-06.artifact-version.v1",
+        "media.step-version-object-binding.j-18-07.target-revision.v1",
         "media.step-version-object-binding.j-19-01.artifact-version.v1",
         "media.step-version-object-binding.j-19-01.quality-assessment.v1",
         "media.step-version-object-binding.j-19-02.artifact-version.v1",
@@ -859,8 +871,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/action-registry.yaml",
-      "sha256": "53633fcf162cc0cd3abc98c6f2f17e26465081154dbb1d5298ebda2957952426",
-      "bytes": 837331,
+      "sha256": "9ce85098ced2ad69c516d752c5a1fcaa31ab982b60b5851d7b65d1b0cc078568",
+      "bytes": 883860,
       "format": "yaml",
       "schemaVersion": "media.action-registry.v1",
       "authority": null,
@@ -939,11 +951,13 @@
         "media.action.open-project",
         "media.action.open-qualification-evidence",
         "media.action.open-related-view",
+        "media.action.open-stream",
         "media.action.play-source",
         "media.action.prepare-redacted-diagnostics",
         "media.action.preview-current-revision",
         "media.action.preview-motion",
         "media.action.reconcile-delivery-acknowledgment",
+        "media.action.reconcile-job-outcome",
         "media.action.record-authorized-attestation",
         "media.action.record-candidate-for-review",
         "media.action.record-review-comment",
@@ -961,6 +975,7 @@
         "media.action.request-rights-review",
         "media.action.request-transcription",
         "media.action.resolve-caption-conflict",
+        "media.action.restore-observed-project-revision",
         "media.action.restore-prior-setting-preference",
         "media.action.resume-artifact-upload",
         "media.action.retry-job",
@@ -978,6 +993,7 @@
         "media.action.review-uncertain-tracking",
         "media.action.revise-dubbing-segment",
         "media.action.revoke-authorized-consent",
+        "media.action.run-dev-only-simulation",
         "media.action.save-caption-version",
         "media.action.save-dubbing-version",
         "media.action.save-new-revision",
@@ -995,6 +1011,7 @@
         "media.action.select-exact-candidates",
         "media.action.select-identity-confirmed-workspace",
         "media.action.select-keyframe",
+        "media.action.select-project-source-version",
         "media.action.select-region-or-point",
         "media.action.select-scene-entity",
         "media.action.select-shot-or-region",
@@ -1039,8 +1056,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/public-effect-finality-taxonomy.yaml",
-      "sha256": "d671a7988b0fb9d0d19eb5992df5ce0a90600256496e74a367a5c292c88d0f9b",
-      "bytes": 519971,
+      "sha256": "008e9e2938c5fe23fe54a625f241487c323b7b950bd903572fe3727c0fda705d",
+      "bytes": 539791,
       "format": "yaml",
       "schemaVersion": "media.pdp3.public-effect-finality-taxonomy.v1",
       "authority": "Media-owner-authored-definition-only; independent PDP-3 review pending; no generated public projection is accepted by this artifact.",
@@ -1122,11 +1139,13 @@
         "media.public-taxonomy.open-project",
         "media.public-taxonomy.open-qualification-evidence",
         "media.public-taxonomy.open-related-view",
+        "media.public-taxonomy.open-stream",
         "media.public-taxonomy.play-source",
         "media.public-taxonomy.prepare-redacted-diagnostics",
         "media.public-taxonomy.preview-current-revision",
         "media.public-taxonomy.preview-motion",
         "media.public-taxonomy.reconcile-delivery-acknowledgment",
+        "media.public-taxonomy.reconcile-job-outcome",
         "media.public-taxonomy.record-authorized-attestation",
         "media.public-taxonomy.record-candidate-for-review",
         "media.public-taxonomy.record-review-comment",
@@ -1144,6 +1163,7 @@
         "media.public-taxonomy.request-rights-review",
         "media.public-taxonomy.request-transcription",
         "media.public-taxonomy.resolve-caption-conflict",
+        "media.public-taxonomy.restore-observed-project-revision",
         "media.public-taxonomy.restore-prior-setting-preference",
         "media.public-taxonomy.resume-artifact-upload",
         "media.public-taxonomy.retry-job",
@@ -1161,6 +1181,7 @@
         "media.public-taxonomy.review-uncertain-tracking",
         "media.public-taxonomy.revise-dubbing-segment",
         "media.public-taxonomy.revoke-authorized-consent",
+        "media.public-taxonomy.run-dev-only-simulation",
         "media.public-taxonomy.save-caption-version",
         "media.public-taxonomy.save-dubbing-version",
         "media.public-taxonomy.save-new-revision",
@@ -1178,6 +1199,7 @@
         "media.public-taxonomy.select-exact-candidates",
         "media.public-taxonomy.select-identity-confirmed-workspace",
         "media.public-taxonomy.select-keyframe",
+        "media.public-taxonomy.select-project-source-version",
         "media.public-taxonomy.select-region-or-point",
         "media.public-taxonomy.select-scene-entity",
         "media.public-taxonomy.select-shot-or-region",
@@ -1208,8 +1230,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml",
-      "sha256": "3e11254e703f6a827891f3523007144d93979ef009e41dec1ca2c1077e90516b",
-      "bytes": 11429101,
+      "sha256": "b9056bb7cbb4fc86c6730d56cc826df0c4b7512643f7177c8e4c0eea80b1e791",
+      "bytes": 11532898,
       "format": "yaml",
       "schemaVersion": "media.pdp-1.operations.v1",
       "authority": ".product-experience/pdp-0-product-truth/state-models.yaml",
@@ -1823,6 +1845,7 @@
         "media.job.retry-budget-coordination.v1",
         "media.job.status-dimensions.v1",
         "media.metric.phase-noise-floor.v1",
+        "media.multimodal.result-content.cross-modal.v1",
         "media.observation-binding.declared-options.capability",
         "media.observation-binding.declared-options.dimensions",
         "media.observation-binding.declared-options.operation",
@@ -2000,6 +2023,14 @@
         "media.operation-result-binding.fallback-selection.status-result-digest",
         "media.operation-result-binding.fallback-selection.status-result-ref",
         "media.operation-result-binding.fallback-selection.status-source-result-digest",
+        "media.operation-result-binding.project-restore.expected-head",
+        "media.operation-result-binding.project-restore.new-version-vs-parent",
+        "media.operation-result-binding.project-restore.new-version-vs-target",
+        "media.operation-result-binding.project-restore.output-project",
+        "media.operation-result-binding.project-restore.output-revision",
+        "media.operation-result-binding.project-restore.parent-head",
+        "media.operation-result-binding.project-restore.project",
+        "media.operation-result-binding.project-restore.target-revision",
         "media.operation-slice.append-upload-chunk",
         "media.operation-slice.attach-source-asset",
         "media.operation-slice.begin-upload",
@@ -2011,10 +2042,14 @@
         "media.operation-slice.inspect-artifact-version",
         "media.operation-slice.inspect-job",
         "media.operation-slice.inspect-project",
+        "media.operation-slice.inspect-project-source-metadata",
         "media.operation-slice.inspect-provenance",
+        "media.operation-slice.inspect-storyboard-scene-graphs",
         "media.operation-slice.inspect-upload",
         "media.operation-slice.list-projects",
+        "media.operation-slice.reconcile-job-outcome",
         "media.operation-slice.retry-job",
+        "media.operation-slice.run-dev-only-simulation",
         "media.operation-slice.submit-job",
         "media.operation-wire-schema.append-upload-chunk",
         "media.operation-wire-schema.artifact-derive-v1",
@@ -2031,12 +2066,15 @@
         "media.operation-wire-schema.inspect-artifact-version",
         "media.operation-wire-schema.inspect-job-v1",
         "media.operation-wire-schema.inspect-project",
+        "media.operation-wire-schema.inspect-project-source-metadata.v1",
         "media.operation-wire-schema.inspect-project.creation-selector-result-kind",
         "media.operation-wire-schema.inspect-project.project-selector-result-kind",
         "media.operation-wire-schema.inspect-provenance",
+        "media.operation-wire-schema.inspect-storyboard-scene-graphs.v1",
         "media.operation-wire-schema.inspect-upload",
         "media.operation-wire-schema.job-submit-v1",
         "media.operation-wire-schema.list-projects.v1",
+        "media.operation-wire-schema.reconcile-job-outcome",
         "media.operation-wire-schema.retry-job",
         "media.operation-wire-schema.transcription-submission",
         "media.operation.action.apply-admitted-edit",
@@ -3054,6 +3092,7 @@
         "media.owner-wire-contract.simulation-timestamped-state.v1.simulation-plan-source-evidence",
         "media.owner-wire-contract.simulation-timestamped-state.v1.source-evidence",
         "media.pdp1.journey-operation-binding.compose-and-render-reviewed-media.index-3",
+        "media.pdp1.journey-operation-binding.compose-and-render-reviewed-media.index-6",
         "media.pdp1.journey-operation-binding.delete-or-revoke-media-with-visible-lifecycle.index-1",
         "media.pdp1.journey-operation-binding.first-use-and-project-creation.J01-3",
         "media.pdp1.journey-operation-binding.first-use-and-project-creation.J01-4",
@@ -3327,6 +3366,7 @@
         "media.typed-output.speech-music-nonspeech-segmentation-observation",
         "media.typed-output.stable-uploadid-and-owner-acknowledged-transfer-state",
         "media.typed-output.subtitle-draft-version",
+        "media.typed-output.timestamped-scene-text-observation-create.v1",
         "media.typed-output.timestamped-scene-text-observation-with-source-reference",
         "media.typed-output.transcript-draft-with-source-version-and-timebase-if-produced",
         "media.typed-output.transcript-or-speech-analysis-artifact-with-timing-and-uncertainty",
@@ -3345,6 +3385,7 @@
         "media.typed-output.versioned-profile-validation-result",
         "media.typed-output.versioned-project-state",
         "media.typed-output.video-quality-observations-by-applicable-dimension",
+        "media.vision.scene-text-observation.v1",
         "media.workflow-contract.audio-mix-chain.v1",
         "media.workflow-contract.spatial-export-boundary.v1",
         "opaque-continuation-token",
@@ -3387,8 +3428,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-1-domain-data/transitions.yaml",
-      "sha256": "176c10ad3e87ef33b64d61b540e044000b38298613c42a9d04e053ab83a8142a",
-      "bytes": 7384202,
+      "sha256": "ee2dc0fa4d07c7b4495e71607d63d8551e02351c2fd5f083cbaa34236576ef10",
+      "bytes": 7391152,
       "format": "yaml",
       "schemaVersion": "media.pdp-1.transitions.v1",
       "authority": null,
@@ -4137,12 +4178,12 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/scenario-fixture-registry.yaml",
-      "sha256": "335f3295a109b912acb808b43ebc5a71dae4d9a706b55a6cb2243ce53fe2bc48",
-      "bytes": 932868,
+      "sha256": "1d465ab7dc63be9c0ce0d4eed2ee94246bdcab2838fe52f0947491c0ce0fde90",
+      "bytes": 949859,
       "format": "yaml",
       "schemaVersion": "media.scenario-fixture-registry.v1",
       "authority": null,
-      "status": "30-of-30-journeys-and-130-of-130-steps-have-bounded-synthetic-definition-oracles; owner-acceptance-open; runtime-not-admitted",
+      "status": "30-of-30-journeys-and-133-of-133-steps-have-bounded-synthetic-definition-oracles; owner-acceptance-open; runtime-not-admitted",
       "topLevelFields": [
         "contentPolicy",
         "fixtures",
@@ -4946,8 +4987,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-2-design-interface-system/component-contracts.yaml",
-      "sha256": "6bcd90f59bee7df018bcbff57776fa53290e22eac1cf18519c4759551d71bb63",
-      "bytes": 351998,
+      "sha256": "cef219e94ff4c26efe323587c008d36e5cca64443aa1023f5b2ba64426d2eb0b",
+      "bytes": 358664,
       "format": "yaml",
       "schemaVersion": "media.component-contracts.v1",
       "authority": "Media component anatomy and behavior; Shared owns generic component primitives",
@@ -5050,8 +5091,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-2-design-interface-system/component-value-types.yaml",
-      "sha256": "aed62bda69a5d44bccee0873eb03bada142994d2256f515fbe1ea89af50d0313",
-      "bytes": 150813,
+      "sha256": "62e701ab4332355bf7c0942fc4857994e5d6bb70271ffafc21d00dbccb84ed3f",
+      "bytes": 155613,
       "format": "yaml",
       "schemaVersion": null,
       "authority": null,
@@ -5097,8 +5138,11 @@
         "media.component-value-type.ExactCompositionVersionRef",
         "media.component-value-type.ExactModelVersionRef",
         "media.component-value-type.ExactResultReference",
+        "media.component-value-type.ExactSceneGraphVersionRef",
+        "media.component-value-type.ExactScenePlanVersionRef",
         "media.component-value-type.ExactSceneVersionRef",
         "media.component-value-type.ExactSubjectVersionRef",
+        "media.component-value-type.ExactTimelineVersionRef",
         "media.component-value-type.ExactTranscriptVersionRef",
         "media.component-value-type.ExplicitChannelLayout",
         "media.component-value-type.ExplicitFallbackPlan",
@@ -7785,8 +7829,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-0-product-truth/journey-catalog.yaml",
-      "sha256": "db98413dfc314d85528d87515e8e7b100afe12276bfc8a73ca5401bbc92355eb",
-      "bytes": 97045,
+      "sha256": "d60405c4fc48361d03437f9c1c0979733013cd9981ea3f31aafe551574448d1d",
+      "bytes": 121055,
       "format": "yaml",
       "schemaVersion": null,
       "authority": null,
@@ -7869,7 +7913,10 @@
         "media.journey-semantic-rule.mpsem-0472-c004",
         "media.journey-semantic-rule.mpsem-0475-c001",
         "provider-retention",
-        "provider-side-deletion"
+        "provider-side-deletion",
+        "terminal-position",
+        "terminal-total-energy",
+        "terminal-velocity"
       ]
     },
     {
@@ -7974,8 +8021,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-0-product-truth/requirements.yaml",
-      "sha256": "672ccce00c5ee762cbcd716d68dd474acad023199d87c9f99b6b528234912cb7",
-      "bytes": 517400,
+      "sha256": "a9d3750f01cad8a4a7aed8c246503d742cdada4aadc4fa49ef6be79b2bbee581",
+      "bytes": 527743,
       "format": "yaml",
       "schemaVersion": "media.requirements.v1",
       "authority": "prospective-Phase-0-definition; not accepted Product Truth",
@@ -8179,6 +8226,7 @@
         "MEDIA-REQ-CAP-ANIMATION-OUTPUT-AC-01",
         "MEDIA-REQ-CAP-ANIMATION-OUTPUT-AC-02",
         "MEDIA-REQ-CAP-ANIMATION-OUTPUT-AC-03",
+        "MEDIA-REQ-CAP-ANIMATION-OUTPUT-AC-04",
         "MEDIA-REQ-CAP-ARTIFACT",
         "MEDIA-REQ-CAP-ARTIFACT-AC-01",
         "MEDIA-REQ-CAP-ARTIFACT-AC-02",
@@ -8191,6 +8239,8 @@
         "MEDIA-REQ-CAP-ARTIFACT-AC-09",
         "MEDIA-REQ-CAP-ARTIFACT-AC-10",
         "MEDIA-REQ-CAP-ARTIFACT-AC-11",
+        "MEDIA-REQ-CAP-ARTIFACT-AC-12",
+        "MEDIA-REQ-CAP-ARTIFACT-AC-13",
         "MEDIA-REQ-CAP-AUDIO-ANALYSIS",
         "MEDIA-REQ-CAP-AUDIO-ANALYSIS-AC-01",
         "MEDIA-REQ-CAP-AUDIO-ANALYSIS-AC-02",
@@ -8229,9 +8279,11 @@
         "MEDIA-REQ-CAP-ENHANCE-IMAGE",
         "MEDIA-REQ-CAP-ENHANCE-IMAGE-AC-01",
         "MEDIA-REQ-CAP-ENHANCE-IMAGE-AC-02",
+        "MEDIA-REQ-CAP-ENHANCE-IMAGE-AC-03",
         "MEDIA-REQ-CAP-ENHANCE-VIDEO",
         "MEDIA-REQ-CAP-ENHANCE-VIDEO-AC-01",
         "MEDIA-REQ-CAP-ENHANCE-VIDEO-AC-02",
+        "MEDIA-REQ-CAP-ENHANCE-VIDEO-AC-03",
         "MEDIA-REQ-CAP-GENERATE-AUDIO",
         "MEDIA-REQ-CAP-GENERATE-AUDIO-AC-01",
         "MEDIA-REQ-CAP-GENERATE-AUDIO-AC-02",
@@ -8254,6 +8306,7 @@
         "MEDIA-REQ-CAP-GENERATE-VIDEO-AC-07",
         "MEDIA-REQ-CAP-GENERATE-VIDEO-AC-08",
         "MEDIA-REQ-CAP-GENERATE-VIDEO-AC-09",
+        "MEDIA-REQ-CAP-GENERATE-VIDEO-AC-10",
         "MEDIA-REQ-CAP-HEALTH",
         "MEDIA-REQ-CAP-HEALTH-AC-01",
         "MEDIA-REQ-CAP-HEALTH-AC-02",
@@ -8284,6 +8337,11 @@
         "MEDIA-REQ-CAP-PROJECT-AC-06",
         "MEDIA-REQ-CAP-PROJECT-AC-07",
         "MEDIA-REQ-CAP-PROJECT-AC-08",
+        "MEDIA-REQ-CAP-PROJECT-AC-09",
+        "MEDIA-REQ-CAP-PROJECT-AC-10",
+        "MEDIA-REQ-CAP-PROJECT-AC-11",
+        "MEDIA-REQ-CAP-PROJECT-AC-12",
+        "MEDIA-REQ-CAP-PROJECT-AC-13",
         "MEDIA-REQ-CAP-PROVENANCE",
         "MEDIA-REQ-CAP-PROVENANCE-AC-01",
         "MEDIA-REQ-CAP-PROVENANCE-AC-02",
@@ -8347,6 +8405,8 @@
         "MEDIA-REQ-CAP-RIGHTS-AC-11",
         "MEDIA-REQ-CAP-RIGHTS-AC-12",
         "MEDIA-REQ-CAP-RIGHTS-AC-13",
+        "MEDIA-REQ-CAP-RIGHTS-AC-14",
+        "MEDIA-REQ-CAP-RIGHTS-AC-15",
         "MEDIA-REQ-CAP-SIMULATION",
         "MEDIA-REQ-CAP-SIMULATION-AC-01",
         "MEDIA-REQ-CAP-SIMULATION-AC-02",
@@ -8374,6 +8434,8 @@
         "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION-AC-05",
         "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION-AC-06",
         "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION-AC-07",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION-AC-08",
+        "MEDIA-REQ-CAP-SPEECH-TRANSCRIPTION-AC-09",
         "MEDIA-REQ-CAP-STREAM",
         "MEDIA-REQ-CAP-STREAM-AC-01",
         "MEDIA-REQ-CAP-STREAM-AC-02",
@@ -8382,6 +8444,7 @@
         "MEDIA-REQ-CAP-STREAM-AC-05",
         "MEDIA-REQ-CAP-STREAM-AC-06",
         "MEDIA-REQ-CAP-STREAM-AC-07",
+        "MEDIA-REQ-CAP-STREAM-AC-08",
         "MEDIA-REQ-CAP-SYNC",
         "MEDIA-REQ-CAP-SYNC-AC-01",
         "MEDIA-REQ-CAP-SYNC-AC-02",
@@ -8391,6 +8454,7 @@
         "MEDIA-REQ-CAP-VISION-SCENE-TEXT",
         "MEDIA-REQ-CAP-VISION-SCENE-TEXT-AC-01",
         "MEDIA-REQ-CAP-VISION-SCENE-TEXT-AC-02",
+        "MEDIA-REQ-CAP-VISION-SCENE-TEXT-AC-03",
         "media.requirement-identity.separation-from-execution-task-prefixes.v1",
         "media.requirement.capability-identities-name-media-semantics.v1",
         "media.requirement.document-intelligence-worker-boundary.v1",
@@ -8412,8 +8476,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-1-domain-data/domain-objects.yaml",
-      "sha256": "ee11c6ea1cd0a52844d763b964a0469f289ea778b8273349117a209748bfcc83",
-      "bytes": 224094,
+      "sha256": "33fa5a800ca06cde8cb0d8e34d130ae061e9fbd9e19aab52102f35af764e1951",
+      "bytes": 250384,
       "format": "yaml",
       "schemaVersion": "media.pdp-1.domain-objects.v1",
       "authority": ".product-experience/pdp-0-product-truth/domain-model.yaml",
@@ -8470,6 +8534,7 @@
         "media.domain.stream-frame",
         "media.domain.stream-session",
         "media.domain.timeline",
+        "media.domain.transcode-no-package-result",
         "media.domain.transcript-version",
         "media.domain.transcription",
         "media.domain.upload-chunk",
@@ -8509,6 +8574,7 @@
         "media.identity-contract.stream-frame",
         "media.identity-contract.stream-session",
         "media.identity-contract.timeline",
+        "media.identity-contract.transcode-no-package-result",
         "media.identity-contract.transcript-version",
         "media.identity-contract.upload-chunk",
         "media.identity-contract.upload-session",
@@ -8691,8 +8757,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-1-domain-data/authority.yaml",
-      "sha256": "433f13db1adde6b7136656491125612a5894cfe8ad6d50e3f4c23d99223102ec",
-      "bytes": 20864,
+      "sha256": "90134f65123f8bc69a15d4fd58b064806f83052e5ae6040185068610fcefb154",
+      "bytes": 26831,
       "format": "yaml",
       "schemaVersion": "media.pdp-1.authority.v1",
       "authority": ".product-experience/pdp-0-product-truth/policy-authority-model.yaml",
@@ -8716,8 +8782,10 @@
       ],
       "declaredIds": [
         "media.authority.caller-identity-hint-compare-only.v1",
+        "media.authority.job-reconcile.v1",
         "media.authority.job-status-dimension-read.v1",
         "media.authority.resource-locator-not-grant.v1",
+        "media.authority.stream-session-store.postgresql.v1",
         "media.decision.document-intelligence-boundary",
         "media.owner.audit-mechanics",
         "media.owner.domain-state-semantics",
@@ -8876,8 +8944,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/screen-contracts/arrange-scenes.yaml",
-      "sha256": "03e288a52b2baabcdd06b01eaf999fd4cc1cbeb1d8d63981612e206b26f4072a",
-      "bytes": 24103,
+      "sha256": "2e07428771de1ee96041f40a7d97a3052ce6d62baaa04156ff01f601bbf047f1",
+      "bytes": 26874,
       "format": "yaml",
       "schemaVersion": "media.screen-contract.v2",
       "authority": null,
@@ -8914,6 +8982,7 @@
         "localization",
         "operationBindingStatus",
         "operationRefs",
+        "ownerDefinedReadBindings",
         "patternIds",
         "patternRefs",
         "productId",
@@ -8941,7 +9010,9 @@
         "validation",
         "verification"
       ],
-      "declaredIds": []
+      "declaredIds": [
+        "media.view.arrange-scenes.scene-graph-version-read.v1"
+      ]
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/screen-contracts/artifact-verification-job-family.yaml",
@@ -9528,8 +9599,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/screen-contracts/compose-media.yaml",
-      "sha256": "a136356bcdc928807f40cfe8bad3a24ed2ee8d3a62c12e067836d3f10bcea7e1",
-      "bytes": 21247,
+      "sha256": "90f2f8c5443a61e86c91900696e7643185b1da5c31da01c6d3d8a0e4dc7e0c2a",
+      "bytes": 26326,
       "format": "yaml",
       "schemaVersion": "media.screen-contract.v2",
       "authority": null,
@@ -9548,6 +9619,7 @@
         "componentRefs",
         "contextGoalNowNext",
         "contractSchemaRef",
+        "devOnlyTimelineSourceMetadataBinding",
         "displayStateBindingRef",
         "domainObjectBindingStatus",
         "domainObjectRefs",
@@ -10255,8 +10327,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/screen-contracts/edit-media.yaml",
-      "sha256": "fa3281449fdc2df202a1761b53879f089a19daaf7db408c47e1f1f4d678f2db3",
-      "bytes": 22039,
+      "sha256": "4b95da90202e7eb2561f8d5ae7b9598060712e9ac47f73449055d8d63b95552a",
+      "bytes": 26821,
       "format": "yaml",
       "schemaVersion": "media.screen-contract.v2",
       "authority": null,
@@ -10328,8 +10400,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/screen-contracts/explore-simulation.yaml",
-      "sha256": "2e17f2a062b79002bbffc69a2b95d3a058127dc1824e12468de677f8faa7684d",
-      "bytes": 22538,
+      "sha256": "595c8189cae7808a8a5c185d771e4b880692284522d6f288af43dcb30ec3ca93",
+      "bytes": 25480,
       "format": "yaml",
       "schemaVersion": "media.screen-contract.v2",
       "authority": null,
@@ -10881,14 +10953,15 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/screen-contracts/job-status.yaml",
-      "sha256": "c4a19e45d2dd5e2586cba7242fbcaea8a666d9d62eb1932fab5bd10191630fbb",
-      "bytes": 20221,
+      "sha256": "091d9056aa4f05b5cd3bf3d8a8030a8091c125229cd1ba23081d9fdb1cd890af",
+      "bytes": 23003,
       "format": "yaml",
       "schemaVersion": "media.screen-contract.v2",
       "authority": null,
       "status": "proposal; baseline-view-contract-authored; action-state-channel-bindings-and-owner-review-pending",
       "topLevelFields": [
         "accessibility",
+        "actionAvailability",
         "actionBindingState",
         "actionConsequences",
         "actionIntents",
@@ -10956,8 +11029,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/screen-contracts/prepare-render.yaml",
-      "sha256": "1466a36c31100b08dd8f260d7dad675e2dca9ee402fdd614c6358fcf2ecb3dee",
-      "bytes": 19734,
+      "sha256": "a8f73d180ac87c940be73b15648e4b608746ef05a15670816adc0ac9b58194c2",
+      "bytes": 21347,
       "format": "yaml",
       "schemaVersion": "media.screen-contract.v2",
       "authority": null,
@@ -12010,8 +12083,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/screen-contracts/work-in-project.yaml",
-      "sha256": "9df409fa8a91b004f40378e90168bafb8e66073523b1cbeaf0ac52e120a1bc0f",
-      "bytes": 11159,
+      "sha256": "30809c25608d8107f9b03779540a3039ff71408ee85c978c6bdf02eda721ec3d",
+      "bytes": 13472,
       "format": "yaml",
       "schemaVersion": "media.screen-contract.v2",
       "authority": null,
@@ -12031,6 +12104,7 @@
         "componentRefs",
         "contextGoalNowNext",
         "contractSchemaRef",
+        "devOnlyTimelineSourceMetadataBinding",
         "displayStateBindingRef",
         "domainObjectBindingStatus",
         "domainObjectRefs",
@@ -12412,8 +12486,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml",
-      "sha256": "18b8601109899dd5e3aa79aa7781438328410c2da7d86b32f664ceb0721499d2",
-      "bytes": 118766,
+      "sha256": "534e5aa09afdd03158c156bafa394ee73e1cc446b5b122937859afb458fba168",
+      "bytes": 135520,
       "format": "yaml",
       "schemaVersion": "media.journey-contract.v1",
       "authority": null,
@@ -12753,8 +12827,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/journey-contracts/first-use-and-project-creation.yaml",
-      "sha256": "4b267a851612e6812d09496a0f447e1534b5b819ddf5414ca9cb0cb336d4160a",
-      "bytes": 85100,
+      "sha256": "60bcca71177e2beb990fc0ffdb122af16220f65ed7d752e74dc3b4e77b2b727d",
+      "bytes": 87633,
       "format": "yaml",
       "schemaVersion": "media.journey-contract.v1",
       "authority": null,
@@ -12929,8 +13003,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml",
-      "sha256": "9d5c352d3be572c8a5866eb70ed0c8a9912540c591f05203287deb0c9ff6c334",
-      "bytes": 196105,
+      "sha256": "ab1bcbe6bb9bc5c739138e2c0b179359be0890ba2ab09aa1d242638e6abe4852",
+      "bytes": 204136,
       "format": "yaml",
       "schemaVersion": "media.journey-contract.v1",
       "authority": null,
@@ -13016,8 +13090,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml",
-      "sha256": "559bd3180c01b1cd59633fdc6e8980479c5e4fc6f927042e2955c6c25a8cea90",
-      "bytes": 78621,
+      "sha256": "4c2aaba2e47f7008f0e6ad652d4d33f1a7eba9e7a613a5114d18837e168cb08f",
+      "bytes": 93021,
       "format": "yaml",
       "schemaVersion": "media.journey-contract.v1",
       "authority": null,
@@ -13096,8 +13170,8 @@
     },
     {
       "sourceRef": ".product-experience/pdp-3-product-experience/journey-contracts/return-bounded-results-to-integrating-products.yaml",
-      "sha256": "0fe013bbfd3f4ae35edf57596c6cc81e92353b5a4efbe553fced2cb8c6044dba",
-      "bytes": 75471,
+      "sha256": "0c7ba81060e03a305790613a9b5fa21017ab3072803bfe0c18918a0194977d1e",
+      "bytes": 77973,
       "format": "yaml",
       "schemaVersion": "media.journey-contract.v1",
       "authority": null,
@@ -13105,6 +13179,7 @@
       "topLevelFields": [
         "accessibilityIntentRef",
         "actors",
+        "agentToolBindings",
         "channelBindingState",
         "channelEquivalents",
         "channels",
@@ -13632,7 +13707,6 @@
           "jobState",
           "effectFinality",
           "outputVersionRefs",
-          "allowedRecoveryActions",
           "state",
           "variant",
           "actionIntents",
@@ -13742,6 +13816,8 @@
         "semanticPurpose": "organize a versioned sequence of scenes, references, timing, and transitions before composition",
         "requiredProps": [
           "compositionVersionRef",
+          "projectRevisionRef",
+          "timelineRef",
           "scenes",
           "timebaseRef",
           "transitionSpecs",
@@ -19166,6 +19242,67 @@
         "steps": [
           {
             "stepId": "J-15.step-01",
+            "intent": "Run the exact PXD-244 primaryHosted source-free DEV_ONLY example and observe its exact operation result only.",
+            "viewRef": "media.view.explore-simulation",
+            "transitionRefs": [],
+            "semantics": {
+              "bindingDisposition": "SINGLE_ACTION",
+              "actorRefs": [
+                "media.creator"
+              ],
+              "sourceRefs": [
+                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0",
+                ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j15-run-dev-only-simulation.v1",
+                ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation-slice.run-dev-only-simulation",
+                ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.run-dev-only-simulation",
+                ".product-experience/pdp-3-product-experience/declarative-production-experience.yaml#sourceBoundScenarios/@id=media.declarative.p3.scenario.j15-hosted-simulation-output.v1",
+                ".product-experience/decision-log.md#PXD-244",
+                ".product-experience/decision-log.md#PXD-273",
+                ".product-experience/decision-log.md#PXD-274",
+                ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.run-dev-only-simulation/actionDefinitionSemantics/typedDefinition/failureRecovery",
+                ".product-experience/pdp-3-product-experience/step-definition-oracles.yaml#journeys/20/steps/0/sessionRecoveryDefinition"
+              ],
+              "actionRefs": [
+                "media.action.run-dev-only-simulation"
+              ],
+              "operationRefs": [
+                "media.operation-slice.run-dev-only-simulation"
+              ],
+              "operationKinds": [
+                "COMMAND"
+              ],
+              "objectRefs": [
+                "media.domain.artifact",
+                "media.domain.artifact-version"
+              ],
+              "objectVersionRefs": [
+                ".product-experience/pdp-3-product-experience/step-version-binding-contracts.yaml#records/@id=media.step-version-binding.j-15-run-dev-only-simulation.v1/versionFieldBindings/@id=media.step-version-object-binding.j-15-run-dev-only-simulation.artifact-version.v1"
+              ],
+              "stateRefs": [],
+              "guardRefs": [
+                "exact-PXD-244-undamped-spring-scenario",
+                "authenticated-DEV_ONLY-host-tenant-and-principal",
+                "current-media-project-dev-write-and-artifact-read-create-permissions",
+                "bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario"
+              ],
+              "authorityRefs": [
+                ".product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation",
+                ".product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects"
+              ],
+              "requirementRefs": [
+                "MEDIA-REQ-CAP-SIMULATION"
+              ],
+              "effectRefs": [
+                "media.public-taxonomy.run-dev-only-simulation.effect"
+              ],
+              "finalityRefs": [
+                "media.public-taxonomy.run-dev-only-simulation.finality"
+              ],
+              "recoveryRefs": []
+            }
+          },
+          {
+            "stepId": "J-15.step-02",
             "intent": "Initial conditions, domain fidelity, time control and instruments",
             "viewRef": "media.view.explore-simulation",
             "transitionRefs": [],
@@ -19177,12 +19314,12 @@
                 "media.editor"
               ],
               "sourceRefs": [
-                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0",
+                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1",
                 ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j15-step-01.v1",
                 ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.inspect-simulation-result",
                 ".product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.inspect-simulation-result",
                 ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.inspect-simulation-result/actionDefinitionSemantics/typedDefinition/failureRecovery",
-                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/0/recovery"
+                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1/recovery"
               ],
               "actionRefs": [
                 "media.action.inspect-simulation-result"
@@ -19225,7 +19362,7 @@
             }
           },
           {
-            "stepId": "J-15.step-02",
+            "stepId": "J-15.step-03",
             "intent": "Proposed graph, estimates, material decisions and validation",
             "viewRef": "media.view.review-creation-plan",
             "transitionRefs": [],
@@ -19236,12 +19373,12 @@
                 "media.editor"
               ],
               "sourceRefs": [
-                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1",
+                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2",
                 ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j15-step-02.v1",
                 ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.review-processing-parameters",
                 ".product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.review-processing-parameters",
                 ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.review-processing-parameters/actionDefinitionSemantics/typedDefinition/failureRecovery",
-                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/1/recovery"
+                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2/recovery"
               ],
               "actionRefs": [
                 "media.action.review-processing-parameters"
@@ -19281,7 +19418,7 @@
             }
           },
           {
-            "stepId": "J-15.step-03",
+            "stepId": "J-15.step-04",
             "intent": "Applicable dimensions, abstentions, defects and repair plan",
             "viewRef": "media.view.review-quality",
             "transitionRefs": [],
@@ -19292,12 +19429,12 @@
                 "media.editor"
               ],
               "sourceRefs": [
-                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2",
+                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3",
                 ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j15-step-03.v1",
                 ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.inspect-quality-evidence",
                 ".product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.inspect-quality-evidence",
                 ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.inspect-quality-evidence/actionDefinitionSemantics/typedDefinition/failureRecovery",
-                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/2/recovery"
+                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3/recovery"
               ],
               "actionRefs": [
                 "media.action.inspect-quality-evidence"
@@ -19338,7 +19475,7 @@
             }
           },
           {
-            "stepId": "J-15.step-04",
+            "stepId": "J-15.step-05",
             "intent": "Before/after, candidate ranking and applicable measurements",
             "viewRef": "media.view.compare-results",
             "transitionRefs": [],
@@ -19349,12 +19486,12 @@
                 "media.editor"
               ],
               "sourceRefs": [
-                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3",
+                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4",
                 ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j15-step-04.v1",
                 ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.compare-candidate-on-metric",
                 ".product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.compare-candidate-on-metric",
                 ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.compare-candidate-on-metric/actionDefinitionSemantics/typedDefinition/failureRecovery",
-                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/3/recovery"
+                ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml#/steps/4/recovery"
               ],
               "actionRefs": [
                 "media.action.compare-candidate-on-metric"
@@ -20129,6 +20266,67 @@
               ],
               "recoveryRefs": []
             }
+          },
+          {
+            "stepId": "J-18.step-07",
+            "intent": "Optional return to the edit surface after output inspection to restore one exact project revision already observed in this workspace session.",
+            "viewRef": "media.view.edit-media",
+            "transitionRefs": [],
+            "semantics": {
+              "bindingDisposition": "SINGLE_ACTION",
+              "actorRefs": [
+                "media.creator",
+                "media.editor"
+              ],
+              "sourceRefs": [
+                ".product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6",
+                ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedJourneyOperationBindings/records/@id=media.pdp1.journey-operation-binding.compose-and-render-reviewed-media.index-6",
+                ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore",
+                ".product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/path=/dev/v1/projects/{projectId}/revisions/{revisionId}",
+                ".product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/path=/dev/v1/projects/{projectId}/restore",
+                ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition",
+                ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.restore-observed-project-revision/actionDefinitionSemantics/typedDefinition/failureRecovery",
+                ".product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#/steps/6/recovery"
+              ],
+              "actionRefs": [
+                "media.action.restore-observed-project-revision"
+              ],
+              "operationRefs": [
+                "media.operation.capability.media-project-restore"
+              ],
+              "operationKinds": [
+                "COMMAND"
+              ],
+              "objectRefs": [
+                "media.domain.project",
+                "media.domain.project-revision"
+              ],
+              "objectVersionRefs": [
+                ".product-experience/pdp-3-product-experience/step-version-binding-contracts.yaml#records/@id=media.step-version-binding.j-18-07.v1/versionFieldBindings/@id=media.step-version-object-binding.j-18-07.target-revision.v1"
+              ],
+              "stateRefs": [],
+              "guardRefs": [
+                "retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session",
+                "reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore",
+                "require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence",
+                "confirm-current-project-restore-capability-at-effect-time",
+                "read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set",
+                "map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId",
+                "map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision"
+              ],
+              "authorityRefs": [
+                ".product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation",
+                ".product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects"
+              ],
+              "requirementRefs": [],
+              "effectRefs": [
+                "media.public-taxonomy.restore-observed-project-revision.effect"
+              ],
+              "finalityRefs": [
+                "media.public-taxonomy.restore-observed-project-revision.finality"
+              ],
+              "recoveryRefs": []
+            }
           }
         ],
         "desiredOutcomeRef": "media.goal.finished-asset"
@@ -20809,6 +21007,12 @@
                 "media.recovery.outcome-unknown"
               ]
             }
+          },
+          {
+            "stepId": "J-20.step-08",
+            "intent": "View progress and outputs, request a stop, retry eligible work, or check an uncertain outcome",
+            "viewRef": "media.view.job-status",
+            "transitionRefs": []
           }
         ],
         "desiredOutcomeRef": "media.goal.resolve-safely",
@@ -28747,6 +28951,20 @@
         ]
       },
       {
+        "id": "media.action.select-project-source-version",
+        "name": "Select a source version from this project",
+        "kind": "user",
+        "description": "observe-bounded-owner-source-metadata-and-pin-the-returned-opaque-version-and-separate-digest-for-review",
+        "preconditions": [
+          "current-project-read-authority",
+          "current-artifact-read-authority",
+          "exact-owner-project-and-artifact-scope"
+        ],
+        "producesEffectRefs": [
+          "media.public-taxonomy.select-project-source-version.effect"
+        ]
+      },
+      {
         "id": "media.action.play-source",
         "name": "Play this recording",
         "kind": "user",
@@ -28819,6 +29037,25 @@
         ],
         "producesEffectRefs": [
           "media.public-taxonomy.check-job-outcome.effect"
+        ]
+      },
+      {
+        "id": "media.action.reconcile-job-outcome",
+        "name": "Reconcile recovered job outcome",
+        "kind": "user",
+        "description": "reconcile-the-existing-job-through-exact-T04-and-T05-edges-and-atomically-register-only-the-exact-recovered-output-package-after-current-authority-rights-fence-and-terminal-readback-pass",
+        "preconditions": [
+          "stable-job-identity-and-current-tenant-context",
+          "exact-existing-job-is-OUTCOME_UNKNOWN-at-the-requested-job-version",
+          "action-is-present-only-in-the-current-host-projected-job-status-actionIntents",
+          "current-media-job-reconcile-permission-covers-this-job-and-recovered-output-package-finalization",
+          "host-resolves-the-exact-immutable-accepted-request-snapshot-and-original-submission-fingerprint",
+          "host-resolves-one-exact-persisted-attempt-authoritative-provider-finality-current-source-rights-and-complete-output-manifest",
+          "host-claims-and-rechecks-the-current-monotonic-reconciliation-fence-at-T04-and-atomic-T05-finalization",
+          "same-reconciliation-requestId-and-identical-fingerprint-only; never-dispatch-or-create-an-attempt"
+        ],
+        "producesEffectRefs": [
+          "media.public-taxonomy.reconcile-job-outcome.effect"
         ]
       },
       {
@@ -30331,6 +30568,21 @@
         ]
       },
       {
+        "id": "media.action.run-dev-only-simulation",
+        "name": "Run the DEV_ONLY spring simulation",
+        "kind": "user",
+        "description": "Run the exact bounded scenario once and register its immutable DEV_ONLY result artifact and any optional exact-version media siblings.",
+        "preconditions": [
+          "exact-PXD-244-undamped-spring-scenario",
+          "authenticated-DEV_ONLY-host-tenant-and-principal",
+          "current-media-project-dev-write-and-artifact-read-create-permissions",
+          "bounded-requestId-and-closed-request-object-with-only-requestId-and-scenario"
+        ],
+        "producesEffectRefs": [
+          "media.public-taxonomy.run-dev-only-simulation.effect"
+        ]
+      },
+      {
         "id": "media.action.submit-simulation",
         "name": "Submit simulation",
         "kind": "user",
@@ -30384,6 +30636,24 @@
         ],
         "producesEffectRefs": [
           "media.public-taxonomy.undo-or-redo-versioned-change.effect"
+        ]
+      },
+      {
+        "id": "media.action.restore-observed-project-revision",
+        "name": "Restore an observed project revision",
+        "kind": "user",
+        "description": "Restore only the exact previously server-observed immutable target revision by creating one new immutable ProjectRevision containing the selected target content. Set its parentRevisionId to the exact expectedHeadRevisionId and advance the project head only by atomic compare-and-set; preserve every prior revision and do not reverse render, export, review, rights, or delivery effects.",
+        "preconditions": [
+          "retain-the-exact-immutable-revision-observed-by-the-server-in-this-active-workspace-session",
+          "reread-only-the-exact-project-and-revision-and-recheck-current-caller-scope-before-restore",
+          "require-current-project-read-and-write-authority-for-the-full-selection-restore-and-readback-sequence",
+          "confirm-current-project-restore-capability-at-effect-time",
+          "read-and-confirm-the-exact-current-head-as-expectedHeadRevisionId-before-compare-and-set",
+          "map-projectId-to-input2.payload.artifactId-and-the-exact-targetRevisionId-to-input2.payload.versionId",
+          "map-the-confirmed-current-head-to-parameters.expectedHeadRevisionId-and-bind-one-stable-requestId; never-substitute-a-revision"
+        ],
+        "producesEffectRefs": [
+          "media.public-taxonomy.restore-observed-project-revision.effect"
         ]
       },
       {
@@ -30644,6 +30914,26 @@
         "producesEffectRefs": [
           "media.public-taxonomy.request-live-session-reconnect.effect"
         ]
+      },
+      {
+        "id": "media.action.open-stream",
+        "name": "Open a new stream session",
+        "kind": "user",
+        "description": "Request a new stream session only with sessionDisposition CREATE_NEW and all exact source, initial-sequence, clock-domain, rights, consent, and current authority inputs. A session fact is created only when the owner commits the new OPEN session and its V016 intent together; no frame is sent by this action.",
+        "preconditions": [
+          "request uses CREATE_NEW; RESUME_EXISTING remains NOT_ADMITTED",
+          "host supplies trusted tenant, principal, and required delegation context",
+          "exact sourceRef, sequenceStart, and clockDomainRef are present and validated",
+          "sourceRef is preserved as an exact opaque versioned identity, not normalized into an artifact digest, cursor, clock, or rights claim",
+          "sequenceStart is the first Media frame sequence and is independent of source cursor and acknowledgement revision",
+          "clockDomainRef is identity only and does not qualify clock accuracy or mapping",
+          "purpose, current rights evidence, consent, and policy decision are present and current at the effect boundary",
+          "capability, profile, license, policy, resource, and deployment admission are checked before effect",
+          "unknown or unavailable evidence holds before effect; no provider or runtime admission is inferred"
+        ],
+        "producesEffectRefs": [
+          "media.public-taxonomy.open-stream.effect"
+        ]
       }
     ],
     "effects": [
@@ -30732,6 +31022,13 @@
         "reversibilityDisposition": "REVERSIBLE"
       },
       {
+        "id": "media.public-taxonomy.select-project-source-version.effect",
+        "name": "Select a source version from this project",
+        "kind": "external-call",
+        "description": "observe-bounded-owner-source-metadata-and-pin-the-returned-opaque-version-and-separate-digest-for-review",
+        "reversibilityDisposition": "REVERSIBLE"
+      },
+      {
         "id": "media.public-taxonomy.play-source.effect",
         "name": "Play this recording",
         "kind": "state-change",
@@ -30772,6 +31069,13 @@
         "kind": "external-call",
         "description": "collect-evidence-for-the-existing-job-identity-without-new-dispatch",
         "reversibilityDisposition": "REVERSIBLE"
+      },
+      {
+        "id": "media.public-taxonomy.reconcile-job-outcome.effect",
+        "name": "Reconcile recovered job outcome",
+        "kind": "external-call",
+        "description": "reconcile-the-existing-job-through-exact-T04-and-T05-edges-and-atomically-register-only-the-exact-recovered-output-package-after-current-authority-rights-fence-and-terminal-readback-pass",
+        "reversibilityDisposition": "NOT_REVERSIBLE"
       },
       {
         "id": "media.public-taxonomy.retry-job.effect",
@@ -31516,6 +31820,13 @@
         "reversibilityDisposition": "NOT_REVERSIBLE"
       },
       {
+        "id": "media.public-taxonomy.run-dev-only-simulation.effect",
+        "name": "Run the DEV_ONLY spring simulation",
+        "kind": "external-call",
+        "description": "Run the exact bounded scenario once and register its immutable DEV_ONLY result artifact and any optional exact-version media siblings.",
+        "reversibilityDisposition": "NOT_REVERSIBLE"
+      },
+      {
         "id": "media.public-taxonomy.submit-simulation.effect",
         "name": "Submit simulation",
         "kind": "external-call",
@@ -31542,6 +31853,13 @@
         "kind": "state-change",
         "description": "Change only the current local draft or selection; keep committed source and versioned objects unchanged until a separately specified commit.",
         "reversibilityDisposition": "REVERSIBLE"
+      },
+      {
+        "id": "media.public-taxonomy.restore-observed-project-revision.effect",
+        "name": "Restore an observed project revision",
+        "kind": "external-call",
+        "description": "Restore only the exact previously server-observed immutable target revision by creating one new immutable ProjectRevision containing the selected target content. Set its parentRevisionId to the exact expectedHeadRevisionId and advance the project head only by atomic compare-and-set; preserve every prior revision and do not reverse render, export, review, rights, or delivery effects.",
+        "reversibilityDisposition": "NOT_REVERSIBLE"
       },
       {
         "id": "media.public-taxonomy.update-repair-bounds.effect",
@@ -31668,6 +31986,13 @@
         "kind": "external-call",
         "description": "Request a fenced reconnect for the same existing tenant-scoped live session only after exact session identity, current consent and purpose, lease and fence, prior-frame receipts, recovery budget, and next safe frame sequence are verified. This requests a transport and lease handshake; it does not assert that the session was restored or that a frame was sent.",
         "reversibilityDisposition": "UNKNOWN"
+      },
+      {
+        "id": "media.public-taxonomy.open-stream.effect",
+        "name": "Open a new stream session",
+        "kind": "external-call",
+        "description": "Request a new stream session only with sessionDisposition CREATE_NEW and all exact source, initial-sequence, clock-domain, rights, consent, and current authority inputs. A session fact is created only when the owner commits the new OPEN session and its V016 intent together; no frame is sent by this action.",
+        "reversibilityDisposition": "UNKNOWN"
       }
     ],
     "finality": [
@@ -31756,6 +32081,13 @@
         "undoabilityDisposition": "REVERSIBLE"
       },
       {
+        "id": "media.public-taxonomy.select-project-source-version.finality",
+        "actionRef": "media.action.select-project-source-version",
+        "description": "read-only-metadata-observation",
+        "confirmationDisposition": "NOT_REQUIRED",
+        "undoabilityDisposition": "REVERSIBLE"
+      },
+      {
         "id": "media.public-taxonomy.play-source.finality",
         "actionRef": "media.action.play-source",
         "description": "local-only",
@@ -31796,6 +32128,13 @@
         "description": "remains-unknown-until-evidence-classifies-outcome",
         "confirmationDisposition": "NOT_REQUIRED",
         "undoabilityDisposition": "REVERSIBLE"
+      },
+      {
+        "id": "media.public-taxonomy.reconcile-job-outcome.finality",
+        "actionRef": "media.action.reconcile-job-outcome",
+        "description": "SUCCEEDED-only-after-the-exact-package-registration-receipt-T04-T05-terminal-commit-and-exact-terminal-readback; otherwise-preserve-DENIED-or-UNKNOWN-with-private-output",
+        "confirmationDisposition": "REQUIRED",
+        "undoabilityDisposition": "NOT_REVERSIBLE"
       },
       {
         "id": "media.public-taxonomy.retry-job.finality",
@@ -32540,6 +32879,13 @@
         "undoabilityDisposition": "NOT_REVERSIBLE"
       },
       {
+        "id": "media.public-taxonomy.run-dev-only-simulation.finality",
+        "actionRef": "media.action.run-dev-only-simulation",
+        "description": "Stored DEV_ONLY model output only; no project, processing-job, provider, or scientific finality is implied.",
+        "confirmationDisposition": "NOT_REQUIRED",
+        "undoabilityDisposition": "NOT_REVERSIBLE"
+      },
+      {
         "id": "media.public-taxonomy.submit-simulation.finality",
         "actionRef": "media.action.submit-simulation",
         "description": "external-effect-or-request; owner-acknowledgment-required; unknown-is-not-failure",
@@ -32566,6 +32912,13 @@
         "description": "local-draft-only; not-a-committed-result",
         "confirmationDisposition": "NOT_REQUIRED",
         "undoabilityDisposition": "REVERSIBLE"
+      },
+      {
+        "id": "media.public-taxonomy.restore-observed-project-revision.finality",
+        "actionRef": "media.action.restore-observed-project-revision",
+        "description": "For the DEV_ONLY flow, join the exact owner revision response with the original request tuple (projectId, targetRevisionId, expectedHeadRevisionId, requestId), then read back the current head and verify project identity, the new revision, parentRevisionId equal to expectedHeadRevisionId, new revision identity distinct from target and prior head, and immutable content equal to the selected target snapshot. The DEV {revision,scope} response is not the P1 restoreReceipt and does not establish success by itself; transport acknowledgement alone is not success.",
+        "confirmationDisposition": "REQUIRED",
+        "undoabilityDisposition": "NOT_REVERSIBLE"
       },
       {
         "id": "media.public-taxonomy.update-repair-bounds.finality",
@@ -32691,6 +33044,13 @@
         "actionRef": "media.action.request-live-session-reconnect",
         "description": "Only a current authoritative session-owner receipt bound to the exact session and request may report reconnect state; dispatch or transport acknowledgement is not success. A missing or ambiguous receipt remains UNKNOWN_OUTCOME, and reconnect does not imply any frame was sent.",
         "confirmationDisposition": "REQUIRED",
+        "undoabilityDisposition": "UNKNOWN"
+      },
+      {
+        "id": "media.public-taxonomy.open-stream.finality",
+        "actionRef": "media.action.open-stream",
+        "description": "An authoritative receipt for the exact committed CREATE_NEW OPEN session and V016 intent is required to establish media.stream.opened. Dispatch, transport acknowledgement, RESUME_EXISTING, idempotent replay, failed insert, or a missing or ambiguous receipt establishes no new open fact; preserve UNKNOWN_OUTCOME where finality is unknown.",
+        "confirmationDisposition": "UNRESOLVED",
         "undoabilityDisposition": "UNKNOWN"
       }
     ],
@@ -33394,7 +33754,7 @@
       }
     ],
     "createdAt": "2026-10-23T18:03:46.711Z",
-    "updatedAt": "2026-11-10T20:34:42.834Z"
+    "updatedAt": "2026-11-30T21:45:55.469Z"
   },
   "candidateMappingReview": {
     "generationTimestampSemantics": "createdAt/updatedAt record this candidate projection build only; they are not canonical Media authority timestamps.",
@@ -33450,7 +33810,7 @@
         "source": "screen-registry.yaml#screens,laneViews; view-observation-predicates.yaml#predicates; view-observation-input-contracts.yaml#factSchemas; view-state-binding-dispositions.yaml#views"
       },
       "journeys": {
-        "status": "PARTIAL_SOURCE_PROJECTION_30_OF_30_JOURNEYS_130_OF_130_STEPS; OWNER_REVIEW_PENDING",
+        "status": "PARTIAL_SOURCE_PROJECTION_30_OF_30_JOURNEYS_133_OF_133_STEPS; OWNER_REVIEW_PENDING",
         "source": "journey-registry.yaml#journeys; journey-contracts/*.yaml#steps; pdp-0-product-truth/journey-actor-resolutions.yaml#journeys; journey-catalog.yaml#journeys; goals-jtbd.yaml#outcomes; screen-registry.yaml#screens,laneViews"
       },
       "interactions": {
@@ -33462,19 +33822,19 @@
         "source": "state-models.yaml#models[].states; view-observation-predicates.yaml#predicates joined to view-observation-input-contracts.yaml#factSchemas"
       },
       "transitions": {
-        "status": "EXACT_SOURCE_EDGE_CANDIDATES_1; UNRESOLVED_APPLICABLE_COMMANDS_0",
+        "status": "EXACT_SOURCE_EDGE_CANDIDATES_1; UNRESOLVED_APPLICABLE_COMMANDS_1",
         "source": "transitions.yaml#transitionRecords joined to state-transition-bindings.yaml#ownerTransitionProjectionCandidates.records and effective journey-step transition dispositions"
       },
       "actions": {
-        "status": "DIRECT_UI_PROPOSAL_MAPPING; 146_BOUNDED_PUBLIC_TAXONOMY_CANDIDATES; TWO_SHARED_HANDOFFS_EXPLICITLY_UNADMITTED_EXTERNAL_OWNER_ROLES",
+        "status": "DIRECT_UI_PROPOSAL_MAPPING; 151_BOUNDED_PUBLIC_TAXONOMY_CANDIDATES_INCLUDING_THREE_PXD-281_ACTIONS; TWO_SHARED_HANDOFFS_EXPLICITLY_UNADMITTED_EXTERNAL_OWNER_ROLES",
         "source": "action-registry.yaml#actions and #ownerDefinedActions; public-effect-finality-taxonomy.yaml#records"
       },
       "effects": {
-        "status": "146_BOUNDED_ENUM_CANDIDATES_PLUS_HISTORICAL_PUBLIC_RECORDS; RUNTIME_AND_PHASE_ACCEPTANCE_PENDING",
+        "status": "151_BOUNDED_ENUM_CANDIDATES_INCLUDING_THREE_PXD-281_ACTIONS_PLUS_HISTORICAL_PUBLIC_RECORDS; RUNTIME_AND_PHASE_ACCEPTANCE_PENDING",
         "source": "public-effect-finality-taxonomy.yaml#records[].publicEffectCandidate"
       },
       "finality": {
-        "status": "146_BOUNDED_ENUM_CANDIDATES_PLUS_HISTORICAL_PUBLIC_RECORDS; RUNTIME_AND_PHASE_ACCEPTANCE_PENDING",
+        "status": "151_BOUNDED_ENUM_CANDIDATES_INCLUDING_THREE_PXD-281_ACTIONS_PLUS_HISTORICAL_PUBLIC_RECORDS; RUNTIME_AND_PHASE_ACCEPTANCE_PENDING",
         "source": "public-effect-finality-taxonomy.yaml#records[].publicFinalityCandidate"
       },
       "recovery": {
@@ -33516,10 +33876,10 @@
       "localViewObservationPredicates": 364,
       "registryJourneys": 30,
       "projectedJourneys": 30,
-      "registryActions": 148,
+      "registryActions": 153,
       "registryInteractions": 20,
       "projectedStates": 428,
-      "explicitFinalityCandidates": 146,
+      "explicitFinalityCandidates": 151,
       "linkedScenarioCandidates": 31,
       "linkedFixtureCandidates": 31,
       "searchContracts": 3,
@@ -33533,44 +33893,66 @@
         "projectedAsCandidateActorRefs": 30,
         "disposition": "BOUNDED_MEDIA_OWNER_REPRESENTATIVE_INITIATORS_PROJECTED_AS_CANDIDATE_ACTOR_REFS; COLLABORATORS_AND_AUTHORIZATION_UNCHANGED; P0-010_AND_PDP3_OWNER_REVIEW_PENDING"
       },
-      "p3OrderedStepCount": 130,
+      "p3OrderedStepCount": 133,
       "sourceJourneyCount": 30,
       "projectedJourneyCount": 30,
-      "projectedStepCount": 130,
-      "typedStepSemanticsProjected": 130,
-      "typedStepSemanticsUnresolved": 0,
+      "projectedStepCount": 133,
+      "typedStepSemanticsProjected": 132,
+      "typedStepSemanticsUnresolved": 1,
       "stepBindingDispositionCounts": {
-        "SINGLE_ACTION": 90,
+        "SINGLE_ACTION": 92,
         "PASSIVE_QUERY": 1,
         "LOCAL_ONLY": 25,
         "ORDERED_WORKFLOW": 1,
         "NO_DISPATCH": 8,
         "ACTION_CHOICE": 5
       },
-      "stepSemanticsFailureCounts": {},
-      "stepSemanticsFailures": [],
+      "stepSemanticsFailureCounts": {
+        "VERSION_FIELD_IDENTITY_CONTRACT_SHAPE": 1
+      },
+      "stepSemanticsFailures": [
+        {
+          "sourceRef": ".product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7",
+          "reason": "VERSION_FIELD_IDENTITY_CONTRACT_SHAPE"
+        }
+      ],
       "desiredOutcomeProjection": {
         "projectedCount": 30,
         "omittedMultipleOrMismatchedSourceOutcomeCount": 0,
         "source": "exact PDP-0 full outcomeRefs plus P3 explicit primary-outcome decision; full plural source refs retained in projectedSourceRows; owner review pending"
       },
       "stepIntentProjection": {
-        "explicitSourceIntentCount": 112,
-        "linkedViewPurposeProposalOnlyCount": 18,
+        "explicitSourceIntentCount": 114,
+        "linkedViewPurposeProposalOnlyCount": 19,
         "omitted": [],
         "viewPurposeDisposition": "SOURCE_PROPOSAL_ONLY; DIRECT_VIEW_PURPOSE_TEXT_COPIED_VERBATIM; OWNER_REVIEW_AND_SEMANTIC_ACCEPTANCE_PENDING; RESULT_TEXT_NEVER_USED_AS_INTENT",
         "idTransformation": "Preserve unique source-authored stepId; otherwise use <journeyId>.step-<two-digit source ordinal> as deterministic projection-only ID, including missing or repeated IDs."
       },
       "transitionProjection": {
-        "sourceNullCount": 129,
-        "sourceNoMutationReasonCount": 105,
+        "sourceNullCount": 131,
+        "sourceNoMutationReasonCount": 106,
         "sourceInitialAdmissionCount": 11,
         "sourceLocalNoCanonicalTransitionCount": 5,
         "conditionalOrRequestObservationCount": 8,
-        "unresolvedApplicableCommandCount": 0,
+        "unresolvedApplicableCommandCount": 1,
         "mixedOrOtherDispositionCount": 0,
-        "unresolvedSourceDispositionCount": 0,
-        "unresolvedSourceDispositionRows": [],
+        "unresolvedSourceDispositionCount": 2,
+        "unresolvedSourceDispositionRows": [
+          {
+            "journeyId": "J-18",
+            "stepOrdinal": 7,
+            "sourceStepId": null,
+            "sourceTransitionRef": null,
+            "disposition": "UNRESOLVED_APPLICABLE_COMMAND"
+          },
+          {
+            "journeyId": "J-20",
+            "stepOrdinal": 8,
+            "sourceStepId": null,
+            "sourceTransitionRef": ".product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T04",
+            "disposition": "UNRESOLVED_TRANSITION_REFERENCE"
+          }
+        ],
         "rows": [
           {
             "journeyId": "J-01",
@@ -35678,14 +36060,7 @@
             "sourceTransitionDisposition": null,
             "nestedStepTransitionDisposition": null,
             "nestedActionTransitionDisposition": "NOT_APPLICABLE_WITH_REASON",
-            "stepDefinitionTransitionApplicability": {
-              "status": "OBSERVATION_ONLY_NO_MUTATING_TRANSITION; QUERY IDENTITY/STATE REMAINS SOURCE-BOUNDED",
-              "transitionRef": null,
-              "stateRefs": [],
-              "operationRef": "media.operation.action.inspect-simulation-result",
-              "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.inspect-simulation-result",
-              "runtimeAdmission": "NOT_ADMITTED"
-            },
+            "stepDefinitionTransitionApplicability": null,
             "transitionApplicability": null,
             "p1OwnerBindingId": null,
             "p1JourneyStepRef": null,
@@ -35712,8 +36087,8 @@
               "status": "OBSERVATION_ONLY_NO_MUTATING_TRANSITION; QUERY IDENTITY/STATE REMAINS SOURCE-BOUNDED",
               "transitionRef": null,
               "stateRefs": [],
-              "operationRef": "media.operation.action.review-processing-parameters",
-              "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.review-processing-parameters",
+              "operationRef": "media.operation.action.inspect-simulation-result",
+              "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.inspect-simulation-result",
               "runtimeAdmission": "NOT_ADMITTED"
             },
             "transitionApplicability": null,
@@ -35742,8 +36117,8 @@
               "status": "OBSERVATION_ONLY_NO_MUTATING_TRANSITION; QUERY IDENTITY/STATE REMAINS SOURCE-BOUNDED",
               "transitionRef": null,
               "stateRefs": [],
-              "operationRef": "media.operation.action.inspect-quality-evidence",
-              "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.inspect-quality-evidence",
+              "operationRef": "media.operation.action.review-processing-parameters",
+              "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.review-processing-parameters",
               "runtimeAdmission": "NOT_ADMITTED"
             },
             "transitionApplicability": null,
@@ -35764,6 +36139,36 @@
             "stepOrdinal": 4,
             "sourceStepId": null,
             "projectedStepId": "J-15.step-04",
+            "sourceTransitionRef": null,
+            "sourceTransitionDisposition": null,
+            "nestedStepTransitionDisposition": null,
+            "nestedActionTransitionDisposition": "NOT_APPLICABLE_WITH_REASON",
+            "stepDefinitionTransitionApplicability": {
+              "status": "OBSERVATION_ONLY_NO_MUTATING_TRANSITION; QUERY IDENTITY/STATE REMAINS SOURCE-BOUNDED",
+              "transitionRef": null,
+              "stateRefs": [],
+              "operationRef": "media.operation.action.inspect-quality-evidence",
+              "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.inspect-quality-evidence",
+              "runtimeAdmission": "NOT_ADMITTED"
+            },
+            "transitionApplicability": null,
+            "p1OwnerBindingId": null,
+            "p1JourneyStepRef": null,
+            "p1OperationRef": null,
+            "p1OperationKind": null,
+            "p1OperationDefinitionRef": null,
+            "p1StateRefs": null,
+            "p1StateBindingDisposition": null,
+            "p1OwnerResultSemantics": null,
+            "p1FailClosedCases": null,
+            "projectedTransitionRefs": [],
+            "disposition": "SOURCE_BACKED_NO_TRANSITION"
+          },
+          {
+            "journeyId": "J-15",
+            "stepOrdinal": 5,
+            "sourceStepId": null,
+            "projectedStepId": "J-15.step-05",
             "sourceTransitionRef": null,
             "sourceTransitionDisposition": null,
             "nestedStepTransitionDisposition": null,
@@ -36260,6 +36665,40 @@
             "disposition": "SOURCE_BACKED_NO_TRANSITION"
           },
           {
+            "journeyId": "J-18",
+            "stepOrdinal": 7,
+            "sourceStepId": null,
+            "projectedStepId": "J-18.step-07",
+            "sourceTransitionRef": null,
+            "sourceTransitionDisposition": null,
+            "nestedStepTransitionDisposition": null,
+            "nestedActionTransitionDisposition": "SOURCE_DEFINED_PROJECT_HEAD_COMPARE_AND_SET_TO_NEW_IMMUTABLE_SUCCESSOR; NO_HISTORY_REWIND",
+            "stepDefinitionTransitionApplicability": {
+              "status": "SOURCE_DEFINED_COMPARE_AND_SET_TO_NEW_IMMUTABLE_PROJECT_REVISION; RUNTIME_NOT_ADMITTED",
+              "transitionRef": null,
+              "stateRefs": [],
+              "operationRef": "media.operation.capability.media-project-restore",
+              "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore",
+              "runtimeAdmission": "NOT_ADMITTED"
+            },
+            "transitionApplicability": null,
+            "p1OwnerBindingId": "media.pdp1.journey-operation-binding.compose-and-render-reviewed-media.index-6",
+            "p1JourneyStepRef": ".product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml#steps/6",
+            "p1OperationRef": "media.operation.capability.media-project-restore",
+            "p1OperationKind": "COMMAND",
+            "p1OperationDefinitionRef": ".product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-project-restore",
+            "p1StateRefs": [],
+            "p1StateBindingDisposition": "PROJECT_HEAD_ADVANCES_ONLY_TO_A_NEW_IMMUTABLE_SUCCESSOR_BY_EXPECTED_HEAD_COMPARE_AND_SET; all prior revisions and unrelated output/rights/delivery state remain unchanged.",
+            "p1OwnerResultSemantics": "The P1 capability command creates one new immutable successor for the exact project and target revision with parentRevisionId equal to expectedHeadRevisionId and a closed P1 restoreReceipt. The DEV_ONLY J-18 flow instead binds its exact {revision,scope} response to the same request inputs and requires exact current-head/snapshot readback; it never treats that DEV response as the P1 restoreReceipt.",
+            "p1FailClosedCases": [
+              "The target was not previously server-observed in the same active workspace session, exact target reread fails, or current project-read/write authority is missing or stale; do not dispatch.",
+              "Current head changed, target/project scope mismatches, or compare-and-set rejects; preserve history and do not silently rebase or substitute a target.",
+              "Response or exact head/snapshot readback is incomplete, mismatched, or unavailable; preserve UNKNOWN and reconcile the same requestId and exact inputs before retry."
+            ],
+            "projectedTransitionRefs": [],
+            "disposition": "UNRESOLVED_APPLICABLE_COMMAND"
+          },
+          {
             "journeyId": "J-19",
             "stepOrdinal": 1,
             "sourceStepId": null,
@@ -36647,6 +37086,29 @@
             "p1FailClosedCases": null,
             "projectedTransitionRefs": [],
             "disposition": "SOURCE_BACKED_NO_TRANSITION"
+          },
+          {
+            "journeyId": "J-20",
+            "stepOrdinal": 8,
+            "sourceStepId": null,
+            "projectedStepId": "J-20.step-08",
+            "sourceTransitionRef": ".product-experience/pdp-1-domain-data/transitions.yaml#transitionRecords/@id=media-job/T04",
+            "sourceTransitionDisposition": null,
+            "nestedStepTransitionDisposition": null,
+            "nestedActionTransitionDisposition": null,
+            "stepDefinitionTransitionApplicability": null,
+            "transitionApplicability": null,
+            "p1OwnerBindingId": null,
+            "p1JourneyStepRef": null,
+            "p1OperationRef": null,
+            "p1OperationKind": null,
+            "p1OperationDefinitionRef": null,
+            "p1StateRefs": null,
+            "p1StateBindingDisposition": null,
+            "p1OwnerResultSemantics": null,
+            "p1FailClosedCases": null,
+            "projectedTransitionRefs": [],
+            "disposition": "UNRESOLVED_TRANSITION_REFERENCE"
           },
           {
             "journeyId": "J-21",
@@ -38058,7 +38520,7 @@
           "journeyId": "J-15",
           "sourceRef": ".product-experience/pdp-0-product-truth/journey-catalog.yaml#/journeys/14",
           "actorRef": "media.creator",
-          "projectedStepCount": 4,
+          "projectedStepCount": 5,
           "sourceOutcomeRefs": [
             "media.goal.explain-or-demonstrate",
             "media.goal.improve-with-disclosure"
@@ -38066,7 +38528,7 @@
           "desiredOutcomeRef": "media.goal.explain-or-demonstrate",
           "primaryOutcomeDecisionRef": ".product-experience/pdp-3-product-experience/journey-outcome-projection-decisions.yaml#records/@id=media.pdp3.journey-outcome-projection.j15.v1",
           "intentSources": {
-            "explicit": 4,
+            "explicit": 5,
             "linkedViewPurposeProposalOnly": 0
           }
         },
@@ -38107,7 +38569,7 @@
           "journeyId": "J-18",
           "sourceRef": ".product-experience/pdp-0-product-truth/journey-catalog.yaml#/journeys/17",
           "actorRef": "media.editor",
-          "projectedStepCount": 6,
+          "projectedStepCount": 7,
           "sourceOutcomeRefs": [
             "media.goal.finished-asset",
             "media.goal.preserve-source",
@@ -38117,7 +38579,7 @@
           "desiredOutcomeRef": "media.goal.finished-asset",
           "primaryOutcomeDecisionRef": ".product-experience/pdp-3-product-experience/journey-outcome-projection-decisions.yaml#records/@id=media.pdp3.journey-outcome-projection.j18.v1",
           "intentSources": {
-            "explicit": 6,
+            "explicit": 7,
             "linkedViewPurposeProposalOnly": 0
           }
         },
@@ -38141,7 +38603,7 @@
           "journeyId": "J-20",
           "sourceRef": ".product-experience/pdp-0-product-truth/journey-catalog.yaml#/journeys/19",
           "actorRef": "media.creator",
-          "projectedStepCount": 7,
+          "projectedStepCount": 8,
           "sourceOutcomeRefs": [
             "media.goal.resolve-safely"
           ],
@@ -38149,7 +38611,7 @@
           "primaryOutcomeDecisionRef": ".product-experience/pdp-3-product-experience/journey-outcome-projection-decisions.yaml#records/@id=media.pdp3.journey-outcome-projection.j20.v1",
           "intentSources": {
             "explicit": 0,
-            "linkedViewPurposeProposalOnly": 7
+            "linkedViewPurposeProposalOnly": 8
           }
         },
         {
@@ -38334,6 +38796,7 @@
         "verificationEvidencePresent": 0,
         "verificationAccepted": 0
       },
+      "stepBindingCountsBasis": "HISTORICAL_COVERAGE_OBSERVATION_NOT_CURRENT; inventory counts are not acceptance or gap-closure evidence",
       "stepViewBindingSourceAudit": {
         "linked": 130,
         "unresolved": 0,
@@ -38345,12 +38808,12 @@
         "referenceCount": 31,
         "source": "currentStepBindingObservation.scenarioReferences plus exact journey-contract scenarioRefs and steps[].scenarioRefs"
       },
-      "remainingGap": "The candidate projects 30/30 journeys, 130/130 steps, and typed step semantics for 130/130 projected steps (0 could not be resolved from the exact step-oracle source). Binding dispositions: {\"SINGLE_ACTION\":90,\"PASSIVE_QUERY\":1,\"LOCAL_ONLY\":25,\"ORDERED_WORKFLOW\":1,\"NO_DISPATCH\":8,\"ACTION_CHOICE\":5}. Step semantics join each exact contract-step sourceRef to step-definition-oracles.yaml and the 19 exact P1 owner operation bindings; source actor/action/operation/guard/effect/finality/recovery references are projected only where declared, and local/session/no-dispatch and unresolved source cases stay explicit. 0 steps remain omitted for missing exact intent; step-view 130 linked/0 unresolved; 4/30 journeys have scenario refs. Candidate source mapping does not evaluate guard facts, dispatch operations, prove runtime observation, or establish independent PDP acceptance or lifecycle phase receipts."
+      "remainingGap": "The candidate projects 30/30 journeys, 133/133 steps, and typed step semantics for 132/133 projected steps (1 could not be resolved from the exact step-oracle source). Binding dispositions: {\"SINGLE_ACTION\":92,\"PASSIVE_QUERY\":1,\"LOCAL_ONLY\":25,\"ORDERED_WORKFLOW\":1,\"NO_DISPATCH\":8,\"ACTION_CHOICE\":5}. Step semantics join each exact contract-step sourceRef to step-definition-oracles.yaml and the 19 exact P1 owner operation bindings; source actor/action/operation/guard/effect/finality/recovery references are projected only where declared, and local/session/no-dispatch and unresolved source cases stay explicit. 0 steps remain omitted for missing exact intent; step-view 130 linked/0 unresolved; 4/30 journeys have scenario refs. Candidate source mapping does not evaluate guard facts, dispatch operations, prove runtime observation, or establish independent PDP acceptance or lifecycle phase receipts."
     },
     "ownerDecisionStatus": "PENDING; directly projected records and schema validation do not establish semantic acceptance or phase closure.",
     "definitionSemantics": {
-      "projectedEffects": 146,
-      "projectedExplicitFinality": 146,
+      "projectedEffects": 151,
+      "projectedExplicitFinality": 151,
       "conditionalOrUnknownActions": [],
       "unmappedPublicActions": [
         "media.action.select-identity-confirmed-workspace",
@@ -38365,6 +38828,10 @@
       "recoverySourceCount": 5,
       "recoveryMappingComplete": true,
       "mappingDecisionRef": ".product-experience/decision-log.md#PXD-078",
+      "additionalMappingDecisionRefs": [
+        ".product-experience/decision-log.md#PXD-281"
+      ],
+      "mappingDecisionScope": "PXD-078 keeps its original 144-action cohort; PXD-281 maps exactly three named actions; Shared handoffs remain explicitly unmapped external-owner roles.",
       "admission": "NOT_ADMITTED; DEFINITION_ONLY"
     },
     "componentSourceDispositions": [
@@ -38869,7 +39336,262 @@
       "mapping": "projection build timestamp, not a product-authority timestamp"
     }
   },
-  "fieldMappingBlockers": [],
+  "fieldMappingBlockers": [
+    {
+      "field": "journeys",
+      "status": "PARTIAL_SOURCE_PROJECTION_30_OF_30_JOURNEYS_133_OF_133_STEPS; OWNER_REVIEW_PENDING",
+      "sourceDisposition": "journey-registry.yaml#journeys; journey-contracts/*.yaml#steps; pdp-0-product-truth/journey-actor-resolutions.yaml#journeys; journey-catalog.yaml#journeys; goals-jtbd.yaml#outcomes; screen-registry.yaml#screens,laneViews",
+      "reasons": [
+        "The candidate projects 30/30 journeys, 133/133 steps, and typed step semantics for 132/133 projected steps (1 could not be resolved from the exact step-oracle source). Binding dispositions: {\"SINGLE_ACTION\":92,\"PASSIVE_QUERY\":1,\"LOCAL_ONLY\":25,\"ORDERED_WORKFLOW\":1,\"NO_DISPATCH\":8,\"ACTION_CHOICE\":5}. Step semantics join each exact contract-step sourceRef to step-definition-oracles.yaml and the 19 exact P1 owner operation bindings; source actor/action/operation/guard/effect/finality/recovery references are projected only where declared, and local/session/no-dispatch and unresolved source cases stay explicit. 0 steps remain omitted for missing exact intent; step-view 130 linked/0 unresolved; 4/30 journeys have scenario refs. Candidate source mapping does not evaluate guard facts, dispatch operations, prove runtime observation, or establish independent PDP acceptance or lifecycle phase receipts."
+      ],
+      "sourceAuthoritiesReviewed": [
+        ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+        ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+        ".product-experience/pdp-3-product-experience/journey-outcome-projection-decisions.yaml",
+        ".product-experience/pdp-3-product-experience/journey-scenario-bindings.yaml",
+        ".product-experience/pdp-3-product-experience/step-definition-oracles.yaml",
+        ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml",
+        ".product-experience/pdp-3-product-experience/step-version-binding-contracts.yaml",
+        ".product-experience/pdp-3-product-experience/local-step-effect-contracts.yaml",
+        ".product-experience/pdp-3-product-experience/action-registry.yaml",
+        ".product-experience/pdp-3-product-experience/public-effect-finality-taxonomy.yaml",
+        ".product-experience/pdp-1-domain-data/operations.yaml",
+        ".product-experience/pdp-1-domain-data/transitions.yaml",
+        ".product-experience/pdp-1-domain-data/privacy.yaml",
+        ".product-experience/pdp-3-product-experience/state-transition-bindings.yaml",
+        ".product-experience/pdp-3-product-experience/scenario-fixture-registry.yaml",
+        ".product-experience/pdp-3-product-experience/simulation-semantics.yaml",
+        ".product-experience/pdp-3-product-experience/recovery-finality-contracts.yaml",
+        ".product-experience/pdp-3-product-experience/experience-source-bindings.yaml",
+        ".product-experience/pdp-3-product-experience/view-state-binding-dispositions.yaml",
+        ".product-experience/pdp-3-product-experience/view-observation-input-contracts.yaml",
+        ".product-experience/pdp-3-product-experience/view-observation-predicates.yaml",
+        "libs/media-experience-simulation/src/fixtures.ts",
+        ".product-experience/pdp-3-product-experience/screen-contract-schema.yaml",
+        ".product-experience/pdp-3-product-experience/application-channel-registry.yaml",
+        ".product-experience/pdp-3-product-experience/interaction-registry.yaml",
+        ".product-experience/pdp-3-product-experience/search-inspection-contracts.yaml",
+        ".product-experience/pdp-2-design-interface-system/component-contracts.yaml",
+        ".product-experience/pdp-2-design-interface-system/component-value-types.yaml",
+        ".product-experience/pdp-2-design-interface-system/gui/reuse-audit.yaml",
+        ".product-experience/pdp-0-product-truth/journey-actor-resolutions.yaml",
+        ".product-experience/pdp-0-product-truth/actors-responsibilities.yaml",
+        ".product-experience/pdp-0-product-truth/goals-jtbd.yaml",
+        ".product-experience/pdp-0-product-truth/journey-catalog.yaml",
+        ".product-experience/pdp-0-product-truth/state-models.yaml",
+        ".product-experience/pdp-0-product-truth/policy-authority-model.yaml",
+        ".product-experience/pdp-0-product-truth/requirements.yaml",
+        ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+        ".product-experience/pdp-1-domain-data/states.yaml",
+        ".product-experience/pdp-1-domain-data/authority.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/adjust-color.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/animate-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/arrange-scenes.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/artifact-verification-job-family.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/authenticate-and-select-context.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/browse-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/check-job-outcome.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/check-processing-options.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/check-processing-readiness.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/choose-eligible-processing-option.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/compare-caption-versions.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/compare-results.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/compose-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/compose-scene.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/correct-captions.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/create-audio.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/create-image.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/create-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/create-video.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/deliver-output.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/edit-captions.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/edit-media-region.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/edit-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/explore-simulation.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/find-projects.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/find-task-guidance.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/import-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/improve-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/inspect-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/inspect-output.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/inspect-provenance.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/job-status.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/prepare-render.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/resume-work.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-activity.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-creation-plan.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-dubbing.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-exact-version.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-outputs.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-quality.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-rights-and-consent.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-transcript.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-workspace-settings.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/select-source.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/transcription-progress.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/use-authorized-voice.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/work-in-project.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/work-with-speech.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/analyze-image-video-geometry-and-tracks.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/animate-3d-scenes-and-characters.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/animate-vector-or-procedural-scenes.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/authorized-text-to-speech-to-approved-audio.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/check-which-processing-options-are-eligible.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/clean-noisy-interview-audio.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/continue-safely-when-processing-is-unavailable.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/create-review-and-deliver-from-a-brief.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/delete-or-revoke-media-with-visible-lifecycle.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/deliver-export-with-destination-acknowledgement.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/edit-tracked-media-region-with-undo.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/explore-domain-simulation-and-review-measurements.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/export-spatial-media-with-format-loss-reporting.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/first-use-and-project-creation.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/generate-from-references-and-review-continuity.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/inspect-quality-and-optimize-within-bounds.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/live-session-loss-consent-change-and-bounded-recovery.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/mix-and-master-music-and-effects.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/return-bounded-results-to-integrating-products.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/return-grounded-typed-consumer-results.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/review-exact-version-and-recheck-changes.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/run-cli-batch-and-review-verified-outputs.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/transcribe-and-correct-captions.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/translate-and-dub-existing-video.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/upload-import-and-verify-artifact.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/work-locally-and-reconcile-after-reconnect.yaml"
+      ]
+    },
+    {
+      "field": "transitions",
+      "status": "EXACT_SOURCE_EDGE_CANDIDATES_1; UNRESOLVED_APPLICABLE_COMMANDS_1",
+      "sourceDisposition": "transitions.yaml#transitionRecords joined to state-transition-bindings.yaml#ownerTransitionProjectionCandidates.records and effective journey-step transition dispositions",
+      "reasons": [
+        "1 applicable journey command step(s) lack an exact PDP-1 transition binding; 2 source step(s) still lack a resolved transition applicability disposition."
+      ],
+      "sourceAuthoritiesReviewed": [
+        ".product-experience/pdp-3-product-experience/screen-registry.yaml",
+        ".product-experience/pdp-3-product-experience/journey-registry.yaml",
+        ".product-experience/pdp-3-product-experience/journey-outcome-projection-decisions.yaml",
+        ".product-experience/pdp-3-product-experience/journey-scenario-bindings.yaml",
+        ".product-experience/pdp-3-product-experience/step-definition-oracles.yaml",
+        ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml",
+        ".product-experience/pdp-3-product-experience/step-version-binding-contracts.yaml",
+        ".product-experience/pdp-3-product-experience/local-step-effect-contracts.yaml",
+        ".product-experience/pdp-3-product-experience/action-registry.yaml",
+        ".product-experience/pdp-3-product-experience/public-effect-finality-taxonomy.yaml",
+        ".product-experience/pdp-1-domain-data/operations.yaml",
+        ".product-experience/pdp-1-domain-data/transitions.yaml",
+        ".product-experience/pdp-1-domain-data/privacy.yaml",
+        ".product-experience/pdp-3-product-experience/state-transition-bindings.yaml",
+        ".product-experience/pdp-3-product-experience/scenario-fixture-registry.yaml",
+        ".product-experience/pdp-3-product-experience/simulation-semantics.yaml",
+        ".product-experience/pdp-3-product-experience/recovery-finality-contracts.yaml",
+        ".product-experience/pdp-3-product-experience/experience-source-bindings.yaml",
+        ".product-experience/pdp-3-product-experience/view-state-binding-dispositions.yaml",
+        ".product-experience/pdp-3-product-experience/view-observation-input-contracts.yaml",
+        ".product-experience/pdp-3-product-experience/view-observation-predicates.yaml",
+        "libs/media-experience-simulation/src/fixtures.ts",
+        ".product-experience/pdp-3-product-experience/screen-contract-schema.yaml",
+        ".product-experience/pdp-3-product-experience/application-channel-registry.yaml",
+        ".product-experience/pdp-3-product-experience/interaction-registry.yaml",
+        ".product-experience/pdp-3-product-experience/search-inspection-contracts.yaml",
+        ".product-experience/pdp-2-design-interface-system/component-contracts.yaml",
+        ".product-experience/pdp-2-design-interface-system/component-value-types.yaml",
+        ".product-experience/pdp-2-design-interface-system/gui/reuse-audit.yaml",
+        ".product-experience/pdp-0-product-truth/journey-actor-resolutions.yaml",
+        ".product-experience/pdp-0-product-truth/actors-responsibilities.yaml",
+        ".product-experience/pdp-0-product-truth/goals-jtbd.yaml",
+        ".product-experience/pdp-0-product-truth/journey-catalog.yaml",
+        ".product-experience/pdp-0-product-truth/state-models.yaml",
+        ".product-experience/pdp-0-product-truth/policy-authority-model.yaml",
+        ".product-experience/pdp-0-product-truth/requirements.yaml",
+        ".product-experience/pdp-1-domain-data/domain-objects.yaml",
+        ".product-experience/pdp-1-domain-data/states.yaml",
+        ".product-experience/pdp-1-domain-data/authority.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/adjust-color.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/animate-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/arrange-scenes.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/artifact-verification-job-family.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/authenticate-and-select-context.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/browse-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/check-job-outcome.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/check-processing-options.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/check-processing-readiness.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/choose-eligible-processing-option.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/compare-caption-versions.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/compare-results.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/compose-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/compose-scene.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/correct-captions.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/create-audio.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/create-image.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/create-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/create-video.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/deliver-output.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/edit-captions.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/edit-media-region.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/edit-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/explore-simulation.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/find-projects.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/find-task-guidance.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/import-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/improve-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/inspect-media.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/inspect-output.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/inspect-provenance.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/job-status.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/prepare-render.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/resume-work.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-activity.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-creation-plan.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-dubbing.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-exact-version.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-outputs.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-quality.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-rights-and-consent.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-transcript.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/review-workspace-settings.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/select-source.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/transcription-progress.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/use-authorized-voice.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/work-in-project.yaml",
+        ".product-experience/pdp-3-product-experience/screen-contracts/work-with-speech.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/analyze-image-video-geometry-and-tracks.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/animate-3d-scenes-and-characters.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/animate-vector-or-procedural-scenes.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/authorized-text-to-speech-to-approved-audio.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/check-which-processing-options-are-eligible.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/clean-noisy-interview-audio.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/compose-and-render-reviewed-media.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/continue-safely-when-processing-is-unavailable.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/create-review-and-deliver-from-a-brief.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/delete-or-revoke-media-with-visible-lifecycle.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/deliver-export-with-destination-acknowledgement.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/edit-tracked-media-region-with-undo.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/explore-domain-simulation-and-review-measurements.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/export-spatial-media-with-format-loss-reporting.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/first-use-and-project-creation.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/generate-from-references-and-review-continuity.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/inspect-quality-and-optimize-within-bounds.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/live-session-loss-consent-change-and-bounded-recovery.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/mix-and-master-music-and-effects.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/refine-simulation-passes-with-semantic-validation.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/repair-video-with-measured-quality.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/return-bounded-results-to-integrating-products.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/return-grounded-typed-consumer-results.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/review-exact-version-and-recheck-changes.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/run-cli-batch-and-review-verified-outputs.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/transcribe-and-correct-captions.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/translate-and-dub-existing-video.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/upload-import-and-verify-artifact.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/work-locally-and-reconcile-after-reconnect.yaml"
+      ]
+    }
+  ],
   "derivationBoundary": "candidateModel is a structurally conformant partial projection populated from direct source records where mappings exist. Empty collections represent unresolved mappings, never accepted non-applicability. Where a contract requires generated timestamps, they are projection-build metadata rather than canonical product timestamps; optional ProductDefinition timestamps are omitted when source provenance is absent. Source facts remain proposals until owners accept the mappings; this artifact does not claim semantic completeness, phase acceptance, or currentness.",
   "knownBlockers": [
     "The required ExperienceDefinition shape is populated from exact PDP sources wherever direct mappings exist; exact remaining semantic, cross-reference, and acceptance blockers stay listed separately."

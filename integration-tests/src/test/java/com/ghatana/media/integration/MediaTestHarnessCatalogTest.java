@@ -81,7 +81,8 @@ class MediaTestHarnessCatalogTest {
                         "journey-outcome-j30-inventory-not-admission",
                         "journey-outcome-j23-browser-offline-reconnect-fixture",
                         "journey-outcome-j23-wrong-project-readback-negative",
-                        "journey-outcome-j24-cli-unregistered-command-negative-fixture");
+                        "journey-outcome-j24-cli-unregistered-command-negative-fixture",
+                        "journey-outcome-j24-cli-batch-restart");
 
         for (MediaTestHarness.TestProfile profile : profiles) {
             assertThat(profile.sources()).as(profile.id()).isNotEmpty();
@@ -141,7 +142,7 @@ class MediaTestHarnessCatalogTest {
     }
 
     @Test
-    void devAnimationHostSelectorUsesExistingIsolatedContainerProfile() throws Exception {
+    void devHostSelectorsUseExistingIsolatedContainerProfile() throws Exception {
         Path root = repositoryRoot();
         var profile = MediaTestHarness.testProfiles(root).stream()
                 .filter(candidate -> candidate.id().equals("launcher-postgres-localstack"))
@@ -151,9 +152,11 @@ class MediaTestHarnessCatalogTest {
         assertThat(profile.selectors()).containsExactly(
                 "com.ghatana.media.integration.MediaLauncherEndToEndIT",
                 "com.ghatana.media.integration.MediaDevAnimationIT"
-                        + ".realLauncherRendersDecodableMp4WithGoldenFramesAndCurvesAndSurvivesTheFaultSuite");
+                        + ".realLauncherRendersDecodableMp4WithGoldenFramesAndCurvesAndSurvivesTheFaultSuite",
+                "com.ghatana.media.integration.MediaDevSimulationIT");
         assertThat(profile.sources()).contains(
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAnimationIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSimulationIT.java",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevFaultInjector.java",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java");
@@ -161,12 +164,14 @@ class MediaTestHarnessCatalogTest {
                 "Docker daemon",
                 "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries");
         assertThat(profile.resources()).contains(
-                "Host FFmpeg/ffprobe for the DEV_ONLY MP4 render and decoded-frame oracle");
-        assertThat(profile.safety()).contains("DEV_ONLY rights fixtures", "No customer data");
+                "Host FFmpeg/ffprobe for DEV_ONLY MP4 rendering, simulation video, and decoded-output oracles");
+        assertThat(profile.safety()).contains("DEV_ONLY test fixtures", "No customer data");
         assertThat(profile.evidenceLimit()).contains(
                 "independent FFmpeg decode/golden-frame checks",
+                "MediaDevSimulationIT selector checks stored deterministic simulation output",
+                "DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE",
                 "do not prove source-use authority",
-                "do not establish production behavior or J-12 journey completion");
+                "do not establish production behavior or J-12/J-14/J-15 journey completion");
     }
 
     @Test
@@ -319,9 +324,9 @@ class MediaTestHarnessCatalogTest {
                 .contains("pnpm install", "pnpm --filter @audio-video/client build", "compiled CLI entry point"));
         assertThat(j02.evidenceLimit()).contains("bounded local DEV_ONLY J-02 SDK denial/recovery",
                 "read-only CLI point-in-time job observation", "CLI result is not provider-finality evidence",
-                "Explorer artifact-intake restart/readback", "do not establish production authority",
+                "Explorer artifact-intake restart/readback", "none of these selectors establishes production authority",
                 "J-01", "J-02 completion", "J-01–J-30 completion",
-                "exact SHA-256 version into a project timeline clip across launcher restarts");
+                "SDK-produced artifact ID and opaque artifactVersionId, with SHA-256 as a separate content validator, into a project timeline clip across launcher restarts");
         assertThat(j02.prerequisites()).anySatisfy(prerequisite -> assertThat(prerequisite)
                 .contains("Playwright 1.63.0 Chromium runtime", "Vite 7.3.1", "8.3.0"));
         assertThat(j02.prerequisites()).anySatisfy(prerequisite -> assertThat(prerequisite)
@@ -464,6 +469,47 @@ class MediaTestHarnessCatalogTest {
         assertThat(j24Contract).contains("journeyId: J-24", "status: pdp0-grounded-proposal", "NO_STEP_SCENARIO_BOUND");
         assertThat(j24.evidenceLimit()).contains("before fetch", "J-24 remains NO_STEP_SCENARIO_BOUND",
                 "no positive output", "durable finality", "journey completion");
+        var j24Batch = profiles.get("journey-outcome-j24-cli-batch-restart");
+        String j24BatchSelector = "com.ghatana.media.integration.MediaDevStructuredCliBatchIT"
+                + ".builtCliBatchHasTrueFinalityTypedFailuresAndConvergesAcrossLauncherKill";
+        assertThat(j24Batch.tier()).isEqualTo(MediaTestHarness.TestTier.ISOLATED_INTEGRATION);
+        assertThat(j24Batch.selectors()).containsExactly(j24BatchSelector);
+        assertThat(j24Batch.sources()).contains(
+                ".product-experience/pdp-1-domain-data/operations.yaml",
+                ".product-experience/pdp-2-design-interface-system/cli-language.yaml",
+                ".product-experience/pdp-3-product-experience/cli/local-development-command-registry.yaml",
+                ".product-experience/pdp-3-product-experience/cli/source-crosswalk.yaml",
+                ".product-experience/pdp-3-product-experience/journey-contracts/run-cli-batch-and-review-verified-outputs.yaml",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevStructuredCliBatchIT.java",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherProcessFixtures.java",
+                "libs/audio-video-client/package.json",
+                "libs/audio-video-client/src/cli-dev.ts",
+                "libs/audio-video-client/src/dev-batch.ts",
+                "pnpm-lock.yaml",
+                "scripts/media-dev-identity-token.mjs");
+        assertThat(j24Batch.prerequisites()).contains(
+                "JDK/Gradle integration-tests test task and Docker daemon",
+                "pnpm install and pnpm --filter @audio-video/client build",
+                "Node.js runtime",
+                "loopback TCP port availability");
+        assertThat(j24Batch.resources()).contains(
+                "Testcontainers PostgreSQL 16",
+                "Testcontainers LocalStack S3 (localstack/localstack:3.8)",
+                "built CLI in a separate Node.js process",
+                "loopback TCP HTTP fault forwarder");
+        assertThat(j24Batch.safety()).contains(
+                "unique synthetic tenant/principal and bucket",
+                "loopback-only launcher and forwarder",
+                "DEV_ONLY test token",
+                "No customer data");
+        assertThat(j24Batch.evidenceLimit()).contains(
+                "OUTCOME_UNKNOWN",
+                "same-file replay",
+                "launcher kill/restart without duplicate jobs",
+                "does not establish production admission",
+                "J-24 journey completion");
+        assertThat(catalog.path("unrepresentedSourceAreas").toString())
+                .doesNotContain("MediaDevStructuredCliBatchIT.java");
         var j30 = profiles.get("journey-outcome-j30-unavailable-readiness");
         assertThat(j30.tier()).isEqualTo(MediaTestHarness.TestTier.LOCAL_FIXTURE);
         assertThat(j30.selectors()).containsExactly(

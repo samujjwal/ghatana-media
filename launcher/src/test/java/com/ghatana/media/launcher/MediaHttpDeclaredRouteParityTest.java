@@ -185,6 +185,28 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
+    void nativeLifecycleCheckpointRejectsUndeclaredQueryBeforePolicyOrStoreRead() throws Exception {
+        NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
+        try {
+            HttpHandler handler = new MediaSecurityFilter(
+                    new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
+            ExchangeResult result = request(handler, "GET", "/api/v1/lifecycle-events/checkpoint?cursor=x", false,
+                    signedJwt(nativeLifecyclePermissions()), "", Map.of(
+                            "X-Tenant-Id", TENANT,
+                            "X-Principal-Id", "forged-principal"));
+
+            assertThat(result.status()).as(result.body()).isEqualTo(400);
+            assertThat(result.body()).contains("INVALID_REQUEST").doesNotContain("INTERNAL_ERROR");
+            assertThat(fixture.policy().observations()).isEmpty();
+            assertThat(fixture.store().operations()).isEmpty();
+            assertThat(fixture.store().readCheckpointCalls()).isZero();
+            assertThat(fixture.store().scopes()).isEmpty();
+        } finally {
+            fixture.runtime().close();
+        }
+    }
+
+    @Test
     void nativeLifecycleDenyAndUnavailablePolicyNeverReadOrAdvanceFeedState() throws Exception {
         for (AuthorizationStatus status : List.of(AuthorizationStatus.DENY, AuthorizationStatus.UNAVAILABLE)) {
             NativeLifecycleFixture fixture = nativeLifecycleFixture(status);

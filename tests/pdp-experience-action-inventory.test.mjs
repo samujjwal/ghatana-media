@@ -13,9 +13,9 @@ const [registry, interactions, operations] = await Promise.all([
 ]);
 const actionDispositionInventory = operations.actionOperationDispositionInventory;
 
-test('all 147 PDP-3 actions retain exact authored actor, guard, effect, finality, and recovery source', () => {
+test('all 151 current PDP-3 actions retain exact authored actor, guard, effect, finality, and recovery source', () => {
   const actions = registry.actions;
-  assert.equal(actions.length, 147, 'the recorded UI action denominator changed');
+  assert.equal(actions.length, 151, 'the recorded UI action denominator changed');
   const actionById = new Map(actions.map((action) => [action.id, action]));
   assert.equal(actionById.size, actions.length, 'action IDs must be unique');
 
@@ -87,8 +87,16 @@ test('all 147 PDP-3 actions retain exact authored actor, guard, effect, finality
     assert.ok(typed, `${action.id} needs an explicitly typed semantic definition`);
     assert.ok(
       typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-075'
-      || typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-163',
-      `${action.id} ownerDefinitionDecisionRef must be PXD-075 or the J-27 sanctioned PXD-163`);
+      || typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-163'
+      || (action.id === 'media.action.select-project-source-version'
+        && typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-272')
+      || (action.id === 'media.action.reconcile-job-outcome'
+        && typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-285')
+      || (action.id === 'media.action.run-dev-only-simulation'
+        && typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-273')
+      || (action.id === 'media.action.restore-observed-project-revision'
+        && typed.ownerDefinitionDecisionRef === '.product-experience/decision-log.md#PXD-280'),
+      `${action.id} ownerDefinitionDecisionRef must match a source-authorized action decision`);
     assert.equal(typed.semanticRole, roleFor(disposition.domainOperationDisposition));
     assert.deepEqual(typed.actorRefs, action.actorRefs);
     assert.deepEqual(typed.applicabilityGuards, action.preconditions);

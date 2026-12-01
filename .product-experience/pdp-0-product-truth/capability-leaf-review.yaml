@@ -14,14 +14,14 @@ authorityBoundary:
       - ownerTrustReconstructionDispositions
       - currentVersionExtensionOwnerAndTrust
     sourceRule: Active authority resolves the 462-row historical base plus the
-      one PXD-226-selected current-version extension for PDP-0 capability
-      intent, channel applicability, typed semantic artifact meaning, and
-      provenance. The six future-version extensions remain deferred outside
-      this active population. These source definitions do not imply quality
-      applicability for the current extension, owner acceptance, independent
-      acceptance, implementation, runtime admission, qualification, or
-      execution; no PDP-1 operation, wire schema, or domain-object identity is
-      required for PDP-0 completion.
+      PXD-226 current-version extension and the separately counted PXD-283
+      J-20 source successor for PDP-0 capability intent, channel applicability,
+      typed semantic artifact meaning, and provenance. The six PXD-220/PXD-221
+      future-version extensions remain deferred in their unchanged population.
+      These source definitions do not imply quality applicability, owner
+      acceptance, independent acceptance, implementation, runtime admission,
+      qualification, or execution; no PDP-1 operation, wire schema, or
+      domain-object identity is required for PDP-0 completion.
     provenanceObservations:
       section: ownerTrustReconstructionDispositions
       recordsPath: records[].outputBranches[].outcomes[]
@@ -149483,3 +149483,170 @@ currentVersionExtensionOwnerAndTrust:
   phaseStatusEffect: NONE
   ownerAcceptance: NOT_CLAIMED
   independentAcceptance: NOT_CLAIMED
+  pdp0SourceSuccessors:
+    sourceOwnerDecisionRef: .product-experience/decision-log.md#PXD-283
+    status: ADDITIVE_CURRENT_PDP0_SOURCE_SUCCESSOR; HISTORICAL_462_AND_PXD-226_POPULATION_UNCHANGED
+    population:
+      historicalBaseCount: 462
+      pxd226CurrentVersionTotal: 463
+      pxd226TotalCapabilityDefinitions: 469
+      successorCapabilityCount: 1
+      aggregateCurrentVersionTotal: 464
+      aggregateCapabilityDefinitions: 470
+    ownerAdjudications:
+      - capabilityRef: media.job.reconcile-outcome
+        ownerDisposition: JOURNEY_STEP_CAPABILITY
+        capabilitySourceRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome
+        requirementRefs:
+          - MEDIA-REQ-CAP-JOB
+        journeyRefs:
+          - J-20
+        profileRef: media.capability-profile.media-job
+        boundsRef: media.capability-bounds.media-job-reconcile-outcome
+        authorityRefs:
+          - identity-and-tenant-context
+          - current-media-job-reconciliation-authority
+          - operation-specific-policy-and-rights
+          - artifact-write-permission-for-exact-package-registration
+          - authoritative-provider-finality-for-exact-persisted-attempt
+        channelApplicability:
+          - channelRef: media.channel.web
+            disposition: SOURCE_DECLARED_DEFINITION_APPLICABLE
+            sourceLabel: web
+            ruleRef: J-20-PROPOSED-CHANNEL
+            phase0Admission: pending
+            executionAdmission: NOT_ADMITTED
+          - channelRef: media.channel.api
+            disposition: OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF
+            sourceLabel: null
+            ruleRef: PXD-283-CHANNEL-SCOPE-J20-PROPOSED-CHANNELS-ONLY
+            phase0Admission: pending
+            executionAdmission: NOT_ADMITTED
+          - channelRef: media.channel.embedded
+            disposition: OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF
+            sourceLabel: null
+            ruleRef: PXD-283-CHANNEL-SCOPE-J20-PROPOSED-CHANNELS-ONLY
+            phase0Admission: pending
+            executionAdmission: NOT_ADMITTED
+          - channelRef: media.channel.http-api
+            disposition: SOURCE_DECLARED_DEFINITION_APPLICABLE
+            sourceLabel: http-api
+            ruleRef: J-20-PROPOSED-CHANNEL
+            phase0Admission: pending
+            executionAdmission: NOT_ADMITTED
+          - channelRef: media.channel.grpc-api
+            disposition: OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF
+            sourceLabel: null
+            ruleRef: PXD-283-CHANNEL-SCOPE-J20-PROPOSED-CHANNELS-ONLY
+            phase0Admission: pending
+            executionAdmission: NOT_ADMITTED
+          - channelRef: media.channel.sdk
+            disposition: OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF
+            sourceLabel: null
+            ruleRef: PXD-283-CHANNEL-SCOPE-J20-PROPOSED-CHANNELS-ONLY
+            phase0Admission: pending
+            executionAdmission: NOT_ADMITTED
+          - channelRef: media.channel.cli
+            disposition: SOURCE_DECLARED_DEFINITION_APPLICABLE
+            sourceLabel: cli
+            ruleRef: J-20-PROPOSED-CHANNEL
+            phase0Admission: pending
+            executionAdmission: NOT_ADMITTED
+          - channelRef: media.channel.product-integration
+            disposition: OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF
+            sourceLabel: null
+            ruleRef: PXD-283-CHANNEL-SCOPE-J20-PROPOSED-CHANNELS-ONLY
+            phase0Admission: pending
+            executionAdmission: NOT_ADMITTED
+          - channelRef: media.channel.legacy-desktop
+            disposition: EXCLUDED_FROM_ACTIVE_PRODUCT_SCOPE
+            sourceLabel: null
+            ruleRef: ARCHIVED_DESKTOP_SOURCE_ONLY
+            phase0Admission: pending
+            executionAdmission: NOT_ADMITTED
+          - channelRef: media.channel.agent
+            disposition: OWNER_SELECTED_NOT_APPLICABLE_TO_THIS_LEAF
+            sourceLabel: null
+            ruleRef: PXD-283-NO-EXACT-AGENT-INVOCATION-PATH
+            phase0Admission: pending
+            executionAdmission: NOT_ADMITTED
+          - channelRef: media.channel.event
+            disposition: NOT_A_CAPABILITY_INVOCATION_CHANNEL
+            sourceLabel: null
+            ruleRef: EVENTS_ARE_VERSIONED_NOTIFICATIONS_NOT_COMMAND_TRANSPORT
+            phase0Admission: pending
+            executionAdmission: NOT_ADMITTED
+        definitionState: OWNER_DEFINED_DEFINITION_ONLY
+        implementationState: UNKNOWN
+        qualificationState: NOT_EVALUATED
+        runtimeAvailability: UNKNOWN
+        independentAcceptance: P0-010-independent-review-open
+        id: media.capability-adjudication.job-reconcile-outcome
+        recordKind: ADDITIVE_PDP0_SOURCE_SUCCESSOR
+        decisionAuthority: User-delegated-Media-technical-product-owner-under-explicit-user-authorization-for-appropriate-follow-up-tasks
+        decisionRefs:
+          - .product-experience/decision-log.md#PXD-269
+          - .product-experience/decision-log.md#PXD-283
+        sourceRefs:
+          - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome
+          - .product-experience/pdp-0-product-truth/requirements.yaml#requirements/@id=MEDIA-REQ-CAP-JOB
+          - .product-experience/pdp-0-product-truth/goals-jtbd.yaml#/intents/12
+          - .product-experience/pdp-0-product-truth/journey-catalog.yaml#/journeys/19
+          - .product-experience/decision-log.md#PXD-269
+          - .product-experience/decision-log.md#PXD-283
+          - .product-experience/surfaces/media-physical-topology.v1.json
+        normativeMeaning: The exact P0 J-20 recovery capability may register an already-produced recovered result only after current host identity and media:job:reconcile authority, the exact accepted request snapshot and immutable submission fingerprint, current source rights, exact provider finality, complete output manifest, and current fence all agree. This additive source successor leaves the read-only media.job.check-outcome leaf unchanged and claims no runtime support or independent acceptance.
+        inputArtifactTypes:
+          - tenant-scoped-media-job-reference
+          - stable-reconciliation-request-identity
+          - expected-current-job-version
+          - persisted-original-accepted-request-snapshot-with-submission-fingerprint
+          - exact-persisted-recovered-attempt-and-authoritative-provider-finality
+          - current-source-rights-evidence-for-exact-persisted-source-version
+        outputArtifactTypes:
+          - reconciled-job-with-exact-registered-output-package-and-terminal-finality-evidence
+    trustReconstructionDispositions:
+      - id: media.capability-trust-reconstruction.job-reconcile-outcome.v1
+        capabilityRef: media.job.reconcile-outcome
+        sourceRefs:
+          - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome
+          - .product-experience/pdp-0-product-truth/capability-leaf-review.yaml#currentVersionExtensionOwnerAndTrust/pdp0SourceSuccessors/ownerAdjudications/@capabilityRef=media.job.reconcile-outcome
+          - .product-experience/pdp-0-product-truth/requirements.yaml#ownerDefinedLeafTrustReconstructionPolicy
+          - .product-experience/decision-log.md#PXD-283
+        outputBranches:
+          - outputArtifactType: reconciled-job-with-exact-registered-output-package-and-terminal-finality-evidence
+            outcomes:
+              - when: outputArtifactType=reconciled-job-with-exact-registered-output-package-and-terminal-finality-evidence
+                disposition: OWNER_STATE_OR_REFERENCE
+                epistemicRole: OWNER_STATE_OR_REFERENCE
+                meaning: The job completion and package reference are owner-issued state and references established only by exact provider finality, current source rights, the accepted request snapshot/fingerprint, complete manifest, package-registration receipt, current fence, and terminal readback. These references create no new media bytes, establish no new quality claim, and grant no independent source-use or distribution rights.
+            missingOrUnknown: UNKNOWN; preserve exact job/request/attempt/source identities and private output, block package registration or exposure
+            sourceArtifactTypeRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome/outputArtifactTypes/0
+            when: outputArtifactType=reconciled-job-with-exact-registered-output-package-and-terminal-finality-evidence
+        unknownPolicy: UNKNOWN_OR_ABSTAINED; reject missing/stale/foreign authority, request snapshot/fingerprint mismatch, missing typed finality/provenance, or absent package receipt/readback before claiming completion
+        definitionStatus: OWNER_DEFINED_DEFINITION_ONLY
+        runtimeAdmission: NOT_ADMITTED
+        qualification: NOT_EVALUATED
+        acceptanceEffect: none
+        inputArtifactTypes:
+          - tenant-scoped-media-job-reference
+          - stable-reconciliation-request-identity
+          - expected-current-job-version
+          - persisted-original-accepted-request-snapshot-with-submission-fingerprint
+          - exact-persisted-recovered-attempt-and-authoritative-provider-finality
+          - current-source-rights-evidence-for-exact-persisted-source-version
+        outputArtifactTypes:
+          - reconciled-job-with-exact-registered-output-package-and-terminal-finality-evidence
+        currentPopulationDisposition: CURRENT_PDP0_SOURCE_SUCCESSOR_SEPARATE_FROM_HISTORICAL_462_AND_PXD226_SNAPSHOT
+        qualityApplicability: NOT_APPLICABLE_TO_RECONCILIATION_EFFECT; existing output quality remains bound to the original accepted request and attempt; rights-safety authority remains required
+        downstreamPdp1Disposition: DEFINED_AS_P0_CAPABILITY_SOURCE; downstream operation binding is separate
+        population:
+          historicalBaseCount: 462
+          pxd226CurrentVersionTotal: 463
+          successorCapabilityCount: 1
+          aggregateCurrentVersionCount: 464
+          pxd226TotalCapabilityDefinitions: 469
+          aggregateCapabilityDefinitions: 470
+    phaseStatusEffect: NONE
+    ownerAcceptance: NOT_CLAIMED
+    independentAcceptance: NOT_CLAIMED

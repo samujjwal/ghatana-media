@@ -28,6 +28,7 @@ const SAFE_TERMINAL_ERROR_CODES = new Set([
   'IDEMPOTENCY_CONFLICT',
   'MEDIA_POLICY_DENIED',
 ]);
+const CLI_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
 
 export class BatchValidationError extends Error {
   public constructor(
@@ -364,7 +365,12 @@ function parseObject(text: string): Record<string, unknown> | undefined {
 }
 
 function itemError(outcome: BatchItemOutcome): Record<string, unknown> | undefined {
-  return parseObject(outcome.stderr.trim());
+  const error = parseObject(outcome.stderr.trim());
+  if (error?.schemaVersion !== 'media.cli-error.v1'
+    || error.commandId !== 'media.cli.local-development.job.submit'
+    || typeof error.code !== 'string' || !CLI_ERROR_CODE_PATTERN.test(error.code)
+    || typeof error.message !== 'string' || error.message.trim().length === 0) return undefined;
+  return error;
 }
 
 function jobFromResult(value: Record<string, unknown> | undefined): Record<string, unknown> | undefined {

@@ -275,6 +275,64 @@ class PostgresqlMediaTerminalOutputManifestTest {
     }
 
     @Test
+    void typedInlineVisionTerminalFeedJoinsCanonicalReadbackWithoutClaimingInlineResult() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-vision-feed-readback", suffix);
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture fixture = started(store, suffix + "-detect-feed", true,
+                    JobType.VISION, VISION_DETECT_V1, 1L);
+            ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of()), "");
+
+            ProcessingJob persisted = store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                    emptyResultObservation(fixture), terminalEvent(completed, "media.job.completed"));
+            String attemptId = MediaAttemptId.fromPersistedKey(
+                    fixture.tenantId(), fixture.jobId(), fixture.attempt().attemptNumber());
+
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try {
+                String aggregateRef = state.lifecycleIdentifierRedactor().redact("aggregate", fixture.jobId());
+                var scope = new MediaNativeLifecycleFeedContracts.Scope(new AuthenticatedPrincipal(
+                        fixture.tenantId(), fixture.principalId(), Instant.now()));
+                try (MediaNativeLifecycleFeedContracts.Store feed =
+                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                    var page = feed.pull(scope, 10, "");
+                    var terminalRecord = page.records().stream()
+                            .map(MediaNativeLifecycleFeedContracts.FeedRecord::record)
+                            .filter(record -> "media.job.completed".equals(record.event().eventType().wireName()))
+                            .findFirst().orElseThrow();
+
+                    assertThat(page.records()).hasSize(2);
+                    assertThat(page.deliveryReceipt()).isNotBlank();
+                    assertThat(terminalRecord.event().aggregateRef()).isEqualTo(aggregateRef);
+                    assertThat(terminalRecord.event().aggregateVersion()).isEqualTo(persisted.version());
+                    assertThat(terminalRecord.event().terminalReadbackRequired()).isTrue();
+                    assertThat(terminalRecord.data()).containsOnlyKeys(
+                            "jobId", "attemptId", "jobState", "outputVersionRefs")
+                            .containsEntry("jobId", aggregateRef)
+                            .containsEntry("jobState", "COMPLETED")
+                            .containsEntry("outputVersionRefs", List.of());
+                    assertThat(terminalRecord.data().get("attemptId")).isNotEqualTo(attemptId);
+                    assertThat(terminalRecord.toPayload().toString())
+                            .doesNotContain(fixture.tenantId(), fixture.principalId(), fixture.jobId(), attemptId,
+                                    "transcodeResult", "inlineResult");
+
+                    var readback = feed.readTerminalJob(scope, aggregateRef, fixture.jobId());
+                    assertThat(readback.jobState()).isEqualTo("COMPLETED");
+                    assertThat(readback.aggregateVersion()).isEqualTo(persisted.version());
+                    assertThat(readback.terminal()).isTrue();
+                    assertThat(readback.transcodeResult()).isEmpty();
+                }
+            } finally {
+                state.release();
+            }
+        }
+    }
+
+    @Test
     void persistsExactTypedInlineClassifyV1EmptyManifestAndAttemptIdAtomically() throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String bucket = bucket("manifest-vision-classify-inline", suffix);

@@ -126,20 +126,22 @@
       "tier": "ISOLATED_INTEGRATION",
       "selectors": [
         "com.ghatana.media.integration.MediaLauncherEndToEndIT",
-        "com.ghatana.media.integration.MediaDevAnimationIT.realLauncherRendersDecodableMp4WithGoldenFramesAndCurvesAndSurvivesTheFaultSuite"
+        "com.ghatana.media.integration.MediaDevAnimationIT.realLauncherRendersDecodableMp4WithGoldenFramesAndCurvesAndSurvivesTheFaultSuite",
+        "com.ghatana.media.integration.MediaDevSimulationIT"
       ],
       "sources": [
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherEndToEndIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevAnimationIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSimulationIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevFaultInjector.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java"
       ],
-      "resources": ["Testcontainers PostgreSQL 16 (fresh database per test)", "Testcontainers LocalStack S3 (localstack/localstack:3.8)", "loopback HTTP test server", "Host FFmpeg/ffprobe for the DEV_ONLY MP4 render and decoded-frame oracle"],
+      "resources": ["Testcontainers PostgreSQL 16 (fresh database per test)", "Testcontainers LocalStack S3 (localstack/localstack:3.8)", "loopback HTTP test server", "Host FFmpeg/ffprobe for DEV_ONLY MP4 rendering, simulation video, and decoded-output oracles"],
       "prerequisites": ["Docker daemon", "Gradle integration-tests test task", "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE host binaries"],
-      "assets": "Generated WAV and PNG inputs and the local-diagnostic provider result are synthetic and test-generated; no licensed corpus, customer media, or model is bundled.",
-      "safety": "Uses a newly created and dropped PostgreSQL database, unique LocalStack bucket, synthetic tenant/principal IDs, and a loopback-only HTTP server. The animation selector uses test-created image bytes and DEV_ONLY rights fixtures. No customer data or real AWS credentials are required.",
-      "evidenceLimit": "Exercises local Media HTTP/runtime upload, job idempotency, synthetic local-diagnostic COMPLETED finality, durable lifecycle outbox readback, cross-tenant denial, and the selected DEV_ONLY animation render with independent FFmpeg decode/golden-frame checks against PostgreSQL/LocalStack. Local providers and test-only rights fixtures do not prove source-use authority, qualified model output, or an external provider effect; local FFmpeg and LocalStack do not establish production behavior or J-12 journey completion."
+      "assets": "Generated WAV and PNG inputs, the local-diagnostic provider result, and deterministic simulation scenarios and analytic oracles are synthetic and test-generated; no licensed corpus, customer media, measured physical input, or model is bundled.",
+      "safety": "Uses a newly created and dropped PostgreSQL database, unique LocalStack bucket, synthetic tenant/principal IDs, and loopback-only HTTP server. The animation and simulation selectors use DEV_ONLY test fixtures. No customer data or real AWS credentials are required.",
+      "evidenceLimit": "Exercises local Media HTTP/runtime upload, job idempotency, synthetic local-diagnostic COMPLETED finality, durable lifecycle outbox readback, cross-tenant denial, and the DEV_ONLY animation render with independent FFmpeg decode/golden-frame checks. The MediaDevSimulationIT selector checks stored deterministic simulation output against analytic/reference numerical oracles, typed abstention, replay, and restart; its result remains DETERMINISTIC_MODEL_OUTPUT_NOT_MEASUREMENT_EVIDENCE. Local providers and test-only rights fixtures do not prove source-use authority, qualified model output, independent scientific qualification, measurement, or an external provider effect; local FFmpeg and LocalStack do not establish production behavior or J-12/J-14/J-15 journey completion."
     },
     {
       "id": "explorer-browser-render-outputs",
@@ -519,7 +521,7 @@
       ],
       "assets": "Synthetic WAV bytes, DEV_ONLY test identities, and isolated PostgreSQL/LocalStack state only.",
       "safety": "The SDK selector uses an exact artifact:read-only DEV_ONLY token and verifies denied append without mutation; the CLI selector uses a separate job:read-only DEV_ONLY token for one request-bound job GET before and after restart; the browser selectors verify local DEV_ONLY intake, exact artifact readback, and recovery of a partial upload after page reload and launcher restart. The added project-timeline browser selector uses generated synthetic WAV bytes, unique PostgreSQL schema and LocalStack bucket, synthetic DEV_ONLY identities, loopback-only launcher/Vite/Chromium processes, and test cleanup. No production credentials or customer data.",
-      "evidenceLimit": "These selectors cover bounded local DEV_ONLY J-02 SDK denial/recovery, read-only CLI point-in-time job observation, Explorer artifact-intake restart/readback, one browser upload-recovery scenario, one cross-surface case linking the SDK-produced artifact ID and exact SHA-256 version into a project timeline clip across launcher restarts, and one J-01 project/timeline create, replay, edit, and exact-revision readback slice across launcher restart. The CLI result is not provider-finality evidence. The browser cases use generated synthetic WAV bytes; the J-01 timeline slice does not verify decoder clock mapping, current rights, or rendered output, and none of these selectors establishes production authority, source rights, a qualified provider output, J-01 or J-02 completion, or J-01–J-30 completion. The two added selectors cover a local DEV_ONLY upload that resumes after launcher kill without resending acknowledged chunks and a Playwright browser resume/readback with probed version checks. All input bytes and rights identities are synthetic; this adds no production or owner authorization evidence."
+      "evidenceLimit": "These selectors cover bounded local DEV_ONLY J-02 SDK denial/recovery, read-only CLI point-in-time job observation, Explorer artifact-intake restart/readback, one browser upload-recovery scenario, one cross-surface case linking the SDK-produced artifact ID and opaque artifactVersionId, with SHA-256 as a separate content validator, into a project timeline clip across launcher restarts, and one J-01 project/timeline create, replay, edit, and exact-revision readback slice across launcher restart. The CLI result is not provider-finality evidence. The browser cases use generated synthetic WAV bytes; the J-01 timeline slice does not verify decoder clock mapping, current rights, or rendered output, and none of these selectors establishes production authority, source rights, a qualified provider output, J-01 or J-02 completion, or J-01–J-30 completion. The two added selectors cover a local DEV_ONLY upload that resumes after launcher kill without resending acknowledged chunks and a Playwright browser resume/readback with probed version checks. All input bytes and rights identities are synthetic; this adds no production or owner authorization evidence."
     },
     {
       "id": "journey-outcome-j02-corrupt-chunk-restart",
@@ -1317,6 +1319,44 @@
       "assets": "Synthetic CLI arguments and loopback endpoint only.",
       "safety": "The unregistered `job batch` command is rejected by the local parser before fetch; no canonical batch route is present or invoked.",
       "evidenceLimit": "Only proves rejection of the unregistered `job batch` spelling before fetch. J-24 remains NO_STEP_SCENARIO_BOUND; no positive output, provider effect, durable finality, or journey completion is claimed."
+    },
+    {
+      "id": "journey-outcome-j24-cli-batch-restart",
+      "tier": "ISOLATED_INTEGRATION",
+      "gradleTestTask": ":services:media:integration-tests:test",
+      "selectors": [
+        "com.ghatana.media.integration.MediaDevStructuredCliBatchIT.builtCliBatchHasTrueFinalityTypedFailuresAndConvergesAcrossLauncherKill"
+      ],
+      "sources": [
+        ".product-experience/pdp-1-domain-data/operations.yaml",
+        ".product-experience/pdp-2-design-interface-system/cli-language.yaml",
+        ".product-experience/pdp-3-product-experience/cli/local-development-command-registry.yaml",
+        ".product-experience/pdp-3-product-experience/cli/source-crosswalk.yaml",
+        ".product-experience/pdp-3-product-experience/journey-contracts/run-cli-batch-and-review-verified-outputs.yaml",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevStructuredCliBatchIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherProcessFixtures.java",
+        "libs/audio-video-client/package.json",
+        "libs/audio-video-client/src/cli-dev.ts",
+        "libs/audio-video-client/src/dev-batch.ts",
+        "pnpm-lock.yaml",
+        "scripts/media-dev-identity-token.mjs"
+      ],
+      "resources": [
+        "Testcontainers PostgreSQL 16",
+        "Testcontainers LocalStack S3 (localstack/localstack:3.8)",
+        "Media launcher JVM process",
+        "built CLI in a separate Node.js process",
+        "loopback TCP HTTP fault forwarder"
+      ],
+      "prerequisites": [
+        "JDK/Gradle integration-tests test task and Docker daemon",
+        "pnpm install and pnpm --filter @audio-video/client build",
+        "Node.js runtime",
+        "loopback TCP port availability"
+      ],
+      "assets": "Test-generated PNG bytes, synthetic DEV_ONLY token, unique test tenant/principal/bucket, and temporary filesystem only; no customer media or real credentials.",
+      "safety": "Uses disposable PostgreSQL and LocalStack state, unique synthetic tenant/principal and bucket, a DEV_ONLY test token, and loopback-only launcher and forwarder processes. No customer data, real AWS credentials, or qualified external provider effect.",
+      "evidenceLimit": "This exact J-24 DEV_ONLY CLI batch selector covers closed plan preflight, scope denial before job dispatch, terminal job readback, lost-response OUTCOME_UNKNOWN and same-file replay, and launcher kill/restart without duplicate jobs. It does not establish production admission, source rights, qualified provider output, verified-output review, or J-24 journey completion."
     }
   ],
   "journeySelectorCoverage": {
@@ -1541,10 +1581,6 @@
       "reason": "Current test source has no class entry in integration-tests/journey-selectors.v1.json and no selector in the IT-01 tier registry. It remains explicitly unprofiled pending source/task ownership and tier mapping; no test result or acceptance is inferred from its presence."
     },
     {
-      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSimulationIT.java",
-      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevSimulationIT for J-11, J-14, J-15, J-19; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
-    },
-    {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevSpatialInteractiveIT.java",
       "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevSpatialInteractiveIT for J-10, J-13, J-28; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
     },
@@ -1559,10 +1595,6 @@
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevStoryboardSupport.java",
       "reason": "Shared test support source used by current journey selector class(es) com.ghatana.media.integration.MediaDevExplorerStoryboardLiveIT (J-09); com.ghatana.media.integration.MediaDevStoryboardFaultIT (J-09); com.ghatana.media.integration.MediaDevStoryboardJourneyIT (J-09). It has no standalone selector and no row in the IT-01 tier registry; its behavior is evidenced only through the consuming tests, not independently."
-    },
-    {
-      "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevStructuredCliBatchIT.java",
-      "reason": "Current journey selector manifest selects com.ghatana.media.integration.MediaDevStructuredCliBatchIT for J-24; this source has no row in the IT-01 tier registry. It is kept explicitly unprofiled pending a source/tier mapping decision; the journey selector entry does not claim this selector passed, qualify an external effect, or complete the journey."
     },
     {
       "path": "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevTranslatedDubbedVideoIT.java",

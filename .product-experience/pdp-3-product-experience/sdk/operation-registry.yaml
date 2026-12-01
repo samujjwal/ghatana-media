@@ -11,12 +11,12 @@ canonicalRouteAuthority: contracts/openapi/media.yaml; config/route-manifest.jso
 declarationCrosswalk:
   artifact: .product-experience/pdp-3-product-experience/sdk/declaration-crosswalk.v1.json
   censusBasis: typescript-ast; libs/audio-video-client/node_modules/typescript
-  sourceFileCount: 15
-  publicClassMemberDeclarations: 60
+  sourceFileCount: 38
+  publicClassMemberDeclarations: 128
   registryBackedPublicMethods: 30
   overloadSignatures: 2
-  unregisteredPublicMethods: 28
-  exportedFunctions: 26
+  unregisteredPublicMethods: 96
+  exportedFunctions: 52
   parserArtifactRows: 3
   reconciliationPolicy: unregistered public declarations are classified SDK surface, never silently promoted into method rows
 reconciliation:

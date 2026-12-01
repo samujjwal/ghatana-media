@@ -61,8 +61,15 @@ test('J20 web and CLI operation proofs project exact cancellation and retry stat
     assert.equal(edge.transportRefOrUnbound, 'UNBOUND');
     assert.equal(edge.channelTransportEquivalence, 'UNBOUND');
     assert.equal(edge.runtimeAdmission, 'NOT_ADMITTED');
-    assert.match(edge.logicalDefinitionBlockers.join(' '), /no exact cancellation or retry transition ID\/finality is defined or joined/u);
-    assert.match(edge.logicalDefinitionBlockers.join(' '), /Retry remains conditional on current owner eligibility; UNKNOWN does not authorize replay/u);
+    assert.deepEqual(edge.logicalDefinitionBlockers, [], 'the unresolved transition remains a separately classified deferred dependency');
+    const transitionDependency = edge.deferredDependencies.find(({ dependencyId }) =>
+      dependencyId === 'media.pdp3.deferred-dependency.j20-cancel-retry-transitions.v1');
+    assert.ok(transitionDependency);
+    assert.equal(transitionDependency.disposition, 'UNBOUND_PENDING_P1_OWNER_TRANSITION');
+    assert.equal(transitionDependency.blocksPdp3Definition, false);
+    assert.equal(transitionDependency.blocksJourneySuccess, false);
+    assert.match(transitionDependency.definedBehavior, /without an exact from-state or transition ID/u);
+    assert.match(transitionDependency.definedBehavior, /UNKNOWN denies replay/u);
   }
 
   const retrySemantics = journey.steps[5].stepDefinitionSemantics.transitionApplicability;

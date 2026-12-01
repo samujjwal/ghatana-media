@@ -43,6 +43,8 @@ class MediaDevArtifactContentHttpTest {
     private static final java.time.Clock CLOCK =
             java.time.Clock.fixed(Instant.parse("2026-11-13T20:00:00Z"), java.time.ZoneOffset.UTC);
     private static final Set<String> ALL = Set.of("media:project:dev:read", "media:artifact:read");
+    private static final Set<String> UPLOAD_COMPLETION = Set.of(
+            "media:artifact:write", "media:artifact:read");
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     @Test
@@ -352,6 +354,181 @@ class MediaDevArtifactContentHttpTest {
         }
     }
 
+    @Test
+    void devOnlyUploadCompletionReturnsExactP1VersionReferenceAndReplaysSameTuple() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-upload-completion-");
+        MediaRuntime runtime = runtime(root);
+        HttpServer server = server(runtime, 1024);
+        try {
+            byte[] bytes = "J02 completion projection fixture".getBytes(StandardCharsets.UTF_8);
+            String digest = HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+            var session = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, "source.wav", "audio/wav",
+                    bytes.length, digest, "INTERNAL", Duration.ofMinutes(10), Map.of()), "j02-completion-projection");
+            String path = "/dev/v1/artifacts/uploads/" + session.uploadId() + "/completion";
+
+            HttpResponse<byte[]> incomplete = send(server, "POST", path, PRINCIPAL, UPLOAD_COMPLETION, Map.of());
+            assertThat(incomplete.statusCode()).isEqualTo(409);
+            Map<String, Object> rejected = JSON.readValue(
+                    incomplete.body(), new TypeReference<Map<String, Object>>() { });
+            assertThat(rejected).containsEntry("operationRef", "media.operation-slice.complete-upload")
+                    .containsEntry("outcome", "REJECTED");
+            assertThat(rejected).containsEntry("outputs", List.of());
+            assertThat(runtime.upload(TENANT, PRINCIPAL, session.uploadId()).orElseThrow().status())
+                    .isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus.OPEN);
+
+            HttpResponse<byte[]> query = send(server, "POST", path + "?latest=true", PRINCIPAL,
+                    UPLOAD_COMPLETION, Map.of());
+            assertThat(query.statusCode()).isEqualTo(400);
+            HttpResponse<byte[]> body = sendBody(server, "POST", path, PRINCIPAL, UPLOAD_COMPLETION,
+                    "unexpected".getBytes(StandardCharsets.UTF_8));
+            assertThat(body.statusCode()).isEqualTo(400);
+            assertThat(runtime.upload(TENANT, PRINCIPAL, session.uploadId()).orElseThrow().status())
+                    .isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus.OPEN);
+
+            runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), 0, bytes);
+            Set<String> noRead = Set.of("media:artifact:write");
+            HttpResponse<byte[]> deniedRead = send(server, "POST", path, PRINCIPAL, noRead, Map.of());
+            assertThat(deniedRead.statusCode()).isEqualTo(403);
+            assertThat(runtime.upload(TENANT, PRINCIPAL, session.uploadId()).orElseThrow().status())
+                    .isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus.OPEN);
+
+            HttpResponse<byte[]> completed = send(server, "POST", path, PRINCIPAL, UPLOAD_COMPLETION, Map.of());
+            assertThat(completed.statusCode()).as(new String(completed.body(), StandardCharsets.UTF_8))
+                    .isEqualTo(201);
+            Map<String, Object> result = JSON.readValue(
+                    completed.body(), new TypeReference<Map<String, Object>>() { });
+            assertThat(result.keySet()).containsExactlyInAnyOrder("operationRef", "outcome", "observedAt", "outputs");
+            assertThat(result).containsEntry("operationRef", "media.operation-slice.complete-upload")
+                    .containsEntry("outcome", "SUCCEEDED");
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> outputs = (List<Map<String, Object>>) result.get("outputs");
+            assertThat(outputs).hasSize(1);
+            assertThat(outputs.getFirst()).containsEntry(
+                    "artifactType", "artifact-version-reference-only-after-owner-confirmed-registration");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> payload = (Map<String, Object>) outputs.getFirst().get("payload");
+            assertThat(payload.keySet()).containsExactlyInAnyOrder("artifactId", "versionId");
+            String artifactId = (String) payload.get("artifactId");
+            String versionId = (String) payload.get("versionId");
+            assertThat(versionId).isNotBlank().doesNotStartWith("sha256:").isNotEqualTo(digest);
+            assertThat(runtime.artifact(TENANT, PRINCIPAL, artifactId).orElseThrow().versionId()).isEqualTo(versionId);
+            String responseText = new String(completed.body(), StandardCharsets.UTF_8);
+            assertThat(responseText).doesNotContain(digest, "objectReference", "source.wav");
+
+            HttpResponse<byte[]> replay = send(server, "POST", path, PRINCIPAL, UPLOAD_COMPLETION, Map.of());
+            assertThat(replay.statusCode()).isEqualTo(201);
+            Map<String, Object> replayResult = JSON.readValue(
+                    replay.body(), new TypeReference<Map<String, Object>>() { });
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> replayOutputs = (List<Map<String, Object>>) replayResult.get("outputs");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> replayPayload = (Map<String, Object>) replayOutputs.getFirst().get("payload");
+            assertThat(replayPayload).containsEntry("artifactId", artifactId).containsEntry("versionId", versionId);
+
+            HttpResponse<byte[]> foreign = send(server, "POST", path, OTHER, UPLOAD_COMPLETION, Map.of());
+            assertThat(foreign.statusCode()).isEqualTo(404);
+            assertThat(new String(foreign.body(), StandardCharsets.UTF_8)).doesNotContain(artifactId, versionId);
+            assertThat(MediaRouteManifest.requiredPermission("POST", path)).isNull();
+            assertThat(MediaRouteManifest.isKnownPath(path)).isFalse();
+            assertThat(MediaDevOnlyRoutePermissions.requiredPermission("POST", path))
+                    .isEqualTo("media:artifact:write");
+        } finally {
+            server.stop(0);
+            runtime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test
+    void devOnlyUploadCompletionMapsDurableIntegrityAbortToRejectedWithoutArtifactOutput() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-upload-completion-integrity-");
+        MediaRuntime runtime = runtime(root);
+        HttpServer server = server(runtime, 1024);
+        try {
+            byte[] expected = "expected upload bytes".getBytes(StandardCharsets.UTF_8);
+            byte[] received = "tampered upload bytes".getBytes(StandardCharsets.UTF_8);
+            assertThat(received).hasSize(expected.length);
+            String expectedDigest = HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(expected));
+            var session = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, "integrity.wav", "audio/wav",
+                    expected.length, expectedDigest, "INTERNAL", Duration.ofMinutes(10), Map.of()),
+                    "j02-completion-integrity-mismatch");
+            runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), 0, received);
+
+            HttpResponse<byte[]> response = send(server, "POST",
+                    "/dev/v1/artifacts/uploads/" + session.uploadId() + "/completion",
+                    PRINCIPAL, UPLOAD_COMPLETION, Map.of());
+            assertThat(response.statusCode()).isEqualTo(409);
+            Map<String, Object> result = JSON.readValue(response.body(), new TypeReference<Map<String, Object>>() { });
+            assertThat(result).containsEntry("operationRef", "media.operation-slice.complete-upload")
+                    .containsEntry("outcome", "REJECTED")
+                    .containsEntry("outputs", List.of());
+            assertThat(runtime.upload(TENANT, PRINCIPAL, session.uploadId()).orElseThrow().status())
+                    .isEqualTo(com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus.ABORTED);
+            String responseText = new String(response.body(), StandardCharsets.UTF_8);
+            assertThat(responseText).doesNotContain("artifactId", "versionId", "objectReference",
+                    expectedDigest);
+        } finally {
+            server.stop(0);
+            runtime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test
+    void devOnlyUploadCompletionKeepsRuntimeFailureUnknownWithoutArtifactOutput() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-upload-completion-unknown-");
+        var fileStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
+        var uncertainStore = (com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore)
+                java.lang.reflect.Proxy.newProxyInstance(
+                        com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore.class.getClassLoader(),
+                        new Class<?>[] {com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore.class},
+                        (proxy, method, args) -> {
+                            if ("ready".equals(method.getName())) return true;
+                            if ("completeWithDisposition".equals(method.getName())) {
+                                throw new IllegalStateException("simulated completion acknowledgement loss");
+                            }
+                            try {
+                                return method.invoke(fileStore, args);
+                            } catch (java.lang.reflect.InvocationTargetException failure) {
+                                throw failure.getCause();
+                            }
+                        });
+        MediaRuntime runtime = runtime(root, uncertainStore);
+        HttpServer server = server(runtime, 1024);
+        try {
+            byte[] bytes = "J02 unknown completion fixture".getBytes(StandardCharsets.UTF_8);
+            String digest = HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+            var session = runtime.beginUpload(new UploadRequest(TENANT, PRINCIPAL, "unknown.wav", "audio/wav",
+                    bytes.length, digest, "INTERNAL", Duration.ofMinutes(10), Map.of()), "j02-completion-unknown");
+            runtime.appendChunk(TENANT, PRINCIPAL, session.uploadId(), 0, bytes);
+
+            HttpResponse<byte[]> response = send(server, "POST",
+                    "/dev/v1/artifacts/uploads/" + session.uploadId() + "/completion",
+                    PRINCIPAL, UPLOAD_COMPLETION, Map.of());
+            assertThat(response.statusCode()).isEqualTo(503);
+            Map<String, Object> result = JSON.readValue(response.body(), new TypeReference<Map<String, Object>>() { });
+            assertThat(result).containsEntry("operationRef", "media.operation-slice.complete-upload")
+                    .containsEntry("outcome", "UNKNOWN_OUTCOME")
+                    .containsEntry("outputs", List.of())
+                    .containsKey("uncertainty");
+            String responseText = new String(response.body(), StandardCharsets.UTF_8);
+            assertThat(responseText).doesNotContain(digest, "artifactId", "versionId", "objectReference");
+        } finally {
+            server.stop(0);
+            runtime.close();
+            try (var paths = Files.walk(root)) {
+                for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+
     // ---------- helpers ----------
 
     private static String code(HttpResponse<byte[]> response) throws Exception {
@@ -431,6 +608,18 @@ class MediaDevArtifactContentHttpTest {
         headers.forEach(request::header);
         request.method(method, HttpRequest.BodyPublishers.noBody());
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private static HttpResponse<byte[]> sendBody(HttpServer server, String method, String path, String principal,
+                                                 Set<String> permissions, byte[] body) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path))
+                .header("Authorization", "Bearer " + token(principal, permissions))
+                .header("X-Tenant-Id", TENANT)
+                .header("Content-Type", "application/json")
+                .method(method, HttpRequest.BodyPublishers.ofByteArray(body))
+                .build();
+        return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofByteArray());
     }
 
     private static String token(String principal, Set<String> permissions) throws Exception {

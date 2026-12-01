@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 
 const operationsPath = ".product-experience/pdp-1-domain-data/operations.yaml";
@@ -12,6 +13,7 @@ const modelSourcePath = "libs/media-experience-simulation/src/model.ts";
 const actionRegistryPath = ".product-experience/pdp-3-product-experience/action-registry.yaml";
 const reducerSourcePath = "libs/media-experience-simulation/src/index.ts";
 const sdkSourcePath = "libs/audio-video-client/src/operations.ts";
+const { parse: parseYaml } = createRequire(new URL("../../ghatana-tools/package.json", import.meta.url))("yaml");
 
 const read = (path) => readFileSync(path, "utf8");
 const operationIds = ["media.operation.caption-version-write", "media.operation.caption-version-read"];
@@ -112,7 +114,14 @@ function validate({ operations, parity, canonicalCli, cliSource, uiSource, model
     "        );",
   ];
   if (contextDispatchMarkers.some((marker) => !uiSource.includes(marker))) errors.push("caption UI actions must carry exact source refs through the shared dispatch context");
-  if (!parity.includes("denominator: 148") || !parity.includes("operationBindingCounts: {mappedProposal: 14, ownerDefinedIntentOnly: 1, ambiguous: 0, unresolved: 133}")) errors.push("current UI action census must be 14 proposed exact refs, one PXD-077 owner-defined intent only, and 133 without exact refs; historical 146/PXD-029 remains separate");
+  const parityDocument = parseYaml(parity);
+  const uiActionSurface = parityDocument.surfaces.find(({ surface }) => surface === "UI action registry");
+  if (uiActionSurface?.denominator !== 153
+    || JSON.stringify(uiActionSurface.operationBindingCounts) !== JSON.stringify({ mappedProposal: 18, ownerDefinedIntentOnly: 2, ambiguous: 0, unresolved: 133 })
+    || uiActionSurface.historicalSnapshot?.denominator !== 146
+    || JSON.stringify(uiActionSurface.historicalSnapshot?.operationBindingCounts) !== JSON.stringify({ mappedProposal: 14, ambiguous: 0, unresolved: 132 })) {
+    errors.push("current UI action census must be 18 proposed exact refs, two owner-defined intents only, and 133 without exact refs; historical 146/14/132 remains separate");
+  }
   if (!parity.includes("registryPopulation: 12") || !parity.includes("operationBindingCounts: {mappedProposal: 2, unresolved: 0}")) errors.push("caption-version CLI slice must remain 2/2 mapped within the 12-record registry");
   if (!parity.includes("semanticOperationBinding: all-11-fixture-identities-have-exact-action-to-operation-intent-crosswalk-through-current-PDP1-action-ref-resolution; only-two-command-registry-rows-carry-direct-operationRef-fields; fixture-parser-does-not-invoke-canonical-operations; production-cli-not-admitted")) errors.push("fixture CLI identities must retain the exact intent crosswalk while fixture execution and production CLI admission stay separate");
   if (!sdkSource.includes("export class MediaOperationClient") || /(?:saveCaptionVersion|compareCaptionVersions|caption\.save-version|caption\.compare-versions)/u.test(sdkSource)) errors.push("SDK must not claim a caption-version method without source evidence");

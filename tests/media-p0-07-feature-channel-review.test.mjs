@@ -87,14 +87,22 @@ test("the native P0 feature review source defines all 15 review dimensions", () 
   const campaignExtensions = readYaml(".product-experience/pdp-0-product-truth/campaign-extensions.yaml");
   const canonicalCapabilityIds = new Set(capabilityReview.ownerCapabilityLeafAdjudication.records.map(({ capabilityRef }) => capabilityRef));
   const extensionIds = new Set(campaignExtensions.currentDefinitionPopulation.records.map(({ capabilityId }) => capabilityId));
+  const sourceSuccessorIds = new Set(campaignExtensions.currentDefinitionPopulation.pdp0SourceSuccessors.records.map(({ capabilityId }) => capabilityId));
   assert.equal(coverage.coverageChecks.capabilities.expected, canonicalCapabilityIds.size);
   assert.equal(coverage.coverageChecks.requirements.expected, requirements.requirements.length);
   assert.equal(coverage.coverageChecks.journeys.expected, journeys.journeys.length);
   assert.equal(canonicalCapabilityIds.size, 462, "the canonical coverage denominator remains the owner-adjudicated leaf population");
   assert.equal(extensionIds.size, 7, "seven coordinator proposals remain separately pending owner review");
-  assert.equal(capabilities.capabilities.length, 469, "the current definition catalog includes the separate seven proposals");
-  assert.equal(campaignExtensions.currentDefinitionPopulation.currentCapabilityDefinitions, capabilities.capabilities.length);
+  assert.equal(capabilities.capabilities.length, 470, "the current catalog includes seven PXD-207 extensions and one PXD-283 successor");
+  assert.equal(campaignExtensions.currentDefinitionPopulation.currentCapabilityDefinitions, 469, "PXD-226 retains its frozen seven-extension population");
+  assert.equal(campaignExtensions.currentDefinitionPopulation.pdp0SourceSuccessors.aggregateCapabilityDefinitionCount, 470);
+  assert.deepEqual([...sourceSuccessorIds], ["media.job.reconcile-outcome"]);
   assert.ok([...extensionIds].every((id) => !canonicalCapabilityIds.has(id)), "proposals do not alter the canonical owner-adjudicated population");
+  assert.ok([...sourceSuccessorIds].every((id) => !canonicalCapabilityIds.has(id) && !extensionIds.has(id)),
+    "PXD-283 is disjoint from the historical and PXD-207 populations");
+  const representedIds = new Set([...canonicalCapabilityIds, ...extensionIds, ...sourceSuccessorIds]);
+  assert.deepEqual([...representedIds].sort(), capabilities.capabilities.map(({ id }) => id).sort(),
+    "historical, PXD-207, and PXD-283 identities exactly partition the current catalog");
   assert.equal(requirements.requirements.length, 38);
   assert.equal(journeys.journeys.length, 30);
   const currentApplicability = journeys.capabilityApplicabilityDecision;
@@ -115,6 +123,7 @@ test("every active P0 capability adjudication has an exact channel disposition, 
   const review = readYaml(".product-experience/pdp-0-product-truth/capability-leaf-review.yaml");
   const campaignExtensions = readYaml(".product-experience/pdp-0-product-truth/campaign-extensions.yaml");
   const extensionIds = new Set(campaignExtensions.currentDefinitionPopulation.records.map(({ capabilityId }) => capabilityId));
+  const sourceSuccessorIds = new Set(campaignExtensions.currentDefinitionPopulation.pdp0SourceSuccessors.records.map(({ capabilityId }) => capabilityId));
   const canonicalCapabilityIds = new Set(review.ownerCapabilityLeafAdjudication.records.map(({ capabilityRef }) => capabilityRef));
   const canonicalCapabilities = capabilities.filter(({ id }) => canonicalCapabilityIds.has(id));
   const channelIds = new Set(channels.channels.map(({ id }) => id));
@@ -127,9 +136,12 @@ test("every active P0 capability adjudication has an exact channel disposition, 
       familyByCapability.set(capabilityId, family.id);
     }
   }
-  assert.equal(familyByCapability.size, capabilities.length, "all 469 current definitions join exactly one family");
+  assert.equal(familyByCapability.size, capabilities.length, "all 470 current definitions join exactly one family");
   assert.equal(canonicalCapabilities.length, 462, "exact owner applicability remains bounded to 462 canonical leaves");
   assert.deepEqual([...extensionIds].filter((id) => canonicalCapabilityIds.has(id)), [], "proposal leaves remain outside owner adjudication");
+  assert.deepEqual([...sourceSuccessorIds], ["media.job.reconcile-outcome"]);
+  assert.deepEqual([...sourceSuccessorIds].filter((id) => canonicalCapabilityIds.has(id) || extensionIds.has(id)), [],
+    "PXD-283 remains disjoint from historical and PXD-207 identities");
   const web = channels.channels.find(({ id }) => id === "media.channel.web");
   const webContract = web.ownerDefinitionApplicability;
   assert.equal(webContract.status, "OWNER_DEFINED_LEAF_WEB_JOURNEY_CONTEXT; DEFINITION_ONLY");

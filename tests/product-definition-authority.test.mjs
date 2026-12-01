@@ -2900,10 +2900,42 @@ test("PDP1 operation proposal preserves source denominators and the complete pro
   }
 
   const denominators = parsed.sourceDenominators;
-  assert.equal(denominators.uiProductActions.count, 147);
-  assert.equal(Object.keys(denominators.uiProductActions.explicitOperationIds).length, 14);
+  const actionRegistry = readYaml(".product-experience/pdp-3-product-experience/action-registry.yaml");
+  const rootActionIds = actionRegistry.actions.map(({ id }) => id);
+  const ownerDefinedActionIds = actionRegistry.ownerDefinedActions.map(({ id }) => id);
+  assert.equal(denominators.uiProductActions.count, 151);
+  assert.equal(denominators.uiProductActions.count, rootActionIds.length);
+  assert.equal(denominators.uiProductActions.currentActionIdentityPopulation.rootActionCount, 151);
+  assert.equal(denominators.uiProductActions.currentActionIdentityPopulation.totalIdentityCount, 153);
+  assert.equal(Object.keys(denominators.uiProductActions.explicitOperationIds).length, 18);
   assert.equal(denominators.uiProductActions.unresolvedActionIds.length, 133);
+  const mappedActionIds = Object.keys(denominators.uiProductActions.explicitOperationIds);
+  const unresolvedActionIds = denominators.uiProductActions.unresolvedActionIds;
+  const separatelyOwnerDefinedActionIds = denominators.uiProductActions.currentActionIdentityPopulation.separatelyOwnerDefinedActionRefs;
+  const mappedActionIdSet = new Set(mappedActionIds);
+  const unresolvedActionIdSet = new Set(unresolvedActionIds);
+  const separatelyOwnerDefinedActionIdSet = new Set(separatelyOwnerDefinedActionIds);
+  const currentRootActionIdSet = new Set(rootActionIds);
+  const currentOwnerDefinedActionIdSet = new Set(ownerDefinedActionIds);
+  assert.equal(currentRootActionIdSet.size, rootActionIds.length, "root action identities are unique");
+  assert.equal(currentOwnerDefinedActionIdSet.size, ownerDefinedActionIds.length, "separately owner-defined action identities are unique");
+  assert.equal(mappedActionIdSet.size, mappedActionIds.length, "mapped action identities are unique");
+  assert.equal(unresolvedActionIdSet.size, unresolvedActionIds.length, "unresolved action identities are unique");
+  assert.equal(separatelyOwnerDefinedActionIdSet.size, separatelyOwnerDefinedActionIds.length, "separately owner-defined refs are unique");
+  assert.deepEqual([...mappedActionIdSet].filter((id) => unresolvedActionIdSet.has(id)), [], "mapped and unresolved root action sets are disjoint");
+  assert.deepEqual([...mappedActionIdSet].filter((id) => separatelyOwnerDefinedActionIdSet.has(id)), [], "root mappings exclude the separately owner-defined action");
+  assert.deepEqual([...unresolvedActionIdSet].filter((id) => separatelyOwnerDefinedActionIdSet.has(id)), [], "root unresolved actions exclude the separately owner-defined action");
+  assert.deepEqual([...separatelyOwnerDefinedActionIdSet].sort(), [...currentOwnerDefinedActionIdSet].sort(), "separately owner-defined identity exactly matches its registry source");
+  assert.deepEqual([...mappedActionIdSet, ...unresolvedActionIdSet].sort(), [...currentRootActionIdSet].sort(), "mapped and unresolved IDs partition the exact current root registry");
+  assert.equal(denominators.uiProductActions.currentActionIdentityPopulation.separatelyOwnerDefinedActionCount, ownerDefinedActionIds.length);
+  assert.equal(denominators.uiProductActions.currentActionIdentityPopulation.rootActionCount + ownerDefinedActionIds.length,
+    denominators.uiProductActions.currentActionIdentityPopulation.totalIdentityCount);
+  assert.equal(denominators.uiProductActions.historicalSnapshot.count, 146);
+  assert.equal(denominators.uiProductActions.historicalSnapshot.unresolvedActionCount, 132);
   assert.equal(denominators.uiProductActions.explicitOperationIds["media.action.request-transcription"], "media.operation.transcription-submission");
+  assert.equal(denominators.uiProductActions.explicitOperationIds["media.action.select-project-source-version"], "media.operation-slice.inspect-project-source-metadata");
+  assert.equal(denominators.uiProductActions.explicitOperationIds["media.action.restore-observed-project-revision"], "media.operation.capability.media-project-restore");
+  assert.equal(denominators.uiProductActions.explicitOperationIds["media.action.run-dev-only-simulation"], "media.operation-slice.run-dev-only-simulation");
   assert.equal(denominators.httpOperations.count, 27);
   assert.equal(denominators.grpcRpcs.count, 43);
   assert.equal(denominators.cliSimulationCommands.planDenominator, 11);

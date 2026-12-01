@@ -231,7 +231,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     expect(screen.getByLabelText("Project head revision").textContent).toBe("revision-2");
   });
 
-  it("reverifies and retries an unknown undo only after unchanged-head reconciliation", async () => {
+  it("replays the exact unknown undo and accepts only its owner successor readback", async () => {
     let head = timelineRevision;
     let restoreCalls = 0;
     let requestNumber = 0;
@@ -279,11 +279,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Undo last project revision" }));
     expect(await screen.findByText(/OUTCOME_UNKNOWN: restore is still unresolved/)).toBeTruthy();
     expect(restoreCalls).toBe(1);
-    fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
-    expect(await screen.findByText(/Owner head confirms the restore is not present/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry after absence confirmed" }).hasAttribute("disabled")).toBe(false);
-
-    fireEvent.click(screen.getByRole("button", { name: "Retry after absence confirmed" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile by replaying exact restore request" }));
     expect(await screen.findByText(/Undo restored exact project revision revision-2 as new head revision-4/)).toBeTruthy();
     expect(client.getRevision).toHaveBeenCalledTimes(2);
     expect(client.getRevision).toHaveBeenNthCalledWith(1, project.projectId, "revision-2");
@@ -295,6 +291,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
       expectedHeadRevisionId: "revision-3", targetRevisionId: "revision-2", requestId: "timeline-command-2",
     });
     expect(restoreCalls).toBe(2);
+    expect(screen.queryByRole("button", { name: "Retry after absence confirmed" })).toBeNull();
     expect(head.revisionId).toBe("revision-4");
     expect(head.parentRevisionId).toBe("revision-3");
     expect(head.timelines[0]?.graph.scenes).toEqual([]);
@@ -539,6 +536,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
   });
 
   it("does not reconcile an identical old graph as a committed restore without a successor head", async () => {
+    let requestNumber = 0;
     const client: DevProjectTimelineWorkspacePort = {
       getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project, currentRevision: initial, scope: "DEV_ONLY" as const })),
@@ -547,14 +545,30 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
       editTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
       restoreRevision: vi.fn(async () => { throw new Error("response lost before project head advanced"); }),
     };
-    render(React.createElement(MediaProductRenderer, { kind: "dev-project-timeline", client, project, revision: initial }));
+    render(React.createElement(MediaProductRenderer, {
+      kind: "dev-project-timeline", client, project, revision: initial,
+      newRequestId: () => `restore-unchanged-request-${++requestNumber}`,
+    }));
     fireEvent.change(screen.getByLabelText("Exact revision ID"), { target: { value: "revision-1" } });
     fireEvent.click(screen.getByRole("button", { name: "Read exact revision" }));
     expect(await screen.findByText("Immutable revision readback")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Restore as new project head" }));
     expect(await screen.findByText(/OUTCOME_UNKNOWN: restore is still unresolved/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
-    expect(await screen.findByText(/Owner head confirms the restore is not present/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile by replaying exact restore request" }));
+    expect(await screen.findByText(/OUTCOME_UNKNOWN: restore is still unresolved.*Reconcile by replaying the exact same restore request/)).toBeTruthy();
+    expect(client.restoreRevision).toHaveBeenCalledTimes(2);
+    expect(client.restoreRevision).toHaveBeenNthCalledWith(1, project.projectId, {
+      expectedHeadRevisionId: initial.revisionId,
+      targetRevisionId: initial.revisionId,
+      requestId: "restore-unchanged-request-1",
+    });
+    expect(client.restoreRevision).toHaveBeenNthCalledWith(2, project.projectId, {
+      expectedHeadRevisionId: initial.revisionId,
+      targetRevisionId: initial.revisionId,
+      requestId: "restore-unchanged-request-1",
+    });
+    expect(screen.getByRole("button", { name: "Reconcile by replaying exact restore request" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry after absence confirmed" })).toBeNull();
     expect(screen.queryByText(/Restore outcome reconciled/)).toBeNull();
   });
 
@@ -563,13 +577,21 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     const siblingHead: DevProjectRevision = { ...initial, revisionId: "revision-3", parentRevisionId: initial.revisionId };
     const scopedProject: DevProject = { ...project, headRevisionId: baseHead.revisionId };
     let head = baseHead;
+    let restoreCalls = 0;
     const client: DevProjectTimelineWorkspacePort = {
       getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
       getProject: vi.fn(async () => ({ project: { ...scopedProject, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" as const })),
       getRevision: vi.fn(async () => ({ revision: initial, scope: "DEV_ONLY" as const })),
       createTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
       editTimeline: vi.fn(async () => ({ revision: timelineRevision, scope: "DEV_ONLY" as const })),
-      restoreRevision: vi.fn(async () => { head = siblingHead; throw new Error("restore response lost"); }),
+      restoreRevision: vi.fn(async () => {
+        restoreCalls += 1;
+        if (restoreCalls === 1) {
+          head = siblingHead;
+          throw new MediaDevProjectTimelineError("OUTCOME_UNKNOWN", 0, "restore response lost");
+        }
+        throw new MediaDevProjectTimelineError("REVISION_CONFLICT", 409, "expected head changed");
+      }),
     };
     render(React.createElement(MediaProductRenderer, {
       kind: "dev-project-timeline", client, project: scopedProject, revision: baseHead,
@@ -580,10 +602,24 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     expect(await screen.findByText("Immutable revision readback")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Restore as new project head" }));
     expect(await screen.findByText(/OUTCOME_UNKNOWN: restore is still unresolved/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Reconcile timeline outcome" }));
-    expect(await screen.findByText("Owner head changed but the requested effect is not visible. No retry is enabled.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile by replaying exact restore request" }));
+    expect(await screen.findByText(/REVISION_CONFLICT: Restore was not applied\. The current owner head is revision-3/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reconcile by replaying exact restore request" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry after absence confirmed" })).toBeNull();
     expect(screen.queryByText(/Restore outcome reconciled/)).toBeNull();
+    expect(screen.getByLabelText("Project head revision").textContent).toBe(siblingHead.revisionId);
+    expect(restoreCalls).toBe(2);
     expect(client.restoreRevision).toHaveBeenCalledWith(scopedProject.projectId, {
+      expectedHeadRevisionId: baseHead.revisionId,
+      targetRevisionId: initial.revisionId,
+      requestId: "restore-sibling-request-1",
+    });
+    expect(client.restoreRevision).toHaveBeenNthCalledWith(1, scopedProject.projectId, {
+      expectedHeadRevisionId: baseHead.revisionId,
+      targetRevisionId: initial.revisionId,
+      requestId: "restore-sibling-request-1",
+    });
+    expect(client.restoreRevision).toHaveBeenNthCalledWith(2, scopedProject.projectId, {
       expectedHeadRevisionId: baseHead.revisionId,
       targetRevisionId: initial.revisionId,
       requestId: "restore-sibling-request-1",

@@ -720,11 +720,13 @@ $defs:
       - media.action.open-project
       - media.action.open-qualification-evidence
       - media.action.open-related-view
+      - media.action.open-stream
       - media.action.play-source
       - media.action.prepare-redacted-diagnostics
       - media.action.preview-current-revision
       - media.action.preview-motion
       - media.action.reconcile-delivery-acknowledgment
+      - media.action.reconcile-job-outcome
       - media.action.record-authorized-attestation
       - media.action.record-candidate-for-review
       - media.action.record-review-comment
@@ -742,6 +744,7 @@ $defs:
       - media.action.request-rights-review
       - media.action.request-transcription
       - media.action.resolve-caption-conflict
+      - media.action.restore-observed-project-revision
       - media.action.restore-prior-setting-preference
       - media.action.resume-artifact-upload
       - media.action.retry-job
@@ -759,6 +762,7 @@ $defs:
       - media.action.review-uncertain-tracking
       - media.action.revise-dubbing-segment
       - media.action.revoke-authorized-consent
+      - media.action.run-dev-only-simulation
       - media.action.save-caption-version
       - media.action.save-dubbing-version
       - media.action.save-new-revision
@@ -776,6 +780,7 @@ $defs:
       - media.action.select-exact-candidates
       - media.action.select-identity-confirmed-workspace
       - media.action.select-keyframe
+      - media.action.select-project-source-version
       - media.action.select-region-or-point
       - media.action.select-scene-entity
       - media.action.select-shot-or-region

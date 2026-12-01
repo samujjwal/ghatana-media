@@ -28,6 +28,7 @@ operationRefs:
   - media.operation.action.inspect-job-retry-policy
   - media.operation.action.view-job-status
   - media.operation.action.check-job-outcome
+  - media.operation-slice.reconcile-job-outcome
   - media.operation-slice.inspect-job
   - media.operation.stream-session.inspect-execution-recovery.v1
 requirementRefs: [ MEDIA-REQ-CAP-JOB ]
@@ -80,11 +81,21 @@ exit:
 authorityRefs:
   - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobStatusRead
   - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/effectAuthority
+  - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile
 recoveryRefs:
   - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.view-job-status/actionDefinitionSemantics/typedDefinition
   - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.check-job-outcome/actionDefinitionSemantics/typedDefinition
   - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.request-cancellation/actionDefinitionSemantics/typedDefinition
   - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.retry-job/actionDefinitionSemantics/typedDefinition
+  - .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome/actionDefinitionSemantics/typedDefinition
+actionAvailability:
+  sourceRef: .product-experience/pdp-2-design-interface-system/component-contracts.yaml#components/@id=media.component.job-status-card/actionIntents
+  projectedField: actionIntents
+  actionRef: media.action.reconcile-job-outcome
+  condition: host-projected only for this exact OUTCOME_UNKNOWN job when current media:job:reconcile permission permits recovered-output package finalization
+  authorityBoundary: Projection is availability only, never effect authority; P1 rechecks current identity, permission, expectedJobVersion, accepted snapshot, attempt, rights, provider finality, and fence at invocation and atomic package/T05 finalization.
+  unavailableOrUnknown: Do not render as available; keep output private and preserve UNKNOWN.
+  runtimeAdmission: NOT_ADMITTED
 actionConsequences:
   - actionId: media.action.view-job-status
     capabilityRefs:
@@ -161,6 +172,23 @@ actionConsequences:
       - media.creator
       - media.editor
       - media.operator
+    runtimeAdmission: NOT_ADMITTED
+  - actionId: media.action.reconcile-job-outcome
+    capabilityRefs: [media.job.reconcile-outcome]
+    requirementRefs: [MEDIA-REQ-CAP-JOB]
+    referenceBindingStatus: PXD-285_EXACT_P3_ACTION_TO_P1_V2_OPERATION; INDEPENDENT_REVIEW_OPEN
+    operationRef: media.operation-slice.reconcile-job-outcome
+    effectRef: .product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome/actionDefinitionSemantics/typedDefinition
+    consequence: reconcile-only-the-exact-recovered-output-for-the-existing-job-and-attempt
+    status: Media-owner-definition; DEV_ONLY transport and runtime NOT_ADMITTED
+    bindingStatus: P2 DEV_ONLY route and separate CLI command source-bound; independent review open; runtime NOT_ADMITTED
+    operationRefs: [media.operation-slice.reconcile-job-outcome]
+    finality: T04-host-fence-claim; T05-completed-plus-package-metadata-and-reconciliation-receipt-atomic-commit-and-exact-readback
+    reversibilityDisposition: NOT_REVERSIBLE
+    confirmationDisposition: REQUIRED
+    guardRefs: [stable-job-reference, existing-job-is-outcome-unknown, current-reconciliation-authority-is-host-projected-and-rechecked, expected-job-version-matches-current, exact-accepted-snapshot-attempt-rights-provider-finality-and-fence-are-current]
+    failureRecovery: preserve-UNKNOWN-and-private-output; no-registration-event-redispatch-or-new-attempt; same-request-replay-only
+    actorRefs: [media.creator, media.editor, media.operator]
     runtimeAdmission: NOT_ADMITTED
   - actionId: media.action.retry-job
     capabilityRefs:
@@ -294,8 +322,9 @@ contextGoalNowNext:
   goal: Reattach to existing long-running work and understand its current evidence.
   now: Show the job and source identities separately, preserve attempt state and
     finality, and expose only measured progress.
-  next: Continue observing, request cancellation, or check the same job outcome
-    when it is unknown.
+  next: Continue observing, request cancellation, check the same job outcome when
+    it is unknown, or reconcile an already-recovered output when host-projected
+    availability and current reconciliation authority pass.
 anatomy:
   - job-identity
   - source-version-when-applicable
@@ -319,6 +348,7 @@ actions:
   - media.action.view-job-status
   - media.action.request-cancellation
   - media.action.check-job-outcome
+  - media.action.reconcile-job-outcome
   - media.action.retry-job
 observation:
   detaching: stop-watching-only-changes-the-current-view;

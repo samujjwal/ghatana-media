@@ -77,7 +77,7 @@ pdp1ResultEvidence:
       finalityRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.complete-upload/finality
       unknownDispositionRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.complete-upload/outcomes/unknownOutcome
       recoveryRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.complete-upload/outcomes/unknownOutcome
-      exactResult: The typed result is a checksum-verified artifact receipt with opaque storage reference; it does not establish downstream job use, rights clearance, or delivery.
+      exactResult: The P1 owner result is a checksum-verified artifact receipt with an exact artifactId and opaque versionId only after owner-confirmed registration; canonical MediaArtifact transport omits versionId, while PXD-286 exposes the existing tuple only through the J-02 DEV_ONLY completion adapter. It does not establish downstream job use, rights clearance, or delivery.
       finality: Returned artifact receipt only; downstream use, rights clearance, and delivery are not established.
       unknownDisposition: Preserve UNKNOWN_OUTCOME and inspect the same upload and artifact identities; do not infer availability or create another artifact.
       errorsAndRecovery: Reconcile the same upload and artifact identities; no second artifact creation or inferred availability.
@@ -128,6 +128,21 @@ pdp1ResultEvidence:
       finality: Read-only observation; it does not establish current availability, rights, permission to process, or external effect.
       unknownDisposition: Preserve UNKNOWN_OUTCOME and caller-scoped absence; neither proves global nonexistence or current availability.
       errorsAndRecovery: Reobserve only the same exact artifact/version under current read authority; no command replay.
+developmentOnlyExactVersionHandoffBinding:
+  decisionRef: .product-experience/decision-log.md#PXD-286
+  status: SOURCE_DEFINED_DEV_ONLY_BINDING; runtime-NOT_ADMITTED; J-02-OPEN
+  journeyStepRef: .product-experience/pdp-3-product-experience/journey-contracts/upload-import-and-verify-artifact.yaml#/steps/2
+  sourceUploadRef: .product-experience/pdp-3-product-experience/journey-contracts/upload-import-and-verify-artifact.yaml#/steps/1
+  targetInspectionRef: .product-experience/pdp-3-product-experience/journey-contracts/upload-import-and-verify-artifact.yaml#/steps/4
+  p1OperationRef: media.operation-slice.complete-upload
+  p1ResultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.complete-upload/ownerWireSchema/resultSchema
+  p2TransportRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/@path=/dev/v1/artifacts/uploads/{uploadId}/completion/ownerDefinedConsumerBindings/@id=media.dev.http-support.j02-exact-version-handoff.v1
+  requestMapping: same uploadId selected for J-02 upload completion; tenant and principal from verified DEV_ONLY host context
+  resultMapping: on P1 SUCCEEDED only, take artifactId and opaque versionId from the exact artifact-version-reference-only-after-owner-confirmed-registration output
+  nextRequestMapping: map the exact owner payload artifactId to request artifactId and opaque versionId unchanged to request artifactVersionId for media.operation-slice.inspect-artifact-version; never derive versionId from SHA-256 or select latest
+  effectBoundary: existing complete-upload command; first-call finalization retains its P1 effect and the DEV_ONLY response projection adds no separate mutation; no bytes, objectReference, source-use rights, consent, or production admission
+  canonicalApi: unchanged
+  routePairCount: PXD-232 seven route/SDK pairs unchanged
 preconditions:
   - Resolve the current principal, workspace, and any selected project before
     exposing or mutating protected artifact data.

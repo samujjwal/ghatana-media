@@ -212,13 +212,18 @@ test("PDP-0 retains all historical capability IDs and names each additive defini
   const ids = capabilities.capabilities.map(({ id }) => id);
   const historicalIds = capabilityLeafReview.ownerCapabilityLeafAdjudication.records.map(({ capabilityRef }) => capabilityRef);
   const extensionIds = campaignExtensions.currentDefinitionPopulation.records.map(({ capabilityId }) => capabilityId);
+  const sourceSuccessorIds = campaignExtensions.currentDefinitionPopulation.pdp0SourceSuccessors.records.map(({ capabilityId }) => capabilityId);
   const idsBeyondHistorical = ids.filter((id) => !historicalIds.includes(id)).sort();
   assert.equal(historicalIds.length, 462, "the historical owner-adjudication population stays at 462");
   assert.equal(new Set(historicalIds).size, 462, "historical capability identities remain unique");
   assert.ok(historicalIds.every((id) => ids.includes(id)), "all historical capability IDs remain present");
-  assert.equal(ids.length, 469, "PDP-0 retains 462 historical leaves and seven explicit definition extensions");
-  assert.equal(new Set(ids).size, 469, "current PDP-0 capability identities remain unique");
-  assert.deepEqual(idsBeyondHistorical, extensionIds.slice().sort(), "every additive definition is explicitly recorded as an extension");
+  assert.equal(ids.length, 470, "PDP-0 retains 462 historical leaves, seven PXD-207 extensions, and one PXD-283 source successor");
+  assert.equal(new Set(ids).size, 470, "current PDP-0 capability identities remain unique");
+  assert.deepEqual(sourceSuccessorIds, ["media.job.reconcile-outcome"], "PXD-283 adds exactly one current source successor identity");
+  assert.ok(sourceSuccessorIds.every((id) => !historicalIds.includes(id) && !extensionIds.includes(id)),
+    "the PXD-283 source successor is disjoint from the historical and PXD-207 identities");
+  assert.deepEqual(idsBeyondHistorical, [...extensionIds, ...sourceSuccessorIds].sort(),
+    "every nonhistorical definition is recorded as a PXD-207 extension or the PXD-283 successor");
   assert.equal(campaignExtensions.currentDefinitionPopulation.ownerApproval, "NOT_CLAIMED");
   assert.equal(campaignExtensions.currentDefinitionPopulation.independentAcceptance, "NOT_CLAIMED");
   const requiredIds = [

@@ -15,9 +15,9 @@
 "counts":
   "journeyTasks": 30
   "intendedEdges": 61
-  "sourceBoundDefinitionOnlyOperationMappings": 6
+  "sourceBoundDefinitionOnlyOperationMappings": 8
   "allRuntimeAdmission": "NOT_ADMITTED"
-  "sourceBoundHttpOperationMappings": 6
+  "sourceBoundHttpOperationMappings": 7
   "logicalDefinitionOnlyEdges": 61
   "transportEquivalenceUnboundEdges": 61
   "incompleteP1StateOrObservationEdges": 0
@@ -10460,6 +10460,7 @@
       - ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j20-step-05.v1"
       - ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j20-step-06.v1"
       - ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j20-step-07.v1"
+      - ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j20-step-08.v1"
     "p1OperationBindings":
       - "operationRef": "media.operation-slice.cancel-job"
         "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.cancel-job"
@@ -10499,6 +10500,16 @@
           - ".product-experience/pdp-3-product-experience/screen-registry.yaml"
           - ".product-experience/pdp-3-product-experience/action-registry.yaml"
         "reason": "No exact source-proven channel-equivalent operation binding in the reviewed channel inventory."
+      - "operationRef": "media.operation-slice.reconcile-job-outcome"
+        "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome"
+        "operationVersion": 2
+        "disposition": "SOURCE_BOUND_DEV_ONLY_ACTION_AND_CHANNEL_TRANSPORT; EQUIVALENCE_UNBOUND"
+        "transportRef": ".product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/ownerDefinedConsumerBindings/@id=media.dev.http-support.j20-reconcile-job-outcome.v1"
+        "sourceRefs":
+          - ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome"
+          - ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j20-step-08.v1"
+          - ".product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/excludedSupportingRoutes/ownerDefinedConsumerBindings/@id=media.dev.http-support.j20-reconcile-job-outcome.v1"
+        "reason": "PXD-285 binds this exact DEV_ONLY route or separate CLI command only; no cross-channel semantic equivalence or runtime admission is asserted."
     "p1StateRefs":
       - "stateRef": ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/CANCELLED"
         "sourceRef": ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/CANCELLED"
@@ -10540,6 +10551,7 @@
       - ".product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation-slice.retry-job"
       - ".product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.check-job-outcome"
       - ".product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.view-job-status"
+      - ".product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome"
       - ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.check-job-outcome"
       - ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.view-job-status"
       - ".product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/0"
@@ -10574,6 +10586,7 @@
       - ".product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.retry-job"
       - ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.check-job-outcome"
       - ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.view-job-status"
+      - ".product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile"
       - ".product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml"
     "versionBindingDisposition": "EXACT_ONLY_PER_SOURCE_CROSSWALK; OTHERWISE_UNBOUND"
     "errorSourceRefs":
@@ -10611,7 +10624,7 @@
     "transportStatusSource": "SOURCE_ONLY_NOT_ADMITTED_UNLESS_EXACT_PUBLIC_WIRE_VERIFIED"
     "channelInventoryStatus": "source-only; no accepted web operation-channel binding in the reviewed sources"
     "exactTransportMappingCount": 0
-    "unresolvedOperationRefs": ["media.operation-slice.cancel-job","media.operation-slice.retry-job","media.operation.action.check-job-outcome","media.operation.action.view-job-status"]
+    "unresolvedOperationRefs": ["media.operation-slice.cancel-job","media.operation-slice.retry-job","media.operation.action.check-job-outcome","media.operation.action.view-job-status","media.operation-slice.reconcile-job-outcome"]
     "runtimeAdmission": "NOT_ADMITTED"
     "semanticCompleteness": "SOURCE_BOUND_DEFINITION_ONLY"
     "sourceAuthorityDecision": "APPROVED_INTENDED_CHANNEL_SCOPE; NOT AN OPERATION EQUIVALENCE OR RUNTIME ADMISSION"
@@ -10621,6 +10634,7 @@
       - "media.operation-slice.retry-job"
       - "media.operation.action.check-job-outcome"
       - "media.operation.action.view-job-status"
+      - "media.operation-slice.reconcile-job-outcome"
     "p1OperationStateProofs":
       - "operationRef": "media.operation-slice.cancel-job"
         "disposition": "EXACT_JOURNEY_TYPED_RESULT_SOURCE_REF"
@@ -10796,6 +10810,7 @@
       - ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j20-step-05.v1"
       - ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j20-step-06.v1"
       - ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j20-step-07.v1"
+      - ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j20-step-08.v1"
     "p1OperationBindings":
       - "operationRef": "media.operation-slice.cancel-job"
         "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.cancel-job"
@@ -10831,6 +10846,16 @@
         "sourceRefs":
           - ".product-experience/pdp-3-product-experience/cli/production-command-registry.yaml"
         "reason": "No exact production CLI command P1 operation crosslink for this journey operation; fixture commands do not count."
+      - "operationRef": "media.operation-slice.reconcile-job-outcome"
+        "sourceRef": ".product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome"
+        "operationVersion": 2
+        "disposition": "SOURCE_BOUND_DEV_ONLY_ACTION_AND_CHANNEL_TRANSPORT; EQUIVALENCE_UNBOUND"
+        "transportRef": ".product-experience/pdp-2-design-interface-system/cli-language.yaml#ownerDefinedCanonicalCommandContracts/commands/@id=media.cli.command.job-reconcile-recovered-outcome.v1"
+        "sourceRefs":
+          - ".product-experience/pdp-3-product-experience/action-registry.yaml#actions/@id=media.action.reconcile-job-outcome"
+          - ".product-experience/pdp-3-product-experience/journey-purpose-bindings.yaml#records/@id=media.pdp3.step-purpose-binding.j20-step-08.v1"
+          - ".product-experience/pdp-2-design-interface-system/cli-language.yaml#ownerDefinedCanonicalCommandContracts/commands/@id=media.cli.command.job-reconcile-recovered-outcome.v1"
+        "reason": "PXD-285 binds this exact DEV_ONLY route or separate CLI command only; no cross-channel semantic equivalence or runtime admission is asserted."
     "p1StateRefs":
       - "stateRef": ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/CANCELLED"
         "sourceRef": ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/CANCELLED"
@@ -10872,6 +10897,7 @@
       - ".product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation-slice.retry-job"
       - ".product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.check-job-outcome"
       - ".product-experience/pdp-1-domain-data/operations.yaml#operationContracts.media.operation.action.view-job-status"
+      - ".product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome"
       - ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.check-job-outcome"
       - ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts.records/media.operation.action.view-job-status"
       - ".product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/0"
@@ -10907,6 +10933,7 @@
       - ".product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.retry-job"
       - ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.check-job-outcome"
       - ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.view-job-status"
+      - ".product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile"
       - ".product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml"
     "versionBindingDisposition": "EXACT_ONLY_PER_SOURCE_CROSSWALK; OTHERWISE_UNBOUND"
     "errorSourceRefs":
@@ -10943,7 +10970,7 @@
     "transportStatusSource": "SOURCE_ONLY_NOT_ADMITTED_UNLESS_EXACT_PUBLIC_WIRE_VERIFIED"
     "channelInventoryStatus": "fixture simulator is not production; only exact separately listed production command candidates may be referenced"
     "exactTransportMappingCount": 0
-    "unresolvedOperationRefs": ["media.operation-slice.cancel-job","media.operation-slice.retry-job","media.operation.action.check-job-outcome","media.operation.action.view-job-status"]
+    "unresolvedOperationRefs": ["media.operation-slice.cancel-job","media.operation-slice.retry-job","media.operation.action.check-job-outcome","media.operation.action.view-job-status","media.operation-slice.reconcile-job-outcome"]
     "runtimeAdmission": "NOT_ADMITTED"
     "semanticCompleteness": "SOURCE_BOUND_DEFINITION_ONLY"
     "sourceAuthorityDecision": "APPROVED_INTENDED_CHANNEL_SCOPE; NOT AN OPERATION EQUIVALENCE OR RUNTIME ADMISSION"
@@ -10953,6 +10980,7 @@
       - "media.operation-slice.retry-job"
       - "media.operation.action.check-job-outcome"
       - "media.operation.action.view-job-status"
+      - "media.operation-slice.reconcile-job-outcome"
     "p1OperationStateProofs":
       - "operationRef": "media.operation-slice.cancel-job"
         "disposition": "EXACT_JOURNEY_TYPED_RESULT_SOURCE_REF"

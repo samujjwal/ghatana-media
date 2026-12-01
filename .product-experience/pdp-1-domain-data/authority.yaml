@@ -130,6 +130,22 @@ ownerDefinedPdp10AuthorityScopes:
     freshness: canonical UTC millisecond observedAt must be nonfuture and at most the query contract's 30000 millisecond maximum age
     negativeObservations: NOT_REQUESTED and NOT_DISPATCHED require a current typed negative owner record scoped to the exact job/read tuple; missing records are UNKNOWN_OBSERVATION
     notEstablished: no provider transport, endpoint, deployment, signature mechanism, or runtime availability is asserted by this logical owner read definition
+  jobReconcile:
+    id: media.authority.job-reconcile.v1
+    permission: media:job:reconcile
+    owner: Media job and package finality owner
+    operationRef: media.operation-slice.reconcile-job-outcome
+    purpose: reconcile-one-existing-OUTCOME_UNKNOWN-job-and-finalize-only-its-exact-recovered-output-package
+    authenticatedScope: current host-attested tenantId and principalId plus exact tenant-scoped jobId; caller body never supplies or widens tenant/principal scope
+    resourceScope: exact jobId, its immutable accepted request snapshot, exact persisted attempt, and exact recovered-output package metadata
+    decisionRequirements: current trusted policy decision scoped to tenant, principal, operation, job, and recovered-output package-finalization purpose; recheck within the one atomic package-metadata registration and T05 terminal-finalization transaction
+    separation: distinct from media:job:cancel; cancellation permission, role labels, the original submitter, historical approval, and prior reconciliation permission never imply this grant
+    missingStaleDeniedOrMismatched: DENY_EFFECT; preserve OUTCOME_UNKNOWN and private output; no package registration or visibility, completed event, new attempt, or provider dispatch
+    sourceRefs:
+      - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/identityScope
+      - .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.reconcile-job-outcome
+      - .product-experience/pdp-0-product-truth/policy-authority-model.yaml#productPolicy
+    scopeStatus: OWNER_DEFINED_LOGICAL_AUTHORITY; current policy adapter and runtime admission NOT_ADMITTED
   streamSessionStateRead:
     id: media.authority.stream-session-store.postgresql.v1
     owner: Media-domain-owner-of-stream-session-state-meaning

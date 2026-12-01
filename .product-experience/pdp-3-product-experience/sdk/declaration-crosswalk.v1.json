@@ -16,6 +16,7 @@
     "libs/audio-video-client/src/cli-dev.ts",
     "libs/audio-video-client/src/cli.ts",
     "libs/audio-video-client/src/desktop-capture-adapter.ts",
+    "libs/audio-video-client/src/dev-artifact-metadata.ts",
     "libs/audio-video-client/src/dev-batch.ts",
     "libs/audio-video-client/src/dev-creative-output.ts",
     "libs/audio-video-client/src/dev-job-cancellation.ts",
@@ -43,13 +44,13 @@
     "libs/audio-video-client/src/upload-validation.ts"
   ],
   "summary": {
-    "sourceFileCount": 37,
-    "publicClassMemberDeclarations": 125,
+    "sourceFileCount": 38,
+    "publicClassMemberDeclarations": 128,
     "registryBackedPublicMethods": 30,
     "overloadSignatures": 2,
-    "unregisteredPublicMethods": 93,
+    "unregisteredPublicMethods": 96,
     "exportedFunctions": 52,
-    "internalDeclarations": 287,
+    "internalDeclarations": 296,
     "registryRows": 33,
     "parserArtifactRows": 3
   },
@@ -1716,6 +1717,18 @@
       "unregisteredKind": null
     },
     {
+      "id": "libs/audio-video-client/src/cli.ts#parseExactArtifactVersionRequest",
+      "source": "libs/audio-video-client/src/cli.ts",
+      "declaringClass": null,
+      "name": "parseExactArtifactVersionRequest",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
       "id": "libs/audio-video-client/src/cli.ts#parseArguments",
       "source": "libs/audio-video-client/src/cli.ts",
       "declaringClass": null,
@@ -2028,6 +2041,54 @@
       "unregisteredKind": "unclassifiedPublicMethod"
     },
     {
+      "id": "libs/audio-video-client/src/dev-artifact-metadata.ts#record",
+      "source": "libs/audio-video-client/src/dev-artifact-metadata.ts",
+      "declaringClass": null,
+      "name": "record",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-artifact-metadata.ts#exactKeys",
+      "source": "libs/audio-video-client/src/dev-artifact-metadata.ts",
+      "declaringClass": null,
+      "name": "exactKeys",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-artifact-metadata.ts#parseInspection",
+      "source": "libs/audio-video-client/src/dev-artifact-metadata.ts",
+      "declaringClass": null,
+      "name": "parseInspection",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-artifact-metadata.ts#MediaDevArtifactMetadataClient#inspectArtifactVersion",
+      "source": "libs/audio-video-client/src/dev-artifact-metadata.ts",
+      "declaringClass": "MediaDevArtifactMetadataClient",
+      "name": "inspectArtifactVersion",
+      "kind": "classMethod",
+      "visibility": "public",
+      "exported": true,
+      "classification": "unregisteredPublicMethod",
+      "registryId": null,
+      "unregisteredKind": "unclassifiedPublicMethod"
+    },
+    {
       "id": "libs/audio-video-client/src/dev-batch.ts#fail",
       "source": "libs/audio-video-client/src/dev-batch.ts",
       "declaringClass": null,
@@ -2180,6 +2241,18 @@
       "visibility": "module",
       "exported": true,
       "classification": "exportedFunction",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-creative-output.ts#isOpaqueArtifactVersionId",
+      "source": "libs/audio-video-client/src/dev-creative-output.ts",
+      "declaringClass": null,
+      "name": "isOpaqueArtifactVersionId",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
       "registryId": null,
       "unregisteredKind": null
     },
@@ -2380,6 +2453,18 @@
       "source": "libs/audio-video-client/src/dev-project-timeline.ts",
       "declaringClass": "MediaDevProjectTimelineClient",
       "name": "getOwnedArtifact",
+      "kind": "classMethod",
+      "visibility": "public",
+      "exported": true,
+      "classification": "unregisteredPublicMethod",
+      "registryId": null,
+      "unregisteredKind": "unclassifiedPublicMethod"
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#MediaDevProjectTimelineClient#getProjectSourceArtifact",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": "MediaDevProjectTimelineClient",
+      "name": "getProjectSourceArtifact",
       "kind": "classMethod",
       "visibility": "public",
       "exported": true,
@@ -2784,10 +2869,34 @@
       "unregisteredKind": null
     },
     {
+      "id": "libs/audio-video-client/src/dev-project-timeline.ts#isOpaqueArtifactVersionId",
+      "source": "libs/audio-video-client/src/dev-project-timeline.ts",
+      "declaringClass": null,
+      "name": "isOpaqueArtifactVersionId",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
       "id": "libs/audio-video-client/src/dev-project-timeline.ts#invalidResponse",
       "source": "libs/audio-video-client/src/dev-project-timeline.ts",
       "declaringClass": null,
       "name": "invalidResponse",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-render-export.ts#isOpaqueArtifactVersionId",
+      "source": "libs/audio-video-client/src/dev-render-export.ts",
+      "declaringClass": null,
+      "name": "isOpaqueArtifactVersionId",
       "kind": "internalFunction",
       "visibility": "module",
       "exported": false,
@@ -2952,10 +3061,34 @@
       "unregisteredKind": "unclassifiedPublicMethod"
     },
     {
+      "id": "libs/audio-video-client/src/dev-simulation.ts#isOpaqueArtifactVersionId",
+      "source": "libs/audio-video-client/src/dev-simulation.ts",
+      "declaringClass": null,
+      "name": "isOpaqueArtifactVersionId",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
       "id": "libs/audio-video-client/src/dev-simulation.ts#record",
       "source": "libs/audio-video-client/src/dev-simulation.ts",
       "declaringClass": null,
       "name": "record",
+      "kind": "internalFunction",
+      "visibility": "module",
+      "exported": false,
+      "classification": "internalDeclaration",
+      "registryId": null,
+      "unregisteredKind": null
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-simulation.ts#parseScenario",
+      "source": "libs/audio-video-client/src/dev-simulation.ts",
+      "declaringClass": null,
+      "name": "parseScenario",
       "kind": "internalFunction",
       "visibility": "module",
       "exported": false,
@@ -3004,6 +3137,18 @@
       "source": "libs/audio-video-client/src/dev-simulation.ts",
       "declaringClass": "MediaDevOnlySimulationClient",
       "name": "getSimulation",
+      "kind": "classMethod",
+      "visibility": "public",
+      "exported": true,
+      "classification": "unregisteredPublicMethod",
+      "registryId": null,
+      "unregisteredKind": "unclassifiedPublicMethod"
+    },
+    {
+      "id": "libs/audio-video-client/src/dev-simulation.ts#MediaDevOnlySimulationClient#runSimulation",
+      "source": "libs/audio-video-client/src/dev-simulation.ts",
+      "declaringClass": "MediaDevOnlySimulationClient",
+      "name": "runSimulation",
       "kind": "classMethod",
       "visibility": "public",
       "exported": true,

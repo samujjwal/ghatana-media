@@ -25,9 +25,9 @@ test('J-02 source definitions preserve the original population and bind only exi
     const doc = parse(await readFile(`${base}/journey-contracts/${path}`, 'utf8'));
     totalSteps += doc.steps?.length ?? 0;
   }
-  assert.equal(actions.actions.length, 147);
+  assert.equal(actions.actions.length, 151);
   assert.equal(journeyFiles.length, 30);
-  assert.equal(totalSteps, 130);
+  assert.equal(totalSteps, 133);
   assert.equal(recovery.contracts.length, 5);
   assert.equal(journey.journeyId, 'J-02');
 
@@ -48,6 +48,39 @@ test('J-02 source definitions preserve the original population and bind only exi
   }
   assert.equal(bindings.j02RecoveryApplicability.runtimeAdmission, 'NOT_ADMITTED');
   assert.equal(bindings.j02RecoveryApplicability.cases[0].distinctFromRecoveryRef, 'media.recovery.outcome-unknown');
+});
+
+test('J-02 DEV_ONLY completion handoff preserves the exact owner-issued version tuple', async () => {
+  const [p0, p2] = await Promise.all([
+    readFile('.product-experience/pdp-0-product-truth/journey-catalog.yaml', 'utf8').then(parse),
+    readFile('.product-experience/pdp-2-design-interface-system/api/conventions.yaml', 'utf8').then(parse),
+  ]);
+  const p0Binding = p0.journeys.find(({ id }) => id === 'J-02').developmentOnlyExample.exactVersionHandoff;
+  const p2Binding = p2.ownerDefinedDevelopmentOnlyApiCandidate.excludedSupportingRoutes
+    .find(({ path }) => path === '/dev/v1/artifacts/uploads/{uploadId}/completion')
+    .ownerDefinedConsumerBindings.find(({ id }) => id === 'media.dev.http-support.j02-exact-version-handoff.v1');
+  const p3Binding = journey.developmentOnlyExactVersionHandoffBinding;
+  const complete = operations.individualOperationContracts.records.find(({ id }) => id === 'media.operation-slice.complete-upload');
+  const versionOutput = complete.ownerWireSchema.resultSchema.properties.outputs.items.oneOf.find(
+    ({ properties }) => properties.artifactType.const === 'artifact-version-reference-only-after-owner-confirmed-registration',
+  );
+
+  assert.deepEqual(versionOutput.properties.payload.required, ['artifactId', 'versionId']);
+  assert.equal(p0Binding.decisionRef, 'PXD-286');
+  assert.equal(p0Binding.p1OperationRef, complete.id);
+  assert.equal(p2Binding.operationRef, complete.id);
+  assert.equal(p2Binding.ownerResult.projection.includes('opaque versionId'), true);
+  assert.equal(p2Binding.ownerResult.effectBoundary.includes('existing P1 completion command'), true);
+  assert.deepEqual(p2Binding.request.currentPermissions, [
+    'media:artifact:write', 'media:artifact:read',
+  ]);
+  assert.equal(p2Binding.canonicalApi, 'unchanged');
+  assert.equal(p2Binding.runtimeAdmission, 'NOT_ADMITTED');
+  assert.equal(p3Binding.p1OperationRef, complete.id);
+  assert.equal(p3Binding.nextRequestMapping.includes('opaque versionId unchanged to request artifactVersionId'), true);
+  assert.equal(p3Binding.effectBoundary.includes('first-call finalization retains its P1 effect'), true);
+  assert.equal(p3Binding.routePairCount, 'PXD-232 seven route/SDK pairs unchanged');
+  assert.deepEqual(journey.channels, ['media.channel.web', 'media.channel.http-api', 'media.channel.sdk']);
 });
 
 test('conditional upload effects and read observations are not coerced to public undo booleans', () => {

@@ -79,6 +79,12 @@ class PostgresqlStoryboardPlanAuthorityTest {
             assertThat(outsideCallerScope.resolution())
                     .isEqualTo(StoryboardSceneGraphResolver.Resolution.NOT_FOUND_IN_CALLER_SCOPE);
             assertThat(outsideCallerScope.sceneGraphs()).isEmpty();
+
+            StoryboardSceneGraphResolver.Result sameTenantOutsideOwnerScope = fixture.authority.resolveSceneGraphs(
+                    new Actor(OWNER.tenantId(), "other-principal"), request);
+            assertThat(sameTenantOutsideOwnerScope.resolution())
+                    .isEqualTo(StoryboardSceneGraphResolver.Resolution.NOT_FOUND_IN_CALLER_SCOPE);
+            assertThat(sameTenantOutsideOwnerScope.sceneGraphs()).isEmpty();
         }
     }
 

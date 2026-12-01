@@ -68,7 +68,7 @@ test('semantic corrections preserve historical owner adjudications and all curre
     'media.master.audio.creative-effect.apply',
   ].sort();
   const currentVersionExtensionIds = ['media.recipe.specification.compile'];
-  assert.equal(capabilities.length, 469, 'the 462 historical leaves, six proposals, and one delegated definition remain present');
+  assert.equal(capabilities.length, 470, 'the 462 historical leaves, seven extension identities, and one PXD-283 source successor remain present');
   assert.equal(campaignExtensions.currentDefinitionPopulation.historicalCapabilityLeavesPreserved, 462);
   assert.equal(campaignExtensions.currentDefinitionPopulation.currentCapabilityDefinitions, 469);
   assert.equal(campaignExtensions.currentDefinitionPopulation.definitionExtensionCapabilityLeaves, 7);
@@ -76,7 +76,7 @@ test('semantic corrections preserve historical owner adjudications and all curre
     'extensions do not inflate the historical owner-adjudication denominator');
   assert.equal(historicalIds.length, 462);
   assert.equal(new Set(historicalIds).size, 462);
-  assert.equal(new Set(capabilities.map(item => item.id)).size, 469, 'all current capability IDs remain unique');
+  assert.equal(new Set(capabilities.map(item => item.id)).size, 470, 'all current capability IDs remain unique');
   assert.equal(extensionIds.length, 7);
   assert.deepEqual(extensionIds.filter(id => futureVersionProposalIds.includes(id)).sort(), futureVersionProposalIds);
   assert.deepEqual(extensionIds.filter(id => currentVersionExtensionIds.includes(id)), currentVersionExtensionIds);
@@ -86,6 +86,17 @@ test('semantic corrections preserve historical owner adjudications and all curre
   assert.ok(extensionIds.every(id => !historicalIds.includes(id)), 'all seven extensions remain outside historical adjudications');
   assert.equal(campaignExtensions.currentDefinitionPopulation.ownerApproval, 'NOT_CLAIMED');
   assert.equal(campaignExtensions.currentDefinitionPopulation.independentAcceptance, 'NOT_CLAIMED');
+  const sourceSuccessor = campaignExtensions.currentDefinitionPopulation.pdp0SourceSuccessors;
+  assert.equal(sourceSuccessor.sourceDecisionRef, '.product-experience/decision-log.md#PXD-283');
+  assert.equal(sourceSuccessor.aggregateCurrentCapabilityCount, 464);
+  assert.equal(sourceSuccessor.aggregateCapabilityDefinitionCount, 470);
+  assert.deepEqual(sourceSuccessor.records.map(({ capabilityId }) => capabilityId), ['media.job.reconcile-outcome']);
+  const jobRequirement = requirements.find(({ id }) => id === 'MEDIA-REQ-CAP-JOB');
+  assert.ok(jobRequirement.capabilityIds.includes('media.job.reconcile-outcome'));
+  const reconcileCase = jobRequirement.acceptanceCases.find(({ id }) => id === 'MEDIA-REQ-CAP-JOB-AC-05');
+  assert.ok(reconcileCase, 'PXD-283 successor has an exact job-family acceptance case');
+  assert.match(reconcileCase.then, /exact terminal readback/u);
+  assert.match(reconcileCase.rejection, /private output without package registration/u);
   assert.match(campaignExtensions.currentDefinitionPopulation.meaning,
     /462 historical owner-adjudicated capability leaves[\s\S]*media\.recipe\.specification\.compile[\s\S]*six existing extension identities remain future-version proposals[\s\S]*not implementation, runtime, independent acceptance, or phase status/iu);
   const allCaseIds = requirements.flatMap(requirement => (requirement.acceptanceCases ?? []).map(item => item.id));

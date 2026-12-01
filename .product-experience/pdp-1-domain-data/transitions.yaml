@@ -87,10 +87,19 @@ transitionRecords:
     ownerGuardDisposition: Media-owner-definition-recorded-from-PDP0-guard; independent-review-open; provider-proof-separate
     operationRefs:
       - media.operation.job-lifecycle
-    operationBinding: proposed-unresolved; PDP1-002 family reference only, not an operation equivalence or accepted link
+      - media.operation-slice.reconcile-job-outcome
+    operationBinding: PXD-284 binds the exact request-bound recovered-output reconciliation command to this existing transition; independent review and runtime binding remain open
     eventTriggers: pending-PDP1-004
-    permissions: pending-owner-contracts
-    executionEffects: pending-runtime-and-platform-owner-contracts
+    permissions: media:job:reconcile under .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile; independent review and current policy adapter remain open
+    executionEffects: PXD-284 atomically claims the host-owned monotonic job reconciliation fence with T04; runtime and platform binding remain open
+    reconciliationBinding:
+      decisionRef: .product-experience/decision-log.md#PXD-284
+      exactEdge: OUTCOME_UNKNOWN -> RECONCILING
+      commandRequestId: reconciliation-command idempotency identity, distinct from the original submit requestId
+      originalSubmissionBinding: acceptedRequestSnapshotRef plus immutable original submission requestId and fingerprint
+      fenceClaim: host-owned monotonic epoch bound to tenantId, jobId, requestId/fingerprint, exact attemptId, accepted snapshot/submission fingerprint, and expectedJobVersion; claimed in the same compare-and-set as this transition
+      callerFenceOrAttempt: forbidden
+      sourceReceiptShapeRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#objects/@id=media.domain.processing-job/reconciliationLedger
   - id: media-job/T05
     sourceMachineId: media-job
     sourceTransitionIndex: 5
@@ -108,11 +117,19 @@ transitionRecords:
     ownerGuardDefinition: durable-reconciliation-evidence-and-safe-decision
     guardDisposition: pending-owner-review; source guard not promoted
     ownerGuardDisposition: Media-owner-definition-recorded-from-PDP0-guard; independent-review-open; provider-proof-separate
-    operationRefs: []
-    operationBinding: unresolved
+    operationRefs:
+      - media.operation-slice.reconcile-job-outcome
+    operationBinding: PXD-284 binds only the RECONCILING -> COMPLETED edge of this existing transition to the exact recovered-output reconciliation command; independent review and runtime binding remain open
     eventTriggers: pending-PDP1-004
-    permissions: pending-owner-contracts
-    executionEffects: pending-runtime-and-platform-owner-contracts
+    permissions: media:job:reconcile under .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobReconcile; independent review and current policy adapter remain open
+    executionEffects: PXD-284 requires one atomic finalization transaction that validates the same current reconciliation fence, inserts exact package metadata, commits T05 COMPLETED and final receipt, and exposes package visibility; provider bytes stay private beforehand; runtime and platform binding remain open
+    reconciliationBinding:
+      decisionRef: .product-experience/decision-log.md#PXD-284
+      exactEdge: RECONCILING -> COMPLETED only
+      sameFenceAsT04: required; host current epoch and bound reconciliation request, snapshot, original submission fingerprint, exact attempt, and job revision must compare-and-set at both effect boundaries
+      atomicFinalization: exact package metadata insert, T05 terminal state, read-after-write terminal tuple verification, durable receipt, and package visibility commit in one transaction under the same fence; staged provider bytes remain private beforehand; if job and package metadata cannot share this boundary, no registration effect is admitted
+      staleOrUnknown: no public package registration, completion event, or provider dispatch; retain UNKNOWN classification and private output
+      sourceReceiptShapeRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#objects/@id=media.domain.processing-job/reconciliationLedger
   - id: media-attempt/T01
     sourceMachineId: media-attempt
     sourceTransitionIndex: 1
@@ -25194,10 +25211,11 @@ ownerDefinedTransitionTriggerSemantics:
       stateDimension: null
       sourceGuard: provider-or-owner-reconciliation-begins
       historicalEventTriggers: pending-PDP1-004
-      historicalOperationBinding: proposed-unresolved; PDP1-002 family reference only, not an operation equivalence or accepted link
+      historicalOperationBinding: PXD-284 binds the exact recovered-output reconciliation operation to the existing T04/T05 path; independent operation/action review and runtime binding remain open
       sourceOperationRefs:
         - media.operation.job-lifecycle
-      actionBindingStatus: OPERATION_FAMILY_PROPOSAL_ONLY_NO_EXACT_ACTION
+        - media.operation-slice.reconcile-job-outcome
+      actionBindingStatus: OPERATION_DEFINED_ACTION_BINDING_PENDING_PDP3
       exactSourceActionRefs: []
       triggerCases:
         - id: media.transition-trigger-edge.media-job-t04.01.v1
@@ -25222,9 +25240,7 @@ ownerDefinedTransitionTriggerSemantics:
           causalTriggerDefinition:
             id: media.transition-trigger-definition.media-job-t04.reconciling.v1
             triggerKind: TYPED_FENCED_JOB_ATTEMPT_RECONCILING
-            triggerRule: The media-job/T04 edge to RECONCILING requires the exact job/attempt/lease tuple, current unexpired fencing
-              lease, exact source and target state refs, and the state-specific owner receipt fields. The target state
-              is derived from these conditions and evidence; a supplied supported boolean cannot trigger the edge.
+            triggerRule: For PXD-284 reconciliation, the media-job/T04 edge to RECONCILING atomically compares the expected job version and claims the host-owned monotonically increasing reconciliation fence bound to the exact reconciliation request fingerprint, immutable accepted snapshot/submission fingerprint, and resolved attempt. The ordinary worker lease is not a substitute for this reconciliation fence. Exact source and target refs and state-specific owner receipt fields are required; the target state is derived from evidence and cannot be caller asserted.
             sourceRefs:
               - .product-experience/pdp-1-domain-data/operations.yaml#ownerAttemptLeaseLifecycle
               - .product-experience/pdp-1-domain-data/operations.yaml#ownerAttemptLeaseLifecycle
@@ -25251,6 +25267,12 @@ ownerDefinedTransitionTriggerSemantics:
               - ownerReceipt
               - reconciliationQueryRef
               - reconciliationRequestFingerprint
+              - reconciliationReceiptRef
+              - acceptedRequestSnapshotRef
+              - originalSubmissionFingerprint
+              - reconciliationRequestId
+              - resolvedAttemptId
+              - reconciliationFenceRef
             inputSchema:
               type: object
               additionalProperties: false
@@ -25266,6 +25288,12 @@ ownerDefinedTransitionTriggerSemantics:
                 - ownerReceipt
                 - reconciliationQueryRef
                 - reconciliationRequestFingerprint
+                - reconciliationReceiptRef
+                - acceptedRequestSnapshotRef
+                - originalSubmissionFingerprint
+                - reconciliationRequestId
+                - resolvedAttemptId
+                - reconciliationFenceRef
               properties:
                 tenantId:
                   type: string
@@ -25298,6 +25326,34 @@ ownerDefinedTransitionTriggerSemantics:
                 reconciliationRequestFingerprint:
                   type: string
                   pattern: ^sha256:[0-9a-f]{64}$
+                reconciliationReceiptRef:
+                  type: string
+                  format: opaque-versioned-reference
+                  minLength: 1
+                  maxLength: 512
+                acceptedRequestSnapshotRef:
+                  type: string
+                  format: opaque-versioned-reference
+                  minLength: 1
+                  maxLength: 512
+                originalSubmissionFingerprint:
+                  type: string
+                  pattern: ^sha256:[0-9a-f]{64}$
+                reconciliationRequestId:
+                  type: string
+                  format: opaque-idempotency-key
+                  minLength: 1
+                  maxLength: 128
+                resolvedAttemptId:
+                  type: string
+                  format: opaque-id
+                  minLength: 1
+                  maxLength: 128
+                reconciliationFenceRef:
+                  type: string
+                  format: opaque-versioned-reference
+                  minLength: 1
+                  maxLength: 512
                 ownerReceipt:
                   type: object
                   additionalProperties: false
@@ -25613,9 +25669,10 @@ ownerDefinedTransitionTriggerSemantics:
       stateDimension: null
       sourceGuard: durable-reconciliation-evidence-and-safe-decision
       historicalEventTriggers: pending-PDP1-004
-      historicalOperationBinding: unresolved
-      sourceOperationRefs: []
-      actionBindingStatus: NO_PUBLIC_OPERATION_REF_IN_P1_TRANSITION
+      historicalOperationBinding: PXD-284 binds the exact recovered-output reconciliation operation to the existing T04/T05 path; independent operation/action review and runtime binding remain open
+      sourceOperationRefs:
+        - media.operation-slice.reconcile-job-outcome
+      actionBindingStatus: OPERATION_DEFINED_ACTION_BINDING_PENDING_PDP3
       exactSourceActionRefs: []
       triggerCases:
         - id: media.transition-trigger-edge.media-job-t05.01.v1
@@ -26590,9 +26647,7 @@ ownerDefinedTransitionTriggerSemantics:
           causalTriggerDefinition:
             id: media.transition-trigger-definition.media-job-t05.completed.v1
             triggerKind: TYPED_FENCED_JOB_ATTEMPT_COMPLETED
-            triggerRule: The media-job/T05 edge to COMPLETED requires the exact job/attempt/lease tuple, current unexpired fencing
-              lease, exact source and target state refs, and the state-specific owner receipt fields. The target state
-              is derived from these conditions and evidence; a supplied supported boolean cannot trigger the edge.
+            triggerRule: For PXD-284 reconciliation, T05 RECONCILING -> COMPLETED atomically revalidates the same current host-owned reconciliation fence and its exact request fingerprint, accepted snapshot/submission fingerprint, attempt, job revision, provider finality, and current source rights while inserting package metadata, reading back the exact terminal tuple before commit, and persisting the final receipt. Package metadata, terminal state, readback evidence, receipt, and visibility share one transaction; the ordinary worker lease is not a substitute for the reconciliation fence. Exact source and target refs and owner receipt fields are required; completion cannot be caller asserted.
             sourceRefs:
               - .product-experience/pdp-1-domain-data/operations.yaml#ownerCompletionQualificationRule
               - .product-experience/pdp-1-domain-data/operations.yaml#ownerAttemptLeaseLifecycle
@@ -26619,6 +26674,13 @@ ownerDefinedTransitionTriggerSemantics:
               - ownerReceipt
               - completionQualificationRef
               - outputVersionRefs
+              - reconciliationRequestId
+              - reconciliationRequestFingerprint
+              - acceptedRequestSnapshotRef
+              - originalSubmissionFingerprint
+              - resolvedAttemptId
+              - reconciliationFenceRef
+              - reconciliationReceiptRef
             inputSchema:
               type: object
               additionalProperties: false
@@ -26634,6 +26696,13 @@ ownerDefinedTransitionTriggerSemantics:
                 - ownerReceipt
                 - completionQualificationRef
                 - outputVersionRefs
+                - reconciliationRequestId
+                - reconciliationRequestFingerprint
+                - acceptedRequestSnapshotRef
+                - originalSubmissionFingerprint
+                - resolvedAttemptId
+                - reconciliationFenceRef
+                - reconciliationReceiptRef
               properties:
                 tenantId:
                   type: string
@@ -26650,6 +26719,37 @@ ownerDefinedTransitionTriggerSemantics:
                 requestFingerprint:
                   type: string
                   pattern: ^sha256:[0-9a-f]{64}$
+                reconciliationRequestId:
+                  type: string
+                  format: opaque-idempotency-key
+                  minLength: 1
+                  maxLength: 128
+                reconciliationRequestFingerprint:
+                  type: string
+                  pattern: ^sha256:[0-9a-f]{64}$
+                acceptedRequestSnapshotRef:
+                  type: string
+                  format: opaque-versioned-reference
+                  minLength: 1
+                  maxLength: 512
+                originalSubmissionFingerprint:
+                  type: string
+                  pattern: ^sha256:[0-9a-f]{64}$
+                resolvedAttemptId:
+                  type: string
+                  format: opaque-id
+                  minLength: 1
+                  maxLength: 128
+                reconciliationFenceRef:
+                  type: string
+                  format: opaque-versioned-reference
+                  minLength: 1
+                  maxLength: 512
+                reconciliationReceiptRef:
+                  type: string
+                  format: opaque-versioned-reference
+                  minLength: 1
+                  maxLength: 512
                 sourceStateRef:
                   const: .product-experience/pdp-1-domain-data/states.yaml#stateMachines/@machineId=media-job/stateDefinitions/@id=RECONCILING
                 targetStateRef:

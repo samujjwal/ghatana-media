@@ -36,9 +36,9 @@ const normalizedChannelRef = (channel) => channel.startsWith('media.channel.')
 
 test('PDP-0 preserves required capability-family scope and explicit dispositions', () => {
   assert.equal(capabilities.families.length, 38, 'all required capability families remain in scope');
-  assert.equal(capabilities.capabilities.length, 469, 'canonical leaf denominator includes all seven definition extensions');
+  assert.equal(capabilities.capabilities.length, 470, 'current catalog includes seven PXD-207 extensions and one PXD-283 source successor');
   assert.equal(new Set(capabilities.families.map((family) => family.id)).size, 38, 'family IDs are unique');
-  assert.equal(new Set(capabilities.capabilities.map((leaf) => leaf.id)).size, 469, 'capability leaf IDs are unique');
+  assert.equal(new Set(capabilities.capabilities.map((leaf) => leaf.id)).size, 470, 'capability leaf IDs are unique');
 
   const familyMemberships = capabilities.families.flatMap((family) => family.capabilityIds.map((id) => ({ family, id })));
   const membershipCount = new Map();
@@ -47,7 +47,7 @@ test('PDP-0 preserves required capability-family scope and explicit dispositions
     assert.ok(capabilityById.has(id), `${family.id} member ${id} resolves to a stable leaf`);
     assert.equal(capabilityById.get(id).familyId, family.id, `${id} names its exact owning family`);
   }
-  assert.equal(familyMemberships.length, 469, 'each canonical capability leaf is listed in the family denominator');
+  assert.equal(familyMemberships.length, 470, 'each current capability definition is listed in the family denominator');
 
   for (const leaf of capabilities.capabilities) {
     assert.equal(membershipCount.get(leaf.id), 1, `${leaf.id} joins exactly one family`);
@@ -79,10 +79,20 @@ test('PDP-0 preserves required capability-family scope and explicit dispositions
   const adjudicationById = new Map(adjudications.map((record) => [record.capabilityRef, record]));
   assert.equal(adjudicationById.size, 462, 'owner adjudication IDs are unique');
   const extensionSet = new Set(extensionIds);
+  const sourceSuccessorIds = leafReview.currentVersionExtensionOwnerAndTrust.pdp0SourceSuccessors.ownerAdjudications
+    .map(({ capabilityRef }) => capabilityRef);
+  const sourceSuccessorSet = new Set(sourceSuccessorIds);
+  assert.deepEqual(sourceSuccessorIds, ['media.job.reconcile-outcome'], 'PXD-283 contributes exactly one source successor identity');
+  assert.deepEqual([...sourceSuccessorSet].filter((id) => extensionSet.has(id)), [], 'PXD-283 is separate from the seven PXD-207 extensions');
+  assert.deepEqual([...sourceSuccessorSet].filter((id) => adjudicationById.has(id)), [], 'PXD-283 is separate from the historical 462-row adjudication set');
 
   for (const leaf of capabilities.capabilities) {
     const record = adjudicationById.get(leaf.id);
     if (extensionSet.has(leaf.id)) {
+      assert.equal(record, undefined, `${leaf.id} remains outside the historical owner-adjudicated population`);
+      continue;
+    }
+    if (sourceSuccessorSet.has(leaf.id)) {
       assert.equal(record, undefined, `${leaf.id} remains outside the historical owner-adjudicated population`);
       continue;
     }
@@ -100,7 +110,8 @@ test('PDP-0 preserves required capability-family scope and explicit dispositions
     .map(({ id }) => id)
     .filter((id) => !adjudicationById.has(id))
     .sort();
-  assert.deepEqual(actualExtensions, [...extensionIds].sort(), 'the only non-adjudicated leaves are the seven declared PXD-207 extensions');
+  assert.deepEqual(actualExtensions, [...extensionSet, ...sourceSuccessorSet].sort(),
+    'identities outside the historical 462-row adjudication set are exactly the seven PXD-207 extensions plus the PXD-283 source successor');
 
   const implementationLaneById = new Map(leafReview.leaves.map((record) => [record.id, record.implementation]));
   assert.equal(leafReview.leaves.length, 462, 'leaf implementation records retain the historical denominator');

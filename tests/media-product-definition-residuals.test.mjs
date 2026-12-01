@@ -14,13 +14,15 @@ import { resolve } from "node:path";
 
 test("current parity census includes owner intents, adapter-required methods and legacy reads without widening acceptance", () => {
   const parity = buildMediaProductDefinitionResidualReport().operationParity;
-  assert.equal(parity.totalObservedIdentities, 288);
+  assert.equal(parity.totalObservedIdentities, 289);
   assert.equal(parity.acceptedBindingCount, 0);
   const ui = parity.surfaces.find(({ name }) => name === "UI action registry");
-  assert.equal(ui.observedIdentities.length, 148);
+  assert.equal(ui.observedIdentities.length, 153);
   assert.equal(ui.historicalSnapshot.denominator, 146);
   assert.ok(ui.observedIdentities.includes("media.action.request-live-session-reconnect"));
+  assert.ok(ui.observedIdentities.includes("media.action.open-stream"));
   assert.equal(ui.unresolvedIdentities.includes("media.action.request-live-session-reconnect"), false);
+  assert.equal(ui.unresolvedIdentities.includes("media.action.open-stream"), false);
   const grpc = parity.surfaces.find(({ name }) => name === "gRPC");
   assert.equal(grpc.observedIdentities.length, 43);
   for (const method of ["AdaptModel", "CreateProfile", "GetProfile", "UpdateProfile"]) {
@@ -40,8 +42,8 @@ test("current parity census includes owner intents, adapter-required methods and
 test("PDP-1 domain model overview uses the current operation parity denominators", () => {
   const overview = readFileSync(resolve(new URL("..", import.meta.url).pathname,
     ".product-experience/pdp-1-domain-data/DOMAIN-MODEL.md"), "utf8");
-  assert.match(overview, /inventories 287 identities across nine\s+exact source surfaces grouped into eight interface families/u);
-  assert.match(overview, /147 UI actions,\s+27 HTTP operations, 43 gRPC methods/u);
+  assert.match(overview, /inventories 289 identities across nine\s+exact source surfaces grouped into eight interface families/u);
+  assert.match(overview, /153 UI action\s+identities \(151 root actions and two separately owner-defined intents\), 27 HTTP\s+operations, 43 gRPC methods/u);
   assert.match(overview, /154 unresolved source identities and zero\s+owner-accepted cross-interface bindings/u);
   assert.doesNotMatch(overview, /inventories 284 identities|192 unresolved identities/u);
 });
@@ -136,7 +138,7 @@ test("residual report validates exact projection dispositions and pinned sources
   assert.equal(report.migrationSemantics.unresolvedItems.length, 260);
   assert.ok(report.migrationSemantics.unresolvedItems.every((item) => item.id && item.sourceLocations.length && item.classificationBasis));
   assert.equal(report.operationParity.surfaceCount, 9);
-  assert.equal(report.operationParity.totalObservedIdentities, 288);
+  assert.equal(report.operationParity.totalObservedIdentities, 289);
   const historicalUi = report.operationParity.surfaces.find(({ name }) => name === "UI action registry").historicalSnapshot;
   assert.equal(historicalUi.denominator, 146);
   assert.equal(historicalUi.operationBindingCounts.unresolved, 132);

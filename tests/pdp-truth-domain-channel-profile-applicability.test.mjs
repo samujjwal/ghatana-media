@@ -262,12 +262,29 @@ test("15 review dimensions resolve every requirement type and all 462 exact leaf
     "ONE_CURRENT_VERSION_EXTENSION_AND_SIX_FUTURE_VERSION_PROPOSALS; ALL_SEVEN_EXTENSION_IDENTITIES_RETAINED; INDEPENDENT_ACCEPTANCE_NOT_CLAIMED");
   assert.equal(extensionPopulation.ownerApproval, "NOT_CLAIMED");
   assert.equal(extensionPopulation.independentAcceptance, "NOT_CLAIMED");
+  const pxd283 = extensionPopulation.pdp0SourceSuccessors;
+  assert.equal(pxd283.sourceDecisionRef, ".product-experience/decision-log.md#PXD-283");
+  assert.equal(pxd283.historicalOwnerAdjudicationDenominator, 462);
+  assert.equal(pxd283.successorCapabilityCount, 1);
+  assert.equal(pxd283.aggregateCurrentCapabilityCount, 464);
+  assert.equal(pxd283.aggregateCapabilityDefinitionCount, 470);
+  assert.deepEqual(pxd283.records.map(({ capabilityId }) => capabilityId), ["media.job.reconcile-outcome"]);
+  assert.equal(extensionPopulation.additiveCurrentPdp0SourceSuccessorCapabilityDefinitions, 1);
+  assert.equal(extensionPopulation.aggregateCurrentCapabilityDefinitionsIncludingSourceSuccessors, 470);
+  assert.equal(capabilities.capabilities.length, 470);
   assert.equal(dimensionRows.length, 15);
   assert.equal(new Set(dimensionRows.map(({ id }) => id)).size, 15);
   assert.equal(new Set(requirementIds).size, 38);
   assert.equal(leaves.length, 462);
   assert.match(applicability.joinRule, /sole requirementRef/u);
   assertExactDimensionPartition(dimensionRows, requirementIds);
+  const wrongPxd283Population = structuredClone(sourceDocuments);
+  wrongPxd283Population[".product-experience/pdp-0-product-truth/campaign-extensions.yaml"]
+    .currentDefinitionPopulation.pdp0SourceSuccessors.aggregateCurrentCapabilityCount = 463;
+  assert.throws(() => resolveWithReviewedArtifact({ applicability, requirements, capabilities,
+    capabilityCrosswalk: review.ownerCapabilityLeafAdjudication, channels, sourceDocuments: wrongPxd283Population }),
+  /PXD-283 must add one separate current PDP-0 source successor/u,
+  "PXD-283 successor counts are checked separately from the frozen PXD-226 463-current/6-future split");
   const exactResolved = resolveWithReviewedArtifact({ applicability, requirements, capabilities,
     capabilityCrosswalk: review.ownerCapabilityLeafAdjudication, channels, sourceDocuments });
   assert.equal(exactResolved.size, 462);

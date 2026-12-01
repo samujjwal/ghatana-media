@@ -15,6 +15,8 @@ final class MediaDevOnlyRoutePermissions {
         if ("GET".equals(method) && "/dev/v1/context".equals(path)) return PROJECT_READ;
         if ("GET".equals(method) && path.matches("^/api/v2/streams/[^/]+$")) return PROJECT_READ;
         if ("GET".equals(method) && "/dev/v1/artifact-upload-policy".equals(path)) return "media:artifact:create";
+        if ("POST".equals(method)
+                && path.matches("^/dev/v1/artifacts/uploads/[^/]+/completion$")) return "media:artifact:write";
         if ("GET".equals(method) && path.matches("^/dev/v1/artifacts/[^/]+/content$")) return PROJECT_READ;
         if ("GET".equals(method) && path.matches("^/dev/v1/artifacts/[^/]+/metadata$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/jobs/[^/]+/cancel$")) return JOB_CANCEL;

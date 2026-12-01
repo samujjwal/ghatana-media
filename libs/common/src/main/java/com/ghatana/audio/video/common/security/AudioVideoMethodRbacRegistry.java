@@ -48,8 +48,6 @@ public final class AudioVideoMethodRbacRegistry {
      * without an explicit source-backed grant remain denied.
      */
     private static final Map<String, Set<String>> METHOD_ROLES = Map.ofEntries(
-        Map.entry("com.ghatana.audio.video.stt.grpc.STTService/Transcribe",
-                Set.of("av:user", "av:admin")),
         Map.entry("com.ghatana.audio.video.stt.grpc.STTService/StreamTranscribe",
                 Set.of("av:user", "av:admin")),
         Map.entry("com.ghatana.audio.video.stt.grpc.STTService/LoadModel", Set.of("av:admin")),
@@ -78,6 +76,7 @@ public final class AudioVideoMethodRbacRegistry {
      * until their exact method policy is source-bound; listing them does not authorize access.
      */
     private static final Set<String> EXPLICIT_DENIED_METHODS = Set.of(
+        "com.ghatana.audio.video.stt.grpc.STTService/Transcribe",
         "com.ghatana.audio.video.stt.grpc.STTService/GetStatus",
         "com.ghatana.audio.video.stt.grpc.STTService/HealthCheck",
         "com.ghatana.audio.video.tts.grpc.TTSService/GetStatus",

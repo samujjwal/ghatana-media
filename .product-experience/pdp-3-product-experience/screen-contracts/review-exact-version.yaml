@@ -329,8 +329,23 @@ actions:
   - media.action.record-review-comment
   - media.action.record-version-review-decision
   - media.action.record-review-follow-up
-actionBindingState: proposed-intent-action-refs;
-  owner-capability-effect-finality-and-interaction-review-pending
+actionBindingState: owner-defined-exact-action-operation-bindings-recorded;
+  independent-review-and-screen-admission-pending; runtime-NOT_ADMITTED
+optionalActionBindings:
+  - actionRef: media.action.record-review-comment
+    ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-287
+    operationRef: media.operation.action.record-review-comment
+    journeyRef: J-21
+    availability: optional action within the exact-version review screen; not a required journey-completion step
+    exactSubject: the owner-issued review case and action target must resolve to the same immutable ArtifactVersionRef selected for this review
+    requestConcurrency: expectedCaseRevision is a nonnegative integer compare-and-set for the review case; it is independent from the opaque artifactVersionId
+    confirmation: require the explicit Record Comment invocation after showing the exact target and append effect
+    success: P1 append result confirms only the exact comment, new caseRevision, and exact-subject currentness (CURRENT or STALE); it never establishes HUMAN_REVIEW_APPROVAL or changes the reviewed version
+    unknownRecovery: keep the same requestId, exact ArtifactVersionRef, reviewCaseId, expectedCaseRevision, and payload; do not issue a second write while outcome is UNKNOWN
+    p2RouteRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedDevelopmentOnlyApiCandidate/supportingRoutes/@id=media.api.dev-review-comment.v1
+    p1EnvelopeParity: NOT_EQUIVALENT; route response adapter and transport verification remain required
+    runtimeAdmission: NOT_ADMITTED
+    journeyAcceptance: OPEN
 actionIntents:
   - inspect the exact version and review scope
   - record a comment

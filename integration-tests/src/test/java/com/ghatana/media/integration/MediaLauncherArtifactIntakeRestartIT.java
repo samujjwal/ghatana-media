@@ -467,6 +467,121 @@ class MediaLauncherArtifactIntakeRestartIT {
     }
 
     @Test
+    void devOnlyUploadCompletionReplaysSameArtifactVersionAcrossRestart() throws Exception {
+        String run = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-dev-upload-replay-" + run;
+        Process launcher = null;
+        Path services = null;
+        Path log = null;
+        try {
+            try (S3Client s3 = s3()) {
+                s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+            }
+            int port;
+            try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
+            Map<String, String> env = devEnvironment(bucket, port);
+            services = Files.createTempDirectory("media-launcher-dev-upload-replay-services-");
+            installChildServiceDescriptors(services);
+            String childClasspath = System.getProperty("media.child.classpath", "");
+            assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
+            String classpath = services + java.io.File.pathSeparator + childClasspath;
+            log = Files.createTempFile("media-launcher-dev-upload-replay-process-", ".log");
+            Set<String> permissions = Set.of(
+                    "media:artifact:create", "media:artifact:write", "media:artifact:read");
+            String devPrincipal = "media-dev-upload-owner-" + run;
+            String token = devOnlyJwt(devPrincipal, TENANT, DEV_JWT_SECRET, permissions);
+            launcher = startLauncher(classpath, env, log);
+            awaitReady(launcher, port);
+
+            byte[] completeBytes = syntheticWav();
+            List<byte[]> chunks = List.of(
+                    java.util.Arrays.copyOfRange(completeBytes, 0, 128),
+                    java.util.Arrays.copyOfRange(completeBytes, 128, 256),
+                    java.util.Arrays.copyOfRange(completeBytes, 256, completeBytes.length));
+            String expectedDigest = sha256(completeBytes);
+            String uploadRequest = """
+                    {"tenantId":"%s","principalId":"%s","fileName":"synthetic.wav",
+                     "contentType":"audio/wav","expectedSizeBytes":%d,
+                     "expectedSha256":"%s","classification":"CONFIDENTIAL",
+                     "retention":"P30D","metadata":{"sourceClockId":"fixture-clock",
+                       "sourceClockMappingEvidenceRef":"fixture-clock-evidence",
+                       "sourceClockTicksPerSecond":16000,"sourceDurationTicks":16000}}
+                    """.formatted(TENANT, devPrincipal, completeBytes.length, expectedDigest);
+            HttpResponse<String> begun = send(port, TENANT, token, "POST", "/api/v1/artifacts/uploads",
+                    uploadRequest, "application/json", "dev-upload-replay-" + run);
+            assertThat(begun.statusCode()).as(begun.body()).isEqualTo(201);
+            String uploadId = JSON.readTree(begun.body()).path("uploadId").asString();
+
+            for (int index = 0; index < chunks.size(); index++) {
+                HttpResponse<String> ack = sendBytes(port, TENANT, token, "PUT",
+                        "/api/v1/artifacts/uploads/" + uploadId + "/chunks/" + index, chunks.get(index));
+                assertThat(ack.statusCode()).as(ack.body()).isEqualTo(200);
+            }
+
+            long artifactCountBefore = countRows(
+                    "SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", TENANT);
+            HttpResponse<String> firstCompletion = send(port, TENANT, token, "POST",
+                    "/dev/v1/artifacts/uploads/" + uploadId + "/completion", "", "application/json", null);
+            assertThat(firstCompletion.statusCode()).as(firstCompletion.body()).isEqualTo(201);
+            JsonNode firstResult = JSON.readTree(firstCompletion.body());
+            assertThat(firstResult.path("operationRef").asString())
+                    .isEqualTo("media.operation-slice.complete-upload");
+            assertThat(firstResult.path("outcome").asString()).isEqualTo("SUCCEEDED");
+            assertThat(firstResult.path("outputs").size()).isEqualTo(1);
+            JsonNode firstVersionReference = firstResult.path("outputs").get(0);
+            assertThat(firstVersionReference.path("artifactType").asString())
+                    .isEqualTo("artifact-version-reference-only-after-owner-confirmed-registration");
+            JsonNode firstVersionPayload = firstVersionReference.path("payload");
+            String artifactId = firstVersionPayload.path("artifactId").asString();
+            String artifactVersionId = firstVersionPayload.path("versionId").asString();
+            assertThat(artifactId).isNotBlank();
+            assertThat(artifactVersionId).isNotBlank().doesNotStartWith("sha256:").isNotEqualTo(expectedDigest);
+            long artifactCountAfterCompletion = countRows(
+                    "SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", TENANT);
+            assertThat(artifactCountAfterCompletion).isEqualTo(artifactCountBefore + 1);
+
+            stopLauncher(launcher);
+            launcher = null;
+            launcher = startLauncher(classpath, env, log);
+            awaitReady(launcher, port);
+
+            HttpResponse<String> replay = send(port, TENANT, token, "POST",
+                    "/dev/v1/artifacts/uploads/" + uploadId + "/completion", "", "application/json", null);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(201);
+            JsonNode replayResult = JSON.readTree(replay.body());
+            assertThat(replayResult.path("operationRef").asString())
+                    .isEqualTo("media.operation-slice.complete-upload");
+            assertThat(replayResult.path("outcome").asString()).isEqualTo("SUCCEEDED");
+            JsonNode replayVersionPayload = replayResult.path("outputs").get(0).path("payload");
+            assertThat(replayVersionPayload.path("artifactId").asString()).isEqualTo(artifactId);
+            assertThat(replayVersionPayload.path("versionId").asString()).isEqualTo(artifactVersionId);
+            assertThat(countRows("SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", TENANT))
+                    .as("replaying DEV_ONLY completion after restart must not register another artifact")
+                    .isEqualTo(artifactCountAfterCompletion);
+        } finally {
+            try {
+                if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            } finally {
+                try {
+                    if (log != null) Files.deleteIfExists(log);
+                } finally {
+                    try {
+                        deleteBucket(bucket);
+                    } finally {
+                        if (services != null && Files.exists(services)) {
+                            try (var paths = Files.walk(services)) {
+                                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                                    try { Files.deleteIfExists(path); } catch (Exception ignored) { }
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void devOnlyIdentityPersistsUploadArtifactAndDiagnosticJobAcrossRestart() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String bucket = "media-dev-finalize-diagnostic-" + run;
@@ -645,6 +760,10 @@ class MediaLauncherArtifactIntakeRestartIT {
         env.put("MEDIA_PROFILE", "dev");
         env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_JWT_SECRET);
+        env.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_DEV_FINALIZE_FEED_TOKEN_KEY");
+        env.put("MEDIA_DEV_FINALIZE_FEED_TOKEN_KEY", "media-dev-finalize-feed-token-key-" + bucket);
+        env.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_DEV_FINALIZE_REDACTION_KEY");
+        env.put("MEDIA_DEV_FINALIZE_REDACTION_KEY", "media-dev-finalize-redaction-key-" + bucket);
         return env;
     }
 
