@@ -2,6 +2,8 @@ package com.ghatana.media.integration;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -21,6 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -35,7 +38,6 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -73,6 +75,15 @@ class MediaDevStructuredCliBatchIT {
 
     @Test
     void builtCliBatchHasTrueFinalityTypedFailuresAndConvergesAcrossLauncherKill() throws Exception {
+        String ffmpeg = MediaDevVoiceJourneySupport.ffmpeg();
+        String ffprobe = MediaDevVoiceJourneySupport.ffprobe();
+        Assumptions.assumeTrue(ffmpeg != null && ffprobe != null,
+                "MEDIA_DEV_RENDER_FFMPEG and MEDIA_DEV_RENDER_FFPROBE must name the DEV_ONLY host tools");
+        assertThat(Path.of(ffmpeg)).as("MEDIA_DEV_RENDER_FFMPEG absolute executable").isAbsolute();
+        assertThat(Files.isExecutable(Path.of(ffmpeg))).isTrue();
+        assertThat(Path.of(ffprobe)).as("MEDIA_DEV_RENDER_FFPROBE absolute executable").isAbsolute();
+        assertThat(Files.isExecutable(Path.of(ffprobe))).isTrue();
+
         String run = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         String tenant = "tenant-dev-cli-batch-" + run;
         String principal = "media-dev-cli-owner-" + run;
@@ -82,8 +93,9 @@ class MediaDevStructuredCliBatchIT {
         Path work = Files.createTempDirectory("media-dev-cli-batch-");
         Path services = work.resolve("services");
         Path log = work.resolve("launcher.log");
-        Path source = work.resolve("source.png");
-        byte[] content = noisePng();
+        Path spool = Files.createDirectories(work.resolve("ffmpeg-job-spool"));
+        Path source = work.resolve("source.wav");
+        byte[] content = sineWav(24);
         Files.write(source, content);
         Process[] launcher = new Process[1];
         Forwarder forwarder = null;
@@ -93,9 +105,9 @@ class MediaDevStructuredCliBatchIT {
             String childClasspath = System.getProperty("media.child.classpath", "");
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
-            Map<String, String> environment = environment(bucket, port);
+            Map<String, String> environment = environment(bucket, port, tenant, principal, ffmpeg, ffprobe, spool);
             launcher[0] = startLauncher(classpath, environment, log);
-            awaitReady(launcher[0], port);
+            awaitReady(launcher[0], port, log);
             forwarder = new Forwarder(port);
             int cliPort = forwarder.port();
             String ownerToken = token(tenant, principal, FULL);
@@ -103,12 +115,18 @@ class MediaDevStructuredCliBatchIT {
             // Seed one real, durable artifact through the installed DEV_ONLY binary. Batch items are
             // deliberately limited to the source-bound job-submit operation; upload is a separate call.
             Cli uploaded = cliCommand(work, cliPort, tenant, principal, ownerToken,
-                    "artifact", "upload", "--file", source.toString(), "--content-type", "image/png",
+                    "artifact", "upload", "--file", source.toString(), "--content-type", "audio/wav",
                     "--classification", "INTERNAL", "--retention", "P30D", "--idempotency-key", "up-" + run);
             assertThat(uploaded.exit).as(uploaded.toString()).isZero();
             String artifactId = uploaded.stdoutJson().path("artifact").path("artifactId").asString();
             assertThat(artifactId).as(uploaded.toString()).isNotBlank();
             assertThat(count("SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", tenant)).isEqualTo(1);
+            Map<Integer, String> sourceArtifacts = new HashMap<>();
+            sourceArtifacts.put(24, artifactId);
+            for (int seed = 25; seed <= 31; seed++) {
+                sourceArtifacts.put(seed, uploadSineSource(
+                        work, cliPort, tenant, principal, ownerToken, run, seed));
+            }
 
             // ---- 1. Closed-schema error and wrong exact-plan confirmation send no job request. ----
             long requestsBeforePreflight = forwarder.requests().size();
@@ -149,24 +167,28 @@ class MediaDevStructuredCliBatchIT {
 
             // ---- 3. A successful item requires a terminal COMPLETED owner readback. ----
             Path completedPlan = batchFile(work, "completed", List.of(
-                    submit("c1", artifactId, "job-complete-a-" + run, 20_000),
-                    submit("c2", artifactId, "job-complete-b-" + run, 20_000)));
+                    submit("c1", sourceArtifacts.get(24), "job-complete-a-" + run, 20_000),
+                    submit("c2", sourceArtifacts.get(25), "job-complete-b-" + run, 20_000)));
             Cli completed = cli(work, cliPort, tenant, principal, ownerToken, completedPlan, 20_000);
             assertThat(completed.exit).as(completed.toString()).isZero();
             JsonNode completedOut = completed.stdoutJson();
+            String outputReadToken = token(tenant, principal,
+                    List.of("media:artifact:read", "media:project:dev:read"));
             assertThat(completedOut.path("items").size()).isEqualTo(2);
             assertThat(statuses(completedOut.path("items"))).containsExactly("SUCCESS", "SUCCESS");
             for (JsonNode item : completedOut.path("items")) {
                 assertThat(item.path("finality").asString()).isEqualTo("COMPLETED");
                 assertThat(item.path("result").path("job").path("status").asString()).isEqualTo("COMPLETED");
                 assertThat(item.path("result").path("job").path("jobId").asString()).isNotBlank();
+                assertTerminalOutputReadback(cliPort, tenant, outputReadToken, item.path("result").path("job"));
             }
             assertThat(completedOut.path("summary").path("success").asBoolean()).isTrue();
             assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant)).isEqualTo(2);
 
             // ---- 4. Lost submit response is UNKNOWN; replaying the unchanged file reconciles the same request. ----
             String stalledRequest = "job-stalled-" + run;
-            Path stalled = batchFile(work, "stalled", List.of(submit("s1", artifactId, stalledRequest, 10_000)));
+            Path stalled = batchFile(work, "stalled", List.of(
+                    submit("s1", sourceArtifacts.get(26), stalledRequest, 10_000)));
             forwarder.stallResponseAfterForward(request -> request.startsWith("POST /api/v1/jobs"), Duration.ofSeconds(8));
             Cli timedOut = cli(work, cliPort, tenant, principal, ownerToken, stalled, 1_500);
             forwarder.clearFault();
@@ -184,13 +206,47 @@ class MediaDevStructuredCliBatchIT {
             assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
                     + stalledRequest + "'", tenant)).isEqualTo(1);
 
+            // ---- 4b. Ctrl-C stops local observation only; the exact request remains reconcilable. ----
+            String interruptedRequest = "job-interrupted-" + run;
+            String notRunRequest = "job-after-interrupt-" + run;
+            Path interrupted = batchFile(work, "interrupted", List.of(
+                    submit("i1", sourceArtifacts.get(27), interruptedRequest, 20_000),
+                    submit("i2", sourceArtifacts.get(28), notRunRequest, 20_000)));
+            long submitsBeforeInterrupt = forwarder.requestsMatching("POST /api/v1/jobs");
+            forwarder.stallResponseAfterForward(request -> request.startsWith("POST /api/v1/jobs"), Duration.ofSeconds(8));
+            RunningCli interruptedCli = startBatchCli(work, cliPort, tenant, principal, ownerToken, interrupted,
+                    "sha256:" + sha256(Files.readAllBytes(interrupted)), 20_000);
+            awaitRequestCount(forwarder, "POST /api/v1/jobs", submitsBeforeInterrupt + 1);
+            assertThat(awaitCount("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                    + interruptedRequest + "'", tenant, 1)).isEqualTo(1);
+            signal(interruptedCli.process(), "SIGINT");
+            Cli interruptedResult = finishCli(interruptedCli, 20);
+            forwarder.clearFault();
+            assertThat(interruptedResult.exit).as(interruptedResult.toString()).isEqualTo(130);
+            JsonNode interruptedItems = interruptedResult.stdoutJson().path("items");
+            assertThat(statuses(interruptedItems)).containsExactly("OUTCOME_UNKNOWN", "NOT_RUN");
+            assertThat(interruptedItems.get(0).path("finality").asString()).isEqualTo("UNKNOWN");
+            assertThat(interruptedItems.get(0).path("resume").path("requestId").asString()).isEqualTo(interruptedRequest);
+            assertThat(forwarder.requestsMatching("POST /api/v1/jobs")).isEqualTo(submitsBeforeInterrupt + 1);
+            assertThat(forwarder.requests()).noneMatch(request -> request.toLowerCase(java.util.Locale.ROOT).contains("cancel"));
+            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                    + notRunRequest + "'", tenant)).isZero();
+            Cli reconciled = cli(work, cliPort, tenant, principal, ownerToken, interrupted, 20_000);
+            assertThat(reconciled.exit).as(reconciled.toString()).isZero();
+            assertThat(statuses(reconciled.stdoutJson().path("items"))).containsExactly("SUCCESS", "SUCCESS");
+            assertThat(reconciled.stdoutJson().path("items").get(0).path("finality").asString()).isEqualTo("COMPLETED");
+            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                    + interruptedRequest + "'", tenant)).isEqualTo(1);
+            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                    + notRunRequest + "'", tenant)).isEqualTo(1);
+
             // ---- 5. Kill the real launcher before the second submit; same-file replay after restart converges. ----
             String firstRequest = "job-kill-a-" + run;
             String secondRequest = "job-kill-b-" + run;
             Path killed = batchFile(work, "killed", List.of(
-                    submit("k1", artifactId, firstRequest, 10_000),
-                    submit("k2", artifactId, secondRequest, 10_000),
-                    submit("k3", artifactId, "job-kill-c-" + run, 10_000)));
+                    submit("k1", sourceArtifacts.get(29), firstRequest, 10_000),
+                    submit("k2", sourceArtifacts.get(30), secondRequest, 10_000),
+                    submit("k3", sourceArtifacts.get(31), "job-kill-c-" + run, 10_000)));
             final Forwarder live = forwarder;
             long submitsBefore = forwarder.requestsMatching("POST /api/v1/jobs");
             forwarder.killBeforeForward(request -> request.startsWith("POST /api/v1/jobs")
@@ -215,7 +271,7 @@ class MediaDevStructuredCliBatchIT {
                     + firstRequest + "'", tenant)).isEqualTo(1);
 
             launcher[0] = startLauncher(classpath, environment, log);
-            awaitReady(launcher[0], port);
+            awaitReady(launcher[0], port, log);
             Cli rerun = cli(work, cliPort, tenant, principal, ownerToken, killed, 20_000);
             assertThat(rerun.exit).as(rerun.toString()).isZero();
             assertThat(statuses(rerun.stdoutJson().path("items"))).containsOnly("SUCCESS");
@@ -266,6 +322,8 @@ class MediaDevStructuredCliBatchIT {
         @Override public String toString() { return "exit=" + exit + " stdout=" + stdout + " stderr=" + stderr; }
     }
 
+    private record RunningCli(Process process, Path stdout, Path stderr, String token) { }
+
     private static Cli cli(Path work, int port, String tenant, String principal, String token, Path batch,
             int requestTimeoutMs) throws Exception {
         return cliWithConfirmation(work, port, tenant, principal, token, batch,
@@ -274,16 +332,25 @@ class MediaDevStructuredCliBatchIT {
 
     private static Cli cliWithConfirmation(Path work, int port, String tenant, String principal, String token,
             Path batch, String confirmation, int requestTimeoutMs) throws Exception {
+        return invokeCli(work, batchCommand(port, tenant, principal, batch, confirmation), token, requestTimeoutMs);
+    }
+
+    private static RunningCli startBatchCli(Path work, int port, String tenant, String principal, String token,
+            Path batch, String confirmation, int requestTimeoutMs) throws Exception {
+        return startCli(work, batchCommand(port, tenant, principal, batch, confirmation), token, requestTimeoutMs);
+    }
+
+    private static List<String> batchCommand(int port, String tenant, String principal, Path batch,
+            String confirmation) throws Exception {
         Path repoRoot = repoRoot();
         Path packageJson = repoRoot.resolve("libs/audio-video-client/package.json");
         String entrypoint = JSON.readTree(Files.readString(packageJson)).path("bin").path("ghatanamedia-api-dev").asString();
         assertThat(entrypoint).isEqualTo("./dist/cli-dev.js");
         Path cli = packageJson.getParent().resolve(entrypoint).normalize();
         assertThat(Files.isRegularFile(cli)).as("build @audio-video/client before running this DEV_ONLY IT").isTrue();
-        List<String> command = new ArrayList<>(List.of("node", cli.toString(), "batch", "run",
+        return new ArrayList<>(List.of("node", cli.toString(), "batch", "run",
                 "--endpoint", "http://127.0.0.1:" + port, "--tenant", tenant, "--principal", principal,
                 "--file", batch.toString(), "--confirm-sha256", confirmation));
-        return invokeCli(work, command, token, requestTimeoutMs);
     }
 
     private static Cli cliCommand(Path work, int port, String tenant, String principal, String token,
@@ -301,6 +368,10 @@ class MediaDevStructuredCliBatchIT {
     }
 
     private static Cli invokeCli(Path work, List<String> command, String token, int requestTimeoutMs) throws Exception {
+        return finishCli(startCli(work, command, token, requestTimeoutMs), 120);
+    }
+
+    private static RunningCli startCli(Path work, List<String> command, String token, int requestTimeoutMs) throws Exception {
         Path out = Files.createTempFile(work, "cli-out-", ".capture");
         Path err = Files.createTempFile(work, "cli-err-", ".capture");
         ProcessBuilder builder = new ProcessBuilder(command);
@@ -310,14 +381,26 @@ class MediaDevStructuredCliBatchIT {
         builder.environment().put("GHATANA_MEDIA_REQUEST_TIMEOUT_MS", Integer.toString(requestTimeoutMs));
         builder.environment().put("GHATANA_MEDIA_BEARER_TOKEN", token);
         Process process = builder.start();
-        if (!process.waitFor(120, TimeUnit.SECONDS)) {
+        return new RunningCli(process, out, err, token);
+    }
+
+    private static Cli finishCli(RunningCli child, int timeoutSeconds) throws Exception {
+        Process process = child.process();
+        if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
             process.destroyForcibly();
-            throw new AssertionError("CLI command exceeded 120 seconds");
+            throw new AssertionError("CLI command exceeded " + timeoutSeconds + " seconds");
         }
-        String stdout = Files.readString(out, StandardCharsets.UTF_8);
-        String stderr = Files.readString(err, StandardCharsets.UTF_8);
-        if (stdout.contains(token) || stderr.contains(token)) throw new AssertionError("CLI emitted credential material");
+        String stdout = Files.readString(child.stdout(), StandardCharsets.UTF_8);
+        String stderr = Files.readString(child.stderr(), StandardCharsets.UTF_8);
+        if (stdout.contains(child.token()) || stderr.contains(child.token())) throw new AssertionError("CLI emitted credential material");
         return new Cli(process.exitValue(), stdout, stderr);
+    }
+
+    private static void signal(Process process, String signal) throws Exception {
+        Process sender = new ProcessBuilder("node", "-e", "process.kill(Number(process.argv[1]), process.argv[2])",
+                Long.toString(process.pid()), signal).start();
+        assertThat(sender.waitFor(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(sender.exitValue()).isZero();
     }
 
     private static Path repoRoot() {
@@ -446,20 +529,99 @@ class MediaDevStructuredCliBatchIT {
         return value;
     }
 
-    private static byte[] noisePng() throws Exception {
-        var image = new java.awt.image.BufferedImage(200, 150, java.awt.image.BufferedImage.TYPE_INT_RGB);
-        Random random = new Random(24);
-        for (int y = 0; y < 150; y++) for (int x = 0; x < 200; x++) image.setRGB(x, y, random.nextInt(0x1000000));
-        var out = new java.io.ByteArrayOutputStream();
-        javax.imageio.ImageIO.write(image, "png", out);
-        return out.toByteArray();
+    private static void awaitRequestCount(Forwarder forwarder, String prefix, long expected) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        while (forwarder.requestsMatching(prefix) < expected && System.nanoTime() < deadline) Thread.sleep(50);
+        assertThat(forwarder.requestsMatching(prefix)).isEqualTo(expected);
+    }
+
+    private static byte[] sineWav(int seed) {
+        int samples = 16_000;
+        byte[] bytes = new byte[44 + samples * 2];
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        buffer.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(bytes.length - 8)
+                .put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16).putShort((short) 1)
+                .putShort((short) 1).putInt(16_000).putInt(32_000).putShort((short) 2).putShort((short) 16)
+                .put("data".getBytes(StandardCharsets.US_ASCII)).putInt(samples * 2);
+        double frequency = 300 + seed * 70;
+        for (int index = 0; index < samples; index++) {
+            buffer.putShort((short) (Math.sin(2 * Math.PI * frequency * index / 16_000.0) * 12_000));
+        }
+        return bytes;
+    }
+
+    private static String uploadSineSource(Path work, int port, String tenant, String principal, String token,
+            String run, int seed) throws Exception {
+        Path source = work.resolve("source-" + seed + ".wav");
+        Files.write(source, sineWav(seed));
+        Cli uploaded = cliCommand(work, port, tenant, principal, token,
+                "artifact", "upload", "--file", source.toString(), "--content-type", "audio/wav",
+                "--classification", "INTERNAL", "--retention", "P30D",
+                "--idempotency-key", "up-" + run + "-" + seed);
+        assertThat(uploaded.exit).as(uploaded.toString()).isZero();
+        return uploaded.stdoutJson().path("artifact").path("artifactId").asString();
+    }
+
+    private static void assertTerminalOutputReadback(int port, String tenant, String token, JsonNode job)
+            throws Exception {
+        JsonNode result = job.path("result");
+        JsonNode outputRefs = result.path("outputVersionRefs");
+        assertThat(outputRefs).as("completed TRANSCODE has one exact output version").hasSize(1);
+        String outputVersionRef = outputRefs.get(0).asString();
+        MediaArtifactVersionReference reference = MediaArtifactVersionReference.parse(outputVersionRef);
+        JsonNode transcodeResult = result.path("transcodeResult");
+        assertThat(transcodeResult.path("operationRef").asString()).isEqualTo("media.deliver.transcode");
+        assertThat(transcodeResult.path("artifactType").asString()).isEqualTo("DELIVERY_PACKAGE");
+        assertThat(transcodeResult.path("result").path("kind").asString()).isEqualTo("DELIVERY_PACKAGE");
+        assertThat(transcodeResult.path("result").path("artifactVersionRef").asString()).isEqualTo(outputVersionRef);
+
+        HttpClient client = HttpClient.newHttpClient();
+        String metadataPath = "/dev/v1/artifacts/" + pathSegment(reference.artifactId())
+                + "/metadata?versionId=" + pathSegment(reference.versionId());
+        HttpResponse<String> metadataResponse = client.send(HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + port + metadataPath))
+                .header("X-Tenant-Id", tenant).header("Authorization", "Bearer " + token).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(metadataResponse.statusCode()).as(metadataResponse.body()).isEqualTo(200);
+        JsonNode metadata = JSON.readTree(metadataResponse.body());
+        JsonNode summary = metadata.path("outputs").get(0).path("payload");
+        assertThat(summary.path("artifactId").asString()).isEqualTo(reference.artifactId());
+        assertThat(summary.path("versionId").asString()).isEqualTo(reference.versionId());
+        assertThat(summary.path("declaredMediaType").asString()).isEqualTo("audio/flac");
+        long declaredBytes = summary.path("declaredByteLength").asLong();
+        assertThat(declaredBytes).isPositive();
+
+        String contentPath = "/dev/v1/artifacts/" + pathSegment(reference.artifactId())
+                + "/content?versionId=" + pathSegment(reference.versionId());
+        HttpResponse<byte[]> contentResponse = client.send(HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + port + contentPath))
+                .header("X-Tenant-Id", tenant).header("Authorization", "Bearer " + token)
+                .header("If-Match", reference.versionId()).GET().build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(contentResponse.statusCode()).as("exact version content readback").isEqualTo(200);
+        byte[] bytes = contentResponse.body();
+        assertThat(bytes).isNotEmpty();
+        assertThat(bytes.length).isEqualTo(declaredBytes);
+        String sha = sha256(bytes);
+        assertThat(contentResponse.headers().firstValue("ETag").orElseThrow())
+                .isEqualTo("\"sha256:" + sha + "\"");
+        JsonNode probe = MediaDevVoiceJourneySupport.probe(bytes, "flac");
+        JsonNode audio = MediaDevVoiceJourneySupport.stream(probe, "audio");
+        assertThat(audio).isNotNull();
+        assertThat(audio.path("codec_name").asString()).isEqualTo("flac");
+        assertThat(probe.path("format").path("duration").asDouble()).isPositive();
+    }
+
+    private static String pathSegment(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private static String sha256(byte[] bytes) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
 
-    private static Map<String, String> environment(String bucket, int port) {
+    private static Map<String, String> environment(String bucket, int port, String tenant, String principal,
+            String ffmpeg, String ffprobe, Path spool) {
         Map<String, String> env = new HashMap<>();
         env.put("MEDIA_RUNTIME_ENABLED", "true");
         env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
@@ -467,7 +629,10 @@ class MediaDevStructuredCliBatchIT {
         env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
         env.put("MEDIA_HTTP_PORT", Integer.toString(port));
-        env.put("MEDIA_LOCAL_PROVIDER_ENABLED", "true");
+        env.put("MEDIA_LOCAL_PROVIDER_ENABLED", "false");
+        env.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg);
+        env.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe);
+        env.put("MEDIA_DEV_FFMPEG_JOB_SPOOL", spool.toString());
         env.put("MEDIA_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
         env.put("MEDIA_POSTGRES_USER", POSTGRES.getUsername());
         env.put("MEDIA_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_LAUNCHER_DB_PASSWORD");
@@ -483,6 +648,12 @@ class MediaDevStructuredCliBatchIT {
         env.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_SECRET");
         env.put("MEDIA_LAUNCHER_ACCESS", LOCALSTACK.getAccessKey());
         env.put("MEDIA_LAUNCHER_SECRET", LOCALSTACK.getSecretKey());
+        env.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_CLI_BATCH_FEED_TOKEN_KEY");
+        env.put("MEDIA_CLI_BATCH_FEED_TOKEN_KEY", "media-cli-batch-feed-token-key-" + bucket);
+        env.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_CLI_BATCH_REDACTION_KEY");
+        env.put("MEDIA_CLI_BATCH_REDACTION_KEY", "media-cli-batch-redaction-key-" + bucket);
+        env.put("MEDIA_FIXTURE_NATIVE_LIFECYCLE_TENANT", tenant);
+        env.put("MEDIA_FIXTURE_NATIVE_LIFECYCLE_PRINCIPAL", principal);
         return env;
     }
 
@@ -493,6 +664,8 @@ class MediaDevStructuredCliBatchIT {
                 MediaLauncherProcessFixtures.Policy.class.getName() + "\n");
         Files.writeString(services.resolve("com.ghatana.media.runtime.MediaRuntimeContracts$MediaProcessingProvider"),
                 MediaLauncherProcessFixtures.Stt.class.getName() + "\n");
+        Files.writeString(services.resolve("com.ghatana.media.runtime.MediaRuntimeContracts$MediaStreamingProvider"),
+                "com.ghatana.media.launcher.LocalMediaRuntimeSupport$DiagnosticStreamingProvider\n");
     }
 
     private static S3Client s3() {
@@ -512,10 +685,13 @@ class MediaDevStructuredCliBatchIT {
         return builder.start();
     }
 
-    private static void awaitReady(Process process, int port) throws Exception {
+    private static void awaitReady(Process process, int port, Path log) throws Exception {
         long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
         while (System.nanoTime() < deadline) {
-            if (!process.isAlive()) throw new AssertionError("MediaLauncher exited: " + process.exitValue());
+            if (!process.isAlive()) {
+                String capturedLog = Files.exists(log) ? Files.readString(log, StandardCharsets.UTF_8) : "(launcher log not found)";
+                throw new AssertionError("MediaLauncher exited: " + process.exitValue() + "\nLauncher log:\n" + capturedLog);
+            }
             try {
                 HttpResponse<String> response = HttpClient.newHttpClient().send(HttpRequest.newBuilder(
                         URI.create("http://127.0.0.1:" + port + "/health/ready")).GET().build(), HttpResponse.BodyHandlers.ofString());

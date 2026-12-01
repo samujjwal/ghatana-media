@@ -540,6 +540,37 @@ class MediaLauncherArtifactIntakeRestartIT {
                     "SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", TENANT);
             assertThat(artifactCountAfterCompletion).isEqualTo(artifactCountBefore + 1);
 
+            // Continue the J-02 completion result into its exact-version inspection.
+            // This DEV_ONLY metadata read uses the opaque version returned by the
+            // owner completion receipt; it must not derive a version from the digest
+            // or turn an unknown recorded disposition into availability.
+            String readOnlyToken = devOnlyJwt(devPrincipal, TENANT, DEV_JWT_SECRET,
+                    Set.of("media:artifact:read", "media:project:dev:read"));
+            String exactMetadataPath = "/dev/v1/artifacts/" + artifactId + "/metadata?versionId="
+                    + java.net.URLEncoder.encode(artifactVersionId, StandardCharsets.UTF_8);
+            HttpResponse<String> exactMetadata = send(port, TENANT, readOnlyToken, "GET",
+                    exactMetadataPath, "", "application/json", null);
+            assertThat(exactMetadata.statusCode()).as(exactMetadata.body()).isEqualTo(200);
+            JsonNode exactInspection = JSON.readTree(exactMetadata.body());
+            assertThat(exactInspection.path("operationRef").asText())
+                    .isEqualTo("media.operation-slice.inspect-artifact-version");
+            assertThat(exactInspection.path("outcome").asText()).isEqualTo("SUCCEEDED");
+            JsonNode exactSummary = exactInspection.path("outputs").get(0).path("payload");
+            assertThat(exactSummary.path("artifactId").asText()).isEqualTo(artifactId);
+            assertThat(exactSummary.path("versionId").asText()).isEqualTo(artifactVersionId);
+            assertThat(exactSummary.path("declaredMediaType").asText()).isEqualTo("audio/wav");
+            assertThat(exactSummary.path("declaredByteLength").asLong()).isEqualTo(completeBytes.length);
+            JsonNode disposition = exactInspection.path("outputs").get(1).path("payload").path("value");
+            assertThat(disposition.path("integrityDisposition").asText()).isEqualTo("UNKNOWN");
+            assertThat(disposition.path("lifecycleDisposition").asText()).isEqualTo("UNKNOWN");
+            assertThat(exactMetadata.body()).doesNotContain(expectedDigest, "objectReference", "sha256:");
+
+            HttpResponse<String> latestAlias = send(port, TENANT, readOnlyToken, "GET",
+                    "/dev/v1/artifacts/" + artifactId + "/metadata?versionId=latest",
+                    "", "application/json", null);
+            assertThat(latestAlias.statusCode()).as(latestAlias.body()).isEqualTo(404);
+            assertThat(latestAlias.body()).contains("NOT_FOUND_IN_CALLER_SCOPE");
+
             stopLauncher(launcher);
             launcher = null;
             launcher = startLauncher(classpath, env, log);
@@ -558,6 +589,17 @@ class MediaLauncherArtifactIntakeRestartIT {
             assertThat(countRows("SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", TENANT))
                     .as("replaying DEV_ONLY completion after restart must not register another artifact")
                     .isEqualTo(artifactCountAfterCompletion);
+
+            HttpResponse<String> replayedExactMetadata = send(port, TENANT, readOnlyToken, "GET",
+                    exactMetadataPath, "", "application/json", null);
+            assertThat(replayedExactMetadata.statusCode()).as(replayedExactMetadata.body()).isEqualTo(200);
+            JsonNode replayedInspection = JSON.readTree(replayedExactMetadata.body());
+            JsonNode replayedSummary = replayedInspection.path("outputs").get(0).path("payload");
+            assertThat(replayedSummary.path("artifactId").asText()).isEqualTo(artifactId);
+            assertThat(replayedSummary.path("versionId").asText()).isEqualTo(artifactVersionId);
+            JsonNode replayedDisposition = replayedInspection.path("outputs").get(1).path("payload").path("value");
+            assertThat(replayedDisposition.path("integrityDisposition").asText()).isEqualTo("UNKNOWN");
+            assertThat(replayedDisposition.path("lifecycleDisposition").asText()).isEqualTo("UNKNOWN");
         } finally {
             try {
                 if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
