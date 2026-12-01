@@ -23,7 +23,7 @@
       "blockers": [
         "Shared pin is unresolved: Media selects 0.1.0 while the Shared source default is 0.1.0-SNAPSHOT; local Maven content is not a public owner artifact pin",
         "Tools pin is unresolved: Media selects 0.1.0-SNAPSHOT while the Tools source default is 0.1.0-rc.1; local Maven content is not a public owner artifact pin",
-        "Generic launcher support remains a direct project dependency in Media launcher and the AWS PostgreSQL provider; the source coordinate is com.ghatana:launcher-support:0.0.1, but no local Maven publication is available"
+        "Generic launcher support remains a direct project dependency in Media launcher and the AWS PostgreSQL provider; the source coordinate is com.ghatana:launcher-support:0.0.1, but no owner-published artifact or pin is available. The JDK 27 local publish attempt failed before publication because launcher-support requests JVM 21 while its Shared dependency variants require JVM 27+; Ghatana root documents Java 21 and exposes no source-defined target-alignment property"
       ],
       "authorityBoundary": "This development profile remains unavailable until each required owner-published artifact and pin is available; local Maven artifacts or source presence do not establish public publication, immutable identity, or owner admission. It never falls back to sibling source."
     },
