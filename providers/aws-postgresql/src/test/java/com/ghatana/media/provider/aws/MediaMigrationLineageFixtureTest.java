@@ -74,7 +74,7 @@ class MediaMigrationLineageFixtureTest {
         }
 
         MigrateResult forward = flyway(ds, null).migrate();
-        assertThat(forward.migrationsExecuted).isEqualTo(43); // includes H2 vendor V052/V053 and V054 target-operation binding.
+        assertThat(forward.migrationsExecuted).isEqualTo(46); // includes H2 vendor V052/V053/V055/V056, V054 target binding, and V057 render ownership.
         String historicalVersionId;
 
         try (Connection connection = ds.getConnection()) {
@@ -139,7 +139,7 @@ class MediaMigrationLineageFixtureTest {
                     "SELECT COUNT(*), SUM(CASE WHEN success THEN 0 ELSE 1 END)"
                             + " FROM flyway_schema_history WHERE version IS NOT NULL")) {
                 history.next();
-                assertThat(history.getLong(1)).isEqualTo(52); // includes H2 vendor V037/V045..V047/V050..V053 plus V054.
+                assertThat(history.getLong(1)).isEqualTo(55); // includes H2 vendor V037/V045..V047/V050..V053/V055/V056 plus V054 and V057.
                 assertThat(history.getLong(2)).isZero();
             }
             assertThat(tableExists(connection, "media_delivery_operations")).isTrue();
@@ -230,7 +230,7 @@ class MediaMigrationLineageFixtureTest {
         }
 
         MigrateResult migrated = flyway(ds, null).migrate();
-        assertThat(migrated.migrationsExecuted).isEqualTo(1);
+        assertThat(migrated.migrationsExecuted).isEqualTo(5); // V053 plus V054, H2 vendor V055/V056, and V057.
         try (Connection connection = ds.getConnection()) {
             String artifactVersionId = column(connection,
                     "SELECT version_id FROM media_artifacts WHERE artifact_id='art-hist'");

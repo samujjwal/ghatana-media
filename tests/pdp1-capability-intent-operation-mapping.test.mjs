@@ -122,12 +122,13 @@ function outputTypes(schema) {
   return found;
 }
 
-function diagnostics(capabilities, operations, { ignoredIssues = () => false } = {}) {
+function diagnostics(capabilities, operations, { ignoredIssues = () => false, onlyCapabilityRef } = {}) {
   const issues = [];
   const fail = (id, check, detail = "mismatch") => issues.push(`${id}: ${check} (${detail})`);
   const ownerLeafIds = new Set(read(".product-experience/pdp-0-product-truth/capability-leaf-review.yaml")
     .ownerCapabilityLeafAdjudication.records.map(({ capabilityRef }) => capabilityRef));
-  const capRows = (capabilities.capabilities ?? []).filter(({ id }) => ownerLeafIds.has(id));
+  const capRows = (capabilities.capabilities ?? []).filter(({ id }) => ownerLeafIds.has(id)
+    && (onlyCapabilityRef === undefined || id === onlyCapabilityRef));
   const actionRows = actionRowsSource;
   const contractRows = operations.capabilityOperationContracts?.records ?? [];
   const capById = new Map(capRows.map((row) => [row.id, row]));
@@ -214,19 +215,35 @@ function diagnostics(capabilities, operations, { ignoredIssues = () => false } =
     } else if (operation.recordKind === "CAPABILITY_TO_EXISTING_OPERATION_BINDING") {
       const refs = operation.canonicalSourceContractRefs ?? [];
       const wireRefs = operation.canonicalWireSchemaRefs ?? [];
-      if (!refs.length || refs.length !== wireRefs.length || refs.length !== (operation.operationRefs ?? []).length) {
+      const operationRefs = operation.operationRefs ?? [];
+      const targetBindings = operation.targetOperationBindings ?? [];
+      const outerSourceRefs = refs.slice(0, operationRefs.length);
+      const targetSourceRefs = refs.slice(operationRefs.length);
+      if (!outerSourceRefs.length || outerSourceRefs.length !== wireRefs.length
+        || outerSourceRefs.length !== operationRefs.length
+        || targetSourceRefs.length !== targetBindings.length
+        || targetSourceRefs.some((ref, index) => ref !== targetBindings[index]?.sourceContractRef)) {
         fail(id, "ordered-source-wire-operation-reference-alignment");
       }
       const resolvedWires = [];
       for (let index = 0; index < wireRefs.length; index++) {
         const wire = resolveSelector(operations, wireRefs[index]);
-        const source = resolveSelector(operations, refs[index]);
-        if (!wire || !source || wire.operationRef !== (operation.operationRefs ?? [])[index]
-          || source.id !== (operation.operationRefs ?? [])[index]) {
+        const source = resolveSelector(operations, outerSourceRefs[index]);
+        if (!wire || !source || wire.operationRef !== operationRefs[index]
+          || source.id !== operationRefs[index]) {
           fail(id, `source-owned-wire-schema[${index}]-resolves-to-declared-operation`);
           continue;
         }
         resolvedWires.push(wire);
+      }
+      for (const binding of targetBindings) {
+        const source = resolveSelector(operations, binding.sourceContractRef);
+        const sourceVersion = source?.contractVersion ?? source?.operationVersion;
+        if (!source || source.id !== binding.operationRef || sourceVersion !== binding.operationVersion
+          || !source.requestSchema
+          || binding.requestSchemaRef !== `${binding.sourceContractRef}/requestSchema`) {
+          fail(id, `target-operation-binding[${binding.operationRef}]-resolves-to-exact-source-schema`);
+        }
       }
       const selectedAction = actionRows.find((action) => action.id === operation.typedInputMappings?.selectedAction?.actionRef);
       validateTypedInputMappings(id, intent, operation, resolvedWires, scalarTypes, selectedAction, {
@@ -343,7 +360,11 @@ function diagnostics(capabilities, operations, { ignoredIssues = () => false } =
       validateProjectOutputContract(id, operation, resolvedWires, fail);
     } else fail(id, "supported-operation-record-kind", operation.recordKind);
   }
-  for (const id of contractByCapability.keys()) if (!capById.has(id)) fail(id, "P0-capability-exists");
+  if (onlyCapabilityRef === undefined) {
+    for (const id of contractByCapability.keys()) if (!capById.has(id)) fail(id, "P0-capability-exists");
+  } else if (contractByCapability.has(onlyCapabilityRef) && !capById.has(onlyCapabilityRef)) {
+    fail(onlyCapabilityRef, "P0-capability-exists");
+  }
   const remainingIssues = issues.filter((issue) => !ignoredIssues(issue));
   return remainingIssues;
 }
@@ -1566,10 +1587,11 @@ test("direct input mappings reject mismatched parameter names and primitive shap
   ), false);
 });
 
-function assertMutationDetected(capabilities, operations, mutate, expectedCheck) {
+function assertMutationDetected(capabilities, operations, mutate, expectedCheck, onlyCapabilityRef) {
   const changed = structuredClone(operations);
   mutate(changed);
-  const issues = diagnostics(capabilities, changed);
+  const issues = diagnostics(capabilities, changed,
+    onlyCapabilityRef === undefined ? undefined : { onlyCapabilityRef });
   assert.ok(issues.some((issue) => issue.includes(expectedCheck)), `expected mutation to be caught by ${expectedCheck}; first issues: ${issues.slice(0, 5).join(" | ")}`);
 }
 
@@ -2800,31 +2822,31 @@ test("all 462 owner-adjudicated PDP-1 mappings preserve P0 capability input, par
     const row = copy.capabilityOperationContracts.records.find(({ capabilityRef }) => capabilityRef === "media.generate.image.image-to-image");
     row.inputSlots[1].required = false;
     row.requestSchema.required = row.requestSchema.required.filter((name) => name !== row.inputSlots[1].slotId);
-  }, "input[1].required");
+  }, "input[1].required", "media.generate.image.image-to-image");
   assertMutationDetected(capabilities, operations, (copy) => {
     const row = copy.capabilityOperationContracts.records.find(({ capabilityRef }) => capabilityRef === "media.generate.image.image-to-image");
     row.inputSlots[1].cardinality = "ZERO_OR_ONE";
-  }, "input[1].cardinality");
+  }, "input[1].cardinality", "media.generate.image.image-to-image");
   assertMutationDetected(capabilities, operations, (copy) => {
     const row = copy.capabilityOperationContracts.records.find(({ capabilityRef }) => capabilityRef === "media.project.create");
     const source = resolveSelector(copy, row.canonicalWireSchemaRefs[0]);
     source.requestSchema.required = source.requestSchema.required.filter((name) => name !== "title");
-  }, "typed-input-mapping-target-requiredness[parameter:title]");
+  }, "typed-input-mapping-target-requiredness[parameter:title]", "media.project.create");
   assertMutationDetected(capabilities, operations, (copy) => {
     const row = copy.capabilityOperationContracts.records.find(({ capabilityRef }) => capabilityRef === "media.project.create");
     const source = resolveSelector(copy, row.canonicalWireSchemaRefs[0]);
     source.resultSchema.properties.outputs.items.oneOf[0].properties.artifactType.const = "wrong-output-identity";
-  }, "ordered-acknowledgment-output-identities-match-explicit-P0-adapter");
+  }, "ordered-acknowledgment-output-identities-match-explicit-P0-adapter", "media.project.create");
   assertMutationDetected(capabilities, operations, (copy) => {
     const row = copy.capabilityOperationContracts.records.find(({ capabilityRef }) => capabilityRef === "media.project.inspect");
     delete row.typedInputMappings.selectedAction;
-  }, "typed-input-selected-action-source-binding");
+  }, "typed-input-selected-action-source-binding", "media.project.inspect");
   assertMutationDetected(capabilities, operations, (copy) => {
     const row = copy.capabilityOperationContracts.records.find(({ capabilityRef }) => capabilityRef === "media.project.inspect");
     const input = row.typedInputMappings.entries.find(({ source }) => source.slotId === "input2");
     input.mappingDisposition = "ACTION_SELECTION_ONLY";
     input.targets = [];
-  }, "typed-input-action-selection-only-source[slot:input2]");
+  }, "typed-input-action-selection-only-source[slot:input2]", "media.project.inspect");
   assertMutationDetected(capabilities, operations, (copy) => {
     const row = copy.capabilityOperationContracts.records.find(({ capabilityRef }) => capabilityRef === "media.artifact.inspect");
     const wire = resolveSelector(copy, row.canonicalWireSchemaRefs[0]);
@@ -2833,7 +2855,8 @@ test("all 462 owner-adjudicated PDP-1 mappings preserve P0 capability input, par
         properties: { artifactType: { const: "rights-retention-and-provenance-references-when-authorized" } },
         required: ["artifactType"],
       };
-  }, "output-mapping-additional-success[1]-maps-an-exact-P0-output-with-matching-requiredness");
+  }, "output-mapping-additional-success[1]-maps-an-exact-P0-output-with-matching-requiredness",
+  "media.artifact.inspect");
 
   if (issues.length) {
     const missingMappingIds = [...new Set(issues.filter((issue) => issue.includes("typed-input-mapping-contract-present")).map((issue) => issue.split(":", 1)[0]))];
@@ -3793,8 +3816,8 @@ test("PXD-145 exact required inputs preserve P0 source types, identity, and alte
 
 // PDP-1 legacy RPC reconciliation is covered in the phase-gated operation mapping suite.
 
-const operations = parse(readFileSync(resolve(root, ".product-experience/pdp-1-domain-data/operations.yaml"), "utf8"));
-const capabilities = parse(readFileSync(resolve(root, ".product-experience/pdp-0-product-truth/capabilities.yaml"), "utf8"));
+const operations = read(OPS_PATH);
+const capabilities = read(CAP_PATH);
 const proto = readFileSync(resolve(root, "modules/intelligence/multimodal-service/src/main/proto/multimodal_service.proto"), "utf8");
 
 const expectedMethods = {

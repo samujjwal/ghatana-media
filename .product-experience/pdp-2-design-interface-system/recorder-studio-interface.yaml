@@ -733,11 +733,35 @@ pdp0AcceptanceCaseProjection:
       presentation: evidence-linked-advice-pane
       denialRecovery: cannot-auto-accept-disallowed-ai-advice
     - id: media.recorder.p2.group.pipe.v1
-      pdp1OperationRefs: [media.recorder.operation.capture.start.v1, media.recorder.operation.scene.compile.v1, media.recorder.operation.render.request.v1]
+      pdp1OperationRefs: [media.recorder.operation.capture.start.v1, media.recorder.operation.scene.compile.v1, media.operation.action.submit-render]
       cases: [MEDIA-REC-P0-AC-035, MEDIA-REC-P0-AC-036, MEDIA-REC-P0-AC-037, MEDIA-REC-P0-AC-038, MEDIA-REC-P0-AC-039]
       surfaceId: media.surface.recorder-orchestrator
       presentation: storyboard-capture-render-review-pipeline
-      denialRecovery: not-technical-qa-pass-by-plan
+      decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+      finalRenderInteraction:
+        operationRef: media.operation.action.submit-render
+        operationVersion: 1
+        transportOperationRef: media.operation.job.submit.v1
+        transportOperationVersion: 1
+        transportCapabilityRef: media.job.submit
+        transportCapabilityRole: generic-job-admission-only
+        targetOperationRightsAndCapabilityChecks: remain-separate-and-must-pass-before-any-render-effect
+        canonicalHttpOperation: {method: POST, path: /api/v2/jobs}
+        targetOperationBinding: [media.operation.action.submit-render, 1]
+        typedRequestRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema
+        planIdentity: [trustedContext.tenantId, planId]
+        planVersion: [planId, fingerprint]
+        sourceSnapshot: [snapshotId, orderedArtifactVersionRefs, snapshotDigest, projectBacked, projectRevisionRef-when-project-backed]
+        renderProfile: one-owner-resolved-reference-with-profileVersion-profileVersionRef-and-configurationDigest
+        stableRequestIdentity: one-explicit-intent-reused-across-replay
+        confirmation: bind-to-exact-actor-target-source-snapshot-and-effect
+        immediateResult: media.operation.job.submit.v1-REQUEST_ACKNOWLEDGED; map-same-requestId-fingerprint-jobId-as-logicalJobId-canonicalStatus-QUEUED-and-original-admission-receipt; include-exact-sourceSnapshotDigest-and-renderProfileRef/versionRef-from-the-accepted-request
+        lostAcknowledgmentRecovery: replay-identical-media.operation.job.submit.v1-request-with-same-requestId-and-fingerprint-to-recover-original-jobId
+        unknownRecovery: authenticate-exact-tenant-and-principal; GET /api/v2/jobs/{jobId} through media.operation-slice.inspect-job@1; require-readback-requestId-and-requestFingerprint-to-match-before-terminal-interpretation; reconcile-the-same-request-and-receipts-before-retry
+        terminalOutput: exactly-one-required-playable-recording; no-partial-success
+        legacyRouteDisposition: POST /api/v1/jobs-remains-unresolved-and-is-not-selected
+        runtimeAdmission: NOT_ADMITTED
+      denialRecovery: keep-the-exact-target-and-request; preserve-unknown-until-authoritative-readback; never-treat-admission-as-render-success-or-delivery
     - id: media.recorder.p2.group.regen.v1
       pdp1OperationRefs: [media.recorder.operation.scene.recapture.v1, media.recorder.operation.run.reconcile.v1, media.recorder.operation.edit.commit.v1]
       cases: [MEDIA-REC-P0-AC-040, MEDIA-REC-P0-AC-041, MEDIA-REC-P0-AC-042, MEDIA-REC-P0-AC-043, MEDIA-REC-P0-AC-044]
@@ -775,7 +799,7 @@ pdp0AcceptanceCaseProjection:
       presentation: trace-linked-run-diagnostics-with-safe-logs
       denialRecovery: no-sensitive-metric-labels
     - id: media.recorder.p2.group.crossplatform.v1
-      pdp1OperationRefs: [media.recorder.operation.capture.probe.v1, media.recorder.operation.render.request.v1]
+      pdp1OperationRefs: [media.recorder.operation.capture.probe.v1, media.operation.action.submit-render]
       cases: [MEDIA-REC-P0-AC-067, MEDIA-REC-P0-AC-068, MEDIA-REC-P0-AC-069, MEDIA-REC-P0-AC-070]
       surfaceId: media.surface.capture-adapters
       presentation: os-provider-codec-profile-and-qualification-screen

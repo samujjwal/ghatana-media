@@ -66,7 +66,35 @@ function resolveSchemaPointer(rootSchema, pointer) {
 export function resolveJobSubmitParameterSchema(operations, capabilityRef, targetOperationRef, targetOperationVersion) {
   const capabilityMatches = operations?.capabilityOperationContracts?.records?.filter((row) => row?.capabilityRef === capabilityRef) ?? [];
   if (capabilityMatches.length !== 1) return { valid: false, reason: "TARGET_CAPABILITY_CONTRACT_NOT_UNIQUE" };
-  const capabilityContract = capabilityMatches[0];
+  const sourceCapabilityContract = capabilityMatches[0];
+  const targetBindings = (sourceCapabilityContract.targetOperationBindings ?? [])
+    .filter((binding) => binding?.operationRef === targetOperationRef);
+  let capabilityContract = sourceCapabilityContract;
+  let targetOperationBinding = null;
+  if (sourceCapabilityContract.asyncSubmissionDisposition === "NOT_SUBMITTABLE_RECURSIVE_SUBMISSION") {
+    if (targetOperationRef === sourceCapabilityContract.sourceOperation || targetBindings.length !== 1) {
+      return { valid: false, reason: "TARGET_OPERATION_NOT_ASYNC_SUBMITTABLE" };
+    }
+    targetOperationBinding = targetBindings[0];
+    if (targetOperationBinding.operationKind !== "COMMAND"
+      || targetOperationBinding.asyncSubmissionDisposition !== "COMMAND_MAY_BE_SUBMITTED"
+      || !Number.isSafeInteger(targetOperationBinding.operationVersion)
+      || targetOperationBinding.operationVersion < 1
+      || !sourceCapabilityContract.canonicalSourceContractRefs?.includes(targetOperationBinding.sourceContractRef)
+      || typeof targetOperationBinding.requestSchemaRef !== "string") {
+      return { valid: false, reason: "TARGET_OPERATION_BINDING_INVALID" };
+    }
+    capabilityContract = {
+      ...sourceCapabilityContract,
+      operationKind: targetOperationBinding.operationKind,
+      operationRefs: [targetOperationBinding.operationRef],
+      operationVersion: targetOperationBinding.operationVersion,
+      asyncSubmissionDisposition: targetOperationBinding.asyncSubmissionDisposition,
+      parameterSchemaDisposition: targetOperationBinding.parameterSchemaDisposition,
+      parameterSchemaSourceRef: targetOperationBinding.parameterSchemaSourceRef,
+      canonicalSourceContractRefs: [targetOperationBinding.sourceContractRef],
+    };
+  }
   if (capabilityContract.operationKind !== "COMMAND"
     || capabilityContract.asyncSubmissionDisposition !== "COMMAND_MAY_BE_SUBMITTED") {
     return { valid: false, reason: "TARGET_OPERATION_NOT_ASYNC_SUBMITTABLE" };
@@ -81,6 +109,9 @@ export function resolveJobSubmitParameterSchema(operations, capabilityRef, targe
   }
   const selected = selectRequestSchema(operations, capabilityContract, targetOperationRef);
   if (!selected) return { valid: false, reason: "TARGET_OPERATION_REQUEST_SCHEMA_UNRESOLVED" };
+  if (targetOperationBinding && selected.requestSchemaRef !== targetOperationBinding.requestSchemaRef) {
+    return { valid: false, reason: "TARGET_OPERATION_REQUEST_SCHEMA_BINDING_MISMATCH" };
+  }
   if (selected.sourceRecord) {
     const sourceVersion = selected.sourceRecord.contractVersion ?? selected.sourceRecord.operationVersion;
     if (sourceVersion !== undefined
@@ -147,6 +178,8 @@ export function resolveJobSubmitParameterSchema(operations, capabilityRef, targe
   return {
     valid: true,
     capabilityContract,
+    sourceCapabilityContract,
+    targetOperationBinding,
     targetOperationRef,
     targetOperationVersion,
     requestSchema: selected.requestSchema,
@@ -310,6 +343,20 @@ export function validateJobSubmitParameterContract(operations, request) {
     requestSchemaRef: selected.requestSchemaRef,
     errors: targetRequestValidation.errors,
   };
+  const confirmationTargetSchema = selected.requestSchema.properties?.explicitConfirmation?.properties?.targetRef;
+  const confirmationObjectTypeBinding = confirmationTargetSchema?.properties?.objectType?.mustEqual;
+  const confirmationIdentityBinding = confirmationTargetSchema?.properties?.identity?.mustEqual;
+  if (confirmationObjectTypeBinding !== undefined || confirmationIdentityBinding !== undefined) {
+    if (confirmationObjectTypeBinding !== "exactTargetRefs[0].objectType"
+      || confirmationIdentityBinding !== "exactTargetRefs[0].identity") {
+      return { valid: false, reason: "TARGET_CONFIRMATION_BINDING_UNSUPPORTED" };
+    }
+    if (targetRequest.explicitConfirmation?.targetRef?.objectType !== targetRequest.exactTargetRefs?.[0]?.objectType
+      || canonicalJson(targetRequest.explicitConfirmation?.targetRef?.identity)
+        !== canonicalJson(targetRequest.exactTargetRefs?.[0]?.identity)) {
+      return { valid: false, reason: "TARGET_CONFIRMATION_TARGET_MISMATCH" };
+    }
+  }
   let canonicalTargetRequest;
   try { canonicalTargetRequest = canonicalJson(targetRequest); }
   catch (error) {

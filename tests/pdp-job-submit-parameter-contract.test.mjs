@@ -124,6 +124,48 @@ function requestFor(capabilityRef, operationRef) {
   return request;
 }
 
+test("PXD-288 target binding admits only submit-render and preserves recursive job.submit denial", () => {
+  const jobSubmitCapability = operations.capabilityOperationContracts.records
+    .find(({ capabilityRef }) => capabilityRef === "media.job.submit");
+  assert.equal(jobSubmitCapability.asyncSubmissionDisposition, "NOT_SUBMITTABLE_RECURSIVE_SUBMISSION");
+  assert.deepEqual(jobSubmitCapability.operationRefs, ["media.operation.job.submit.v1"],
+    "render is allowed by one target-specific binding, not by broadening the generic operation list");
+
+  const renderBinding = resolveJobSubmitParameterSchema(
+    operations, "media.job.submit", "media.operation.action.submit-render", 1);
+  assert.equal(renderBinding.valid, true, JSON.stringify(renderBinding));
+  assert.equal(renderBinding.requestSchemaRef,
+    ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema");
+  assert.deepEqual([...renderBinding.directFields].sort(),
+    ["admittedOperationRef", "destinationOptions", "exactTargetRefs", "explicitConfirmation", "renderProfileRef", "sourceSnapshot"].sort());
+
+  const renderRequest = requestFor("media.job.submit", "media.operation.action.submit-render");
+  assert.equal(renderRequest.typedInputs.length, 0, "submit-render has no target inputN slots");
+  assert.deepEqual(renderRequest.parameters, {}, "submit-render has no operation parameters");
+  assert.deepEqual(renderRequest.directRequestFields.destinationOptions, [],
+    "the recorder specialization explicitly binds an empty delivery scope");
+  assert.equal(validateJobSubmitParameterContract(operations, renderRequest).valid, true);
+
+  for (const mutate of [
+    (candidate) => { delete candidate.directRequestFields.destinationOptions; },
+    (candidate) => { candidate.directRequestFields.destinationOptions = ["media.deliver.profile.social"]; },
+    (candidate) => { candidate.directRequestFields.sourceSnapshot.projectRevisionRef = "project-revision:one"; },
+    (candidate) => { candidate.directRequestFields.sourceSnapshot.projectBacked = true; },
+    (candidate) => { candidate.directRequestFields.explicitConfirmation.targetRef.identity.planId = "other-plan"; },
+  ]) {
+    const candidate = structuredClone(renderRequest);
+    mutate(candidate);
+    assert.equal(validateJobSubmitParameterContract(operations, candidate).valid, false,
+      "omitted/nonempty destinations and both project-revision conditional violations fail closed");
+  }
+
+  const recursiveTarget = resolveJobSubmitParameterSchema(
+    operations, "media.job.submit", "media.operation.job.submit.v1", 1);
+  assert.equal(recursiveTarget.valid, false);
+  assert.equal(recursiveTarget.reason, "TARGET_OPERATION_NOT_ASYNC_SUBMITTABLE",
+    "job.submit remains explicitly unavailable as a recursive target");
+});
+
 test("job submission parameters are dynamically validated against the exact selected capability operation", () => {
   const request = requestFor("media.generate.image.text-to-image", "media.operation.capability.media-generate-image-text-to-image");
   const accepted = validateJobSubmitParameterContract(operations, request);

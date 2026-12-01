@@ -29,6 +29,38 @@ stepOperationBindingSemantics:
   canonicalCaseAuthority: ".product-experience/pdp-0-product-truth/requirements.yaml#recorderStudioProfile/acceptanceClauses"
   canonicalOperationAuthority: ".product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#canonicalOperationProposals/records"
   selectedOperationIs: "An authored intent-only candidate from the group's existing PDP1 proposals, not a transport, admission, callable method, approval, executed product action or receipt"
+  scopedOwnerMappings:
+    - decisionRef: ".product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation"
+      appliesTo: ["media.recorder.p3.flow.pipe.v1", "media.recorder.p3.step.037.v1", "media.recorder.p3.step.039.v1"]
+      selectedExistingOperationRef: "media.operation.action.submit-render"
+      selectedOperationSourceRef: ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render"
+      transportBinding:
+        outerOperationRef: "media.operation.job.submit.v1"
+        outerOperationVersion: 1
+        canonicalHttpOperation: {method: "POST", path: "/api/v2/jobs"}
+        targetOperationRef: "media.operation.action.submit-render"
+        targetOperationVersion: 1
+        typedRequestSchemaRef: ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema"
+        requestTransportBindingRef: ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderFinalRenderBinding/transportBinding"
+        requestTransportShape: "Outer /api/v2/jobs request has typedInputs: []; the exact six target fields occur once in outer directRequestFields and reconstruct the closed submit-render request with requestId."
+        p0SourceSlotBinding:
+          input1: "Existing typed-operation-request envelope projects its operation/profile/policy fields to outer job-submit fields, inputs to typedInputs: [], and directRequestFields to the outer directRequestFields."
+          input2: "Existing idempotency slot projects requestId only; canonical digest is receiver-computed."
+        equalityRules:
+          - "Input1 capabilityRef, operationRef/version, inputs, parameters, profile, fallbackPolicy, deadline, resourceBudget, purpose, purposeRef and directRequestFields must equal the corresponding outer job-submit fields."
+          - "Input2 requestId must equal outer requestId; the reconstructed target request's requestId uses that value."
+          - "Target admittedOperationRef equals outer targetOperationRef; target renderProfileRef equals outer profile.profileRef."
+        immediateResultRef: ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/resultSchema/oneOf/@outcome=REQUEST_ACKNOWLEDGED"
+        admissionResultRef: ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderAdmissionResultMapping"
+        lostAckRecovery: "Repeat the exact media.operation.job.submit.v1 request with the same requestId and fingerprint; recover the original jobId only."
+        exactReadback:
+          operationRef: "media.operation-slice.inspect-job"
+          operationVersion: 1
+          canonicalHttpOperation: {method: "GET", path: "/api/v2/jobs/{jobId}"}
+          predicate: "Authenticate the original tenant/principal and require returned requestId and requestFingerprint to equal the accepted request before interpreting terminal state."
+        legacyV1Disposition: "POST /api/v1/jobs remains an unresolved legacy projection and is not selected."
+        runtimeAdmission: "NOT_ADMITTED"
+      limit: "Exact technical mapping only; runtime and transport remain NOT_ADMITTED; admission is not render completion or delivery"
   noDirectInvocationMeans: "The case is a source observation, legal/policy authority, accessible presentation, local viewer action or definition-only invariant; no unrelated Media effect may be fabricated to make counts pass"
   requiredEvidenceMeaning: "Exact evidence class needed to satisfy PDP0 positive or denial oracle; document state alone does not prove execution"
   policyAndFinality: "Every proposed effect reevaluates tenant/actor/purpose/source/rights and preserves authoritative owner outcome and original request identity before any retry"
@@ -498,10 +530,12 @@ flowContracts:
     reuseExistingJourneyRefs: ["J-09", "J-18", "J-19"]
     pdp2InterfaceGroupRef: "media.recorder.p2.group.pipe.v1"
     entryContract: "Compile storyboard, timing, narration and exact output-profile intents"
-    exitContract: "Measure and compare preview/final semantic content for exact revision"
-    denialRecoveryContract: "Reject unsupported voice, codec, aspect crop or unmeasured QA; keep source"
-    operationSelectionStatus: "STEP_PRIMARY_PROPOSAL_NOT_OWNER_OR_RUNTIME_ADMITTED"
-    operationCandidateRefs: ["media.recorder.operation.capture.start.v1", "media.recorder.operation.scene.compile.v1", "media.recorder.operation.render.request.v1"]
+    exitContract: "Read back exactly one required playable recording from the authoritative terminal job result, then measure and compare preview/final semantic content for the exact revision; delivery remains separate"
+    denialRecoveryContract: "Reject unsupported voice, codec, aspect crop or unmeasured QA; retain the original request identity and reconcile unknown effects before retry"
+    operationSelectionStatus: "PXD-288 technical mapping recorded; independent PDP-3 acceptance, transport and runtime admission remain pending"
+    decisionRef: ".product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation"
+    operationCandidateRefs: ["media.recorder.operation.capture.start.v1", "media.recorder.operation.scene.compile.v1"]
+    selectedOperationRef: "media.operation.action.submit-render"
     caseOracleMode: "LIVE_CANONICAL_PDP0_GIVEN_WHEN_THEN_REJECTION_BY_ACCEPTANCE_CASE_REF"
     stepDisposition: "DEFINITION_ONLY_STEP_DISPATCH_UNBOUND_NOT_ADMITTED"
     consequencePolicy: "DENIAL_UNAVAILABLE_ABSTAINED_AND_UNKNOWN_OUTCOME_NEVER_SUCCESS"
@@ -527,7 +561,9 @@ flowContracts:
         acceptanceCaseRef: "MEDIA-REC-P0-AC-037"
         order: 3
         bindingDisposition: "PROPOSED_PRIMARY_OPERATION_NOT_RUNTIME_ADMITTED"
-        primaryPdp1OperationRef: "media.recorder.operation.render.request.v1"
+        primaryPdp1OperationRef: "media.operation.action.submit-render"
+        decisionRef: ".product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation"
+        operationVersion: 1
         inheritedEffectBoundary: "CANONICAL_PRODUCT_STATE_CHANGE"
         requiredSourceEvidenceClass: "SOURCE_BOUND_RENDER_RECEIPT"
       -
@@ -542,7 +578,9 @@ flowContracts:
         acceptanceCaseRef: "MEDIA-REC-P0-AC-039"
         order: 5
         bindingDisposition: "PROPOSED_PRIMARY_OPERATION_NOT_RUNTIME_ADMITTED"
-        primaryPdp1OperationRef: "media.recorder.operation.render.request.v1"
+        primaryPdp1OperationRef: "media.operation.action.submit-render"
+        decisionRef: ".product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation"
+        operationVersion: 1
         inheritedEffectBoundary: "CANONICAL_PRODUCT_STATE_CHANGE"
         requiredSourceEvidenceClass: "SOURCE_BOUND_RENDER_RECEIPT"
   -
@@ -858,7 +896,7 @@ flowContracts:
     exitContract: "Disclose supported combinations and writer/cutover state"
     denialRecoveryContract: "Return unsupported profile or fenced recovery; never simulate cross-platform support"
     operationSelectionStatus: "STEP_PRIMARY_PROPOSAL_NOT_OWNER_OR_RUNTIME_ADMITTED"
-    operationCandidateRefs: ["media.recorder.operation.capture.probe.v1", "media.recorder.operation.render.request.v1"]
+    operationCandidateRefs: ["media.recorder.operation.capture.probe.v1", "media.operation.action.submit-render"]
     caseOracleMode: "LIVE_CANONICAL_PDP0_GIVEN_WHEN_THEN_REJECTION_BY_ACCEPTANCE_CASE_REF"
     stepDisposition: "DEFINITION_ONLY_STEP_DISPATCH_UNBOUND_NOT_ADMITTED"
     consequencePolicy: "DENIAL_UNAVAILABLE_ABSTAINED_AND_UNKNOWN_OUTCOME_NEVER_SUCCESS"

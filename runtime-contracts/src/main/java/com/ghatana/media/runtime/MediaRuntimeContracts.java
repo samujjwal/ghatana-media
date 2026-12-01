@@ -54,7 +54,8 @@ public final class MediaRuntimeContracts {
     /** Logical job outcome and observation; OUTCOME_UNKNOWN is never a replay or failure signal. */
     public enum JobStatus { ACCEPTED, RUNNING, OUTCOME_UNKNOWN, COMPLETED, FAILED, CANCELLED }
     public enum CancellationOutcome { CONFIRMED, REQUESTED_UNCONFIRMED, UNSUPPORTED }
-    public enum JobType { TRANSCODE, SPEECH_TO_TEXT, TEXT_TO_SPEECH, VISION, MULTIMODAL }
+    public enum JobType { TRANSCODE, SPEECH_TO_TEXT, TEXT_TO_SPEECH, VISION, MULTIMODAL, RENDER }
+    public enum AttemptExecutionKind { PROVIDER, LOCAL_RENDER }
     public enum JobAttemptStatus { DISPATCH_INTENT, RUNNING, COMPLETED, FAILED, OUTCOME_UNKNOWN }
     public enum StreamKind { AUDIO, VIDEO, MULTIMODAL }
     public enum StreamState { OPEN, CONNECTED, DEGRADED, DRAINING, CLOSED, FAILED }
@@ -696,15 +697,24 @@ public final class MediaRuntimeContracts {
             tenantId = required(tenantId, "tenantId");
             principalId = required(principalId, "principalId");
             correlationId = required(correlationId, "correlationId");
-            artifactId = required(artifactId, "artifactId");
+            jobType = java.util.Objects.requireNonNull(jobType, "jobType");
+            artifactId = optional(artifactId);
+            if (artifactId.isBlank() && jobType != JobType.RENDER) {
+                throw new IllegalArgumentException("artifactId is required except for a render job before output exists");
+            }
+            if (jobType == JobType.RENDER && !artifactId.isBlank()) {
+                throw new IllegalArgumentException("render jobs cannot claim an output artifact before rendering");
+            }
             if (expectedArtifactVersion == null) {
                 expectedArtifactVersion = "";
             } else {
                 expectedArtifactVersion = required(expectedArtifactVersion, "expectedArtifactVersion");
                 new ArtifactVersion(expectedArtifactVersion);
             }
-            jobType = java.util.Objects.requireNonNull(jobType, "jobType");
             providerHint = optional(providerHint);
+            if (jobType == JobType.RENDER && !providerHint.isBlank()) {
+                throw new IllegalArgumentException("render jobs do not select a provider");
+            }
             parameters = immutableJsonObject(parameters == null ? Map.of() : parameters);
             governanceContext = governanceContext == null
                     ? MediaGovernanceContext.compatibilityDefault() : governanceContext;
@@ -1714,6 +1724,137 @@ public final class MediaRuntimeContracts {
         }
     }
 
+    /** Tenant-scoped exact identity of the resolved plan submitted for a final render. */
+    public record RenderPlanVersionRef(String tenantId, String planId, String fingerprint) {
+        public RenderPlanVersionRef {
+            tenantId = required(tenantId, "tenantId");
+            planId = required(planId, "planId");
+            fingerprint = requirePrefixedSha256(fingerprint, "plan fingerprint");
+        }
+    }
+
+    /** One immutable source version retained in the ordered render source snapshot. */
+    public record RenderSourceArtifactVersionRef(String tenantId, String artifactId, String versionId) {
+        public RenderSourceArtifactVersionRef {
+            tenantId = required(tenantId, "tenantId");
+            artifactId = required(artifactId, "artifactId");
+            versionId = requireOpaqueArtifactVersionId(versionId);
+        }
+    }
+
+    /** Exact ordered host-resolved source versions and project binding for one render. */
+    public record RenderSourceSnapshot(
+            String snapshotId,
+            List<RenderSourceArtifactVersionRef> artifactVersionRefs,
+            String snapshotDigest,
+            boolean projectBacked,
+            String projectRevisionRef) {
+        public RenderSourceSnapshot {
+            snapshotId = boundedSnapshotText(snapshotId, "snapshotId", 256);
+            artifactVersionRefs = List.copyOf(java.util.Objects.requireNonNull(
+                    artifactVersionRefs, "artifactVersionRefs"));
+            if (artifactVersionRefs.isEmpty()) {
+                throw new IllegalArgumentException("render source snapshot requires exact artifact versions");
+            }
+            snapshotDigest = requirePrefixedSha256(snapshotDigest, "source snapshot digest");
+            projectRevisionRef = optionalSnapshotText(projectRevisionRef, "projectRevisionRef", 512);
+            if (projectBacked == projectRevisionRef.isBlank()) {
+                throw new IllegalArgumentException(
+                        "project-backed render snapshots require exactly one project revision reference");
+            }
+        }
+    }
+
+    /** Owner-resolved immutable render profile identity, version, and canonical configuration digest. */
+    public record RenderProfileVersionRef(
+            String profileRef, String profileVersion, String profileVersionRef, String configurationDigest) {
+        public RenderProfileVersionRef {
+            profileRef = boundedSnapshotText(profileRef, "profileRef", 384);
+            profileVersion = boundedSnapshotText(profileVersion, "profileVersion", 128);
+            profileVersionRef = boundedSnapshotText(profileVersionRef, "profileVersionRef", 512);
+            configurationDigest = requirePrefixedSha256(configurationDigest, "render profile configuration digest");
+        }
+    }
+
+    /**
+     * Immutable accepted request snapshot for the existing submit-render job operation. The caller must supply
+     * the already validated closed request and generic job-submit typed input; this record preserves those exact
+     * inputs together with their typed plan, source, profile, authority, and single output-slot identities.
+     */
+    public record RenderSubmissionSnapshot(
+            String version,
+            String requestId,
+            String requestFingerprint,
+            String targetOperationRef,
+            long targetOperationVersion,
+            RenderPlanVersionRef resolvedPlan,
+            RenderSourceSnapshot sourceSnapshot,
+            Map<String, Object> explicitConfirmation,
+            RenderProfileVersionRef renderProfile,
+            List<Map<String, Object>> typedInputs,
+            List<Object> destinationOptions,
+            Map<String, Object> resolvedPurposeAndRightsDecisionRefs,
+            String outputSlotId) {
+        public static final String VERSION = "media.recorder.render-submission-snapshot.v1";
+        public static final String OPERATION_REF = "media.operation.action.submit-render";
+
+        public RenderSubmissionSnapshot {
+            if (!VERSION.equals(version)) throw new IllegalArgumentException("unsupported render submission snapshot version");
+            requestId = boundedSnapshotText(requestId, "requestId", 128);
+            requestFingerprint = requireSha256(requestFingerprint);
+            if (!OPERATION_REF.equals(targetOperationRef) || targetOperationVersion != 1) {
+                throw new IllegalArgumentException("render snapshot must bind submit-render v1");
+            }
+            resolvedPlan = java.util.Objects.requireNonNull(resolvedPlan, "resolvedPlan");
+            sourceSnapshot = java.util.Objects.requireNonNull(sourceSnapshot, "sourceSnapshot");
+            String resolvedTenantId = resolvedPlan.tenantId();
+            if (sourceSnapshot.artifactVersionRefs().stream()
+                    .anyMatch(reference -> !resolvedTenantId.equals(reference.tenantId()))) {
+                throw new IllegalArgumentException("render source versions must share the resolved plan tenant");
+            }
+            explicitConfirmation = immutableJsonObject(java.util.Objects.requireNonNull(
+                    explicitConfirmation, "explicitConfirmation"));
+            if (explicitConfirmation.isEmpty()) {
+                throw new IllegalArgumentException("render snapshot requires host-observed explicit confirmation");
+            }
+            renderProfile = java.util.Objects.requireNonNull(renderProfile, "renderProfile");
+            List<Map<String, Object>> inputCopy = new ArrayList<>();
+            for (Map<String, Object> typedInput : java.util.Objects.requireNonNull(typedInputs, "typedInputs")) {
+                inputCopy.add(immutableJsonObject(typedInput));
+            }
+            if (inputCopy.size() != 2) {
+                throw new IllegalArgumentException("submit-render snapshot requires the two canonical job-submit inputs");
+            }
+            typedInputs = List.copyOf(inputCopy);
+            destinationOptions = List.copyOf(java.util.Objects.requireNonNull(
+                    destinationOptions, "destinationOptions"));
+            if (!destinationOptions.isEmpty()) {
+                throw new IllegalArgumentException("submit-render does not enqueue delivery destinations");
+            }
+            resolvedPurposeAndRightsDecisionRefs = immutableJsonObject(java.util.Objects.requireNonNull(
+                    resolvedPurposeAndRightsDecisionRefs, "resolvedPurposeAndRightsDecisionRefs"));
+            if (resolvedPurposeAndRightsDecisionRefs.isEmpty()) {
+                throw new IllegalArgumentException("render snapshot requires resolved purpose and rights references");
+            }
+            outputSlotId = boundedSnapshotText(outputSlotId, "outputSlotId", 128);
+        }
+
+        @Override public Map<String, Object> explicitConfirmation() {
+            return immutableJsonObject(explicitConfirmation);
+        }
+        @Override public List<Map<String, Object>> typedInputs() {
+            List<Map<String, Object>> copy = new ArrayList<>();
+            typedInputs.forEach(value -> copy.add(immutableJsonObject(value)));
+            return List.copyOf(copy);
+        }
+        @Override public List<Object> destinationOptions() {
+            return List.copyOf(destinationOptions);
+        }
+        @Override public Map<String, Object> resolvedPurposeAndRightsDecisionRefs() {
+            return immutableJsonObject(resolvedPurposeAndRightsDecisionRefs);
+        }
+    }
+
     /**
      * Typed child-dispatch boundary handed to an admitted multimodal provider inside its
      * fenced attempt. The runtime implements this over the canonical job store and the
@@ -1781,9 +1922,15 @@ public final class MediaRuntimeContracts {
             requestId = required(requestId, "requestId");
             tenantId = required(tenantId, "tenantId");
             principalId = required(principalId, "principalId");
-            artifactId = required(artifactId, "artifactId");
             jobType = java.util.Objects.requireNonNull(jobType, "jobType");
+            artifactId = optional(artifactId);
+            if (artifactId.isBlank() && jobType != JobType.RENDER) {
+                throw new IllegalArgumentException("artifactId is required except for a render job before output exists");
+            }
             providerId = optional(providerId);
+            if (jobType == JobType.RENDER && (!artifactId.isBlank() || !providerId.isBlank())) {
+                throw new IllegalArgumentException("render jobs cannot claim an output artifact or provider");
+            }
             status = java.util.Objects.requireNonNull(status, "status");
             createdAt = createdAt == null ? Instant.now() : createdAt;
             result = Map.copyOf(result == null ? Map.of() : result);
@@ -1992,22 +2139,49 @@ public final class MediaRuntimeContracts {
             String tenantId, String jobId, String requestId, int attemptNumber,
             long fencingToken, String requestFingerprint, String providerId,
             String providerOperationId, String providerReceiptId, AttemptFinality finality,
-            String resultDigest, String provenanceDigest, Instant observedAt) {
+            String resultDigest, String provenanceDigest, Instant observedAt,
+            AttemptExecutionKind executionKind, String outputSlotId) {
+        /** Compatibility constructor for provider-owned attempts. */
+        public ProcessingAttempt(
+                String tenantId, String jobId, String requestId, int attemptNumber,
+                long fencingToken, String requestFingerprint, String providerId,
+                String providerOperationId, String providerReceiptId, AttemptFinality finality,
+                String resultDigest, String provenanceDigest, Instant observedAt) {
+            this(tenantId, jobId, requestId, attemptNumber, fencingToken, requestFingerprint, providerId,
+                    providerOperationId, providerReceiptId, finality, resultDigest, provenanceDigest,
+                    observedAt, AttemptExecutionKind.PROVIDER, "");
+        }
+
         public ProcessingAttempt {
             tenantId = required(tenantId, "tenantId");
             jobId = required(jobId, "jobId");
             requestId = required(requestId, "requestId");
             if (attemptNumber < 1 || fencingToken < 1) throw new IllegalArgumentException("attempt and fencing token must be positive");
             requestFingerprint = requireSha256(requestFingerprint);
-            providerId = required(providerId, "providerId");
+            executionKind = java.util.Objects.requireNonNull(executionKind, "executionKind");
+            providerId = optional(providerId);
             providerOperationId = optional(providerOperationId);
             providerReceiptId = optional(providerReceiptId);
+            outputSlotId = optionalSnapshotText(outputSlotId, "outputSlotId", 128);
+            if (executionKind == AttemptExecutionKind.PROVIDER) {
+                providerId = required(providerId, "providerId");
+                if (!outputSlotId.isBlank()) {
+                    throw new IllegalArgumentException("provider attempts cannot bind a local render output slot");
+                }
+            } else if (!providerId.isBlank() || !providerOperationId.isBlank() || !providerReceiptId.isBlank()
+                    || outputSlotId.isBlank()) {
+                throw new IllegalArgumentException(
+                        "local render attempts require an output slot and cannot carry provider identity");
+            }
             finality = java.util.Objects.requireNonNull(finality, "finality");
             resultDigest = optional(resultDigest);
             provenanceDigest = optional(provenanceDigest);
         }
 
         public ProviderAttemptQuery query() {
+            if (executionKind != AttemptExecutionKind.PROVIDER) {
+                throw new IllegalStateException("local render attempts do not have a provider query identity");
+            }
             if (providerOperationId.isBlank() || providerReceiptId.isBlank()) {
                 throw new IllegalStateException("attempt has no persisted provider operation and receipt identity");
             }
@@ -2668,6 +2842,18 @@ public final class MediaRuntimeContracts {
             }
             return create(job, submissionDigest, sttSnapshot, multimodalSnapshot);
         }
+        /**
+         * Creates or replays the canonical RENDER job and its immutable validated submit-render snapshot.
+         * Stores without render snapshot persistence fail closed; this is not a second request ledger.
+         */
+        default ProcessingJob createRenderJob(
+                ProcessingJob job, String submissionDigest, RenderSubmissionSnapshot renderSnapshot) {
+            throw new UnsupportedOperationException("durable render submission snapshot persistence is not supported");
+        }
+        /** Reconstructs the exact accepted submit-render request for restart and replay. */
+        default Optional<RenderSubmissionSnapshot> findRenderSubmissionSnapshot(String tenantId, String jobId) {
+            throw new UnsupportedOperationException("durable render submission snapshot readback is not supported");
+        }
         /** Whether this store can atomically persist the accepted event with a newly-created job. */
         default boolean supportsAtomicAcceptedLifecycleEvent() { return false; }
         /** Reads one job by its tenant-scoped idempotent request identity. */
@@ -2728,9 +2914,36 @@ public final class MediaRuntimeContracts {
                 int attemptNumber, String requestFingerprint) {
             throw new UnsupportedOperationException("atomic running transition and attempt creation is not supported");
         }
+        /**
+         * Atomically records the canonical local-render attempt and its stable output slot before mux dispatch.
+         * The lease fence is checked by the same job/attempt owner; no provider identity is created.
+         */
+        default AttemptStart startRenderAttempt(
+                ProcessingJob accepted, ProcessingJob running, JobLease lease,
+                int attemptNumber, String requestFingerprint, String outputSlotId) {
+            throw new UnsupportedOperationException("atomic local-render attempt start is not supported");
+        }
         default ProcessingAttempt recordProviderReceipt(
                 ProcessingAttempt attempt, JobLease lease, String providerOperationId, String providerReceiptId) {
             throw new UnsupportedOperationException("provider receipt persistence is not supported");
+        }
+        /**
+         * Atomically finalizes one source-defined recorder output on the existing LOCAL_RENDER attempt.
+         * The store verifies its current job/attempt fence and persisted artifact version before writing the
+         * typed recorder result, output association, and canonical completion event. This is not a PUBLISHED
+         * claim; callers must still perform authoritative result and current-rights readback before disclosure.
+         * Finalization evidence is an internal host boundary: never construct it from caller-supplied request fields;
+         * populate it only from the admitted decoder/probe and current source-rights authority results.
+         */
+        default ProcessingJob commitRecorderRenderFinalOutcome(
+                ProcessingJob expected, ProcessingAttempt attempt, JobLease lease,
+                MediaRecorderRenderContracts.FinalizationEvidence evidence, MediaLifecycleEvent lifecycleEvent) {
+            throw new UnsupportedOperationException("canonical recorder render finalization is not supported");
+        }
+        /** Exact terminal recorder result after canonical job, attempt-output, and artifact readback. */
+        default Optional<MediaRecorderRenderContracts.RecorderRenderResult> findRecorderRenderResult(
+                String tenantId, String jobId) {
+            throw new UnsupportedOperationException("canonical recorder render result readback is not supported");
         }
         /** Atomically persists the exact attempt observation, terminal job state, and lifecycle outbox row. */
         default ProcessingJob commitFinalOutcome(
@@ -3528,16 +3741,47 @@ public final class MediaRuntimeContracts {
         return value.trim();
     }
 
+    private static String boundedSnapshotText(String value, String field, int maximumLength) {
+        String normalized = required(value, field);
+        if (!normalized.equals(value) || normalized.length() > maximumLength
+                || normalized.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException(field + " is malformed or too long");
+        }
+        return normalized;
+    }
+
+    private static String optionalSnapshotText(String value, String field, int maximumLength) {
+        if (value == null || value.isBlank()) return "";
+        return boundedSnapshotText(value, field, maximumLength);
+    }
+
+    private static String requirePrefixedSha256(String value, String field) {
+        String normalized = required(value, field);
+        if (!normalized.matches("sha256:[0-9a-f]{64}")) {
+            throw new IllegalArgumentException(field + " must be sha256:<64 lowercase hex>");
+        }
+        return normalized;
+    }
+
     private static void validateCanonicalTargetOperation(
             JobType jobType, String operationRef, Long operationVersion) {
-        if (operationRef == null && operationVersion == null) return;
+        if (operationRef == null && operationVersion == null) {
+            if (jobType == JobType.RENDER) {
+                throw new IllegalArgumentException("RENDER jobs must bind submit-render v1");
+            }
+            return;
+        }
         if (operationRef == null || operationVersion == null) {
             throw new IllegalArgumentException(
                     "canonical target operation reference and version must be supplied together");
         }
-        if (jobType != JobType.VISION && jobType != JobType.MULTIMODAL) {
+        if (jobType == JobType.RENDER) {
+            if (!"media.operation.action.submit-render".equals(operationRef) || operationVersion != 1L) {
+                throw new IllegalArgumentException("RENDER jobs must bind submit-render v1");
+            }
+        } else if (jobType != JobType.VISION && jobType != JobType.MULTIMODAL) {
             throw new IllegalArgumentException(
-                    "canonical target operation binding is only valid for VISION or MULTIMODAL jobs");
+                    "canonical target operation binding is only valid for VISION, MULTIMODAL, or RENDER jobs");
         }
         if (operationRef.isBlank() || !operationRef.equals(operationRef.trim()) || operationRef.length() > 192) {
             throw new IllegalArgumentException(

@@ -13,7 +13,12 @@ java {
 }
 
 dependencies {
-    val sharedVersion = providers.gradleProperty("ghatana.shared.version").get()
+    val dependencyProfile = providers.gradleProperty("ghatana.media.dependencyProfile")
+        .orElse("DEV_SOURCE_COMPOSITE").get()
+    val artifactOnly = dependencyProfile == "DEV_ARTIFACT_ONLY"
+    val sharedVersion = providers.gradleProperty(
+        if (artifactOnly) "ghatana.media.dev.shared.version" else "ghatana.shared.version"
+    ).get()
 
     api(project(":services:media:runtime-contracts"))
     implementation(project(":services:media:modules:infrastructure:messaging"))
@@ -24,7 +29,13 @@ dependencies {
     implementation("com.ghatana.platform:messaging:$sharedVersion")
     implementation("com.ghatana.platform:governance:$sharedVersion")
     implementation("com.ghatana.platform:security:$sharedVersion")
-    implementation(project(":platform:java:launcher-support"))
+    if (artifactOnly) {
+        implementation("com.ghatana:launcher-support:${providers.gradleProperty("ghatana.media.dev.launcherSupport.version").get()}")
+    } else if (dependencyProfile == "DEV_SOURCE_COMPOSITE") {
+        implementation(project(":platform:java:launcher-support"))
+    } else {
+        throw GradleException("launcher-support is not admitted for dependency profile $dependencyProfile")
+    }
     implementation(platform(libs.jackson.bom))
     implementation(libs.jackson.databind)
     implementation(libs.hikaricp)

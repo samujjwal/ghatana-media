@@ -32,6 +32,44 @@ objects:
     identity: [tenantId, runId]
     relationships: [canonical-ProcessingJob-tenant-jobId, exact-JobAttempt-tenant-jobId-attemptId]
     fields: [sourceProjectRevision, planFingerprint, sceneResultRefs, runtimeQualificationRef, policyDecisionRefs, traceContext, effectReceipts]
+    finalRenderPlanBinding:
+      decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+      canonicalPlanRef: media.domain.resolved-plan
+      exactTargetIdentity:
+        ownerIdentityRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.resolved-plan
+        identityTuple: [trustedContext.tenantId, planId]
+        exactVersionTuple: [planId, fingerprint]
+        equality: exactVersionTuple.planId-must-equal-identityTuple.planId
+      binds: [ordered-scene-run-refs, exact-capture-narration-caption-and-credit-version-refs, rational-clock-and-timebase, duration, output-policy, render-profile-ref-and-version]
+      sourceSnapshot:
+        owner: existing-immutable-media.domain.resolved-plan-and-media.domain.artifact-version-owners
+        fields: [snapshotId, orderedArtifactVersionRefs, snapshotDigest, projectBacked, projectRevisionRef-when-project-backed]
+        artifactVersionIdentityRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version
+        tenantRule: every-artifact-version.tenantId-equals-authenticated-trustedContext.tenantId
+        digest: sha256-of-canonical-json-v1-over-snapshotId-orderedArtifactVersionRefs-projectBacked-and-projectRevisionRef-when-present
+        canonicalization: UTF-8 JSON with lexicographically sorted object keys, no insignificant whitespace, exact array order preserved, UTF-8 strings, and integer-only numeric fields; digest covers canonical bytes and is recomputed by the host
+        projectRule: projectRevisionRef-is-required-only-when-projectBacked-is-true; false-does-not-assert-a-project-revision
+      renderProfileVersion:
+        owner: media.recorder.value.render-profile.v1
+        identityTuple: [trustedContext.tenantId, projectId, revisionId, profileId, profileVersion]
+        profileVersionRef: exact-owner-reference-to-that-complete-identity-tuple
+        configurationDigest: sha256-of-canonical-json-v1-over-the-immutable-profile-identity-and-all-declared-profile-fields
+        callerDigest: untrusted-until-recomputed-by-the-profile-owner
+      durableJobSnapshot:
+        id: media.processing-job.recorder-render-submission-snapshot.v1
+        storageOwner: media.domain.processing-job
+        relationshipRef: .product-experience/pdp-1-domain-data/relationships.yaml#relationships/@id=media.rel.job-plan
+        persistence: immutable-extension-of-the-existing-media.operation.job.submit.v1-acceptedRequestSnapshot-bound-to-the-canonical-tenantId-jobId
+        fields: [requestId, requestFingerprint, targetOperationRef, targetOperationVersion, resolvedPlanRef, resolvedPlanVersion, sourceSnapshot, explicitConfirmation, renderProfileRef, renderProfileVersion, typedInputs, resolvedPurposeAndRightsDecisionRefs]
+        targetOperation: [media.operation.action.submit-render, 1]
+        targetPlanIdentity: [tenantId, planId]
+        targetPlanVersion: [planId, fingerprint]
+        inputEquality: typedInputs-artifact-version-tuples-equal-sourceSnapshot.artifactVersionRefs-in-identical-order
+        replay: same-tenant-principal-operation-requestId-and-fingerprint-returns-this-same-snapshot-and-job; different-fingerprint-conflicts
+        noSecondOwner: true
+      requiredOutputSlots: exactly-one-final-playable-recording
+      partialSuccessAllowed: false
+      immutablePerJob: true
     negative: [new-job-on-same-idempotent-retry, outcome-unknown-blind-replay, duplicate-runtime-writer]
 derivation:
   cacheKey: [sourceDigest, sceneSemanticDigest, projectRevisionId, providerQualificationFingerprint, rightsPolicyFingerprint, renderProfile]
@@ -160,9 +198,16 @@ derivedValueObjects:
     classification: SCOPED_PROJECTION_OF_EXISTING_MEDIA_DOMAIN_NOT_NEW_INDEPENDENT_STORE
   - id: media.recorder.value.render-profile.v1
     identity: [tenantId, projectId, revisionId, profileId, profileVersion]
-    fields: [resolution, frameRateRational, aspectRatioRational, codecProfileRef, colorSpace, audioMixProfileRef, accessibilityProfile, qualityThresholds, resourceBudget, licensingDecisionRef]
+    fields: [resolution, containerProfileRef, frameRateRational, frameRateModeRef, aspectRatioRational, timebaseRef, durationPolicyRef, codecProfileRef, colorSpace, audioMixProfileRef, captionTreatmentRef, creditTreatmentRef, accessibilityProfile, qualityThresholds, maxOutputBytes, resourceBudget, licensingDecisionRef, outputSlotRefs]
     acceptanceCaseRefs: [MEDIA-REC-P0-AC-037, MEDIA-REC-P0-AC-038, MEDIA-REC-P0-AC-054]
     invariant: qualified-output-profile-and-render-time-fidelity-cannot-be-inferred-from-preview
+    finalRecorderOutput:
+      decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+      operationRef: media.operation.action.submit-render
+      exactOutputSlotCount: 1
+      requiredOutputKind: final-playable-recording
+      partialSuccessAllowed: false
+      deliveryOptions: []
     classification: SCOPED_PROJECTION_OF_EXISTING_MEDIA_DOMAIN_NOT_NEW_INDEPENDENT_STORE
   - id: media.recorder.value.run-receipt.v1
     identity: [tenantId, runId, attemptId, receiptId]
@@ -349,9 +394,15 @@ canonicalOperationProposals:
     - id: media.recorder.operation.render.request.v1
       semanticCommandId: media.recorder.operation.render.request.v1
       effectBoundary: CANONICAL_PRODUCT_STATE_CHANGE
-      requestFields: [tenantId, projectRevisionId, sceneGraphDigest, renderProfileRef, codecQualificationRef, actorRef, idempotencyKey]
+      requestFields: [requestId, exactTargetRefs, admittedOperationRef, explicitConfirmation, sourceSnapshot, renderProfileRef, destinationOptions]
       resultVariants: [ACCEPTED, DENIED, UNAVAILABLE, OUTCOME_UNKNOWN]
-      invariant: same-editorial-project-for-preview-and-final-render
+      canonicalOperationRef: media.operation.action.submit-render
+      canonicalOperationVersion: 1
+      operationIdentityDisposition: RECORDER_SPECIALIZATION_OF_EXISTING_OPERATION; NO_SECOND_PUBLIC_OPERATION_OR_JOB_AUTHORITY
+      requestContractRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema
+      decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+      resultContractRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization
+      invariant: stable-request-identity-and-exact-host-resolved-snapshot-plan-and-profile-bind-final-render
       negativeCases: [wrong-tenant, stale-source-or-revision, unadmitted-provider, revoked-rights, wrong-actor, unknown-outcome-must-reconcile]
       runtimeStatus: NOT_ADMITTED
       authoritySource: .product-experience/pdp-1-domain-data/operations.yaml
@@ -472,7 +523,7 @@ pdp0CaseOperationCrosswalk:
       negative: denial-unknown-conflict-and-authorization-are-preserved-before-any-product-effect
     - groupId: PIPE
       acceptanceCaseIds: [MEDIA-REC-P0-AC-035, MEDIA-REC-P0-AC-036, MEDIA-REC-P0-AC-037, MEDIA-REC-P0-AC-038, MEDIA-REC-P0-AC-039]
-      proposedPdp1OperationRefs: [media.recorder.operation.capture.start.v1, media.recorder.operation.scene.compile.v1, media.recorder.operation.render.request.v1]
+      proposedPdp1OperationRefs: [media.recorder.operation.capture.start.v1, media.recorder.operation.scene.compile.v1, media.operation.action.submit-render]
       results: typed-owner-operation-result-not-transport-status
       negative: denial-unknown-conflict-and-authorization-are-preserved-before-any-product-effect
     - groupId: REGEN
@@ -507,7 +558,7 @@ pdp0CaseOperationCrosswalk:
       negative: denial-unknown-conflict-and-authorization-are-preserved-before-any-product-effect
     - groupId: CROSSPLATFORM
       acceptanceCaseIds: [MEDIA-REC-P0-AC-067, MEDIA-REC-P0-AC-068, MEDIA-REC-P0-AC-069, MEDIA-REC-P0-AC-070]
-      proposedPdp1OperationRefs: [media.recorder.operation.capture.probe.v1, media.recorder.operation.render.request.v1]
+      proposedPdp1OperationRefs: [media.recorder.operation.capture.probe.v1, media.operation.action.submit-render]
       results: typed-owner-operation-result-not-transport-status
       negative: denial-unknown-conflict-and-authorization-are-preserved-before-any-product-effect
     - groupId: ACCESSIBILITY

@@ -11,21 +11,761 @@
       "authorityBoundary": "Source presence does not establish publication, immutable identity, license admission, or consumer qualification."
     },
     "DEV_ARTIFACT_ONLY": {
-      "resolution": "owner-published pinned artifacts only; sibling builds and workspace source links are disabled",
+      "resolution": "pinned source-derived development artifacts from an explicit isolated local Maven file repository; sibling builds and workspace source links are disabled",
       "purpose": "isolated development-consumer verification without sibling repository source",
       "releaseEligible": false,
-      "status": "BLOCKED_MISSING_OWNER_ARTIFACTS",
+      "status": "READY",
       "requiredDependencyIds": [
         "shared-platform-java",
         "tools-java-runtime",
-        "generic-launcher-support"
+        "generic-launcher-support",
+        "shared-build-conventions"
       ],
-      "blockers": [
-        "Shared pin is unresolved: Media selects 0.1.0 while the Shared source default is 0.1.0-SNAPSHOT; local Maven content is not a public owner artifact pin",
-        "Tools pin is unresolved: Media selects 0.1.0-SNAPSHOT while the Tools source default is 0.1.0-rc.1; local Maven content is not a public owner artifact pin",
-        "Generic launcher support remains a direct project dependency in Media launcher and the AWS PostgreSQL provider; the source coordinate is com.ghatana:launcher-support:0.0.1, but no owner-published artifact or pin is available. The JDK 27 local publish attempt failed before publication because launcher-support requests JVM 21 while its Shared dependency variants require JVM 27+; Ghatana root documents Java 21 and exposes no source-defined target-alignment property"
+      "blockers": [],
+      "authorityBoundary": "This development profile verifies a local isolated file repository against source-derived versions and SHA-256 pins under Toolchain local-only repository policy. It does not establish public publication, license admission, owner qualification, production admission, or release readiness.",
+      "repositoryProperty": "ghatana.media.devMavenRepository",
+      "exclusiveRepositoryRules": {
+        "dependencyGroups": [
+          "com.ghatana.platform"
+        ],
+        "dependencyModules": [
+          "com.ghatana:launcher-support"
+        ],
+        "pluginModules": [
+          "com.ghatana.build:conventions"
+        ]
+      },
+      "requiredArtifacts": [
+        {
+          "id": "com.ghatana.platform:agent-core",
+          "group": "com.ghatana.platform",
+          "name": "agent-core",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:agent-runtime",
+          "group": "com.ghatana.platform",
+          "name": "agent-runtime",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:audit",
+          "group": "com.ghatana.platform",
+          "name": "audit",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:cache",
+          "group": "com.ghatana.platform",
+          "name": "cache",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:config",
+          "group": "com.ghatana.platform",
+          "name": "config",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:contracts",
+          "group": "com.ghatana.platform",
+          "name": "contracts",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:core",
+          "group": "com.ghatana.platform",
+          "name": "core",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:database",
+          "group": "com.ghatana.platform",
+          "name": "database",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:governance",
+          "group": "com.ghatana.platform",
+          "name": "governance",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:health-contract",
+          "group": "com.ghatana.platform",
+          "name": "health-contract",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:http",
+          "group": "com.ghatana.platform",
+          "name": "http",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:messaging",
+          "group": "com.ghatana.platform",
+          "name": "messaging",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:observability",
+          "group": "com.ghatana.platform",
+          "name": "observability",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:runtime",
+          "group": "com.ghatana.platform",
+          "name": "runtime",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:schema",
+          "group": "com.ghatana.platform",
+          "name": "schema",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:security",
+          "group": "com.ghatana.platform",
+          "name": "security",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:testing",
+          "group": "com.ghatana.platform",
+          "name": "testing",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:testing-activej",
+          "group": "com.ghatana.platform",
+          "name": "testing-activej",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana.platform:tool-contracts",
+          "group": "com.ghatana.platform",
+          "name": "tool-contracts",
+          "version": "0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "sourceRevision": "d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "producer": "ghatana-tools"
+        },
+        {
+          "id": "com.ghatana.platform:tool-runtime-api",
+          "group": "com.ghatana.platform",
+          "name": "tool-runtime-api",
+          "version": "0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "sourceRevision": "d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "producer": "ghatana-tools"
+        },
+        {
+          "id": "com.ghatana.platform:tool-runtime",
+          "group": "com.ghatana.platform",
+          "name": "tool-runtime",
+          "version": "0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "sourceRevision": "d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "producer": "ghatana-tools"
+        },
+        {
+          "id": "com.ghatana.platform:tool-test-support",
+          "group": "com.ghatana.platform",
+          "name": "tool-test-support",
+          "version": "0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "sourceRevision": "d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "producer": "ghatana-tools"
+        },
+        {
+          "id": "com.ghatana.build:conventions",
+          "group": "com.ghatana.build",
+          "name": "conventions",
+          "version": "1.0.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared"
+        },
+        {
+          "id": "com.ghatana:launcher-support",
+          "group": "com.ghatana",
+          "name": "launcher-support",
+          "version": "0.0.1-dev.f6b59a8bc421a96ae538d6c4b4504e3291d77ce3",
+          "sourceRevision": "f6b59a8bc421a96ae538d6c4b4504e3291d77ce3",
+          "producer": "ghatana"
+        }
       ],
-      "authorityBoundary": "This development profile remains unavailable until each required owner-published artifact and pin is available; local Maven artifacts or source presence do not establish public publication, immutable identity, or owner admission. It never falls back to sibling source."
+      "artifactPins": [
+        {
+          "id": "com.ghatana.platform:agent-core",
+          "group": "com.ghatana.platform",
+          "name": "agent-core",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/agent-core/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/agent-core-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "857b3feac63e2678981f6330a35df0d08f4b45b58e3a96055520823f10b5b95f"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/agent-core/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/agent-core-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "8167c9575086ce5eac26342f44e0e5c957f6ec00cc8d756cd3e70e98ce4ffbab"
+            },
+            "module": {
+              "path": "com/ghatana/platform/agent-core/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/agent-core-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "854108f6ba8bbdcd9bc7efd22c9aaa3d8dca73847ccc03ceaa4b3b4aaf007c76"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:agent-runtime",
+          "group": "com.ghatana.platform",
+          "name": "agent-runtime",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/agent-runtime/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/agent-runtime-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "bd976b92fcd22bcc3586ce71bd199390740666981086a2eabea723e9f6b14d70"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/agent-runtime/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/agent-runtime-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "db948d96c49cf12f0b4cb687cc07dd74659e75737e16ac88330305891bfd62cf"
+            },
+            "module": {
+              "path": "com/ghatana/platform/agent-runtime/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/agent-runtime-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "3d5d351fea134ce4e3b91efc0aabd05c28a5c8591c5df69eee86a493c803be89"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:audit",
+          "group": "com.ghatana.platform",
+          "name": "audit",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/audit/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/audit-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "7dafc9bd8eca222a7f059b9f9ecb544f73aeef0111b3d2698eb28949e9b86f2d"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/audit/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/audit-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "c68e994a7fa9e06032193e98e0a566768a9e228a93d7ab7171bbf5075b9792b7"
+            },
+            "module": {
+              "path": "com/ghatana/platform/audit/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/audit-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "ebbf3121154dd0124c21470fefcf8a0315ab78b4ef1a41e6d4f79b1783fa9390"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:cache",
+          "group": "com.ghatana.platform",
+          "name": "cache",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/cache/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/cache-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "cc75cca4b8f9390c12d889ac994c0e71f06cc596510de7078f14225b926076be"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/cache/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/cache-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "2aba369cc5ee6935ad22047e185da11943aef9862de24bda4aac2c2926d160ae"
+            },
+            "module": {
+              "path": "com/ghatana/platform/cache/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/cache-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "1d12f610a668b615b0c7fe485ebf7904ebbf2e36dad81a340dac85a9f98faa36"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:config",
+          "group": "com.ghatana.platform",
+          "name": "config",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/config/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/config-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "4b9b870f69a4196c9e45a6f4024c18f038fcfd373b72a244a0f2d8c15769f9da"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/config/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/config-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "0ebf9327c082f0f035c7198fe46038fb0b8ca86de09fb7b950b747054ca66ab8"
+            },
+            "module": {
+              "path": "com/ghatana/platform/config/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/config-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "d3b737f7ffd15d953aad8b730a6134aa90665e349093c5bc53c86c8c4845738b"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:contracts",
+          "group": "com.ghatana.platform",
+          "name": "contracts",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/contracts/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/contracts-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "3eefc6181ddd05213848dbe9ec9d2e56fc34659e1b0152396589dac5b0eb3efd"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/contracts/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/contracts-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "9ae34b1111c287fbefa76908a44816658722b9f353f6297b5f07024aeb90a376"
+            },
+            "module": {
+              "path": "com/ghatana/platform/contracts/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/contracts-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "5d174ebbefd8b5fd30dec035b93ed18e39ce4c7a19e65adb73697814bfde4739"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:core",
+          "group": "com.ghatana.platform",
+          "name": "core",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/core/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/core-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "85d31fb3fdb951085a2334385238b61631de9f29e02a767a690415e7f6e0c9d0"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/core/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/core-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "47aad82bae5c6aa5a45eb6bfccf7ce83bfa1d2bc3f63825eb104f8e5abbf62b8"
+            },
+            "module": {
+              "path": "com/ghatana/platform/core/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/core-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "5baa1f8747367b8177caafbf8b1f3ac5326e78fd6bee3ad2cd7de1bfedf32291"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:database",
+          "group": "com.ghatana.platform",
+          "name": "database",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/database/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/database-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "c59d77d386d56e4b6a38fb5114212654534ec8d44d96217bdb86b3539b348caa"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/database/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/database-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "f5fc2bf22c574348fbf734018fa7e0e220655c5661bc98c802fb226c94de1ca6"
+            },
+            "module": {
+              "path": "com/ghatana/platform/database/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/database-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "cab1e8deb29a5a494d9dc3d2195313784e83dc35a975900f37115ad92bc841a1"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:governance",
+          "group": "com.ghatana.platform",
+          "name": "governance",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/governance/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/governance-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "fa71cb6dbcfe3055811203975353dcae43de1ad800af89d631111960a97b2204"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/governance/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/governance-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "00fe722fbce6def433449a08aa2de1aceb3193549b8f811a0271a24b2abfb4bc"
+            },
+            "module": {
+              "path": "com/ghatana/platform/governance/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/governance-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "7366bd6f703e41c832eeaac886414e74247c47df852615c041c07b1e4c525d2e"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:health-contract",
+          "group": "com.ghatana.platform",
+          "name": "health-contract",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/health-contract/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/health-contract-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "0e4dfe41dd8c382b66873a859d452587bc3a8ddf123ed0b9f38148e906f6bb16"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/health-contract/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/health-contract-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "06b64ffd44352b30f33bc96f38884203a502fcc253334caa647bb877c48b1a5f"
+            },
+            "module": {
+              "path": "com/ghatana/platform/health-contract/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/health-contract-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "ea79c788cccfbaed8a01769ac8424f2ab945f72383728b3f9411d20a752c19ae"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:http",
+          "group": "com.ghatana.platform",
+          "name": "http",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/http/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/http-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "57ecb3513dfedb586731c7bd97b9a227161944fb296b7d3633b747647cb2608f"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/http/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/http-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "62415ff8a7389b46c9905ef66ad23e763c6b30cb577a4398fba6f960b7178007"
+            },
+            "module": {
+              "path": "com/ghatana/platform/http/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/http-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "aecd2ccd30b2981fcf4b6de35a5bf0213c2784a1ec49fa5fe19c4eba35cc63b4"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:messaging",
+          "group": "com.ghatana.platform",
+          "name": "messaging",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/messaging/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/messaging-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "4fe863406b5f0a5d8550ce623576ae94e04492b51b3d55f181843466d9be612c"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/messaging/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/messaging-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "e412a33168ea0cf5934ee006a35a53d40cdfd9142269f60a0f1c083c76d0de52"
+            },
+            "module": {
+              "path": "com/ghatana/platform/messaging/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/messaging-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "2375ff5ddf91048f187a3474bb051e000565724b8138ba0c33bb7197b80d6330"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:observability",
+          "group": "com.ghatana.platform",
+          "name": "observability",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/observability/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/observability-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "242b1b4865985a0fff9db0559eed2979552db7c7907b291f5f5c2b9202ef2155"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/observability/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/observability-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "5dcc83936acf546d67a621a3a3767ac0e1ab8cb34253dc54d5e9925172bbe02c"
+            },
+            "module": {
+              "path": "com/ghatana/platform/observability/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/observability-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "5a531513524915716255298b497876e620b1e97fa17019ea1dee03cf54c81947"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:runtime",
+          "group": "com.ghatana.platform",
+          "name": "runtime",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/runtime/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/runtime-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "6716718150941abb703248d7d0f2d327ad66627e81284efc6d7125fbc4ec671f"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/runtime/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/runtime-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "5685ef7e0ebe4b9188461d7c5c9f1751ab8bda52204c157423dc0548099d2d00"
+            },
+            "module": {
+              "path": "com/ghatana/platform/runtime/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/runtime-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "031a54492415bac00f54a263ab2e6d31286612eab30b08a58345178cd35b7b59"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:schema",
+          "group": "com.ghatana.platform",
+          "name": "schema",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/schema/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/schema-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "389cc3e94b37eb4d0d97cf8f4647fdbcc1ff0d0d9771f3906a7d1b4e3aebf103"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/schema/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/schema-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "ba83cefabe55728a2fca34e98e00cee01eebcdaad4703c38891ce14592ce5cc8"
+            },
+            "module": {
+              "path": "com/ghatana/platform/schema/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/schema-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "053ec5786801bf0d485c629909e3479de63774735d956876f81a8b6b02b1a5dd"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:security",
+          "group": "com.ghatana.platform",
+          "name": "security",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/security/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/security-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "009e1251bbc8c3a23139854c049c66b78ba10bed0fd764e957ffa404fa77150e"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/security/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/security-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "2396c705628945f2337170a298e8f18e9400c1bbef3e27dfd15e91ad1a04bcbf"
+            },
+            "module": {
+              "path": "com/ghatana/platform/security/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/security-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "62cfda019b898b5086bbade7816d0661474e9367037a750101ea0668be6ecf0c"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:testing",
+          "group": "com.ghatana.platform",
+          "name": "testing",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/testing/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/testing-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "28e4e5338847ef15b43e440f98fb0534afa2a7ad535073b273f4bc8d45ed57d8"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/testing/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/testing-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "6f7bfa78fe4d4eca7f09a42c711fa174fbc910e991d1bac99c79290317fb81a6"
+            },
+            "module": {
+              "path": "com/ghatana/platform/testing/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/testing-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "5a9c9997110d5a2a6eb9c182169d0ba421a22f3e4538a654e9eed9a15615b265"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:testing-activej",
+          "group": "com.ghatana.platform",
+          "name": "testing-activej",
+          "version": "0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/testing-activej/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/testing-activej-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "044d8553ff5bad74b27bd754c8af6358e86bf4b7b040cb0455185a8666e5260c"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/testing-activej/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/testing-activej-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "e7fcbb26ae67e47fce2962514f85e507ffe74fe46f923866ca820eaeaea09b3c"
+            },
+            "module": {
+              "path": "com/ghatana/platform/testing-activej/0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40/testing-activej-0.1.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "f62faa57fd90af08ce00c90f35f386aa76ec3f283a137d2791aa9a4efb72f27d"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:tool-contracts",
+          "group": "com.ghatana.platform",
+          "name": "tool-contracts",
+          "version": "0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "sourceRevision": "d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "producer": "ghatana-tools",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/tool-contracts/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-contracts-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.jar",
+              "sha256": "55e7497e6c95810ab23c2cb03d29537f826adbccb29fc7c0b318335af953458d"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/tool-contracts/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-contracts-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.pom",
+              "sha256": "02ab1c9e83f1ff9745c6dfc2c6b5246a37d149f6267a102faa6dd549a2faf26f"
+            },
+            "module": {
+              "path": "com/ghatana/platform/tool-contracts/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-contracts-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.module",
+              "sha256": "f85162c4c6afe6128cdf9dfd5945a46f22460e1655f11cc79c56315282f120d6"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:tool-runtime-api",
+          "group": "com.ghatana.platform",
+          "name": "tool-runtime-api",
+          "version": "0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "sourceRevision": "d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "producer": "ghatana-tools",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/tool-runtime-api/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-runtime-api-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.jar",
+              "sha256": "6d1cdd1daea3094dacb4f39dfe0191cfbf92036763f649e5f9c1c0e6ad23b6b0"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/tool-runtime-api/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-runtime-api-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.pom",
+              "sha256": "8041f4cd208571d8a3191d9522f0b4c10b3bbf195fb7ad6d5f7f9214711d3c3c"
+            },
+            "module": {
+              "path": "com/ghatana/platform/tool-runtime-api/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-runtime-api-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.module",
+              "sha256": "7a9d00b283ce0134c218a691176c1ef72510491feb8f6be4478a24f456e7d999"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:tool-runtime",
+          "group": "com.ghatana.platform",
+          "name": "tool-runtime",
+          "version": "0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "sourceRevision": "d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "producer": "ghatana-tools",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/tool-runtime/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-runtime-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.jar",
+              "sha256": "cc1316a2090f22d5a5982ee4fbe5928b08fd0370fcf528573670b671d72c7ba0"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/tool-runtime/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-runtime-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.pom",
+              "sha256": "bd55188ec26a4e681619f7ac3d3e835265e593ca0c6da53f255c56b202942164"
+            },
+            "module": {
+              "path": "com/ghatana/platform/tool-runtime/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-runtime-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.module",
+              "sha256": "04de1360d9f7fac5389b6b5542de9e0cbe43575c9af17c372728809fcc0c2968"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.platform:tool-test-support",
+          "group": "com.ghatana.platform",
+          "name": "tool-test-support",
+          "version": "0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "sourceRevision": "d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa",
+          "producer": "ghatana-tools",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/platform/tool-test-support/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-test-support-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.jar",
+              "sha256": "65ba3e76e76039916d4060065df0c3f7089533288e0fc749b7aafdabf08135ab"
+            },
+            "pom": {
+              "path": "com/ghatana/platform/tool-test-support/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-test-support-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.pom",
+              "sha256": "b4bfad1f06c4cdf616c9cc8bfee4bf4d25304b35c31cc7e013674ae271b2f830"
+            },
+            "module": {
+              "path": "com/ghatana/platform/tool-test-support/0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/tool-test-support-0.1.0-rc.1-dev.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa.module",
+              "sha256": "e9013f8fe6cee4fc3b77e63333d55346ad78ca2978e8012b4bf6b4d4ba75ce5b"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana:launcher-support",
+          "group": "com.ghatana",
+          "name": "launcher-support",
+          "version": "0.0.1-dev.f6b59a8bc421a96ae538d6c4b4504e3291d77ce3",
+          "sourceRevision": "f6b59a8bc421a96ae538d6c4b4504e3291d77ce3",
+          "producer": "ghatana",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/launcher-support/0.0.1-dev.f6b59a8bc421a96ae538d6c4b4504e3291d77ce3/launcher-support-0.0.1-dev.f6b59a8bc421a96ae538d6c4b4504e3291d77ce3.jar",
+              "sha256": "638a9b975bee0a5db51ca1645dc75399d14444a324598063f9465eed973aa71e"
+            },
+            "pom": {
+              "path": "com/ghatana/launcher-support/0.0.1-dev.f6b59a8bc421a96ae538d6c4b4504e3291d77ce3/launcher-support-0.0.1-dev.f6b59a8bc421a96ae538d6c4b4504e3291d77ce3.pom",
+              "sha256": "fdce937c2fdf0b22fad7dc025e52a96dd9133acb8510e83b4c1c2c10e382e5c4"
+            },
+            "module": {
+              "path": "com/ghatana/launcher-support/0.0.1-dev.f6b59a8bc421a96ae538d6c4b4504e3291d77ce3/launcher-support-0.0.1-dev.f6b59a8bc421a96ae538d6c4b4504e3291d77ce3.module",
+              "sha256": "1d1d0c90f21c4dc29e33673072167866b2889f5ff25e85a257a30fb67ceebf2e"
+            }
+          }
+        },
+        {
+          "id": "com.ghatana.build:conventions",
+          "group": "com.ghatana.build",
+          "name": "conventions",
+          "version": "1.0.0-dev.025fd9b403699a1960143d8fd139d60525698a40",
+          "sourceRevision": "025fd9b403699a1960143d8fd139d60525698a40",
+          "producer": "ghatana-shared",
+          "files": {
+            "jar": {
+              "path": "com/ghatana/build/conventions/1.0.0-dev.025fd9b403699a1960143d8fd139d60525698a40/conventions-1.0.0-dev.025fd9b403699a1960143d8fd139d60525698a40.jar",
+              "sha256": "810cdab67a84972c061e660330f3939243ac8be04cb4e9c728bdb6cf169740fd"
+            },
+            "pom": {
+              "path": "com/ghatana/build/conventions/1.0.0-dev.025fd9b403699a1960143d8fd139d60525698a40/conventions-1.0.0-dev.025fd9b403699a1960143d8fd139d60525698a40.pom",
+              "sha256": "7e3b76e37352b2c3aaeac7c4491a2890fc9e574eaf1a681b8d35e43865a87506"
+            },
+            "module": {
+              "path": "com/ghatana/build/conventions/1.0.0-dev.025fd9b403699a1960143d8fd139d60525698a40/conventions-1.0.0-dev.025fd9b403699a1960143d8fd139d60525698a40.module",
+              "sha256": "5400f0a7c234cd02b0231eda7b50435284d1c8bd8b48e6888bdaab69dc4bfecb"
+            }
+          }
+        }
+      ],
+      "unresolvedArtifactIds": [],
+      "repositoryAuthority": {
+        "toolchainPolicyRef": "ghatana-toolchain/policy/registries.v1.json#developmentDistribution.localRepositoryClasses.owner-controlled-file-maven",
+        "class": "owner-controlled-file-maven",
+        "activation": "LOCAL_ONLY_NO_REGISTRY_ACTIVATION",
+        "fallbacksAllowed": false
+      }
     },
     "RELEASE_ARTIFACT_ONLY": {
       "resolution": "owner-issued immutable artifacts only; sibling builds and workspace source links are disabled",
@@ -52,7 +792,9 @@
         "installedConsumerTestRef",
         "sourceFree"
       ],
-      "forbiddenVersionSubstrings": ["SNAPSHOT"],
+      "forbiddenVersionSubstrings": [
+        "SNAPSHOT"
+      ],
       "authorityBoundary": "The local lock validator checks evidence fields and digests; it cannot issue an upstream owner decision or license approval."
     }
   },
@@ -121,6 +863,13 @@
       "sourceBinding": "product-owned version catalog and lock files",
       "releaseEvidenceSource": "scripts/report-media-dependency-inventory.mjs",
       "licenseAdmission": "REVIEW_REQUIRED"
+    },
+    {
+      "id": "shared-build-conventions",
+      "owner": "ghatana-shared",
+      "consumption": "Gradle build-time convention plugins",
+      "sourceBinding": "com.ghatana.build:conventions from the explicit DEV_ARTIFACT_ONLY file repository; no Shared build-logic source include",
+      "toolchainOwnsVersionSelection": true
     }
   ]
 }

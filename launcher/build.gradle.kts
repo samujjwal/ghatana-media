@@ -57,7 +57,15 @@ val verifyVisionDistributionEntryPoint = tasks.register("verifyVisionDistributio
 tasks.named("installDist") { dependsOn(verifyVisionDistributionEntryPoint) }
 
 dependencies {
-    val sharedVersion = providers.gradleProperty("ghatana.shared.version").get()
+    val dependencyProfile = providers.gradleProperty("ghatana.media.dependencyProfile")
+        .orElse("DEV_SOURCE_COMPOSITE").get()
+    val artifactOnly = dependencyProfile == "DEV_ARTIFACT_ONLY"
+    val sharedVersion = providers.gradleProperty(
+        if (artifactOnly) "ghatana.media.dev.shared.version" else "ghatana.shared.version"
+    ).get()
+    val toolsVersion = providers.gradleProperty(
+        if (artifactOnly) "ghatana.media.dev.tools.version" else "ghatana.tools.version"
+    ).get()
 
     implementation(project(":services:media:runtime-contracts"))
     implementation(project(":services:media:modules:production:timeline"))
@@ -97,7 +105,13 @@ dependencies {
     implementation(libs.jackson.databind)
     implementation(libs.slf4j.api)
     implementation(libs.micrometer.registry.prometheus)
-    implementation(project(":platform:java:launcher-support"))
+    if (artifactOnly) {
+        implementation("com.ghatana:launcher-support:${providers.gradleProperty("ghatana.media.dev.launcherSupport.version").get()}")
+    } else if (dependencyProfile == "DEV_SOURCE_COMPOSITE") {
+        implementation(project(":platform:java:launcher-support"))
+    } else {
+        throw GradleException("launcher-support is not admitted for dependency profile $dependencyProfile")
+    }
 
     compileOnly(libs.jetbrains.annotations)
     compileOnly(libs.lombok)
@@ -112,11 +126,11 @@ dependencies {
     testImplementation(project(":services:media:providers:aws-postgresql"))
     // Real agent-tool journey over the canonical runtime (local vision provider).
     testImplementation(project(":services:media:adapters:agent-tools-media"))
-    testImplementation("com.ghatana.platform:tool-runtime:${providers.gradleProperty("ghatana.tools.version").get()}")
-    testImplementation("com.ghatana.platform:agent-core:${providers.gradleProperty("ghatana.shared.version").get()}")
-    testImplementation("com.ghatana.platform:agent-runtime:${providers.gradleProperty("ghatana.shared.version").get()}")
-    testImplementation("com.ghatana.platform:tool-test-support:${providers.gradleProperty("ghatana.tools.version").get()}")
-    testImplementation("com.ghatana.platform:testing-activej:${providers.gradleProperty("ghatana.shared.version").get()}")
+    testImplementation("com.ghatana.platform:tool-runtime:$toolsVersion")
+    testImplementation("com.ghatana.platform:agent-core:$sharedVersion")
+    testImplementation("com.ghatana.platform:agent-runtime:$sharedVersion")
+    testImplementation("com.ghatana.platform:tool-test-support:$toolsVersion")
+    testImplementation("com.ghatana.platform:testing-activej:$sharedVersion")
     testImplementation(platform(libs.aws.sdk.bom))
     testImplementation(libs.aws.s3)
     testImplementation(libs.testcontainers.postgresql)

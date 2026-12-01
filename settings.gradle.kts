@@ -27,7 +27,21 @@ if (mediaDependencyProfile !in setOf(
     )
 }
 val sourceCompositeEnabled = mediaDependencyProfile == "DEV_SOURCE_COMPOSITE"
-if (mediaDependencyProfile == "DEV_ARTIFACT_ONLY") {
+// These optional Media integration projects are source-bound to Ghatana services
+// that are outside the DEV_ARTIFACT_ONLY dependency set. Keep them in the normal
+// source-composite build; omit only those projects when validating the installed
+// launcher against the pinned Shared, Tools and launcher-support artifacts.
+val artifactOnlyExcludedProjectPaths = setOf(
+    "adapters/data-cloud-media",
+    "adapters/ledger",
+    "integration-tests",
+    "modules/integration-tests"
+)
+fun isArtifactOnlyExcludedProject(relativePath: String): Boolean =
+    mediaDependencyProfile == "DEV_ARTIFACT_ONLY" && relativePath in artifactOnlyExcludedProjectPaths
+
+val mediaDevArtifactVersions = linkedMapOf<String, String>()
+val mediaDevArtifactRepositoryUri = if (mediaDependencyProfile == "DEV_ARTIFACT_ONLY") {
     @Suppress("UNCHECKED_CAST")
     val dependencyProfilePolicy = groovy.json.JsonSlurper()
         .parse(file("config/dependency-profile-policy.json")) as? Map<String, Any?>
@@ -46,6 +60,169 @@ if (mediaDependencyProfile == "DEV_ARTIFACT_ONLY") {
             "DEV_ARTIFACT_ONLY is fail-closed (status=$status): ${blockers.joinToString("; ")}. " +
                 "No sibling-source fallback is permitted."
         )
+    }
+
+    val repositoryProperty = artifactProfile["repositoryProperty"] as? String
+        ?: throw GradleException("DEV_ARTIFACT_ONLY must declare its explicit repository property")
+    if (repositoryProperty != "ghatana.media.devMavenRepository") {
+        throw GradleException("DEV_ARTIFACT_ONLY repository property must be ghatana.media.devMavenRepository")
+    }
+    val repositoryValue = providers.gradleProperty(repositoryProperty).orNull
+        ?: throw GradleException("DEV_ARTIFACT_ONLY requires -P$repositoryProperty=file:///absolute/path/to/maven")
+    val repositoryUri = try {
+        java.net.URI(repositoryValue)
+    } catch (invalid: IllegalArgumentException) {
+        throw GradleException("DEV_ARTIFACT_ONLY repository must be a valid file: URI", invalid)
+    }
+    if (!repositoryUri.isAbsolute || repositoryUri.scheme != "file" || repositoryUri.rawQuery != null
+        || repositoryUri.rawFragment != null || repositoryUri.rawAuthority != null) {
+        throw GradleException("DEV_ARTIFACT_ONLY repository must be an absolute local file: URI without query or fragment")
+    }
+    val repositoryPath = try {
+        java.nio.file.Paths.get(repositoryUri).toAbsolutePath().normalize()
+    } catch (invalid: IllegalArgumentException) {
+        throw GradleException("DEV_ARTIFACT_ONLY repository URI is not a local filesystem path", invalid)
+    }
+    val repositoryRoot = repositoryPath.toFile().canonicalFile
+    if (!repositoryRoot.isDirectory || repositoryRoot.toPath() != repositoryPath) {
+        throw GradleException("DEV_ARTIFACT_ONLY repository must be an existing, non-symlink directory: $repositoryPath")
+    }
+
+    fun record(value: Any?, label: String): Map<*, *> = value as? Map<*, *>
+        ?: throw GradleException("DEV_ARTIFACT_ONLY $label must be an object")
+    fun text(value: Map<*, *>, key: String, label: String): String = value[key] as? String
+        ?: throw GradleException("DEV_ARTIFACT_ONLY $label.$key must be a string")
+    fun sourceRevision(value: Map<*, *>, label: String): String {
+        val revision = text(value, "sourceRevision", label)
+        if (!revision.matches(Regex("[0-9a-f]{40}"))) {
+            throw GradleException("DEV_ARTIFACT_ONLY $label.sourceRevision must be a full lowercase Git SHA-1")
+        }
+        val version = text(value, "version", label)
+        if (!version.endsWith("-dev.$revision")) {
+            throw GradleException("DEV_ARTIFACT_ONLY $label.version must end in -dev.<sourceRevision>")
+        }
+        return revision
+    }
+    fun sha256(path: java.nio.file.Path): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        java.nio.file.Files.newInputStream(path).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+    @Suppress("UNCHECKED_CAST")
+    val requiredArtifacts = (artifactProfile["requiredArtifacts"] as? List<*>)
+        ?.map { record(it, "requiredArtifacts[]") as Map<String, Any?> }
+        ?: throw GradleException("DEV_ARTIFACT_ONLY must declare requiredArtifacts")
+    @Suppress("UNCHECKED_CAST")
+    val artifactPins = (artifactProfile["artifactPins"] as? List<*>)
+        ?.map { record(it, "artifactPins[]") as Map<String, Any?> }
+        ?: throw GradleException("DEV_ARTIFACT_ONLY must declare artifactPins")
+    val requiredById = requiredArtifacts.associateBy { text(it, "id", "requiredArtifacts[]") }
+    val pinsById = artifactPins.associateBy { text(it, "id", "artifactPins[]") }
+    val unresolvedArtifactIds = (artifactProfile["unresolvedArtifactIds"] as? List<*>)
+        ?.filterIsInstance<String>()
+        .orEmpty()
+    if (unresolvedArtifactIds.isNotEmpty()) {
+        throw GradleException("DEV_ARTIFACT_ONLY is missing required producer artifact(s): ${unresolvedArtifactIds.sorted().joinToString()}")
+    }
+    if (requiredById.size != requiredArtifacts.size || pinsById.size != artifactPins.size
+        || requiredById.keys != pinsById.keys) {
+        throw GradleException("DEV_ARTIFACT_ONLY artifact pins must cover each required GAV exactly once")
+    }
+    mediaDevArtifactVersions.putAll(requiredById.mapValues { (id, value) -> text(value, "version", id) })
+    for ((id, required) in requiredById) {
+        val pin = pinsById[id] ?: throw GradleException("DEV_ARTIFACT_ONLY is missing artifact pin $id")
+        val requiredGroup = text(required, "group", id)
+        val requiredName = text(required, "name", id)
+        val requiredVersion = text(required, "version", id)
+        val requiredRevision = sourceRevision(required, id)
+        if (id != "$requiredGroup:$requiredName" || text(pin, "group", id) != requiredGroup
+            || text(pin, "name", id) != requiredName || text(pin, "version", id) != requiredVersion
+            || sourceRevision(pin, id) != requiredRevision) {
+            throw GradleException("DEV_ARTIFACT_ONLY pin $id does not match its required source-derived GAV")
+        }
+        val groupPath = requiredGroup.split('.').joinToString("/")
+        @Suppress("UNCHECKED_CAST")
+        val files = (pin["files"] as? Map<String, Map<String, String>>)
+            ?: throw GradleException("DEV_ARTIFACT_ONLY pin $id must declare file hashes")
+        if (files.keys != setOf("jar", "pom", "module")) {
+            throw GradleException("DEV_ARTIFACT_ONLY pin $id must hash its JAR, POM and Gradle module metadata")
+        }
+        for (extension in listOf("jar", "pom", "module")) {
+            val expectedPath = "$groupPath/$requiredName/$requiredVersion/$requiredName-$requiredVersion.$extension"
+            val filePin = files[extension] ?: throw GradleException("DEV_ARTIFACT_ONLY pin $id is missing .$extension hash")
+            val relativePath = filePin["path"]
+                ?: throw GradleException("DEV_ARTIFACT_ONLY pin $id .$extension path is missing")
+            val expectedDigest = filePin["sha256"]
+                ?: throw GradleException("DEV_ARTIFACT_ONLY pin $id .$extension SHA-256 is missing")
+            if (relativePath != expectedPath || !expectedDigest.matches(Regex("[0-9a-f]{64}"))) {
+                throw GradleException("DEV_ARTIFACT_ONLY pin $id .$extension path or SHA-256 is malformed")
+            }
+            val artifactPath = repositoryRoot.toPath().resolve(relativePath).normalize()
+            if (!artifactPath.startsWith(repositoryRoot.toPath())) {
+                throw GradleException("DEV_ARTIFACT_ONLY pin $id .$extension escapes the repository root")
+            }
+            var pathCursor = repositoryRoot.toPath()
+            for (part in repositoryRoot.toPath().relativize(artifactPath)) {
+                pathCursor = pathCursor.resolve(part)
+                if (java.nio.file.Files.isSymbolicLink(pathCursor)) {
+                    throw GradleException("DEV_ARTIFACT_ONLY pin $id .$extension path contains a symlink")
+                }
+            }
+            if (!java.nio.file.Files.isRegularFile(artifactPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw GradleException("DEV_ARTIFACT_ONLY pinned artifact is missing: $relativePath")
+            }
+            val actualDigest = sha256(artifactPath)
+            if (actualDigest != expectedDigest) {
+                throw GradleException("DEV_ARTIFACT_ONLY artifact SHA-256 mismatch: $relativePath")
+            }
+        }
+    }
+
+    fun artifactVersionById(id: String): String = requiredById[id]?.let { text(it, "version", id) }
+        ?: throw GradleException("DEV_ARTIFACT_ONLY is missing required artifact $id")
+    val sharedVersion = providers.gradleProperty("ghatana.media.dev.shared.version").orNull
+        ?: throw GradleException("DEV_ARTIFACT_ONLY requires an artifact-specific Shared version pin")
+    if (sharedVersion != artifactVersionById("com.ghatana.platform:core")) {
+        throw GradleException("DEV_ARTIFACT_ONLY Shared version property does not match its pinned source-derived GAV")
+    }
+    val toolsVersion = providers.gradleProperty("ghatana.media.dev.tools.version").orNull
+        ?: throw GradleException("DEV_ARTIFACT_ONLY requires an artifact-specific Tools version pin")
+    if (toolsVersion != artifactVersionById("com.ghatana.platform:tool-runtime")) {
+        throw GradleException("DEV_ARTIFACT_ONLY Tools version property does not match its pinned source-derived GAV")
+    }
+    val launcherSupportVersion = providers.gradleProperty("ghatana.media.dev.launcherSupport.version").orNull
+        ?: throw GradleException("DEV_ARTIFACT_ONLY requires an artifact-specific launcher-support version pin")
+    if (launcherSupportVersion != artifactVersionById("com.ghatana:launcher-support")) {
+        throw GradleException("DEV_ARTIFACT_ONLY launcher-support version does not match its pinned source-derived GAV")
+    }
+    val pluginVersion = providers.gradleProperty("ghatana.media.dev.sharedPlugin.version").orNull
+        ?: throw GradleException("DEV_ARTIFACT_ONLY requires an artifact-specific Shared convention-plugin version pin")
+    if (pluginVersion != artifactVersionById("com.ghatana.build:conventions")) {
+        throw GradleException("DEV_ARTIFACT_ONLY convention-plugin version does not match its pinned source-derived GAV")
+    }
+    repositoryUri.toASCIIString()
+} else null
+
+if (mediaDependencyProfile == "DEV_ARTIFACT_ONLY") {
+    gradle.beforeProject {
+        configurations.configureEach {
+            resolutionStrategy.eachDependency {
+                val group = requested.group.orEmpty()
+                if (group == "com.ghatana" || group.startsWith("com.ghatana.")) {
+                    val coordinate = "$group:${requested.name}"
+                    val pinnedVersion = mediaDevArtifactVersions[coordinate]
+                        ?: throw GradleException("DEV_ARTIFACT_ONLY has no source-derived artifact pin for $coordinate")
+                    if (requested.version != pinnedVersion) useVersion(pinnedVersion)
+                }
+            }
+        }
     }
 }
 
@@ -424,7 +601,8 @@ fileTree("modules") {
     val projectDir = buildFile.parentFile
     val relativePath = projectDir.relativeTo(rootDir).path
     val projectName = "$productProjectPrefix:${relativePath.replace("/", ":")}"
-    if (mediaCompositeScope == "FULL" || relativePath != "modules/integration-tests") {
+    if ((mediaCompositeScope == "FULL" || relativePath != "modules/integration-tests")
+        && !isArtifactOnlyExcludedProject(relativePath)) {
         includeProject(projectName, projectDir)
     }
 }
@@ -452,7 +630,9 @@ if (mediaCompositeScope == "FULL") {
         val projectDir = buildFile.parentFile
         val relativePath = projectDir.relativeTo(rootDir).path
         val projectName = "$productProjectPrefix:${relativePath.replace("/", ":")}"
-        includeProject(projectName, projectDir)
+        if (!isArtifactOnlyExcludedProject(relativePath)) {
+            includeProject(projectName, projectDir)
+        }
     }
 } else if (mediaCompositeScope == "FOCUSED"
     && ("launcher" in focusedModules || "runtime-integration" in focusedModules)) {
@@ -500,7 +680,7 @@ fileTree(rootDir) {
             && ((relativePath in focusedExcludedProjects
                 && !selectedFocusedLauncher && !selectedRuntimeIntegration) ||
                 relativePath.startsWith("providers/"))
-        if (!excludedForFocused) {
+        if (!excludedForFocused && !isArtifactOnlyExcludedProject(relativePath)) {
             val projectName = "$productProjectPrefix:${relativePath.replace("/", ":")}"
             includeProject(projectName, projectDir)
         }
@@ -730,6 +910,23 @@ if (isStandaloneBuild && sourceCompositeEnabled && mediaCompositeScope == "FOCUS
 // Plugin management - use version catalog from root
 pluginManagement {
     repositories {
+        val pluginDependencyProfile = gradle.startParameter.projectProperties["ghatana.media.dependencyProfile"]
+            ?: "DEV_SOURCE_COMPOSITE"
+        if (pluginDependencyProfile == "DEV_ARTIFACT_ONLY") {
+            val artifactRepositoryUri = providers.gradleProperty("ghatana.media.devMavenRepository").orNull
+                ?: throw GradleException("DEV_ARTIFACT_ONLY requires -Pghatana.media.devMavenRepository=file:///absolute/path/to/maven")
+            exclusiveContent {
+                forRepository {
+                    maven {
+                        name = "MediaDevArtifactOnlyConventionPlugins"
+                        url = uri(artifactRepositoryUri)
+                    }
+                }
+                filter {
+                    includeModule("com.ghatana.build", "conventions")
+                }
+            }
+        }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -749,6 +946,21 @@ pluginManagement {
     if (pluginDependencyProfile == "DEV_SOURCE_COMPOSITE") {
         includeBuild(sharedBuildLogic)
     }
+    if (pluginDependencyProfile == "DEV_ARTIFACT_ONLY") {
+        val pluginVersion = providers.gradleProperty("ghatana.media.dev.sharedPlugin.version").orNull
+            ?: throw GradleException("DEV_ARTIFACT_ONLY requires its pinned Shared convention-plugin version")
+        resolutionStrategy {
+            eachPlugin {
+                if (requested.id.id in setOf(
+                        "java-module", "java-application", "protobuf-module", "integration-test-profile",
+                        "shared-service", "contract-module", "repo-boundary", "development-completion-policy",
+                        "root-governance", "jmh-benchmark-diagnostics", "no-product-leak"
+                    )) {
+                    useModule("com.ghatana.build:conventions:$pluginVersion")
+                }
+            }
+        }
+    }
     plugins {
         id("com.google.protobuf").version("0.9.4")
     }
@@ -757,6 +969,21 @@ pluginManagement {
 // Dependency resolution
 dependencyResolutionManagement {
     repositories {
+        if (mediaDependencyProfile == "DEV_ARTIFACT_ONLY") {
+            val artifactRepositoryUri = mediaDevArtifactRepositoryUri
+                ?: throw GradleException("DEV_ARTIFACT_ONLY artifact repository validation did not complete")
+            exclusiveContent {
+                forRepository {
+                    maven {
+                        name = "MediaDevArtifactOnlyDependencies"
+                        url = uri(artifactRepositoryUri)
+                    }
+                }
+                filter {
+                    includeGroupByRegex("com\\.ghatana(\\..*)?")
+                }
+            }
+        }
         mavenCentral()
     }
 

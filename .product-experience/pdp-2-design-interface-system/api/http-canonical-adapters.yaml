@@ -267,6 +267,86 @@ records:
     canonicalRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/requestSchema
     canonicalResultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/resultSchema
     envelopeBindings: { requestPayloadField: ownerRequest, requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/requestSchema, resultPayloadField: ownerResult, resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/resultSchema }
+    recorderFinalRenderBinding:
+      decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+      operationRef: media.operation.job.submit.v1
+      operationVersion: 1
+      canonicalHttpOperation: {method: POST, path: /api/v2/jobs, operationRef: media.operation.job.submit.v1}
+      targetOperationRef: media.operation.action.submit-render
+      targetOperationVersion: 1
+      requestPayloadField: ownerRequest
+      requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/requestSchema
+      typedInputBinding:
+        sourceSlotRefs:
+          - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.submit/ownerDefinition/typedInputSlots/@slotId=input1
+          - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.submit/ownerDefinition/typedInputSlots/@slotId=input2
+        cardinality: exactly-one-item-per-existing-P0-slot; preserve-canonical-slot-order
+        typedInputSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/requestSchema/definitions/typedInputs/typed-operation-request
+        sourceTypedRequestArtifactType: typed-operation-request
+        targetRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema
+        targetDirectRequestFieldsPointer: /directRequestFields
+        sourceInput2ArtifactType: client-idempotency-key-and-canonical-request-fingerprint
+        outerTypedInputs: []
+        outerDirectRequestFields: exact-target-fields-only
+        p0Input1Projection: capabilityRef-operationRef-version-inputs-parameters-profile-fallback-deadline-resourceBudget-purpose-purposeRef-and-directRequestFields-project-to-the-existing-outer-job-submit-fields
+        p0Input2Projection: requestId-only-to-outer-requestId; canonicalPayloadDigest-is-receiver-computed
+        targetOperationRefAndVersion: [media.operation.action.submit-render, 1]
+        targetParameters: {}
+        exactPlanIdentity: source-tenantId-plus-planId-and-version-planId-plus-fingerprint
+        sourceSnapshot: ordered-canonical-media.domain.artifact-version-identities-and-host-verified-sha256-digest
+        explicitConfirmation: bind-to-exact-actor-target-effect-and-fingerprint
+        renderProfile: one-owner-resolved-outer-profile-object; inner-renderProfileRef-equals-profile.profileRef; profileVersion-profileVersionRef-and-configurationDigest-are-carried-once
+        equalityChecks:
+          - P0-input1.payload.capabilityRef=ownerRequest.capabilityRef=media.job.submit
+          - P0-input1.payload.operationRef=ownerRequest.targetOperationRef
+          - P0-input1.payload.operationVersion=ownerRequest.targetOperationVersion
+          - P0-input1.payload.inputs=ownerRequest.typedInputs=[]
+          - P0-input1.payload.parameters=ownerRequest.parameters={}
+          - P0-input1.payload.profile=ownerRequest.profile
+          - P0-input1.payload.fallbackPolicy=ownerRequest.fallbackPolicy
+          - P0-input1.payload.deadline=ownerRequest.deadline
+          - P0-input1.payload.resourceBudget=ownerRequest.resourceBudget
+          - P0-input1.payload.purpose=ownerRequest.purpose
+          - P0-input1.payload.purposeRef=ownerRequest.purposeRef
+          - P0-input1.payload.directRequestFields=ownerRequest.directRequestFields
+          - P0-input2.payload.requestId=ownerRequest.requestId
+          - reconstructedTargetRequest.admittedOperationRef=ownerRequest.targetOperationRef
+          - reconstructedTargetRequest.renderProfileRef=ownerRequest.profile.profileRef
+        targetDirectFields: [exactTargetRefs, admittedOperationRef, explicitConfirmation, sourceSnapshot, renderProfileRef, destinationOptions]
+        negativeCases:
+          - reject-omitted-destinationOptions
+          - reject-nonempty-destinationOptions
+          - reject-projectBacked-false-with-projectRevisionRef
+          - reject-projectBacked-true-without-projectRevisionRef
+      bodyMapping:
+        capabilityRef: media.job.submit
+        targetOperationRef: media.operation.action.submit-render
+        targetOperationVersion: 1
+        parameters: {}
+        typedInputs: []
+        directRequestFields:
+          exactTargetRefs: exact-resolved-plan-reference
+          admittedOperationRef: media.operation.action.submit-render
+          explicitConfirmation: exact-host-observed-confirmation
+          sourceSnapshot: exact-host-issued-immutable-source-snapshot
+          renderProfileRef: ownerRequest.profile.profileRef
+          destinationOptions: []
+        targetRequestReconstruction: combine-ownerRequest.requestId-and-directRequestFields-then-validate-against-targetRequestSchemaRef
+        artifactId: no-recorder-plan-to-artifactId-projection
+        requestId: exact-stable-inner-requestId-used-as-the-job-submit-idempotency-key
+        profile: exact-owner-profile-identity-version-versionRef-and-configurationDigest; the-inner-request-carries-only-renderProfileRef
+        fallbackPolicy: {mode: DENY, alternatives: []}
+        deadline-resourceBudget-purpose-purposeRef: required-by-job.submit.v1-and-resolved-under-existing-plan-profile-policy-and-authority-owners
+      lostAcknowledgment:
+        replay: repeat-identical-ownerRequest-with-same-requestId-and-fingerprint; recover-original-jobId-only
+        readbackOperationRef: media.operation-slice.inspect-job
+        readbackOperationVersion: 1
+        canonicalHttpOperation: {method: GET, path: "/api/v2/jobs/{jobId}", operationRef: media.operation-slice.inspect-job}
+        authenticatedIdentity: same-trusted-tenant-and-principal-as-original-submit
+        exactness: require-readback.requestId-and-requestFingerprint-equal-original-ownerRequest-before-terminal-interpretation
+        unknown: preserve-OUTCOME_UNKNOWN-if-same-request-replay-or-exact-job-readback-is-unavailable-or-mismatched
+      legacyRouteDisposition: POST /api/v1/jobs-remains-the-unresolved-legacy-projection; not-selected-for-PXD-288
+      runtimeAdmission: NOT_ADMITTED
     sourceProjection:
       body:
         requestId: { canonical: ownerRequest.requestId, disposition: EXACT_VALUE_IF_VALID }

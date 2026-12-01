@@ -17860,6 +17860,7 @@ ownerDefinedOperationContracts:
         - .product-experience/pdp-1-domain-data/domain-objects.yaml#canonicalIdentityAdjudication
         - .product-experience/pdp-1-domain-data/states.yaml#stateMachines
         - .product-experience/pdp-1-domain-data/authority.yaml#ownership
+        - .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
       domainObjectRefs: &a137_scope_1_scope_1_scope_1_scope_1_scope_1
         - media.domain.processing-job
         - media.domain.job-attempt
@@ -17880,22 +17881,90 @@ ownerDefinedOperationContracts:
           - explicitConfirmation
           - sourceSnapshot
           - renderProfileRef
+          - destinationOptions
         properties:
           requestId:
             type: string
+            format: opaque-idempotency-key
+            pattern: ^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$
+            minLength: 1
+            maxLength: 128
             tenantPrincipalScoped: true
           exactTargetRefs:
             type: array
-            items:
-              type: string
-              allowedObjectRefs: *a137_scope_1_scope_1_scope_1_scope_1_scope_1
             minItems: 1
-            maxItems: 16
+            maxItems: 1
+            items:
+              type: object
+              additionalProperties: false
+              required: [objectType, identity, exactVersion]
+              properties:
+                objectType:
+                  const: media.domain.resolved-plan
+                identity:
+                  type: object
+                  additionalProperties: false
+                  required: [tenantId, planId]
+                  properties:
+                    tenantId:
+                      type: string
+                      format: opaque-id
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+                      trustedContextMatch: tenantId
+                    planId:
+                      type: string
+                      format: opaque-id
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+                exactVersion:
+                  type: object
+                  additionalProperties: false
+                  required: [planId, fingerprint]
+                  properties:
+                    planId:
+                      type: string
+                      format: opaque-id
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+                    fingerprint:
+                      type: string
+                      pattern: ^sha256:[a-f0-9]{64}$
+                  invariant: exact-version-pair-is-planId-plus-fingerprint; planId-must-equal-identity.planId
+              identityOwnerRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.resolved-plan
           admittedOperationRef:
-            type: exact-operation-id
-            mustMatchActionDefinition: true
+            type: string
+            const: media.operation.action.submit-render
           explicitConfirmation:
-            type: confirmation
+            type: object
+            additionalProperties: false
+            required: [confirmed, targetRef, effectDigest]
+            properties:
+              confirmed:
+                const: true
+              targetRef:
+                type: object
+                additionalProperties: false
+                required: [objectType, identity]
+                properties:
+                  objectType:
+                    const: media.domain.resolved-plan
+                    mustEqual: exactTargetRefs[0].objectType
+                  identity:
+                    type: object
+                    additionalProperties: false
+                    required: [tenantId, planId]
+                    mustEqual: exactTargetRefs[0].identity
+                    properties:
+                      tenantId:
+                        type: string
+                        format: opaque-id
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+                        trustedContextMatch: tenantId
+                      planId:
+                        type: string
+                        format: opaque-id
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+              effectDigest:
+                type: string
+                pattern: ^sha256:[a-f0-9]{64}$
             mustMatchTargetAndEffect: true
           sourceSnapshot:
             type: object
@@ -17915,9 +17984,31 @@ ownerDefinedOperationContracts:
                 type: array
                 minItems: 1
                 items:
-                  type: string
-                  allowedObjectRefs:
-                    - media.domain.artifact-version
+                  type: object
+                  additionalProperties: false
+                  required: [objectType, identity]
+                  properties:
+                    objectType:
+                      const: media.domain.artifact-version
+                    identity:
+                      type: object
+                      additionalProperties: false
+                      required: [tenantId, artifactId, versionId]
+                      properties:
+                        tenantId:
+                          type: string
+                          format: opaque-id
+                          pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+                          trustedContextMatch: tenantId
+                        artifactId:
+                          type: string
+                          format: opaque-id
+                          pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+                        versionId:
+                          type: string
+                          format: opaque-version-id
+                          pattern: ^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$
+                identityOwnerRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version
               snapshotDigest:
                 type: string
                 pattern: ^sha256:[a-f0-9]{64}$
@@ -17937,18 +18028,28 @@ ownerDefinedOperationContracts:
                 then:
                   required:
                     - projectRevisionRef
+              - if:
+                  properties:
+                    projectBacked:
+                      const: false
+                  required:
+                    - projectBacked
+                then:
+                  properties:
+                    projectRevisionRef:
+                      not: {}
           renderProfileRef:
-            type: exact-owner-profile-ref
-            must-be-explicit: true
+            type: string
+            format: versioned-profile-reference
+            minLength: 1
+            maxLength: 384
+            must-equal: media.operation.job.submit.v1.profile.profileRef
+            profileVersionAndConfigurationDigestSource: media.operation.job.submit.v1.profile
+            ownerIdentitySourceRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1
           destinationOptions:
             type: array
-            items:
-              type: typed-destination-profile-ref
-              description: Opaque profile reference resolved by the destination-profile owner;
-                its value does not establish authorization or current
-                availability.
-            maxItems: 8
-            default: []
+            const: []
+            maxItems: 0
         trustedContext:
           tenantId: authenticated-host-only
           principalId: authenticated-host-only
@@ -17968,15 +18069,122 @@ ownerDefinedOperationContracts:
       scopeStatus: Media-owner-definition-recorded; exact operation/request/result
         meaning selected; independent-PDP1-and-PDP3-review-open;
         transport/runtime-NOT_ADMITTED
+      recorderFinalRenderBinding:
+        decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+        operationIdentity: media.operation.action.submit-render
+        requestMapping:
+          requestId: one-stable-caller-identity-per-explicit-render-intent-reused-on-replay; existing-renderId-is-usable-only-if-explicitly-bound-one-to-one-in-the-tenant-principal-render-lane-and-persisted-under-the-existing-identifier-contract
+          exactTargetRefs: exactly-one-object-reference; objectType=media.domain.resolved-plan; identity=(trustedContext.tenantId, planId); exactVersion=(planId, fingerprint); version.planId-must-equal-identity.planId
+          admittedOperationRef: media.operation.action.submit-render
+          explicitConfirmation: host-observed-for-exact-actor-target-and-effect
+          sourceSnapshot: host-issued-immutable-manifest-with-ordered-canonical-media.domain.artifact-version-identities-and-canonical-digest; each-identity.tenantId-must-equal-trustedContext.tenantId
+          renderProfileRef: exact-owner-profile-ref; its profileVersion-profileVersionRef-and-configurationDigest-are-carried-once-by-the-existing-job.submit.v1-profile-object-and-must-resolve-to-this-reference
+          destinationOptions: []
+          trustedContext: authenticated-host-tenant-and-principal-only
+          excludedRequestMetadata: [fileName, classification, retention]
+          excludedRequestMetadataResolution: resolve-these-through-the-owner-resolved-output-plan-and-authorized-artifact-policy
+        requestNegativeCases:
+          - reject-omitted-destinationOptions; explicit-empty-array-is-part-of-the-canonical-request
+          - reject-nonempty-destinationOptions; recorder-final-render-admission-never-enqueues-delivery
+          - reject-projectBacked=false-with-projectRevisionRef-present
+          - reject-projectBacked=true-with-projectRevisionRef-absent
+          - reject-resolved-plan-version-planId-different-from-target-identity-planId
+          - reject-cross-tenant-plan-or-source-artifact-version
+        transportBinding:
+          outerOperationRef: media.operation.job.submit.v1
+          outerOperationVersion: 1
+          p2AdapterRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#identity=submitMediaJob
+          canonicalHttpOperation: {method: POST, path: /api/v2/jobs}
+          capabilityRef: media.job.submit
+          targetOperationRef: media.operation.action.submit-render
+          targetOperationVersion: 1
+          sourceTypedInputSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/requestSchema/definitions/typedInputs/typed-operation-request
+          sourceTypedInputSlotRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.submit/ownerDefinition/typedInputSlots/@slotId=input1
+          targetRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema
+          targetRequestFieldsPointer: /directRequestFields
+          directRequestFieldsDisposition: P0-input1-payload.directRequestFields-projects-once-to-outer.directRequestFields; target-request-is-reconstructed-by-the-existing-exact-directFieldAdapter
+          requestIdBinding: outer-requestId-equals-P0-input2.payload.requestId-and-is-automatically-bound-into-the-reconstructed-target-request; same-identity-and-fingerprint-required-on-replay
+          parameters: {}
+          typedInputs:
+            sourceSlots:
+              - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.submit/ownerDefinition/typedInputSlots/@slotId=input1
+              - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.submit/ownerDefinition/typedInputSlots/@slotId=input2
+            projection:
+              input1: project-the-existing-typed-operation-request-envelope-to-the-outer-job-submit-fields; payload.inputs-projects-to-outer-typedInputs
+              input2: project-requestId-only-to-outer-requestId; canonicalPayloadDigest-is-computed-by-the-receiver-and-never-caller-supplied
+            targetTypedInputs: []
+            targetDirectRequestFields:
+              schemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema
+              requiredFields: [exactTargetRefs, admittedOperationRef, explicitConfirmation, sourceSnapshot, renderProfileRef, destinationOptions]
+              source: P0-input1-payload.directRequestFields
+              reconstruction: requestId-from-outer-requestId-plus-the-six-declared-direct-fields
+              adapterRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/requestSemantics/typedInputValidator/directFieldAdapters/@id=media.job-submit-direct-fields.recorder-final-render.v1
+            sourceVersions: remain-inside-request.sourceSnapshot.artifactVersionRefs-in-manifest-order-as-full-media.domain.artifact-version-identities; never-flatten-identities-or-use-the-plan-as-an-artifact
+            equalityChecks:
+              - input1.payload.capabilityRef=outer.capabilityRef
+              - input1.payload.operationRef=outer.targetOperationRef
+              - input1.payload.operationVersion=outer.targetOperationVersion
+              - input1.payload.inputs=outer.typedInputs=[]
+              - input1.payload.directRequestFields=outer.directRequestFields
+              - reconstructed.explicitConfirmation.targetRef.objectType=target.exactTargetRefs[0].objectType
+              - reconstructed.explicitConfirmation.targetRef.identity=target.exactTargetRefs[0].identity
+              - input1.payload.parameters=outer.parameters={}
+              - input1.payload.profile=outer.profile
+              - input1.payload.fallbackPolicy=outer.fallbackPolicy
+              - input1.payload.deadline=outer.deadline
+              - input1.payload.resourceBudget=outer.resourceBudget
+              - input1.payload.purpose=outer.purpose
+              - input1.payload.purposeRef=outer.purposeRef
+              - input2.payload.requestId=outer.requestId
+              - targetRequest.admittedOperationRef=outer.targetOperationRef
+              - targetRequest.renderProfileRef=outer.profile.profileRef
+            validation: bind-both-P0-source-slots; outer-typedInputs-is-exactly-empty-because-submit-render-has-no-inputN-slots; exact-directFieldAdapter-reconstructs-requestId-plus-directRequestFields-and-validates-against-the-closed-submit-render-schema; target-rights-and-operation-capability-are-reevaluated-separately-from-generic-transport-admission; reject-any-disagreement-before-fingerprinting-or-acceptance
+          requestFingerprintCoverage: Include exact target schema closure and version; stable requestId from outer request and P0 input2; trusted tenant and principal; resolved-plan tenant+planId and planId+fingerprint; ordered full source artifact-version identities and recomputed snapshotDigest; project-backed revision when present; exact explicitConfirmation; required empty destinationOptions; and profileRef, profileVersion, profileVersionRef and configurationDigest. Require input1 generic capability/target/version/parameters/profile/fallback/deadline/budget/purpose/purposeRef equality with the outer request and bind outer directRequestFields to the validated reconstructed target request before fingerprinting.
+          genericJobSubmitFields: P0 input1 retains the existing typed-operation-request envelope; project capabilityRef, operationRef/version, inputs, parameters, profile, fallbackPolicy, deadline, resourceBudget, purpose and purposeRef to their exact outer job.submit.v1 fields. For submit-render, target inputs and parameters are empty, profile/fallback/deadline/budget/purpose fields equal their outer values, and directRequestFields carries the six exact target fields. P0 input2 projects only requestId; the receiver computes canonicalPayloadDigest.
+          legacyRoute:
+            sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1jobs/post
+            disposition: UNRESOLVED_LEGACY_PROJECTION_NOT_SELECTED_FOR_THIS_BINDING
+          runtimeAdmission: NOT_ADMITTED
+        recoveryMapping:
+          lostSubmitAcknowledgment: replay-the-identical-media.operation.job.submit.v1-request-with-the-same-requestId-and-canonical-fingerprint; recover-only-the-original-jobId-and-receipt
+          exactReadbackOperation: media.operation-slice.inspect-job@1
+          exactReadbackHttpOperation: {method: GET, path: "/api/v2/jobs/{jobId}"}
+          readbackBinding: authenticate-the-original-tenant-and-principal; use-recovered-jobId; require-read-job.requestId-and-requestFingerprint-to-equal-the-original-submit; preserve-OUTCOME_UNKNOWN-on-unavailable-or-mismatched-evidence
+          resultFinality: admission-receipt-is-not-render-completion; terminal-result-uses-recorderOutputResultSpecialization
+        nonClaims:
+          - no-second-public-render-operation
+          - no-new-job-engine-or-client-claim-store
+          - no-project-revision-claim-when-projectBacked-is-false
+          - no-runtime-or-transport-admission
       resultSchema:
         fields:
           - requestId
           - logicalJobId
+          - requestFingerprint
           - sourceSnapshotDigest
           - renderProfileRef
+          - renderProfileVersionRef
           - durableAdmissionReceipt
         finality: only durable job admission is confirmed; render completion and
           delivery require separate observations
+      recorderAdmissionResultMapping:
+        schemaId: media.operation.action.submit-render.admission-result.v1
+        additionalProperties: false
+        required: [operationRef, operationVersion, outcome, requestId, requestFingerprint, logicalJobId, canonicalStatus, sourceSnapshotDigest, renderProfileRef, renderProfileVersionRef, durableAdmissionReceipt]
+        fields:
+          operationRef: {const: media.operation.action.submit-render}
+          operationVersion: {const: 1}
+          outcome: {const: REQUEST_ACKNOWLEDGED}
+          requestId: exact-original-requestId
+          requestFingerprint: exact-original-canonical-job-submit-fingerprint
+          logicalJobId: exact-job.submit.v1-receipt.jobId
+          canonicalStatus: {const: QUEUED}
+          sourceSnapshotDigest: exact-submitted-sourceSnapshot.snapshotDigest
+          renderProfileRef: exact-submitted-renderProfileRef.profileRef
+          renderProfileVersionRef: exact-submitted-renderProfileRef.profileVersionRef
+          durableAdmissionReceipt: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/resultSchema/oneOf/@outcome=REQUEST_ACKNOWLEDGED
+        replay: Same requestId and identical canonical target request returns the original jobId, fingerprint and receipt; conflicting payload is IDEMPOTENCY_CONFLICT.
+        readback: No completion is asserted by this result. Inspect the exact authenticated logicalJobId and verify requestId and requestFingerprint before interpreting the terminal result.
       renderOutputResultDefinition:
         id: media.render-result-contract.j13-exact-output-set.v1
         sourceTruthRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-13
@@ -18074,6 +18282,23 @@ ownerDefinedOperationContracts:
           result; it does not establish runtime production, owner acceptance,
           independent review, PDP phase acceptance, delivery, or release
           qualification.
+      recorderOutputResultSpecialization:
+        id: media.render-result-contract.recorder-final-recording.v1
+        decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+        appliesTo: recorder final-render intent submitted through this existing operation; it does not change J-13-specific result requirements
+        expectedOutputSet:
+          authority: exact immutable recorder resolved-plan and render-profile versions bound to the admitted job
+          cardinality: exactly-one-required-final-recording-slot
+          partialSuccessAllowed: false
+          deliveryIncluded: false
+        exactResultBindings:
+          required: [requestId, requestFingerprint, logicalJobId, jobRevisionRef, sourceSnapshotId, sourceSnapshotDigest, exactSourceVersionRefs, resolvedPlanRef, resolvedPlanVersionRef, renderProfileRef, renderProfileVersionRef, expectedOutputSlotRef, artifactVersionRef, contentDigest, registrationReceiptRef, decoderProbeEvidenceRef, currentRightsDecisionRef, resultAuthorityRef]
+          identityRule: Every result and receipt joins to the original request, job, source snapshot, exact plan/profile versions, and required slot; a stale fence cannot publish or return success.
+        terminalFinality:
+          publishedRequires: [required-slot-produced, immutable-artifact-registered, matching-content-digest, independent-decode-and-probe, authoritative-current-job-and-rights-readback]
+          admissionOnly: [durableAdmissionReceipt, http-response, codec-return, upload-session-acknowledgment, uncommitted-bytes]
+          unknownBehavior: Preserve OUTCOME_UNKNOWN and reconcile the original request and exact receipts before any retry.
+        authorityBoundary: This recorder specialization does not assert runtime admission, owner acceptance, independent review, legal source rights, delivery, or release qualification.
       effectSemantics: Create one logical render job for the exact immutable source
         snapshot and selected render profile; no source revision mutation or
         delivery is implied.
@@ -25860,8 +26085,14 @@ ownerDefinedOperationContracts:
               provider-dispatch
             ]
         selection: Resolve exactly one capabilityOperationContracts record by
-          request.capabilityRef; require request.targetOperationRef to be an
-          exact member of that record.operationRefs.
+          request.capabilityRef. Standard targets require an exact member of
+          that record.operationRefs and its COMMAND_MAY_BE_SUBMITTED disposition.
+          A record with NOT_SUBMITTABLE_RECURSIVE_SUBMISSION may admit only a
+          distinct, exact targetOperationBindings row whose target-specific
+          disposition is COMMAND_MAY_BE_SUBMITTED; the recursive job.submit
+          operation remains denied and is never added to the generic target list.
+          No target-specific binding grants the target operation's separate
+          rights or capability.
         schemaResolution: Use the selected record's inline requestSchema when present;
           otherwise resolve only its exact canonicalSourceContractRefs and
           select the requestSchema from the exact matching canonical source
@@ -26057,6 +26288,27 @@ ownerDefinedOperationContracts:
                 before fingerprinting, acceptance, or dispatch.
               scopeStatus: DEFINITION_ONLY; derive adapter semantics do not imply endpoint or
                 runtime admission.
+            - id: media.job-submit-direct-fields.recorder-final-render.v1
+              capabilityRef: media.job.submit
+              targetOperationRef: media.operation.action.submit-render
+              targetOperationVersion: 1
+              targetRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema
+              directFields: [exactTargetRefs, admittedOperationRef, explicitConfirmation, sourceSnapshot, renderProfileRef, destinationOptions]
+              automaticBindings:
+                {
+                  operationRef: targetOperationRef,
+                  operationVersion: targetOperationVersion,
+                  requestId: requestId
+                }
+              equalityChecks:
+                - input1.payload.directRequestFields=outer.directRequestFields
+                - input1.payload.directRequestFields.admittedOperationRef=outer.targetOperationRef
+                - input1.payload.directRequestFields.renderProfileRef=outer.profile.profileRef
+                - input2.payload.requestId=outer.requestId
+                - reconstructed.explicitConfirmation.targetRef.objectType=target.exactTargetRefs[0].objectType
+                - reconstructed.explicitConfirmation.targetRef.identity=target.exactTargetRefs[0].identity
+              validation: Reconstruct the exact submit-render request from outer requestId plus only these six declared direct fields; validate the closed reconstructed request against targetRequestSchemaRef before fingerprinting, durable acceptance, audit-intent commit, or dispatch. The host computes canonicalPayloadDigest; target rights and operation capability remain separate from generic media.job.submit transport admission.
+              scopeStatus: DEFINITION_ONLY; PXD-288 target binding only; no runtime or transport admission.
           noSlots: An exact target request with no inputN slots requires typedInputs to be
             an empty array.
           nonClaims: A valid typed-input envelope does not prove that its referenced
@@ -69501,6 +69753,17 @@ capabilityOperationContracts:
       familyProfileRef: media.capability-profile.media-job
       boundsRef: media.capability-bounds.media-job-submit
       sourceCapabilityRef: .product-experience/pdp-0-product-truth/capabilities.yaml#media.job.submit
+      targetOperationBindings:
+        - decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+          operationRef: media.operation.action.submit-render
+          operationVersion: 1
+          operationKind: COMMAND
+          asyncSubmissionDisposition: COMMAND_MAY_BE_SUBMITTED
+          sourceContractRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render
+          requestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema
+          parameterSchemaDisposition: NO_PARAMETERS
+          parameterSchemaSourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema
+          bindingRole: GENERIC_JOB_SUBMISSION_TRANSPORT_TARGET; target-operation-rights-and-capability-checks-remain-separate
       typedInputMappings:
         sourceCapabilityRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.submit
         slotSelectorRef: .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.submit/ownerDefinition/typedInputSlots
@@ -69689,6 +69952,7 @@ capabilityOperationContracts:
         deferredP0Outputs: []
       canonicalSourceContractRefs:
         - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1
+        - .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render
       effectSubset:
         capabilityOutcome: Durably accept one authorized typed operation request and
           return a stable job identity, canonical QUEUED status, exact operation

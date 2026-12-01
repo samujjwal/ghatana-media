@@ -13736,8 +13736,8 @@ actions:
   actorRefs:
     - media.creator
     - media.editor
-  capabilityRefs: []
-  capabilityBindingState: owner-approved-capability-mapping-pending
+  capabilityRefs: [media.job.submit]
+  capabilityBindingState: EXISTING_TRANSPORT_CAPABILITY_BOUND; TARGET_OPERATION_RIGHTS_AND_CAPABILITY_CHECKS_REMAIN_SEPARATE; runtime-NOT_ADMITTED
   handoffRefs: []
   viewRefs:
     - media.view.prepare-render
@@ -13849,7 +13849,7 @@ actions:
   capabilityBindingStatus: EXACT_SCREEN_ACTION_CONSEQUENCE_CROSSWALK; PROPOSAL_AND_REVIEW_STATUS_PRESERVED
   capabilityCrosswalkSources:
     - sourceRef: .product-experience/pdp-3-product-experience/screen-contracts/prepare-render.yaml
-      capabilityRefs: []
+      capabilityRefs: [media.job.submit]
       requirementRefs: []
 - id: media.action.run-dev-only-simulation
   label: Run the DEV_ONLY spring simulation

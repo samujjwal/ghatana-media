@@ -19,6 +19,7 @@ import {
 } from "./capture-adapters.js";
 import {
   MediaOperationAmbiguousError,
+  MediaOperationNotAdmittedError,
   type MediaOperationClient,
   type CanonicalMediaArtifactObservation,
   type CanonicalMediaClassification,
@@ -631,6 +632,451 @@ export interface FinalRenderRequest {
   readonly fileName: string;
   readonly retention: string;
   readonly classification: CanonicalMediaClassification;
+}
+
+export interface RecorderRenderSourceVersionRef {
+  readonly objectType: "media.domain.artifact-version";
+  readonly identity: Readonly<{
+    readonly tenantId: string;
+    readonly artifactId: string;
+    readonly versionId: string;
+  }>;
+}
+
+export interface RecorderRenderSourceSnapshot {
+  readonly snapshotId: string;
+  /** Canonical full version identities; array order is fingerprint material. */
+  readonly artifactVersionRefs: readonly RecorderRenderSourceVersionRef[];
+  readonly snapshotDigest: string;
+  readonly projectBacked: boolean;
+  readonly projectRevisionRef?: string;
+}
+
+export interface RecorderRenderProfileIdentity {
+  readonly profileRef: string;
+  readonly profileVersion: string;
+  readonly profileVersionRef: string;
+  readonly configurationDigest: string;
+}
+
+export interface RecorderRenderExplicitConfirmation {
+  readonly confirmed: true;
+  readonly targetRef: Readonly<{
+    readonly objectType: "media.domain.resolved-plan";
+    readonly identity: Readonly<{ readonly tenantId: string; readonly planId: string }>;
+  }>;
+  readonly effectDigest: string;
+}
+
+/** Trusted host context used for identity checks; it is never serialized into job.submit. */
+export interface RecorderRenderAuthenticatedContext {
+  readonly tenantId: string;
+  readonly principalId: string;
+}
+
+/** One explicit render intent. requestId is caller-owned and must be reused for exact replay. */
+export interface FinalRenderJobSubmissionInput {
+  readonly requestId: string;
+  readonly authenticatedContext: RecorderRenderAuthenticatedContext;
+  readonly resolvedPlan: Readonly<{ readonly planId: string; readonly fingerprint: string }>;
+  readonly explicitConfirmation: RecorderRenderExplicitConfirmation;
+  readonly sourceSnapshot: RecorderRenderSourceSnapshot;
+  readonly profile: RecorderRenderProfileIdentity;
+  readonly deadline: Readonly<{ readonly maximumDurationMs: number }>;
+  readonly resourceBudget: Readonly<{
+    readonly maximumInputBytes: number;
+    readonly maximumOutputBytes: number;
+    readonly maximumAttempts: number;
+    readonly maximumCostUnits: number;
+  }>;
+  readonly purpose: string;
+  readonly purposeRef: string;
+}
+
+export interface CanonicalFinalRenderJobSubmitRequest {
+  readonly operationRef: "media.operation.job.submit.v1";
+  readonly operationVersion: 1;
+  readonly capabilityRef: "media.job.submit";
+  readonly targetOperationRef: "media.operation.action.submit-render";
+  readonly targetOperationVersion: 1;
+  readonly directRequestFields: Readonly<{
+    readonly exactTargetRefs: readonly [{
+      readonly objectType: "media.domain.resolved-plan";
+      readonly identity: Readonly<{ readonly tenantId: string; readonly planId: string }>;
+      readonly exactVersion: Readonly<{ readonly planId: string; readonly fingerprint: string }>;
+    }];
+    readonly admittedOperationRef: "media.operation.action.submit-render";
+    readonly explicitConfirmation: RecorderRenderExplicitConfirmation;
+    readonly sourceSnapshot: RecorderRenderSourceSnapshot;
+    readonly renderProfileRef: string;
+    readonly destinationOptions: readonly [];
+  }>;
+  readonly parameters: Readonly<Record<string, never>>;
+  readonly requestId: string;
+  readonly typedInputs: readonly [];
+  readonly profile: RecorderRenderProfileIdentity;
+  readonly fallbackPolicy: Readonly<{ readonly mode: "DENY"; readonly alternatives: readonly [] }>;
+  readonly deadline: Readonly<{ readonly maximumDurationMs: number }>;
+  readonly resourceBudget: FinalRenderJobSubmissionInput["resourceBudget"];
+  readonly purpose: string;
+  readonly purposeRef: string;
+}
+
+export interface CanonicalFinalRenderJobSubmitPort {
+  /** The host binds this to the existing POST /api/v2/jobs job.submit.v1 adapter. */
+  submitJob(request: CanonicalFinalRenderJobSubmitRequest, signal?: AbortSignal): Promise<unknown>;
+}
+
+export interface FinalRenderJobAdmissionReceipt {
+  readonly operationRef: "media.operation.action.submit-render";
+  readonly operationVersion: 1;
+  readonly outcome: "REQUEST_ACKNOWLEDGED";
+  readonly requestId: string;
+  /** Server-computed canonical fingerprint; never included in the submit request. */
+  readonly requestFingerprint: string;
+  readonly logicalJobId: string;
+  readonly canonicalStatus: "QUEUED";
+  readonly sourceSnapshotDigest: string;
+  readonly renderProfileRef: string;
+  readonly renderProfileVersionRef: string;
+  readonly durableAdmissionReceipt: unknown;
+}
+
+export type FinalRenderJobSubmissionResult =
+  | FinalRenderJobAdmissionReceipt
+  | {
+    readonly outcome: "NOT_ADMITTED";
+    readonly requestId: string;
+    readonly requestFingerprint?: string;
+    readonly reason: string;
+  }
+  | {
+    readonly outcome: "OUTCOME_UNKNOWN";
+    readonly requestId: string;
+    readonly submission: CanonicalFinalRenderJobSubmitRequest;
+    readonly requestFingerprint?: string;
+    readonly reason: string;
+    readonly automaticRetryAllowed: false;
+  };
+
+const RENDER_JOB_SUBMIT_OPERATION = "media.operation.job.submit.v1" as const;
+const RENDER_JOB_SUBMIT_CAPABILITY = "media.job.submit" as const;
+const RENDER_ACTION_OPERATION = "media.operation.action.submit-render" as const;
+const RESOLVED_PLAN_OBJECT = "media.domain.resolved-plan" as const;
+const ARTIFACT_VERSION_OBJECT = "media.domain.artifact-version" as const;
+const RENDER_JOB_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$/u;
+const RENDER_JOB_OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const RENDER_JOB_VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u;
+const RENDER_JOB_SHA256 = /^sha256:[a-f0-9]{64}$/u;
+
+function renderJobRecord(
+  value: unknown,
+  field: string,
+  requiredKeys: readonly string[],
+  optionalKeys: readonly string[] = [],
+): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ScenarioError("INVALID_SCENARIO", `${field} must be an object`);
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    throw new ScenarioError("INVALID_SCENARIO", `${field} must be a readable object`);
+  }
+  const allowedKeys = [...requiredKeys, ...optionalKeys];
+  if (requiredKeys.some((key) => !keys.includes(key)) || keys.some((key) => !allowedKeys.includes(key))) {
+    throw new ScenarioError("INVALID_SCENARIO", `${field} contains fields outside the canonical contract`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function renderJobText(value: unknown, field: string, maxLength: number, pattern?: RegExp): string {
+  if (typeof value !== "string" || value.length < 1 || value.length > maxLength
+    || value !== value.trim() || (pattern && !pattern.test(value))) {
+    throw new ScenarioError("INVALID_SCENARIO", `${field} is invalid or outside its canonical bounds`);
+  }
+  return value;
+}
+
+function renderJobDigest(value: unknown, field: string): string {
+  const digest = renderJobText(value, field, 71);
+  if (!RENDER_JOB_SHA256.test(digest)) {
+    throw new ScenarioError("INVALID_SCENARIO", `${field} must be a sha256-prefixed digest`);
+  }
+  return digest;
+}
+
+/** Build the exact current job.submit.v1 wire projection without generating request identity. */
+export function createFinalRenderJobSubmission(
+  input: FinalRenderJobSubmissionInput,
+): CanonicalFinalRenderJobSubmitRequest {
+  const requestId = renderJobText(input?.requestId, "requestId", 128, RENDER_JOB_REQUEST_ID);
+  const context = renderJobRecord(input.authenticatedContext, "authenticatedContext", ["tenantId", "principalId"]);
+  const tenantId = renderJobText(context.tenantId, "authenticatedContext.tenantId", 128, RENDER_JOB_OPAQUE_ID);
+  renderJobText(context.principalId, "authenticatedContext.principalId", 128, RENDER_JOB_OPAQUE_ID);
+
+  const plan = renderJobRecord(input.resolvedPlan, "resolvedPlan", ["planId", "fingerprint"]);
+  const planId = renderJobText(plan.planId, "resolvedPlan.planId", 128, RENDER_JOB_OPAQUE_ID);
+  const planFingerprint = renderJobDigest(plan.fingerprint, "resolvedPlan.fingerprint");
+  const identity = Object.freeze({ tenantId, planId });
+  const exactTargetRefs = Object.freeze([Object.freeze({
+    objectType: RESOLVED_PLAN_OBJECT,
+    identity,
+    exactVersion: Object.freeze({ planId, fingerprint: planFingerprint }),
+  })] as const);
+
+  const confirmation = renderJobRecord(input.explicitConfirmation, "explicitConfirmation",
+    ["confirmed", "targetRef", "effectDigest"]);
+  if (confirmation.confirmed !== true) {
+    throw new ScenarioError("INVALID_SCENARIO", "explicitConfirmation.confirmed must be true");
+  }
+  const confirmationTarget = renderJobRecord(confirmation.targetRef, "explicitConfirmation.targetRef",
+    ["objectType", "identity"]);
+  const confirmationIdentity = renderJobRecord(confirmationTarget.identity,
+    "explicitConfirmation.targetRef.identity", ["tenantId", "planId"]);
+  const confirmedTenant = renderJobText(confirmationIdentity.tenantId,
+    "explicitConfirmation.targetRef.identity.tenantId", 128, RENDER_JOB_OPAQUE_ID);
+  const confirmedPlanId = renderJobText(confirmationIdentity.planId,
+    "explicitConfirmation.targetRef.identity.planId", 128, RENDER_JOB_OPAQUE_ID);
+  if (confirmationTarget.objectType !== RESOLVED_PLAN_OBJECT
+    || confirmedTenant !== tenantId || confirmedPlanId !== planId) {
+    throw new ScenarioError("INVALID_SCENARIO", "explicit confirmation must target the exact resolved plan identity");
+  }
+  const explicitConfirmation: RecorderRenderExplicitConfirmation = Object.freeze({
+    confirmed: true,
+    targetRef: Object.freeze({ objectType: RESOLVED_PLAN_OBJECT, identity }),
+    effectDigest: renderJobDigest(confirmation.effectDigest, "explicitConfirmation.effectDigest"),
+  });
+
+  const source = renderJobRecord(input.sourceSnapshot, "sourceSnapshot",
+    input.sourceSnapshot?.projectBacked === true
+      ? ["snapshotId", "artifactVersionRefs", "snapshotDigest", "projectBacked", "projectRevisionRef"]
+      : ["snapshotId", "artifactVersionRefs", "snapshotDigest", "projectBacked"]);
+  const snapshotId = renderJobText(source.snapshotId, "sourceSnapshot.snapshotId", 256,
+    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u);
+  const sourceDigest = renderJobDigest(source.snapshotDigest, "sourceSnapshot.snapshotDigest");
+  if (typeof source.projectBacked !== "boolean") {
+    throw new ScenarioError("INVALID_SCENARIO", "sourceSnapshot.projectBacked must be a boolean");
+  }
+  if (!Array.isArray(source.artifactVersionRefs) || source.artifactVersionRefs.length === 0) {
+    throw new ScenarioError("INVALID_SCENARIO", "sourceSnapshot.artifactVersionRefs must be a non-empty ordered array");
+  }
+  const artifactVersionRefs = Object.freeze(source.artifactVersionRefs.map((rawReference, index) => {
+    const reference = renderJobRecord(rawReference, `sourceSnapshot.artifactVersionRefs[${index}]`,
+      ["objectType", "identity"]);
+    if (reference.objectType !== ARTIFACT_VERSION_OBJECT) {
+      throw new ScenarioError("INVALID_SCENARIO", `sourceSnapshot.artifactVersionRefs[${index}].objectType is invalid`);
+    }
+    const refIdentity = renderJobRecord(reference.identity,
+      `sourceSnapshot.artifactVersionRefs[${index}].identity`, ["tenantId", "artifactId", "versionId"]);
+    const sourceTenant = renderJobText(refIdentity.tenantId,
+      `sourceSnapshot.artifactVersionRefs[${index}].identity.tenantId`, 128, RENDER_JOB_OPAQUE_ID);
+    if (sourceTenant !== tenantId) {
+      throw new ScenarioError("INVALID_SCENARIO", "all source artifact versions must match the authenticated tenant");
+    }
+    return Object.freeze({
+      objectType: ARTIFACT_VERSION_OBJECT,
+      identity: Object.freeze({
+        tenantId,
+        artifactId: renderJobText(refIdentity.artifactId,
+          `sourceSnapshot.artifactVersionRefs[${index}].identity.artifactId`, 128, RENDER_JOB_OPAQUE_ID),
+        versionId: renderJobText(refIdentity.versionId,
+          `sourceSnapshot.artifactVersionRefs[${index}].identity.versionId`, 128, RENDER_JOB_VERSION_ID),
+      }),
+    });
+  }));
+  const projectBacked = source.projectBacked;
+  let projectRevisionRef: string | undefined;
+  if (projectBacked) {
+    projectRevisionRef = renderJobText(source.projectRevisionRef,
+      "sourceSnapshot.projectRevisionRef", 384);
+  } else if (Object.hasOwn(source, "projectRevisionRef")) {
+    throw new ScenarioError("INVALID_SCENARIO", "unbacked source snapshots must omit projectRevisionRef");
+  }
+  const sourceSnapshot: RecorderRenderSourceSnapshot = Object.freeze({
+    snapshotId,
+    artifactVersionRefs,
+    snapshotDigest: sourceDigest,
+    projectBacked,
+    ...(projectRevisionRef === undefined ? {} : { projectRevisionRef }),
+  });
+
+  const profileRecord = renderJobRecord(input.profile, "profile",
+    ["profileRef", "profileVersion", "profileVersionRef", "configurationDigest"]);
+  const profile: RecorderRenderProfileIdentity = Object.freeze({
+    profileRef: renderJobText(profileRecord.profileRef, "profile.profileRef", 384),
+    profileVersion: renderJobText(profileRecord.profileVersion, "profile.profileVersion", 128),
+    profileVersionRef: renderJobText(profileRecord.profileVersionRef, "profile.profileVersionRef", 384),
+    configurationDigest: renderJobDigest(profileRecord.configurationDigest, "profile.configurationDigest"),
+  });
+
+  const deadlineRecord = renderJobRecord(input.deadline, "deadline", ["maximumDurationMs"]);
+  const deadline = Object.freeze({ maximumDurationMs: deadlineRecord.maximumDurationMs as number });
+
+  const budgetRecord = renderJobRecord(input.resourceBudget, "resourceBudget",
+    ["maximumInputBytes", "maximumOutputBytes", "maximumAttempts", "maximumCostUnits"]);
+  const resourceBudget = Object.freeze({
+    maximumInputBytes: budgetRecord.maximumInputBytes as number,
+    maximumOutputBytes: budgetRecord.maximumOutputBytes as number,
+    maximumAttempts: budgetRecord.maximumAttempts as number,
+    maximumCostUnits: budgetRecord.maximumCostUnits as number,
+  });
+  const purpose = input.purpose;
+  const purposeRef = input.purposeRef;
+  const destinationOptions = Object.freeze([]) as readonly [];
+  const noTypedInputs = Object.freeze([]) as readonly [];
+  const submission: CanonicalFinalRenderJobSubmitRequest = {
+    operationRef: RENDER_JOB_SUBMIT_OPERATION,
+    operationVersion: 1,
+    capabilityRef: RENDER_JOB_SUBMIT_CAPABILITY,
+    targetOperationRef: RENDER_ACTION_OPERATION,
+    targetOperationVersion: 1,
+    directRequestFields: Object.freeze({
+      exactTargetRefs,
+      admittedOperationRef: RENDER_ACTION_OPERATION,
+      explicitConfirmation,
+      sourceSnapshot,
+      renderProfileRef: profile.profileRef,
+      destinationOptions,
+    }),
+    parameters: Object.freeze({}),
+    requestId,
+    typedInputs: noTypedInputs,
+    profile,
+    fallbackPolicy: Object.freeze({ mode: "DENY" as const, alternatives: Object.freeze([]) as readonly [] }),
+    deadline,
+    resourceBudget,
+    purpose,
+    purposeRef,
+  };
+  return freezeRenderValue(submission);
+}
+
+function renderJobDateTime(value: unknown, field: string): string {
+  const dateTime = renderJobText(value, field, 64,
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u);
+  if (!Number.isFinite(Date.parse(dateTime))) {
+    throw new TypeError(`${field} must be a valid RFC 3339 date-time.`);
+  }
+  return dateTime;
+}
+
+function unknownRenderJobSubmission(
+  submission: CanonicalFinalRenderJobSubmitRequest,
+  reason: string,
+  requestFingerprint?: string,
+): FinalRenderJobSubmissionResult {
+  return {
+    outcome: "OUTCOME_UNKNOWN",
+    requestId: submission.requestId,
+    submission,
+    ...(requestFingerprint === undefined ? {} : { requestFingerprint }),
+    reason,
+    automaticRetryAllowed: false,
+  };
+}
+
+function parseCanonicalRenderJobSubmitResponse(
+  value: unknown,
+  submission: CanonicalFinalRenderJobSubmitRequest,
+): FinalRenderJobSubmissionResult {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("Canonical job.submit.v1 response must be an object.");
+  }
+  const rawOutcome = (value as Record<string, unknown>).outcome;
+  const fields = submission.directRequestFields;
+  if (rawOutcome === "REQUEST_ACKNOWLEDGED") {
+    const receipt = renderJobRecord(value, "job.submit.v1 ACK", [
+      "outcome", "operationRef", "operationVersion", "requestId", "requestFingerprint", "jobId",
+      "canonicalStatus", "observationLocation", "replayDisposition", "acceptedAt",
+    ]);
+    const fingerprint = renderJobDigest(receipt.requestFingerprint, "job.submit.v1 ACK.requestFingerprint");
+    const jobId = renderJobText(receipt.jobId, "job.submit.v1 ACK.jobId", 128, RENDER_JOB_OPAQUE_ID);
+    const observation = renderJobRecord(receipt.observationLocation, "job.submit.v1 ACK.observationLocation",
+      ["operationRef", "jobId", "observedAt"]);
+    if (receipt.outcome !== "REQUEST_ACKNOWLEDGED" || receipt.operationRef !== RENDER_JOB_SUBMIT_OPERATION
+      || receipt.operationVersion !== 1 || receipt.requestId !== submission.requestId
+      || receipt.canonicalStatus !== "QUEUED"
+      || (receipt.replayDisposition !== "NEW_LOGICAL_REQUEST" && receipt.replayDisposition !== "SAME_REQUEST_REPLAY")
+      || observation.operationRef !== "media.operation-slice.inspect-job" || observation.jobId !== jobId) {
+      throw new TypeError("Canonical job.submit.v1 ACK does not match the submitted render identity.");
+    }
+    renderJobDateTime(observation.observedAt, "job.submit.v1 ACK.observationLocation.observedAt");
+    renderJobDateTime(receipt.acceptedAt, "job.submit.v1 ACK.acceptedAt");
+    return freezeRenderValue({
+      operationRef: RENDER_ACTION_OPERATION,
+      operationVersion: 1,
+      outcome: "REQUEST_ACKNOWLEDGED",
+      requestId: submission.requestId,
+      requestFingerprint: fingerprint,
+      logicalJobId: jobId,
+      canonicalStatus: "QUEUED",
+      sourceSnapshotDigest: fields.sourceSnapshot.snapshotDigest,
+      renderProfileRef: fields.renderProfileRef,
+      renderProfileVersionRef: submission.profile.profileVersionRef,
+      durableAdmissionReceipt: JSON.parse(JSON.stringify(receipt)) as unknown,
+    });
+  }
+  if (rawOutcome === "UNKNOWN_OUTCOME") {
+    const receipt = renderJobRecord(value, "job.submit.v1 UNKNOWN_OUTCOME", [
+      "outcome", "operationRef", "operationVersion", "requestId", "requestFingerprint", "observedAt",
+      "uncertaintyReason",
+    ]);
+    const fingerprint = renderJobDigest(receipt.requestFingerprint, "job.submit.v1 UNKNOWN_OUTCOME.requestFingerprint");
+    if (receipt.outcome !== "UNKNOWN_OUTCOME" || receipt.operationRef !== RENDER_JOB_SUBMIT_OPERATION
+      || receipt.operationVersion !== 1 || receipt.requestId !== submission.requestId) {
+      throw new TypeError("Canonical job.submit.v1 UNKNOWN_OUTCOME does not match the submitted request identity.");
+    }
+    renderJobDateTime(receipt.observedAt, "job.submit.v1 UNKNOWN_OUTCOME.observedAt");
+    return unknownRenderJobSubmission(submission,
+      renderJobText(receipt.uncertaintyReason, "job.submit.v1 UNKNOWN_OUTCOME.uncertaintyReason", 256), fingerprint);
+  }
+  if (rawOutcome === "REJECTED") {
+    const receipt = renderJobRecord(value, "job.submit.v1 REJECTED", [
+      "outcome", "operationRef", "operationVersion", "requestId", "requestFingerprint", "observedAt", "error",
+    ]);
+    const fingerprint = renderJobDigest(receipt.requestFingerprint, "job.submit.v1 REJECTED.requestFingerprint");
+    if (receipt.outcome !== "REJECTED" || receipt.operationRef !== RENDER_JOB_SUBMIT_OPERATION
+      || receipt.operationVersion !== 1 || receipt.requestId !== submission.requestId) {
+      throw new TypeError("Canonical job.submit.v1 REJECTED response does not match the submitted request identity.");
+    }
+    renderJobDateTime(receipt.observedAt, "job.submit.v1 REJECTED.observedAt");
+    const error = renderJobRecord(receipt.error, "job.submit.v1 REJECTED.error", ["code"], ["message"]);
+    const code = renderJobText(error.code, "job.submit.v1 REJECTED.error.code", 128);
+    const message = error.message === undefined ? "" : renderJobText(error.message, "job.submit.v1 REJECTED.error.message", 512);
+    return {
+      outcome: "NOT_ADMITTED",
+      requestId: submission.requestId,
+      requestFingerprint: fingerprint,
+      reason: message ? `${code}: ${message}` : code,
+    };
+  }
+  throw new TypeError("Canonical job.submit.v1 response outcome is not recognized.");
+}
+
+/** Submit the existing canonical render job once; execution and outputs are separate observations. */
+export async function submitFinalRenderJob(
+  input: FinalRenderJobSubmissionInput,
+  submitter: CanonicalFinalRenderJobSubmitPort | undefined,
+  signal?: AbortSignal,
+): Promise<FinalRenderJobSubmissionResult> {
+  const submission = createFinalRenderJobSubmission(input);
+  if (signal?.aborted) {
+    return { outcome: "NOT_ADMITTED", requestId: submission.requestId, reason: "submission was cancelled before dispatch" };
+  }
+  if (!submitter) {
+    return { outcome: "NOT_ADMITTED", requestId: submission.requestId, reason: "canonical job.submit.v1 transport is unavailable" };
+  }
+  try {
+    return parseCanonicalRenderJobSubmitResponse(await submitter.submitJob(submission, signal), submission);
+  } catch (failure) {
+    if (failure instanceof MediaOperationNotAdmittedError) {
+      return { outcome: "NOT_ADMITTED", requestId: submission.requestId, reason: failure.message };
+    }
+    return unknownRenderJobSubmission(submission,
+      "canonical job acceptance is unconfirmed; reconcile this exact request before any replay");
+  }
 }
 
 export interface RenderAdmissionDecision {

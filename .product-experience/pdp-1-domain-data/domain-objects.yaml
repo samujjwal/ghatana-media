@@ -305,6 +305,18 @@ objects:
       versioning: only-the-exact-ref/version-pair-with-a-declared-output-mapping-is-mapped; new-versions-require-an-explicit-success-schema-and-output-cardinality-mapping
       eventProjection: internal-finalization-input; does-not-add-operationRef-to-the-media.job.completed-payload
       decisionRef: .product-experience/decision-log.md#PXD-268
+    recorderRenderBinding:
+      decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+      appliesWhen: accepted-request-targetOperationRef-is-media.operation.action.submit-render-and-targetOperationVersion-is-1
+      targetOperationRefSource: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/requestSchema/properties/targetOperationRef
+      targetOperationVersionSource: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/ownerWireSchema/requestSchema/properties/targetOperationVersion
+      durableSnapshotRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/durableJobSnapshot
+      persistence: use-the-existing-job.acceptedRequestSnapshot-and-canonical-(tenantId,jobId)-ProcessingJob-owner; no-second-snapshot-store-or-job-engine
+      exactPlanBinding: "identity=(tenantId, planId); exactVersion=(planId, fingerprint); identity.planId=exactVersion.planId"
+      exactSourceSnapshotAndProfile: persist-the-host-validated-source-snapshot-explicit-confirmation-and-exact-render-profile-version-with-the-accepted-request-fingerprint
+      artifactIdentityRule: resolved-plan-is-never-projected-to-artifactId; preserve-only-exact-media.domain.artifact-version-identities-in-the-render-snapshot
+      resultSourceRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization
+      runtimeAdmission: NOT_ADMITTED
     reconciliationLedger:
       decisionRef: .product-experience/decision-log.md#PXD-284
       storageMeaning: logical append-only owner record attached to the canonical (tenantId, jobId) ProcessingJob; this shape does not select or assert a physical table, migration, adapter, or runtime admission

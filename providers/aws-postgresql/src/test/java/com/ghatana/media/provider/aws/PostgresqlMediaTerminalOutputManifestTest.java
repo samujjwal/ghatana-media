@@ -82,7 +82,7 @@ class PostgresqlMediaTerminalOutputManifestTest {
         var migrated = Flyway.configure().dataSource(dataSource)
                 .locations(MediaRuntimeMigrations.locations(MediaRuntimeMigrations.H2))
                 .validateMigrationNaming(true).load().migrate();
-        assertThat(migrated.migrationsExecuted).isEqualTo(52);
+        assertThat(migrated.migrationsExecuted).isEqualTo(55);
         try (Connection connection = dataSource.getConnection();
              PreparedStatement attemptColumn = connection.prepareStatement(
                      "SELECT outputs_recorded FROM media_processing_attempts WHERE 1=0");

@@ -13,6 +13,8 @@ import {
   scenesRequiringRecapture,
   selectSceneCaptureWork,
   publishFinalRender,
+  createFinalRenderJobSubmission,
+  submitFinalRenderJob,
   type Scenario,
 } from "./recorder-orchestrator";
 import { MediaOperationAmbiguousError, type MediaOperationClient } from "./operations";
@@ -813,6 +815,251 @@ describe("executeScenario", () => {
     await expect(executeScenario(plan, { check: () => "ADMITTED" }, adapter,
       { maxScenes: 1 })).rejects.toBeInstanceOf(ScenarioError);
     expect(calls).toBe(0);
+  });
+});
+
+describe("final render canonical job submission", () => {
+  const digest = (digit: string) => `sha256:${digit.repeat(64)}`;
+  const input = (overrides: Record<string, unknown> = {}) => ({
+    requestId: "render-intent:demo-v1",
+    authenticatedContext: { tenantId: "tenant-render", principalId: "principal-render" },
+    resolvedPlan: { planId: "plan-demo", fingerprint: digest("a") },
+    explicitConfirmation: {
+      confirmed: true as const,
+      targetRef: {
+        objectType: "media.domain.resolved-plan" as const,
+        identity: { tenantId: "tenant-render", planId: "plan-demo" },
+      },
+      effectDigest: digest("b"),
+    },
+    sourceSnapshot: {
+      snapshotId: "snapshot-demo-v1",
+      artifactVersionRefs: [
+        { objectType: "media.domain.artifact-version" as const,
+          identity: { tenantId: "tenant-render", artifactId: "artifact-a", versionId: "version-a" } },
+        { objectType: "media.domain.artifact-version" as const,
+          identity: { tenantId: "tenant-render", artifactId: "artifact-b", versionId: "version-b" } },
+      ],
+      snapshotDigest: digest("c"),
+      projectBacked: true,
+      projectRevisionRef: "project-revision:demo-v1",
+    },
+    profile: {
+      profileRef: "media.render-profile.final.v1",
+      profileVersion: "1.0.0",
+      profileVersionRef: "render-profile-version:demo-v1",
+      configurationDigest: digest("d"),
+    },
+    deadline: { maximumDurationMs: 120_000 },
+    resourceBudget: {
+      maximumInputBytes: 100_000_000,
+      maximumOutputBytes: 200_000_000,
+      maximumAttempts: 1,
+      maximumCostUnits: 0,
+    },
+    purpose: "recording production",
+    purposeRef: "purpose:recording-production-v1",
+    ...overrides,
+  });
+
+  it("builds an immutable stable job.submit.v1 request with six exact target fields", () => {
+    const first = createFinalRenderJobSubmission(input());
+    const replay = createFinalRenderJobSubmission(input());
+
+    expect(replay).toEqual(first);
+    expect(first).toMatchObject({
+      operationRef: "media.operation.job.submit.v1",
+      operationVersion: 1,
+      capabilityRef: "media.job.submit",
+      targetOperationRef: "media.operation.action.submit-render",
+      targetOperationVersion: 1,
+      requestId: "render-intent:demo-v1",
+      parameters: {},
+      typedInputs: [],
+      fallbackPolicy: { mode: "DENY", alternatives: [] },
+      profile: {
+        profileRef: "media.render-profile.final.v1",
+        profileVersion: "1.0.0",
+        profileVersionRef: "render-profile-version:demo-v1",
+        configurationDigest: digest("d"),
+      },
+    });
+    expect(Object.keys(first.directRequestFields)).toEqual([
+      "exactTargetRefs", "admittedOperationRef", "explicitConfirmation", "sourceSnapshot",
+      "renderProfileRef", "destinationOptions",
+    ]);
+    expect(first.directRequestFields.exactTargetRefs).toEqual([{
+      objectType: "media.domain.resolved-plan",
+      identity: { tenantId: "tenant-render", planId: "plan-demo" },
+      exactVersion: { planId: "plan-demo", fingerprint: digest("a") },
+    }]);
+    expect(first.directRequestFields.sourceSnapshot.artifactVersionRefs.map((reference) => reference.identity.artifactId))
+      .toEqual(["artifact-a", "artifact-b"]);
+    expect(first.directRequestFields.explicitConfirmation.targetRef.identity)
+      .toEqual(first.directRequestFields.exactTargetRefs[0]!.identity);
+    expect(first.directRequestFields.destinationOptions).toEqual([]);
+    expect(Object.hasOwn(first, "tenantId")).toBe(false);
+    expect(Object.hasOwn(first, "principalId")).toBe(false);
+    expect(Object.hasOwn(first, "canonicalPayloadDigest")).toBe(false);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(Object.isFrozen(first.directRequestFields.sourceSnapshot.artifactVersionRefs)).toBe(true);
+  });
+
+  it.each([
+    ["confirmation target", {
+      explicitConfirmation: {
+        confirmed: true,
+        targetRef: { objectType: "media.domain.resolved-plan", identity: { tenantId: "tenant-render", planId: "other-plan" } },
+        effectDigest: digest("b"),
+      },
+    }],
+    ["cross-tenant source", {
+      sourceSnapshot: {
+        ...input().sourceSnapshot,
+        artifactVersionRefs: [{ objectType: "media.domain.artifact-version", identity: {
+          tenantId: "tenant-other", artifactId: "artifact-a", versionId: "version-a",
+        } }],
+      },
+    }],
+    ["unbacked project revision", {
+      sourceSnapshot: { ...input().sourceSnapshot, projectBacked: false },
+    }],
+  ])("rejects a mismatched %s before submission", (_label, override) => {
+    expect(() => createFinalRenderJobSubmission(input(override)))
+      .toThrowError(ScenarioError);
+  });
+
+  it("returns only durable admission and does not invoke any render effect", async () => {
+    const submission = createFinalRenderJobSubmission(input());
+    const outerReceipt = {
+      operationRef: "media.operation.job.submit.v1",
+      operationVersion: 1,
+      outcome: "REQUEST_ACKNOWLEDGED",
+      requestId: submission.requestId,
+      requestFingerprint: digest("e"),
+      jobId: "logical-job-demo",
+      canonicalStatus: "QUEUED",
+      observationLocation: {
+        operationRef: "media.operation-slice.inspect-job",
+        jobId: "logical-job-demo",
+        observedAt: "2026-12-01T12:00:00Z",
+      },
+      replayDisposition: "NEW_LOGICAL_REQUEST",
+      acceptedAt: "2026-12-01T12:00:00Z",
+    };
+    const submitJob = vi.fn(async () => outerReceipt);
+
+    const result = await submitFinalRenderJob(input(), { submitJob });
+
+    expect(submitJob).toHaveBeenCalledOnce();
+    expect(submitJob).toHaveBeenCalledWith(submission, undefined);
+    expect(result).toMatchObject({
+      outcome: "REQUEST_ACKNOWLEDGED",
+      requestId: submission.requestId,
+      requestFingerprint: digest("e"),
+      logicalJobId: "logical-job-demo",
+      canonicalStatus: "QUEUED",
+      sourceSnapshotDigest: submission.directRequestFields.sourceSnapshot.snapshotDigest,
+      renderProfileRef: submission.profile.profileRef,
+      renderProfileVersionRef: submission.profile.profileVersionRef,
+      durableAdmissionReceipt: outerReceipt,
+    });
+    expect(Object.hasOwn(result, "artifact")).toBe(false);
+  });
+
+  it("keeps a canonical UNKNOWN_OUTCOME receipt on the same request identity", async () => {
+    const submitJob = vi.fn(async () => ({
+      operationRef: "media.operation.job.submit.v1",
+      operationVersion: 1,
+      outcome: "UNKNOWN_OUTCOME",
+      requestId: "render-intent:demo-v1",
+      requestFingerprint: digest("e"),
+      observedAt: "2026-12-01T12:00:00Z",
+      uncertaintyReason: "acceptance receipt unavailable",
+    }));
+
+    const result = await submitFinalRenderJob(input(), { submitJob });
+
+    expect(submitJob).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      outcome: "OUTCOME_UNKNOWN",
+      requestId: "render-intent:demo-v1",
+      requestFingerprint: digest("e"),
+      automaticRetryAllowed: false,
+      reason: "acceptance receipt unavailable",
+    });
+    if (result.outcome !== "OUTCOME_UNKNOWN") throw new Error("expected unknown submit outcome");
+    expect(result.submission.requestId).toBe("render-intent:demo-v1");
+  });
+
+  it("does not strip a bare runtime fingerprint into the prefixed public receipt form", async () => {
+    const submitJob = vi.fn(async () => ({
+      operationRef: "media.operation.job.submit.v1",
+      operationVersion: 1,
+      outcome: "REQUEST_ACKNOWLEDGED",
+      requestId: "render-intent:demo-v1",
+      requestFingerprint: "e".repeat(64),
+      jobId: "logical-job-demo",
+      canonicalStatus: "QUEUED",
+      observationLocation: {
+        operationRef: "media.operation-slice.inspect-job",
+        jobId: "logical-job-demo",
+        observedAt: "2026-12-01T12:00:00Z",
+      },
+      replayDisposition: "NEW_LOGICAL_REQUEST",
+      acceptedAt: "2026-12-01T12:00:00Z",
+    }));
+
+    const result = await submitFinalRenderJob(input(), { submitJob });
+
+    expect(result).toMatchObject({
+      outcome: "OUTCOME_UNKNOWN",
+      requestId: "render-intent:demo-v1",
+      automaticRetryAllowed: false,
+    });
+    if (result.outcome !== "OUTCOME_UNKNOWN") throw new Error("expected unknown submit outcome");
+    expect(result.submission.requestId).toBe("render-intent:demo-v1");
+  });
+
+  it("maps a canonical rejection to NOT_ADMITTED without changing request identity", async () => {
+    const submitJob = vi.fn(async () => ({
+      operationRef: "media.operation.job.submit.v1",
+      operationVersion: 1,
+      outcome: "REJECTED",
+      requestId: "render-intent:demo-v1",
+      requestFingerprint: digest("e"),
+      observedAt: "2026-12-01T12:00:00Z",
+      error: { code: "ACCESS_DENIED" },
+    }));
+
+    const result = await submitFinalRenderJob(input(), { submitJob });
+
+    expect(submitJob).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      outcome: "NOT_ADMITTED",
+      requestId: "render-intent:demo-v1",
+      requestFingerprint: digest("e"),
+      reason: "ACCESS_DENIED",
+    });
+  });
+
+  it("preserves the exact request identity and returns UNKNOWN after an ambiguous submit", async () => {
+    const submitJob = vi.fn(async () => {
+      throw new MediaOperationAmbiguousError("/api/v2/jobs", new Error("lost acknowledgement"));
+    });
+
+    const result = await submitFinalRenderJob(input(), { submitJob });
+
+    expect(submitJob).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      outcome: "OUTCOME_UNKNOWN",
+      requestId: "render-intent:demo-v1",
+      automaticRetryAllowed: false,
+      reason: expect.stringContaining("reconcile this exact request"),
+    });
+    if (result.outcome !== "OUTCOME_UNKNOWN") throw new Error("expected unknown submit outcome");
+    expect(result.submission).toEqual(createFinalRenderJobSubmission(input()));
+    expect(result.submission.requestId).toBe("render-intent:demo-v1");
   });
 });
 
