@@ -2,119 +2,156 @@
 
 **Purpose:** fully working Media tools, libraries, APIs, Studio and defined business journeys with correctness and complete test coverage. This plan is a **source-level implementation and acceptance overlay**, not gtool execution, lifecycle closure, evidence campaign or release. Current code is newer than the original 30-verified/72-open/1-optional snapshot; current states come only from remaining-work.json (29 VERIFIED / 73 OPEN / 1 OPTIONAL_DEFERRED_NO_CORE_BLOCKER as of 2026-11-30). Do not reimplement shipped functionality or self-promote a stale task.
 
-## Current execution order and blocker dispositions (2026-11-29)
+## Current outcome-first execution and blocker dispositions (2026-11-30)
 
-Reviewed remote source: `b94403f26256a77d54b074982619678a08cc70c5`. The register contains 103 tasks (30 VERIFIED, 72 OPEN, 1 optional Data Cloud adapter); 23 open tasks have all registered predecessors verified, not all 23 are acceptance-ready. This ordering is a scheduling view of the existing IDs, not a new task authority, and is subordinate to the current register and per-surface acceptance configuration. Every original open ID is assigned exactly once below; no predecessor is scheduled in a later batch than its dependent. Re-evaluate against current register when starting each batch; ready work may move earlier and same-batch integration follows exact predecessors. These are target batches, not promised completion counts. An externally held task does not stop independent work.
+Reviewed remote source: `a711ed17bb631754a1464fe6d40bac064030c79a`. The live JSON register and human task rows govern acceptance, not the dated batch counts. At this review the human register has 103 task headings, 73 OPEN, and the structured surface-delivery map reports 29 VERIFIED / 73 OPEN / 1 optional Data Cloud adapter; all 73 open IDs below were matched to both. The JSON register is >1 MiB and the remote contents read did not return its bytes, so the dependency comparison uses the Markdown predecessor rows; implementers must read the exact JSON task locally before editing. No task status is promoted here. The 469-leaf and 30 HTTP/44 gRPC roster counts are baseline projections; newer PXD-283/compiled RPC observations differ in scope. Do not force stale denominators or schedule a census merely to begin implementation.
 
-- Start J14 first: reuse PXD-252 Newton scenario and existing analytic/restart/fault evidence; run packed canonical client against the actual local authenticated host with exact artifact/version/source, job status and decoded solver values. Check units, tolerance, invariants, cancellation, denied/ambiguous/restart behavior. Obtain independent scientific review for the stated acceptance; no fixture-only or self-review promotion. Then close the next demonstrated outcome, not another general foundation pass.
-- Use existing native event writers/outbox as the simple standalone path. Reconcile V011/V016 against owning schemas/migrations and actual writers; do not add a second writer. Stable IDs, native commit/readback and deduplicated local consumer effect are separate from optional bridge acknowledgement/external effect. Bridge stays default-off; complete external integration only with real inputs, no fake receipt. Preserve the previously committed 2 GiB new upload and resume ceiling and 1 TiB historical committed metadata readback boundary.
-- Three exact dependencies: gRPC capture uses canonical authenticated source identity/ref/version, clock domain, source cursor and persisted session ACK/resume; wire into the existing capture adapters only after authority is established, zero bytes on denied/UNKNOWN. Storyboard uses the existing timeline project CAS and PostgreSQL storyboard authority with an authoritative versioned SceneGraph resolver and ordered scene/source rights; retain route absent until binding. Offline reconnect binds current membership/policy from a trusted host, per-tenant encrypted bounded queue, version CAS plus durable replay receipt; no fabricated Shared/owner authority or replay after revoke. All three permit isolated contract and adverse-case work now.
-- Positive inputs: prepare the existing lawful Common Voice v27 English/Nepali lane with pinned model/export rights and independent references; FLEURS/Hindi stay deferred. Obtain lawful supported TTS voice/reference, vision ground truth, DI public client, admitted multimodal children, qualified load inputs, generation references and translation rights. Original generated/owned fixtures are appropriate for deterministic control behavior only, never substitute for real model quality or consent. Named owner/provider/independent reviewer supplies actual required evidence. Use existing policy and provider seams, do not relax acceptance.
-- Standalone: see [engineering decisions](ENGINEERING-DECISIONS.md). First prove a development installation outside the Ghatana checkout using only public pinned package artifacts and declared infrastructure; preserve separate release profile admission. Use existing local host configuration, no production credentials. Verify no sibling path fallback, optional adapters absent, native outbox still functional. Resolve runtime writer cutover separately; do not mark existing migration boundary switched before evidence.
-- Environment: record JDK/Gradle/Node/pnpm/Rust/FFmpeg/ffprobe versions and local loopback/Docker/PostgreSQL availability once. Resolve missing codec with an approved pinned local binary/container; use ordinary logged-in host for loopback integration rather than retrying blocked sandbox tests. Report environment failure separately, never count skipped or rerun unchanged tests to inflate results. Reuse focused selectors and affected-source script; keep the Gradle daemon/cache when permitted, verify configuration-cache compatibility before enabling, and report configured/executed task counts. Existing focused source closure still includes launcher-support in Ghatana: reduce graph via public artifact boundaries rather than broad suppression.
-- Work in small coherent changes: one task or shared implementation with explicitly disjoint acceptance ownership, then focused unit, changed installed consumer, affected journey, status/evidence readback. Target 10–12 bounded work items per session; do not label them verified until original acceptance passes. At session end state exact IDs closed, advanced, externally held, reused test fingerprints and new blocker owner/input. Never generate a new plan/ledger for every attempt or run gtool. Cleanup follows [repository hygiene](../REPOSITORY-HYGIENE.md) in parallel, never delete protected artifacts prematurely.
+**Binding development policy:** finish real features, not repeated audits. One original task, concrete missing behavior, one changed-source test, one real consumer result where required, one short current-state update. No new dated evidence packet, duplicated plan, framework, gtool run or approval cycle. Preserve authentic prior receipts and immutable source history; don't edit a historical hash to make it current. Neither a local fixture nor a NOT_ADMITTED response is a positive feature acceptance. Do not use release/production admission as an artificial start gate; do not waive explicit source/rights/quality/independent acceptance conditions.
 
-### Batch 1 — Canonical host, native foundations and early outcomes (12 task IDs)
+### Unblock execution once, then ship
 
-One source-free client exercises a real canonical host: J14 first, then reusable animation/simulation and recovery outcomes; finish native transaction/authorization/stream/metrics contracts and the installed CLI. J14 independent scientific review remains real, not inferred.
+| Blocker | Decision and actual deliverable |
+| --- | --- |
+| Shared #242 workspace/identity | Cross-repository engineering is authorized for the exact public contract and installed artifact: continuation, principal/tenant/workspace membership, freshness, revoke, DENIED/UNAVAILABLE/UNKNOWN and verified host readback. Reuse Shared PolicyEngine and Media PostgreSQL source rights. Owner-controlled lawful local source and real development issuer are permitted within their genuine scopes; synthetic identity stays test/DEV_ONLY, never counterfeit workspace access or consent. |
+| Independent Media installation | In settings.gradle.kts and existing dependency-policy config, add an explicit DEV_ARTIFACT_ONLY profile (name is a technical proposal adopted for implementation) using pinned public owner artifacts; keep DEV_SOURCE_COMPOSITE for contributor work, RELEASE_ARTIFACT_ONLY separate and fail-closed. Extract/publish only genuinely generic launcher-support/shared contracts from owning repo; no copied engine or product-internal import. Prove clean isolated installation with PostgreSQL/object store, Java/packed ESM/CJS/CLI/browser, no sibling paths, absent optional Ghatana adapters. Do not activate production or switch repo-boundary.json before real one-writer cutover/rollback. |
+| Native outbox and public events | Existing native PostgreSQL event writer/readback is core. Resolve V011/V016 migration/table ownership, operation-aware artifact output manifests, native claim, lease, cursor, dedup and effect receipt. Ghatana Event Plane bridge and Data Cloud are optional, default-off and independently admitted. Existing public-event semantics cannot be removed; optional bridge failure never blocks local product. |
+| Qualified models/rights/references | Use existing source-selected models; lawful English/Nepali Common Voice v27 pathway, no FLEURS/Hindi scope expansion. Named input owner supplies model/license/export hashes, genuine voice/biometric consent where required, source/use rights, reference gold, reviewer and host. Original owned/generated media suffices for deterministic algorithms/control tests where the existing acceptance permits, not human consent, model quality or external qualification. DI alone owns generic OCR; Media owns frame/ROI/PTS and consumes public DI v1. |
+| Recorder/transport/delivery finality | PXD-288 durable pre-mux claim through existing host job authority, exact source/version/render fingerprint, persisted UNKNOWN before effect, actual decode/mux, artifact commit, receipt/readback and no duplicate effect. Do not create a client-only second claim store. |
+| Environment and slow tests | One preflight per host: JDK 27/Gradle wrapper, Node/pnpm/Rust, writable reusable GRADLE_USER_HOME, FFmpeg/ffprobe, Docker, loopback, isolated PostgreSQL/S3 and dev issuer. Resolve missing dependencies once; use approved local host rather than retry EPERM/read-only cache. Use FOCUSED source composite and exact selectors, single Gradle invocation per shared closure, incremental cache, batch same-module selectors. FULL only if affected graph needs it or final integrated milestone. No blanket --rerun-tasks. |
+| Register and stale plan | Fix structured-CLI Markdown Where placement (within first seven lines of task heading, matching JSON), compact transactional-event-outbox progress to <=1500 characters and preserve historical evidence. Run tests/media-development-work-register.test.mjs once after edit; do not weaken assertions. Historical J24 manifest is not current for changed J02 test; replace only an affected current-result reference after necessary test, never rerun the suite to freshen unrelated hashes. |
+| Cleanup | Existing hygiene plan is parallel work. Retain canonical authored definitions, migrations, public ABI and protected 42 artifacts until real immutable archive and restore; remove proven dead code/derived duplicate snapshots only with reference/consumer checks. No bulk cleanup blocking feature development. |
 
-1. `media.dev.outcome-scientific-simulation`
-2. `media.dev.outcome-two-dimensional-animation`
-3. `media.dev.outcome-three-dimensional-animation`
-4. `media.dev.outcome-validated-simulation-pass`
-5. `media.dev.outcome-durable-job-recovery`
-6. `media.dev.transactional-event-outbox`
-7. `media.dev.rights-aware-cache`
-8. `media.dev.stream-session-authority`
-9. `media.dev.service-observability`
-10. `media.dev.http-operation-parity`
-11. `media.dev.structured-cli`
-12. `media.dev.cross-surface-integration-harness`
+### Work selection and stopping rules
 
-### Batch 2 — Project authority, public consumers and optional integrations (12 task IDs)
+- Work from one OPEN row and its actual acceptance. Read current code/test and last delta only. Select the smallest missing acceptance behavior; change code or obtain the actual missing input. A change that just adds a report, audit, hash or validator with no missing behavior does not count as feature progress.
+- J02, J24, J20, J14/J15 are the first completion candidates; reuse their current positive local results. In particular the 2026-11-30 MediaDevSimulationIT SDK-to-real-host J14/J15 results are already recorded; do not rebuild or rerun that unchanged integration merely because the prior plan told you to.
+- Use a rolling queue of ready tasks; batches below are target delivery groups, not global barriers. Start dependent code and fault tests when safe even if full acceptance needs a later external input. A task with absent genuine authority cannot promote; route the exact missing input to its owner and immediately take the next ready task. No second consecutive audit-only pass.
+- Target 10–12 meaningful bounded implementation/acceptance work items per session, not 10–12 invented completions. Two or three disjoint implementers plus one integration owner at most initially; one writer per source/migration/contract and isolated worktrees/stores. Reuse same real host/test fixture across journeys when safe. Review task-specific diffs and adverse cases, not entire repo.
+- Budget guidance: about 75% implementation/integration, 20% focused verification, 5% register/coordination, adjusted for genuine security/scientific quality work. Stop repeating a passing deterministic test absent changed transitive inputs; volatile real effects must be verified on actual host. If two attempts fail for identical environment/authority reason, resolve that input or switch task; no third blind rerun.
+- One concise task update: ID, actual user-visible behavior, changed source, focused test result or reused valid reference, remaining exact blocker/owner, state. When original acceptance passes, immediately mark VERIFIED in original register and regenerate necessary counts from rows. Separate usable DEV_ONLY scope from full integrated acceptance. Do not add another ledger or fabricate closure, external credentials or independent review.
+- Finish all 102 core rows and all 30 genuine journeys. Keep optional Data Cloud adapter deferred per owner decision, release/cutover/formal lifecycle separately tracked. Do not infer complete capability coverage from task counts alone.
 
-One project revision CAS writer, lawful scene binding, hosted browser and public CLI; source-aware review/reconnect; native event consumers and authorized tools. Start provider and host prerequisites in parallel.
+### Batch 1 — Finish the nearly working headless journeys and common foundations (12 task IDs)
 
-1. `media.dev.shared-engine-consolidation`
-2. `media.dev.grpc-operation-parity`
-3. `media.dev.public-events`
-4. `media.dev.authorized-agent-delegation`
-5. `media.dev.project-timeline-engine`
-6. `media.dev.storyboard-and-shot-plan`
-7. `media.dev.web-host`
-8. `media.dev.versioned-review-and-approval`
-9. `media.dev.offline-reconnect`
-10. `media.dev.outcome-first-use-project`
-11. `media.dev.outcome-resumable-artifact-intake`
-12. `media.dev.outcome-structured-command-batch`
+One actual local Media host, source-free CLI/SDK, immutable artifacts, native job/readback and a usable browser slice. Obtain real owner rights and identity in parallel; do not wait on production deployment.
 
-### Batch 3 — Capture, audio, composition and interactive output (12 task IDs)
+| Existing task ID (prefix `media.dev.`) | Where | Implementation and exit |
+| --- | --- | --- |
+| `media.dev.rights-and-policy` | modules/infrastructure/security; providers/aws-postgresql; launcher; Shared #242 | Implement/consume Shared-owned verified workspace membership, freshness and continuation. Bind immutable source version, purpose, rights and consent at admission, effect, replay and disclosure. Positive owner-controlled source; wrong tenant, revoked and unavailable produce zero effect. |
+| `media.dev.web-host` | libs/audio-video-ui/src/screens; libs/audio-video-client; launcher | Extend existing typed host actions on one authenticated browser shell, beginning J02/J01. Wire actual state and all applicable 47 screens incrementally; no fixture success or route invention. Keyboard/a11y, wrong scope and actual host E2E. |
+| `media.dev.outcome-resumable-artifact-intake` | integration-tests; ArtifactIntakeScreen; SDK | Reuse PXD-257/286 and passing MP4/chunk and completion restart selectors; complete hosted J02 with genuinely authorized source, same opaque artifact/version on replay, exact stored bytes/digest/probe and rejection without mutation. Preserve 2 GiB new/resume and 1 TiB historical readback. |
+| `media.dev.structured-cli` | libs/audio-video-client/src/cli.ts; libs/media-experience-simulation/src/cli.ts | Finish existing admitted operations, PXD-245 batch and source-bound capture/recorder contract if applicable. Do not reimplement parser, invent recording.integrate command, or admit production channel. Installed ABI, true finality and sanitized typed failures. |
+| `media.dev.outcome-structured-command-batch` | integration-tests; libs/audio-video-client/src/dev-batch.ts | Reuse 12/12 unit and prior MediaDevStructuredCliBatchIT. Extend the one built CLI/host run to actual final artifact bytes/hash and job/source identity, required cross-channel equivalence, same-request UNKNOWN/restart reconciliation and genuine authorized effect. |
+| `media.dev.outcome-durable-job-recovery` | integration-tests/MediaDevJobRestartRecoveryIT (class); launcher; providers/aws-postgresql | Reuse PXD-256/269/283 kill-boundary coverage. Complete authorized recovery with persisted private provider receipt, pre-dispatch fence and atomic artifact/job/outbox finality; UNKNOWN remains UNKNOWN if current authorization absent. No redispatch. |
+| `media.dev.outcome-scientific-simulation` | modules/production/simulation; integration-tests/MediaDevSimulationIT (class) | The public-SDK-to-host Newton selector already passed 2026-11-30. Obtain genuine source/job rights and independent scientific review of exact analytic values/units and limitations; run only missing required channel/reference checks. |
+| `media.dev.outcome-validated-simulation-pass` | modules/production/simulation; integration-tests/MediaDevSimulationIT (class) | Reuse already passing constrained-spring SDK-to-host run; bind missing channel/authority and qualified validation where required. Confirm constraint violation abstains, exact result/version, no invented measurement. |
+| `media.dev.transactional-event-outbox` | providers/aws-postgresql; modules/infrastructure/messaging; launcher | Reconcile V011/V016 table/migration ownership and single writer. Finish operation-aware producer manifests/readback including artifact-backed outputs, stream-open and native consumer effect/dedup/lease/cursor. Separate committed event, consumer effect, external bridge ACK and job finality. |
+| `media.dev.rights-aware-cache` | modules/infrastructure/cache; runtime-contracts | Scope by tenant/actor/source version/purpose/policy/model, revalidate on replay/read, invalidate at revocation, bound eviction/stampede and deny stale cached results during outage. |
+| `media.dev.service-observability` | audio-video-observability; launcher; monitoring | Use existing real /metrics and rules, measure actual queue/UNKNOWN/errors/provider quality and alert fire/clear with no content/secret leakage. Run qualified c1/c16/c64 only on actual required host. |
+| `media.dev.outcome-provider-outage-safe-path` | integration-tests; launcher | Prove real unavailable provider behavior, explicitly eligible alternative only, no silent fallback/retry after UNKNOWN, exact durable readback; use existing outage fixtures for adverse control coverage. |
 
-Actual source-authorized frames, recoverable session cursor and independently decoded mux; edited/mixed and composed media, real player and spatial delivery.
+### Batch 2 — Project workspace and public interfaces (13 task IDs)
 
-1. `media.dev.grpc-source-capture`
-2. `media.dev.camera-source-capture`
-3. `media.dev.recorder-mux-and-final-artifact`
-4. `media.dev.audio-repair-and-comparison`
-5. `media.dev.foley-stems-mix-master`
-6. `media.dev.multitrack-composition-render`
-7. `media.dev.spatial-and-interactive-export`
-8. `media.dev.interactive-demo-player`
-9. `media.dev.outcome-audio-restoration`
-10. `media.dev.outcome-music-effects-master`
-11. `media.dev.outcome-spatial-interactive-delivery`
-12. `media.dev.outcome-live-session-recovery`
+A usable versioned project/editor and native event consumers, with public contracts bound to real actions.
 
-### Batch 4 — Lawful speech, vision, DI and multimodal (12 task IDs)
+| Existing task ID (prefix `media.dev.`) | Where | Implementation and exit |
+| --- | --- | --- |
+| `media.dev.public-events` | runtime-contracts; modules/infrastructure/messaging; providers/aws-postgresql | Consume canonical local outbox/feed with stable event identity, authenticated cursor, redaction, replay/order tests; optional external bridge does not gate local delivery. |
+| `media.dev.http-operation-parity` | launcher; contracts/openapi/media.yaml; libs/audio-video-client | Bind declared HTTP operations to actual handler/auth/error/readback semantics; use compiled current roster, no fictional routes. |
+| `media.dev.grpc-operation-parity` | launcher; runtime-contracts; modules/speech; modules/vision | Compare actual compiled descriptors to exact grant/deny matrix, verify supported calls and fail-closed unknowns; proposal-only OCR remains distinct. Do not force stale counts. |
+| `media.dev.shared-engine-consolidation` | libs/java/common; modules/speech; modules/intelligence; modules/vision | Reuse existing shared engine/broker ports; migrate duplicate callers and close native resource lifecycle. Installed public artifact ABI, cancellation and four-service auth. |
+| `media.dev.stream-session-authority` | runtime-contracts; launcher; providers/aws-postgresql | Persist source identity, clock epoch, lease, cursor/ACK and revocation at session transition. Exact resume, gap/reorder, backpressure, EOS/abort/restart and supported load. |
+| `media.dev.project-timeline-engine` | modules/production/timeline; providers/aws-postgresql; launcher; UI | Extend existing isolated DEV_ONLY store and canonical project-head CAS, not second store; exact edit/restore/undo revisions, source-version clock and conflicts. Preserve V030 test-only until actual migration ownership. |
+| `media.dev.storyboard-and-shot-plan` | modules/production/timeline; providers/aws-postgresql | Bind versioned SceneGraph resolver to authorized project head and ordered shots/source revisions; stale revisions reject. Real storyboard readback; no fictional render readiness. |
+| `media.dev.versioned-review-and-approval` | modules/production/review; providers/aws-postgresql | Bind reviewer authority to exact immutable revision/source snapshot; preserve superseded decisions but invalidate active approval on edit/revoke. Actual reviewer; wrong role and race tests. |
+| `media.dev.offline-reconnect` | libs/audio-video-client/src/offline-reconnect.ts; launcher; timeline | Use bounded encrypted per-tenant queue, original request ID and expected revision, fresh rights plus CAS/receipt on reconnect; no replay after revoke, surface conflicts. |
+| `media.dev.outcome-first-use-project` | web host; timeline; integration-tests | Actual owner signs in/selects eligible workspace, creates and reopens durable project with exact revision; no caller-minted workspace membership. |
+| `media.dev.outcome-version-specific-review` | review; web host; integration-tests | Real reviewer approves revision A; edit B does not inherit approval; unauthorized reviewer rejected, persisted readback survives restart. |
+| `media.dev.outcome-offline-conflict-reconnect` | SDK; web host; integration-tests | Two sessions edit same head, one offline; reconnect produces real conflict resolution, no duplicates, rights checked on replay. |
+| `media.dev.cross-surface-integration-harness` | integration-tests; modules/integration-tests; tests/journey-selectors.test.mjs | Reuse 30 runnable selectors; add only missing real end-to-end consumer assertions when implementing the owning journey. No extra harness/evidence framework or bulk rerun; aggregate at final affected milestone. |
 
-One qualified positive lane at a time, with lawful pinned inputs, native finality and exact source/rights; no invented OCR, model measurements or voice consent.
+### Batch 3 — Capture, playable creative libraries and composition (15 task IDs)
 
-1. `media.dev.stt-model-and-quality`
-2. `media.dev.stt-streaming-and-caption`
-3. `media.dev.tts-model-and-rights`
-4. `media.dev.tts-streaming-and-finality`
-5. `media.dev.vision-model-and-geometry`
-6. `media.dev.vision-document-intelligence`
-7. `media.dev.multimodal-child-orchestration`
-8. `media.dev.multimodal-grounding-and-quality`
-9. `media.dev.load-and-quality-profiles`
-10. `media.dev.voice-workflow-ui`
-11. `media.dev.outcome-transcript-to-reviewed-captions`
-12. `media.dev.outcome-authorized-voice-synthesis`
+Real recovered streams, decodable recording, repaired/mixed audio, animations and one multitrack master.
 
-### Batch 5 — Creative production, review and delivery (12 task IDs)
+| Existing task ID (prefix `media.dev.`) | Where | Implementation and exit |
+| --- | --- | --- |
+| `media.dev.grpc-source-capture` | modules/audio-streaming; modules/video-streaming; runtime-contracts | Wire canonical authenticated source/version/cursor/clock/revoke into existing capture adapters; reuse 77/77 focused results; test actual transport bytes, ACK loss, reconnect, EOS, deny zero bytes. |
+| `media.dev.camera-source-capture` | libs/audio-video-client/src/camera-capture-adapter.ts; modules/video-streaming | Real device with consent and correct PTS/epoch, track lifecycle, device switch/revoke and no frames after stop. |
+| `media.dev.recorder-mux-and-final-artifact` | recorder-orchestrator.ts; modules/production/rendering; launcher | Implement PXD-288 pre-mux durable claim through existing MediaDevRequestLedger/owner job authority, not another client claim store; qualified mux, captions/narration/credits, decode/probe, commit and exact replay after ACK loss. |
+| `media.dev.outcome-live-session-recovery` | capture/session host; integration-tests | Kill/disconnect actual stream, recover correct cursor/epoch and playable media; consent revoke stops output, no duplicate frames. |
+| `media.dev.audio-repair-and-comparison` | modules/production/audio-mixing; timeline | Reuse AudioRepairComparison; deliver decoded repaired WAV and comparison/undo bound to exact source revision, SNR/clip/phase and silence/bounds tests. |
+| `media.dev.outcome-audio-restoration` | audio-mixing; public consumer; integration-tests | Repair owned noisy input, play original and final bytes, verify metric/reference and restore source without mutation. |
+| `media.dev.foley-stems-mix-master` | modules/production/audio-mixing | Reuse PcmStemMixer; actual timed owned stems, gain/pan/limiter/peak distinction and decodable WAV/master; reject unbounded inputs. |
+| `media.dev.outcome-music-effects-master` | audio-mixing; integration-tests | Render actual music/effects master with synchronized stems, no clipping, playback and rights/provenance. |
+| `media.dev.spatial-and-interactive-export` | modules/production/spatial; rendering | Reuse SpatialRigEngine; actual supported GLB/spatial/360 export with axis, orientation, timestamps and format fidelity; do not advertise unsupported modes. |
+| `media.dev.interactive-demo-player` | libs/audio-video-ui/src/player; web host | Bind real artifacts and versioned branching/seek, captions/accessibility and asset rights; no fake live interaction. |
+| `media.dev.outcome-spatial-interactive-delivery` | spatial; player; integration-tests | Open decoded actual supported spatial/interactive artifact in real viewer; orientation/branch/seek and unavailable asset behavior. |
+| `media.dev.outcome-two-dimensional-animation` | modules/production/animation; public consumer | Reuse AnimationRenderer; generate PNG/GIF from real authored animation and decode output/timing, source version, bounds and cancellation. |
+| `media.dev.outcome-three-dimensional-animation` | modules/production/animation; spatial; public consumer | Generate and reopen actual supported 3D animation/GLB, verify transforms/interpolation/coordinates, exact supported limits. |
+| `media.dev.multitrack-composition-render` | modules/production/rendering; timeline; launcher | Reuse MultitrackRenderPlanner then implement real bounded frame/audio/caption rendering and mux, immutable manifest, job fence, decode and A/V sync. |
+| `media.dev.outcome-multitrack-finished-master` | rendering; Studio consumer; integration-tests | Render actual project revision with video/audio/captions, independently play/probe, exact source/version and cancellation/restart. |
 
-Real versioned edits and comparison, reference continuity, dubbed media and final Studio master; recipient acknowledgement separate from job completion.
+### Batch 4 — Lawful speech, vision and grounded multimodal (15 task IDs)
 
-1. `media.dev.video-restoration-and-comparison`
-2. `media.dev.reference-guided-generation`
-3. `media.dev.tracked-region-reversible-edits`
-4. `media.dev.dubbing-and-translation`
-5. `media.dev.quality-comparison-and-optimization`
-6. `media.dev.delivery-export-destination-ack`
-7. `media.dev.production-studio-host`
-8. `media.dev.outcome-vision-detection-and-tracking`
-9. `media.dev.outcome-grounded-cross-modal-result`
-10. `media.dev.outcome-video-enhancement`
-11. `media.dev.outcome-brief-to-reviewed-media`
-12. `media.dev.outcome-reference-continuity`
+One qualified positive provider/profile at a time. Install verified inputs concurrently; no false qualification from control fixtures.
 
-### Batch 6 — Remaining integrated journeys and historical retirement (12 task IDs)
+| Existing task ID (prefix `media.dev.`) | Where | Implementation and exit |
+| --- | --- | --- |
+| `media.dev.stt-model-and-quality` | modules/speech/stt-service; libs/java/common | Pin lawful Whisper/export and English/Nepali Common Voice v27 reference inputs; actual decode/transcribe and held-out WER/CER/latency, rights and model pin rejection. |
+| `media.dev.stt-streaming-and-caption` | modules/speech/stt-service; MediaCaptionRuntime; providers/aws-postgresql | Bind stream partial/final, immutable transcript and corrected caption parent/version, rational timing and lost ACK/revoke/restart. |
+| `media.dev.tts-model-and-rights` | modules/speech/tts-service; libs/java/common | Pin lawful Piper/profile/phonemizer and voice consent where applicable; actual PCM, duration and qualified reference quality, deny unadmitted voice or cloning. |
+| `media.dev.tts-streaming-and-finality` | modules/speech/tts-service; launcher | Bound synthesis/stream, exact artifact commit/readback, cancellation and zero output on revoke; real bytes and c1/c16/c64 on named host. |
+| `media.dev.vision-model-and-geometry` | modules/vision/vision-service | Use lawful pinned detector/tracker, authorized source version/ROI/PTS and qualified OCI decoder; real held-out boxes/tracks, VFR and resource/timeout tests. |
+| `media.dev.vision-document-intelligence` | MediaRuntimeSceneTextSource; DI public client; launcher | Implement authorized video frame/ROI resolver and call DI v1 public gateway with real worker; preserve exact geometry/text/provenance, no second OCR implementation. |
+| `media.dev.multimodal-child-orchestration` | modules/intelligence/multimodal-service; launcher | Persist parent/child exact source, rights, deadline and attempt identities; use admitted children, reconcile UNKNOWN without duplicate effects; no parent success on missing required child. |
+| `media.dev.multimodal-grounding-and-quality` | modules/intelligence/multimodal-service | Align source clocks/evidence/geometry and conflict/uncertainty; compare against independent references and abstain when insufficient. |
+| `media.dev.load-and-quality-profiles` | benchmarks; provider modules; observability | Execute representative lawful held-out workloads on named host with real resource, concurrency, latency and quality bounds; no repeated baseline without changed inputs. |
+| `media.dev.voice-workflow-ui` | modules/intelligence/ai-voice; libs/audio-video-ui; web host | Hosted model/voice eligibility, consent, real playback and typed unavailable/cancel/UNKNOWN states; keyboard and responsive tests. |
+| `media.dev.outcome-transcript-to-reviewed-captions` | speech; caption UI; integration-tests | Real lawful audio to immutable timed transcript, reviewed/corrected caption export and exact lineage; actual reviewer when required. |
+| `media.dev.outcome-authorized-voice-synthesis` | TTS; voice UI; integration-tests | Authorized voice synthesizes playable bytes with exact profile and rights, missing/revoked voice rejected. |
+| `media.dev.outcome-vision-detection-and-tracking` | Vision; integration-tests | Actual owned VFR video, labeled geometry/track comparison and original PTS/ROI readback, qualified worker. |
+| `media.dev.outcome-grounded-cross-modal-result` | multimodal; integration-tests | Actual admitted child outputs support one grounded result; conflicting/absent child yields typed uncertainty. |
+| `media.dev.outcome-eligible-provider-catalog` | MediaDevProviderCatalog; UI; integration-tests | Catalog matches real model/license/voice/host health and current rights; unavailable is honest, no fake readiness. |
 
-Close original remaining outcome tests with real public consumers and scoped adverse paths; retire historical content only after independent archive restore. No release or formal closure implied.
+### Batch 5 — Production Studio, reversible edits and creative outcomes (12 task IDs)
 
-1. `media.dev.historical-artifact-retirement`
-2. `media.dev.outcome-reversible-tracked-edit`
-3. `media.dev.outcome-translated-dubbed-video`
-4. `media.dev.outcome-multitrack-finished-master`
-5. `media.dev.outcome-bounded-quality-improvement`
-6. `media.dev.outcome-version-specific-review`
-7. `media.dev.outcome-acknowledged-delivery`
-8. `media.dev.outcome-offline-conflict-reconnect`
-9. `media.dev.outcome-authorized-agent-outcome`
-10. `media.dev.outcome-retention-and-erasure`
-11. `media.dev.outcome-provider-outage-safe-path`
-12. `media.dev.outcome-eligible-provider-catalog`
+A real browser Studio edits, previews, renders and compares immutable media; generation and translation only through lawful qualified providers.
+
+| Existing task ID (prefix `media.dev.`) | Where | Implementation and exit |
+| --- | --- | --- |
+| `media.dev.video-restoration-and-comparison` | modules/production/rendering; Vision | Real versioned enhanced frame/video output, reference/perceptual/PSNR where meaningful, no unsupported quality claims; preserve original. |
+| `media.dev.reference-guided-generation` | modules/production/timeline; rendering; provider SPI | Use existing ReferenceGuidedScenePlanner plus selected lawful generation adapter; bind seed, source/reference rights, continuity and generated artifact; no silent fallback. |
+| `media.dev.tracked-region-reversible-edits` | modules/production/rendering; timeline; Vision | Reuse ReversibleRegionEditEngine with actual mask/track and VFR; persist exact edits and inverse, byte/metadata readback, stale conflict. |
+| `media.dev.dubbing-and-translation` | modules/production/dubbing; speech modules | Authorized STT/translation/TTS and aligned word/segment timing, intelligible real dubbed audio/video and caption/credits; no unauthorized voice clone. |
+| `media.dev.quality-comparison-and-optimization` | modules/production/rendering; timeline | Execute bounded optimization against real reference and resource budget; persist metrics, select best eligible version, reversible rollback. |
+| `media.dev.production-studio-host` | libs/audio-video-ui; launcher; timeline; rendering; review | Connect existing renderer to durable project and actual operations, real preview/render/master, review/export state and accessibility; finish remaining applicable screen actions. |
+| `media.dev.outcome-video-enhancement` | rendering; integration-tests | Real enhanced playable video, original/reference comparison and exact output identity. |
+| `media.dev.outcome-brief-to-reviewed-media` | storyboard; Studio; integration-tests | Brief -> versioned shots/project -> actual rendered media -> authorized revision review. |
+| `media.dev.outcome-reference-continuity` | generation; integration-tests | Generate lawful multi-shot sequence, measure/reference continuity on actual output, explicit unsupported or rejected inputs. |
+| `media.dev.outcome-reversible-tracked-edit` | timeline; Vision; Studio; integration-tests | Apply tracked edit to exact video source; play output, undo and verify original identity/bytes, stale conflict. |
+| `media.dev.outcome-translated-dubbed-video` | dubbing; Studio; integration-tests | Real rights-cleared translated/dubbed video, captions and A/V timing; qualified intelligibility and attribution. |
+| `media.dev.outcome-bounded-quality-improvement` | quality; Studio; integration-tests | Actual baseline and improved artifact, measured bounded objective/resource usage, preserved original and rollback. |
+
+### Batch 6 — Durable delivery, authorized agents and retention (5 task IDs)
+
+Real recipients and agent operations with exact finality; finish lifecycle of source data without running gtool.
+
+| Existing task ID (prefix `media.dev.`) | Where | Implementation and exit |
+| --- | --- | --- |
+| `media.dev.authorized-agent-delegation` | adapters/agent-tools-media; launcher; runtime-contracts | Bind four real tool handlers to canonical Media executor, verified delegating actor/rights, exclusive durable claim and UNKNOWN reconciliation; no duplicate effect or bypass. |
+| `media.dev.delivery-export-destination-ack` | modules/production/delivery; providers/aws-postgresql | Wire real authenticated FencedDestinationPort with destination identity, digest, receipt/readback; distinguish accepted transport from delivery, replay exact request. |
+| `media.dev.outcome-acknowledged-delivery` | delivery; Studio; integration-tests | Actual recipient gets exact bytes, digest and authenticated ACK; lost ACK recovers without second delivery. |
+| `media.dev.outcome-authorized-agent-outcome` | Tools adapter; integration-tests | Real authorized tool invokes supported operation and returns terminal readback; wrong tenant/revoke/UNKNOWN no extra effect. |
+| `media.dev.outcome-retention-and-erasure` | providers/aws-postgresql; security; integration-tests | Actual eligible owned artifact revoke/hold/erase across store, derived outputs/cache and disclosure; preserve legal hold, no false erase receipt. |
+
+### Parallel cleanup — Parallel hygiene (never a feature prerequisite) (1 task IDs)
+
+Remove proven obsolete code/derived content and retire protected history only with actual preservation.
+
+| Existing task ID (prefix `media.dev.`) | Where | Implementation and exit |
+| --- | --- | --- |
+| `media.dev.historical-artifact-retirement` | docs/implementation; docs/REPOSITORY-HYGIENE.md; historical-content-preservation.json | Retire stale unreferenced active instructions and reproducible outputs in small commits. Keep 42 pinned artifacts until independently immutable external archive restore and ref verification; no broad deletion, history rewrite, migration or ABI loss. |
 
 ## Working-result milestones and acceptance
 
