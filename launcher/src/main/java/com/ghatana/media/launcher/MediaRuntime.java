@@ -3282,6 +3282,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     case VISION -> MediaWorkflowMetrics.Modality.VISION;
                     case MULTIMODAL -> MediaWorkflowMetrics.Modality.MULTIMODAL;
                     case TRANSCODE -> null;
+                    case RENDER -> null;
                 };
                 if (modality == null) continue;
                 var readiness = switch (profile.health().status()) {

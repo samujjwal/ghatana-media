@@ -211,11 +211,21 @@ val mediaDevArtifactRepositoryUri = if (mediaDependencyProfile == "DEV_ARTIFACT_
 } else null
 
 if (mediaDependencyProfile == "DEV_ARTIFACT_ONLY") {
+    // Media's own project components share the com.ghatana namespace. Pin only
+    // external Ghatana artifacts; never rewrite Media-local project dependencies
+    // into missing Maven coordinates.
+    val mediaInternalProjectGroups = setOf(
+        "com.ghatana.audio-video",
+        "com.ghatana.audio.video",
+        "com.ghatana.media",
+        "com.ghatana.services"
+    )
     gradle.beforeProject {
         configurations.configureEach {
             resolutionStrategy.eachDependency {
                 val group = requested.group.orEmpty()
-                if (group == "com.ghatana" || group.startsWith("com.ghatana.")) {
+                if ((group == "com.ghatana" || group.startsWith("com.ghatana."))
+                    && group !in mediaInternalProjectGroups) {
                     val coordinate = "$group:${requested.name}"
                     val pinnedVersion = mediaDevArtifactVersions[coordinate]
                         ?: throw GradleException("DEV_ARTIFACT_ONLY has no source-derived artifact pin for $coordinate")

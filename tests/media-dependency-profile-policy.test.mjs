@@ -71,6 +71,8 @@ test('development artifact-only profile pins staged source artifacts for isolate
   assert.match(settings, /DEV_ARTIFACT_ONLY is fail-closed/u);
   assert.match(settings, /No sibling-source fallback is permitted/u);
   assert.match(settings, /sourceCompositeEnabled = mediaDependencyProfile == "DEV_SOURCE_COMPOSITE"/u);
+  assert.match(settings, /val mediaInternalProjectGroups = setOf\([\s\S]*"com\.ghatana\.audio-video"[\s\S]*"com\.ghatana\.audio\.video"[\s\S]*"com\.ghatana\.media"[\s\S]*"com\.ghatana\.services"/u);
+  assert.match(settings, /group !in mediaInternalProjectGroups/u);
   assert.match(settings, /ghatana\.media\.devMavenRepository/u);
   assert.match(settings, /repositoryUri\.scheme != "file"/u);
   assert.match(settings, /DEV_ARTIFACT_ONLY artifact SHA-256 mismatch/u);
