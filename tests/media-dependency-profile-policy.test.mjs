@@ -14,6 +14,22 @@ test('development source composites are explicit and never release eligible', ()
   assert.match(settings, /sourceCompositeEnabled = mediaDependencyProfile == "DEV_SOURCE_COMPOSITE"/u);
 });
 
+test('development artifact-only profile is separate and fail-closed until owner artifacts are pinned', () => {
+  const developmentArtifacts = policy.profiles.DEV_ARTIFACT_ONLY;
+  assert.equal(developmentArtifacts.status, 'BLOCKED_MISSING_OWNER_ARTIFACTS');
+  assert.equal(developmentArtifacts.releaseEligible, false);
+  assert.deepEqual(developmentArtifacts.requiredDependencyIds, [
+    'shared-platform-java',
+    'tools-java-runtime',
+    'generic-launcher-support'
+  ]);
+  assert.equal(developmentArtifacts.blockers.length, 3);
+  assert.match(settings, /"DEV_ARTIFACT_ONLY"/u);
+  assert.match(settings, /DEV_ARTIFACT_ONLY is fail-closed/u);
+  assert.match(settings, /No sibling-source fallback is permitted/u);
+  assert.match(settings, /sourceCompositeEnabled = mediaDependencyProfile == "DEV_SOURCE_COMPOSITE"/u);
+});
+
 test('release artifact-only profile requires owner evidence and has no admitted lock entries yet', () => {
   const release = policy.profiles.RELEASE_ARTIFACT_ONLY;
   assert.equal(release.status, 'NOT_ADMITTED');
@@ -26,8 +42,9 @@ test('release artifact-only profile requires owner evidence and has no admitted 
   assert.equal(lock.status, 'NOT_ADMITTED');
   assert.deepEqual(lock.artifacts, []);
   assert.match(settings, /RELEASE_ARTIFACT_ONLY is not admitted/u);
-  assert.match(settings, /sourceCompositeEnabled && ghatanaSharedPath\.exists\(\)/u);
-  assert.match(settings, /isStandaloneBuild && sourceCompositeEnabled\) \{/u);
+  assert.match(settings, /if \(isStandaloneBuild && sourceCompositeEnabled && "ghatana-shared" in requiredSourceBuilds\)/u);
+  assert.match(settings, /if \(isStandaloneBuild && sourceCompositeEnabled && "ghatana-services" in requiredSourceBuilds\)/u);
+  assert.match(settings, /if \(!ghatanaSharedPath\.isDirectory\)/u);
 });
 
 test('dependency boundaries preserve upstream ownership and toolchain version selection', () => {

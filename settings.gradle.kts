@@ -16,13 +16,38 @@ val productProjectPrefix = if (isStandaloneBuild) "services:media" else "media"
 val mediaDependencyProfile = providers.gradleProperty("ghatana.media.dependencyProfile")
     .orElse("DEV_SOURCE_COMPOSITE")
     .get()
-if (mediaDependencyProfile !in setOf("DEV_SOURCE_COMPOSITE", "RELEASE_ARTIFACT_ONLY")) {
+if (mediaDependencyProfile !in setOf(
+        "DEV_SOURCE_COMPOSITE",
+        "DEV_ARTIFACT_ONLY",
+        "RELEASE_ARTIFACT_ONLY"
+    )) {
     throw GradleException(
         "Unknown ghatana.media.dependencyProfile '$mediaDependencyProfile'; " +
-            "use DEV_SOURCE_COMPOSITE or RELEASE_ARTIFACT_ONLY"
+            "use DEV_SOURCE_COMPOSITE, DEV_ARTIFACT_ONLY, or RELEASE_ARTIFACT_ONLY"
     )
 }
 val sourceCompositeEnabled = mediaDependencyProfile == "DEV_SOURCE_COMPOSITE"
+if (mediaDependencyProfile == "DEV_ARTIFACT_ONLY") {
+    @Suppress("UNCHECKED_CAST")
+    val dependencyProfilePolicy = groovy.json.JsonSlurper()
+        .parse(file("config/dependency-profile-policy.json")) as? Map<String, Any?>
+        ?: throw GradleException("dependency-profile-policy.json must be a JSON object")
+    @Suppress("UNCHECKED_CAST")
+    val profiles = dependencyProfilePolicy["profiles"] as? Map<String, Map<String, Any?>>
+        ?: throw GradleException("dependency-profile-policy.json must define profiles")
+    val artifactProfile = profiles["DEV_ARTIFACT_ONLY"]
+        ?: throw GradleException("dependency-profile-policy.json must define DEV_ARTIFACT_ONLY")
+    val status = artifactProfile["status"] as? String ?: "missing"
+    if (status != "READY") {
+        val blockers = (artifactProfile["blockers"] as? List<*>)
+            ?.filterIsInstance<String>()
+            .orEmpty()
+        throw GradleException(
+            "DEV_ARTIFACT_ONLY is fail-closed (status=$status): ${blockers.joinToString("; ")}. " +
+                "No sibling-source fallback is permitted."
+        )
+    }
+}
 
 val mediaCompositeScope = providers.gradleProperty("ghatana.media.compositeScope")
     .map { it.trim().uppercase() }

@@ -10,6 +10,23 @@
       "requiredDependencyIds": [],
       "authorityBoundary": "Source presence does not establish publication, immutable identity, license admission, or consumer qualification."
     },
+    "DEV_ARTIFACT_ONLY": {
+      "resolution": "owner-published pinned artifacts only; sibling builds and workspace source links are disabled",
+      "purpose": "isolated development-consumer verification without sibling repository source",
+      "releaseEligible": false,
+      "status": "BLOCKED_MISSING_OWNER_ARTIFACTS",
+      "requiredDependencyIds": [
+        "shared-platform-java",
+        "tools-java-runtime",
+        "generic-launcher-support"
+      ],
+      "blockers": [
+        "Shared pin is unresolved: Media selects 0.1.0 while the Shared source default is 0.1.0-SNAPSHOT; local Maven content is not a public owner artifact pin",
+        "Tools pin is unresolved: Media selects 0.1.0-SNAPSHOT while the Tools source default is 0.1.0-rc.1; local Maven content is not a public owner artifact pin",
+        "Generic launcher support remains a direct project dependency in Media launcher and the AWS PostgreSQL provider; the source coordinate is com.ghatana:launcher-support:0.0.1, but no local Maven publication is available"
+      ],
+      "authorityBoundary": "This development profile remains unavailable until each required owner-published artifact and pin is available; local Maven artifacts or source presence do not establish public publication, immutable identity, or owner admission. It never falls back to sibling source."
+    },
     "RELEASE_ARTIFACT_ONLY": {
       "resolution": "owner-issued immutable artifacts only; sibling builds and workspace source links are disabled",
       "purpose": "isolated release-consumer verification after each dependency has an admitted artifact record",
@@ -66,6 +83,13 @@
       "owner": "ghatana",
       "consumption": "Java launcher support, integration test utilities, Event Plane contracts, Data Cloud APIs, and AI Inference APIs",
       "sourceBinding": "standalone settings.gradle.kts project inclusion from the sibling monorepo",
+      "toolchainOwnsVersionSelection": true
+    },
+    {
+      "id": "generic-launcher-support",
+      "owner": "ghatana",
+      "consumption": "Generic launcher support used by the Media launcher and AWS PostgreSQL provider",
+      "sourceBinding": "platform/java/launcher-support; DEV_ARTIFACT_ONLY requires its owner-published artifact pin",
       "toolchainOwnsVersionSelection": true
     },
     {
