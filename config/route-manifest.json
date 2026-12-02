@@ -138,6 +138,20 @@
       "visibility": "authenticated"
     },
     {
+      "id": "POST /api/v2/jobs",
+      "method": "POST",
+      "path": "/api/v2/jobs",
+      "operationId": "submitCanonicalMediaJob",
+      "visibility": "authenticated"
+    },
+    {
+      "id": "GET /api/v2/jobs/{jobId}",
+      "method": "GET",
+      "path": "/api/v2/jobs/{jobId}",
+      "operationId": "inspectCanonicalMediaJob",
+      "visibility": "authenticated"
+    },
+    {
       "id": "GET /api/v1/lifecycle-events",
       "method": "GET",
       "path": "/api/v1/lifecycle-events",

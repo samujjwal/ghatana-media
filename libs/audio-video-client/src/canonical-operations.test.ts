@@ -5,6 +5,9 @@ import {
   MediaOperationNotAdmittedError,
 } from "./http-core";
 import {
+  createFinalRenderJobSubmission,
+} from "./recorder-orchestrator";
+import {
   createMediaCanonicalClient,
   parseCanonicalProcessingJob,
   parseCanonicalStreamSession,
@@ -79,6 +82,221 @@ function recordedFetch(respond: (url: string, init: RequestInit) => Response | P
   }) as typeof fetch;
   return { fetchImpl, calls };
 }
+
+const renderDigest = (digit: string) => `sha256:${digit.repeat(64)}`;
+
+function finalRenderInput(tenantId = "tenant-1", principalId = "principal-1") {
+  return {
+    requestId: "render-intent:client-test-v1",
+    authenticatedContext: { tenantId, principalId },
+    resolvedPlan: { planId: "plan-1", fingerprint: renderDigest("a") },
+    explicitConfirmation: {
+      confirmed: true as const,
+      targetRef: {
+        objectType: "media.domain.resolved-plan" as const,
+        identity: { tenantId, planId: "plan-1" },
+      },
+      effectDigest: renderDigest("b"),
+    },
+    sourceSnapshot: {
+      snapshotId: "snapshot-1",
+      artifactVersionRefs: [{
+        objectType: "media.domain.artifact-version" as const,
+        identity: { tenantId, artifactId: "artifact-1", versionId: "version-1" },
+      }],
+      snapshotDigest: renderDigest("c"),
+      projectBacked: false,
+    },
+    profile: {
+      profileRef: "media.render-profile.final.v1",
+      profileVersion: "1.0.0",
+      profileVersionRef: "render-profile-version:1",
+      configurationDigest: renderDigest("d"),
+    },
+    deadline: { maximumDurationMs: 120_000 },
+    resourceBudget: {
+      maximumInputBytes: 100_000_000,
+      maximumOutputBytes: 200_000_000,
+      maximumAttempts: 1,
+      maximumCostUnits: 0,
+    },
+    purpose: "recording production",
+    purposeRef: "purpose:recording-production-v1",
+  };
+}
+
+function acknowledgedRenderSubmission(submission: ReturnType<typeof createFinalRenderJobSubmission>) {
+  const durableAdmissionReceipt = {
+    operationRef: "media.operation.job.submit.v1",
+    operationVersion: 1,
+    outcome: "REQUEST_ACKNOWLEDGED",
+    requestId: submission.requestId,
+    requestFingerprint: renderDigest("e"),
+    jobId: "job-render-1",
+    canonicalStatus: "QUEUED",
+    observationLocation: {
+      operationRef: "media.operation-slice.inspect-job",
+      jobId: "job-render-1",
+      observedAt: timestamp,
+    },
+    replayDisposition: "NEW_LOGICAL_REQUEST",
+    acceptedAt: timestamp,
+  };
+  return {
+    operationRef: "media.operation.action.submit-render",
+    operationVersion: 1,
+    outcome: "REQUEST_ACKNOWLEDGED",
+    requestId: submission.requestId,
+    requestFingerprint: renderDigest("e"),
+    logicalJobId: "job-render-1",
+    canonicalStatus: "QUEUED",
+    sourceSnapshotDigest: submission.directRequestFields.sourceSnapshot.snapshotDigest,
+    renderProfileRef: submission.directRequestFields.renderProfileRef,
+    renderProfileVersionRef: submission.profile.profileVersionRef,
+    durableAdmissionReceipt,
+  };
+}
+
+describe("MediaCanonicalClient canonical final-render job submit", () => {
+  it("sends the exact stable job.submit.v1 body to /api/v2/jobs under configured identity", async () => {
+    const expectedSubmission = createFinalRenderJobSubmission(finalRenderInput());
+    const { fetchImpl, calls } = recordedFetch(() =>
+      jsonResponse(acknowledgedRenderSubmission(expectedSubmission), 202));
+    const client = clientWith(fetchImpl);
+
+    const result = await client.submitFinalRenderJob(finalRenderInput());
+
+    expect(result.outcome).toBe("REQUEST_ACKNOWLEDGED");
+    expect(calls).toHaveLength(1);
+    const [call] = calls;
+    expect(call?.url).toBe("https://media.example.test/api/v2/jobs");
+    expect(JSON.parse(String(call?.init.body))).toEqual(expectedSubmission);
+    const headers = new Headers(call?.init.headers);
+    expect(headers.get("Content-Type")).toBe("application/json");
+    expect(headers.get("X-Request-ID")).toBe(expectedSubmission.requestId);
+    expect(headers.get("X-Tenant-ID")).toBe("tenant-1");
+    expect(headers.get("X-Principal-Id")).toBe("principal-1");
+    expect(headers.get("Authorization")).toBe("Bearer bearer-secret");
+    expect(headers.has("Idempotency-Key")).toBe(false);
+    expect(call?.init.redirect).toBe("error");
+  });
+
+  it.each([
+    ["tenant", finalRenderInput("tenant-other", "principal-1")],
+    ["principal", finalRenderInput("tenant-1", "principal-other")],
+  ])("rejects a canonical render input with a mismatched configured %s before dispatch", async (_field, input) => {
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse({ outcome: "invalid" }, 202));
+    const result = await clientWith(fetchImpl).submitFinalRenderJob(input);
+
+    expect(result).toMatchObject({
+      outcome: "NOT_ADMITTED",
+      requestId: input.requestId,
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("passes typed HTTP 422 REJECTED and HTTP 503 UNKNOWN_OUTCOME bodies to the recorder parser", async () => {
+    const rejected = (requestId: string) => ({
+      operationRef: "media.operation.job.submit.v1",
+      operationVersion: 1,
+      outcome: "REJECTED",
+      requestId,
+      requestFingerprint: renderDigest("f"),
+      observedAt: timestamp,
+      error: { code: "PLAN_NOT_CURRENT", message: "Resolved plan is stale" },
+    });
+    const unknown = (requestId: string) => ({
+      operationRef: "media.operation.job.submit.v1",
+      operationVersion: 1,
+      outcome: "UNKNOWN_OUTCOME",
+      requestId,
+      requestFingerprint: renderDigest("f"),
+      observedAt: timestamp,
+      uncertaintyReason: "Admission could not be confirmed",
+    });
+    const statuses = [
+      { status: 422, body: rejected, expected: "NOT_ADMITTED" },
+      { status: 503, body: unknown, expected: "OUTCOME_UNKNOWN" },
+    ] as const;
+
+    for (const testCase of statuses) {
+      const { fetchImpl } = recordedFetch(() => jsonResponse(testCase.body("render-intent:client-test-v1"), testCase.status));
+      const result = await clientWith(fetchImpl).submitFinalRenderJob(finalRenderInput());
+      expect(result.outcome).toBe(testCase.expected);
+    }
+  });
+
+  it.each([
+    [403, "RENDER_NOT_AUTHORIZED", "AUTHORIZATION"],
+    [409, "IDEMPOTENCY_CONFLICT", "CONFLICT"],
+  ] as const)("maps definite HTTP %s rejection to NOT_ADMITTED after dispatch", async (status, code, category) => {
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse({
+      error: { code, message: "Submit was rejected before admission", retryable: false, category },
+      meta: { correlationId: `corr-${status}` },
+    }, status));
+    const result = await clientWith(fetchImpl).submitFinalRenderJob(finalRenderInput());
+
+    expect(result.outcome).toBe("NOT_ADMITTED");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps a dispatched network failure or malformed 503 acknowledgement OUTCOME_UNKNOWN", async () => {
+    const networkFailure = recordedFetch(() => { throw new TypeError("connection reset"); });
+    const networkResult = await clientWith(networkFailure.fetchImpl).submitFinalRenderJob(finalRenderInput());
+    expect(networkResult.outcome).toBe("OUTCOME_UNKNOWN");
+    expect(networkFailure.calls[0]?.url).toBe("https://media.example.test/api/v2/jobs");
+
+    const submission = createFinalRenderJobSubmission(finalRenderInput());
+    const wrongStatusOutcome = acknowledgedRenderSubmission(submission);
+    const malformed503 = recordedFetch(() => jsonResponse(wrongStatusOutcome, 503));
+    const malformedResult = await clientWith(malformed503.fetchImpl).submitFinalRenderJob(finalRenderInput());
+    expect(malformedResult.outcome).toBe("OUTCOME_UNKNOWN");
+  });
+});
+
+describe("MediaCanonicalClient final-render status readback", () => {
+  const expectedRequestId = "render-intent:client-test-v1";
+  const expectedFingerprint = renderDigest("e");
+  const renderJob = (overrides: Record<string, unknown> = {}) => job({
+    jobId: "job-render-1",
+    requestId: expectedRequestId,
+    jobType: "RENDER",
+    status: "COMPLETED",
+    requestFingerprint: expectedFingerprint,
+    ...overrides,
+  });
+
+  it("returns only the status after matching v2 job and authenticated scope identities", async () => {
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse(renderJob(), 200));
+    const client = clientWith(fetchImpl);
+
+    const status = await client.getFinalRenderJobStatus(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    );
+
+    expect(status).toBe("COMPLETED");
+    expect(status).not.toBe("PUBLISHED");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://media.example.test/api/v2/jobs/job-render-1");
+    const headers = new Headers(calls[0]?.init.headers);
+    expect(headers.get("X-Tenant-ID")).toBe("tenant-1");
+    expect(headers.get("X-Principal-Id")).toBe("principal-1");
+    expect(headers.get("Authorization")).toBe("Bearer bearer-secret");
+  });
+
+  it.each([
+    ["requestId", { requestId: "render-intent:other" }, /requestId does not match/u],
+    ["requestFingerprint", { requestFingerprint: renderDigest("f") }, /requestFingerprint does not match/u],
+    ["job type", { jobType: "TRANSCODE" }, /must identify a RENDER job/u],
+    ["tenant", { tenantId: "tenant-other" }, /outside the caller's tenant and principal scope/u],
+  ])("rejects a final-render status readback with mismatched %s", async (_field, override, message) => {
+    const { fetchImpl } = recordedFetch(() => jsonResponse(renderJob(override), 200));
+    const client = clientWith(fetchImpl);
+    await expect(client.getFinalRenderJobStatus(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(message);
+  });
+});
 
 describe("MediaCanonicalClient job operations", () => {
   it("submits a job with idempotency key and binds scope + identity", async () => {

@@ -14,6 +14,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RenderProfileVersionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBinding;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -101,6 +102,22 @@ class RenderSubmissionSnapshotTest {
                 .hasMessageContaining("share the resolved plan tenant");
     }
 
+    @Test
+    void purposeBindingReadsBothExactFieldsFromTheAcceptedSnapshot() {
+        RenderSubmissionSnapshot valid = snapshot(List.of(Map.of("slotId", "input1"), Map.of("slotId", "input2")));
+        assertThat(RenderPurposeBinding.fromSnapshot(valid))
+                .isEqualTo(new RenderPurposeBinding("media.recording.render", "purpose-render"));
+
+        RenderSubmissionSnapshot missingPurpose = new RenderSubmissionSnapshot(
+                valid.version(), valid.requestId(), valid.requestFingerprint(), valid.targetOperationRef(),
+                valid.targetOperationVersion(), valid.resolvedPlan(), valid.sourceSnapshot(),
+                valid.explicitConfirmation(), valid.renderProfile(), valid.typedInputs(), valid.destinationOptions(),
+                Map.of("purposeRef", "purpose-render"), valid.outputSlotId());
+        assertThatThrownBy(() -> RenderPurposeBinding.fromSnapshot(missingPurpose))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("exact purpose and purposeRef");
+    }
+
     private static RenderSubmissionSnapshot snapshot(List<Map<String, Object>> typedInputs) {
         return new RenderSubmissionSnapshot(
                 RenderSubmissionSnapshot.VERSION, "request-render", FINGERPRINT,
@@ -111,7 +128,8 @@ class RenderSubmissionSnapshotTest {
                         DIGEST, false, ""),
                 Map.of("confirmationReceiptRef", "confirmation-1"),
                 new RenderProfileVersionRef("render-profile-1", "1", "profile-version-1", DIGEST),
-                typedInputs, List.of(), Map.of("purposeRef", "purpose-render", "rightsDecisionRef", "rights-1"),
+                typedInputs, List.of(), Map.of("purpose", "media.recording.render",
+                        "purposeRef", "purpose-render"),
                 "final-playable-recording-v1");
     }
 }

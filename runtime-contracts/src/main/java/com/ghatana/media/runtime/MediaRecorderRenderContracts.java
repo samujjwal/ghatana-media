@@ -6,11 +6,17 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersi
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 /** Typed local-render finalization evidence and result for PXD-288 recorder jobs. */
 public final class MediaRecorderRenderContracts {
+    public static final String CURRENT_RIGHTS_READBACK_VERSION = "media.recorder.current-rights-readback.v2";
+    public static final String RECORDER_RENDER_RESULT_VERSION = "media.recorder.render-result.v2";
+
     private MediaRecorderRenderContracts() { }
 
     /**
@@ -55,12 +61,77 @@ public final class MediaRecorderRenderContracts {
         }
     }
 
+    /** Exact purpose fields accepted from the persisted job.submit.v1 request snapshot. */
+    public record RenderPurposeBinding(String purpose, String purposeRef) {
+        public RenderPurposeBinding {
+            purpose = required(purpose, "purpose");
+            purposeRef = required(purposeRef, "purposeRef");
+            if (purpose.length() > 240 || purposeRef.length() > 256) {
+                throw new IllegalArgumentException("purpose binding exceeds the job.submit.v1 field limits");
+            }
+        }
+
+        /**
+         * Reads only the immutable accepted snapshot. These values must be populated from the validated
+         * job.submit.v1 outer request at admission; finalization never accepts caller plan/profile/job fields
+         * as a substitute.
+         */
+        public static RenderPurposeBinding fromSnapshot(RenderSubmissionSnapshot snapshot) {
+            Objects.requireNonNull(snapshot, "snapshot");
+            var acceptedFields = snapshot.resolvedPurposeAndRightsDecisionRefs();
+            Object purpose = acceptedFields.get("purpose");
+            Object purposeRef = acceptedFields.get("purposeRef");
+            if (!(purpose instanceof String purposeValue) || !(purposeRef instanceof String purposeRefValue)) {
+                throw new IllegalArgumentException(
+                        "submit-render v1 snapshot must retain exact purpose and purposeRef values");
+            }
+            return new RenderPurposeBinding(purposeValue, purposeRefValue);
+        }
+
+        String normalizedPurpose() {
+            return purpose.toLowerCase(Locale.ROOT);
+        }
+    }
+
+    /** One owner-authority revalidation decision bound to one exact source version. */
+    public record SourceRightsDecisionRef(
+            String authorityId,
+            String decisionId,
+            RenderSourceArtifactVersionRef exactSourceArtifactVersionRef,
+            String purpose,
+            Instant verifiedAt,
+            Instant expiresAt,
+            long revocationEpoch) {
+        public SourceRightsDecisionRef {
+            authorityId = required(authorityId, "authorityId");
+            decisionId = required(decisionId, "decisionId");
+            exactSourceArtifactVersionRef = Objects.requireNonNull(
+                    exactSourceArtifactVersionRef, "exactSourceArtifactVersionRef");
+            purpose = required(purpose, "purpose").toLowerCase(Locale.ROOT);
+            verifiedAt = Objects.requireNonNull(verifiedAt, "verifiedAt");
+            expiresAt = Objects.requireNonNull(expiresAt, "expiresAt");
+            if (!expiresAt.isAfter(verifiedAt)) {
+                throw new IllegalArgumentException("source rights decision must expire after verification");
+            }
+            if (revocationEpoch < 0) {
+                throw new IllegalArgumentException("revocationEpoch cannot be negative");
+            }
+        }
+
+        public boolean currentAt(Instant instant) {
+            Instant now = Objects.requireNonNull(instant, "instant");
+            return !verifiedAt.isAfter(now) && expiresAt.isAfter(now);
+        }
+    }
+
     /**
-     * Fresh positive readback from the existing source-rights authority covering every exact source version.
-     * The canonical job store checks the snapshot join and validity interval; it does not replace that authority.
+     * Fresh positive, per-source readback from the existing source-rights authority. The list is one-to-one
+     * and in snapshot order; no aggregate owner decision is represented. The canonical job store checks the
+     * exact snapshot/attempt join and each validity interval, but it does not replace source or policy authority.
      */
     public record CurrentRightsReadback(
-            String decisionRef,
+            String schemaVersion,
+            RenderPurposeBinding purposeBinding,
             String requestId,
             String requestFingerprint,
             String logicalJobId,
@@ -69,14 +140,16 @@ public final class MediaRecorderRenderContracts {
             String sourceSnapshotId,
             String sourceSnapshotDigest,
             List<RenderSourceArtifactVersionRef> exactSourceVersionRefs,
+            List<SourceRightsDecisionRef> sourceRightsDecisionRefs,
             RenderPlanVersionRef resolvedPlanVersionRef,
             String renderProfileRef,
             String renderProfileVersionRef,
-            String expectedOutputSlotRef,
-            Instant verifiedAt,
-            Instant expiresAt) {
+            String expectedOutputSlotRef) {
         public CurrentRightsReadback {
-            decisionRef = required(decisionRef, "decisionRef");
+            if (!CURRENT_RIGHTS_READBACK_VERSION.equals(schemaVersion)) {
+                throw new IllegalArgumentException("unsupported current rights readback schema version");
+            }
+            purposeBinding = Objects.requireNonNull(purposeBinding, "purposeBinding");
             requestId = required(requestId, "requestId");
             requestFingerprint = sha256(requestFingerprint, "requestFingerprint");
             logicalJobId = required(logicalJobId, "logicalJobId");
@@ -84,15 +157,18 @@ public final class MediaRecorderRenderContracts {
             sourceSnapshotId = required(sourceSnapshotId, "sourceSnapshotId");
             sourceSnapshotDigest = prefixedSha256(sourceSnapshotDigest, "sourceSnapshotDigest");
             exactSourceVersionRefs = immutableSourceRefs(exactSourceVersionRefs);
+            sourceRightsDecisionRefs = immutableRightsRefs(
+                    sourceRightsDecisionRefs, exactSourceVersionRefs, purposeBinding);
             resolvedPlanVersionRef = Objects.requireNonNull(resolvedPlanVersionRef, "resolvedPlanVersionRef");
             renderProfileRef = required(renderProfileRef, "renderProfileRef");
             renderProfileVersionRef = required(renderProfileVersionRef, "renderProfileVersionRef");
             expectedOutputSlotRef = required(expectedOutputSlotRef, "expectedOutputSlotRef");
-            verifiedAt = Objects.requireNonNull(verifiedAt, "verifiedAt");
-            expiresAt = Objects.requireNonNull(expiresAt, "expiresAt");
-            if (!expiresAt.isAfter(verifiedAt)) {
-                throw new IllegalArgumentException("current rights readback must expire after verification");
-            }
+        }
+
+        /** Every source decision must still be inside its own authoritative freshness interval. */
+        public boolean currentAt(Instant instant) {
+            Objects.requireNonNull(instant, "instant");
+            return sourceRightsDecisionRefs.stream().allMatch(reference -> reference.currentAt(instant));
         }
     }
 
@@ -170,11 +246,12 @@ public final class MediaRecorderRenderContracts {
                     || !rights.sourceSnapshotId().equals(snapshot.sourceSnapshot().snapshotId())
                     || !rights.sourceSnapshotDigest().equals(snapshot.sourceSnapshot().snapshotDigest())
                     || !rights.exactSourceVersionRefs().equals(snapshot.sourceSnapshot().artifactVersionRefs())
+                    || !rights.purposeBinding().equals(RenderPurposeBinding.fromSnapshot(snapshot))
                     || !rights.resolvedPlanVersionRef().equals(snapshot.resolvedPlan())
                     || !rights.renderProfileRef().equals(snapshot.renderProfile().profileRef())
                     || !rights.renderProfileVersionRef().equals(snapshot.renderProfile().profileVersionRef())
                     || !rights.expectedOutputSlotRef().equals(snapshot.outputSlotId())
-                    || rights.verifiedAt().isAfter(now) || !rights.expiresAt().isAfter(now)) {
+                    || !rights.currentAt(now)) {
                 throw new IllegalArgumentException(
                         "current rights readback does not cover the exact live render attempt");
             }
@@ -184,6 +261,7 @@ public final class MediaRecorderRenderContracts {
 
     /** Typed PXD-288 result persisted inside the canonical ProcessingJob result. */
     public record RecorderRenderResult(
+            String schemaVersion,
             String requestId,
             String requestFingerprint,
             String logicalJobId,
@@ -200,17 +278,19 @@ public final class MediaRecorderRenderContracts {
             String contentDigest,
             RegistrationReceiptRef registrationReceiptRef,
             String decoderProbeEvidenceRef,
-            String currentRightsDecisionRef,
+            RenderPurposeBinding purposeBinding,
+            List<SourceRightsDecisionRef> sourceRightsDecisionRefs,
             ResultAuthorityRef resultAuthorityRef) {
         public RecorderRenderResult {
+            if (!RECORDER_RENDER_RESULT_VERSION.equals(schemaVersion)) {
+                throw new IllegalArgumentException("unsupported recorder render result schema version");
+            }
             requestId = required(requestId, "requestId");
             requestFingerprint = sha256(requestFingerprint, "requestFingerprint");
             logicalJobId = required(logicalJobId, "logicalJobId");
             jobRevisionRef = Objects.requireNonNull(jobRevisionRef, "jobRevisionRef");
             sourceSnapshotId = required(sourceSnapshotId, "sourceSnapshotId");
             sourceSnapshotDigest = prefixedSha256(sourceSnapshotDigest, "sourceSnapshotDigest");
-            exactSourceVersionRefs = List.copyOf(Objects.requireNonNull(
-                    exactSourceVersionRefs, "exactSourceVersionRefs"));
             resolvedPlanRef = Objects.requireNonNull(resolvedPlanRef, "resolvedPlanRef");
             resolvedPlanVersionRef = Objects.requireNonNull(resolvedPlanVersionRef, "resolvedPlanVersionRef");
             renderProfileRef = required(renderProfileRef, "renderProfileRef");
@@ -220,7 +300,10 @@ public final class MediaRecorderRenderContracts {
             contentDigest = sha256(contentDigest, "contentDigest");
             registrationReceiptRef = Objects.requireNonNull(registrationReceiptRef, "registrationReceiptRef");
             decoderProbeEvidenceRef = required(decoderProbeEvidenceRef, "decoderProbeEvidenceRef");
-            currentRightsDecisionRef = required(currentRightsDecisionRef, "currentRightsDecisionRef");
+            purposeBinding = Objects.requireNonNull(purposeBinding, "purposeBinding");
+            exactSourceVersionRefs = immutableSourceRefs(exactSourceVersionRefs);
+            sourceRightsDecisionRefs = immutableRightsRefs(
+                    sourceRightsDecisionRefs, exactSourceVersionRefs, purposeBinding);
             resultAuthorityRef = Objects.requireNonNull(resultAuthorityRef, "resultAuthorityRef");
             if (!jobRevisionRef.jobId().equals(logicalJobId)
                     || !resolvedPlanVersionRef.planId().equals(resolvedPlanRef.planId())
@@ -317,6 +400,34 @@ public final class MediaRecorderRenderContracts {
         }
         return copy;
     }
+
+    private static List<SourceRightsDecisionRef> immutableRightsRefs(
+            List<SourceRightsDecisionRef> references,
+            List<RenderSourceArtifactVersionRef> exactSources,
+            RenderPurposeBinding purposeBinding) {
+        List<SourceRightsDecisionRef> copy = List.copyOf(
+                Objects.requireNonNull(references, "sourceRightsDecisionRefs"));
+        if (copy.isEmpty() || copy.size() != exactSources.size()) {
+            throw new IllegalArgumentException("source rights decisions must cover every exact source version");
+        }
+        Set<DecisionIdentity> decisionKeys = new HashSet<>();
+        for (int index = 0; index < copy.size(); index++) {
+            SourceRightsDecisionRef decision = Objects.requireNonNull(copy.get(index), "sourceRightsDecisionRef");
+            if (!decision.exactSourceArtifactVersionRef().equals(exactSources.get(index))) {
+                throw new IllegalArgumentException(
+                        "source rights decisions must preserve the exact snapshot source order");
+            }
+            if (!decision.purpose().equals(purposeBinding.normalizedPurpose())) {
+                throw new IllegalArgumentException("source rights decision purpose does not match the accepted request");
+            }
+            if (!decisionKeys.add(new DecisionIdentity(decision.authorityId(), decision.decisionId()))) {
+                throw new IllegalArgumentException("source rights decision references must be one-to-one");
+            }
+        }
+        return copy;
+    }
+
+    private record DecisionIdentity(String authorityId, String decisionId) { }
 
     private static void requireAttemptFence(int attemptNumber, long fencingToken) {
         if (attemptNumber < 1 || fencingToken < 1) {

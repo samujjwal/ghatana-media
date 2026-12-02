@@ -7,6 +7,7 @@ import com.ghatana.media.runtime.MediaConsentAdministration;
 import com.ghatana.media.runtime.MediaMetadataSanitizer;
 import com.ghatana.audiovideo.observability.MediaWorkflowMetrics;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFrame;
@@ -86,7 +87,9 @@ public final class MediaHttpHandler implements HttpHandler {
     private static final Pattern COMPLETE_PATH = Pattern.compile("^/api/v1/artifacts/uploads/([^/]+)/complete$");
     private static final Pattern ARTIFACT_PATH = Pattern.compile("^/api/v1/artifacts/([^/]+)$");
     private static final Pattern OPAQUE_ARTIFACT_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
+    private static final Pattern CANONICAL_SHA256 = Pattern.compile("^sha256:[a-f0-9]{64}$");
     private static final Pattern JOB_PATH = Pattern.compile("^/api/v1/jobs/([^/]+)$");
+    private static final Pattern CANONICAL_JOB_PATH = Pattern.compile("^/api/v2/jobs/([^/]+)$");
     private static final Pattern LIFECYCLE_JOB_REF_PATH = Pattern.compile("^/api/v1/jobs/by-lifecycle-ref/([^/]+)$");
     private static final Pattern CANCEL_PATH = Pattern.compile("^/api/v1/jobs/([^/]+)/cancel$");
     private static final Pattern STREAM_STATE_OBSERVATION_PATH = Pattern.compile("^/api/v2/streams/([^/]+)$");
@@ -509,6 +512,21 @@ public final class MediaHttpHandler implements HttpHandler {
                 if ("POST".equals(method)) submit(exchange, tenantId, principalId);
                 else if ("GET".equals(method)) listJobs(exchange, tenantId, principalId);
                 else methodNotAllowed(exchange, "GET, POST");
+                return;
+            }
+            if ("/api/v2/jobs".equals(path)) {
+                if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
+                submitCanonicalRenderJob(exchange, tenantId);
+                return;
+            }
+            Matcher canonicalJob = CANONICAL_JOB_PATH.matcher(path);
+            if (canonicalJob.matches()) {
+                if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
+                String jobId = decodePathSegment(canonicalJob.group(1));
+                if (!OPAQUE_ARTIFACT_ID.matcher(jobId).matches()) {
+                    throw new IllegalArgumentException("jobId must be a bounded opaque identifier");
+                }
+                canonicalJob(exchange, tenantId, principalId, jobId);
                 return;
             }
             Matcher cancel = CANCEL_PATH.matcher(path);
@@ -1469,6 +1487,169 @@ public final class MediaHttpHandler implements HttpHandler {
         json(exchange, 202, runtime.projectJobView(submitted));
     }
 
+    private void submitCanonicalRenderJob(HttpExchange exchange, String tenantId) throws IOException {
+        rejectQuery(exchange);
+        MediaCanonicalJobSubmitRequest request;
+        try {
+            request = MediaCanonicalJobSubmitRequest.parse(
+                    boundedBody(exchange, runtime.config().maximumBodyBytes()), mapper, tenantId);
+        } catch (Exception invalidBody) {
+            throw new IllegalArgumentException("Canonical job request body is invalid", invalidBody);
+        }
+        MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
+        Map<String, Object> response = runtime.submitCanonicalRenderJob(request, principal);
+        if (response == null || !(response.get("outcome") instanceof String outcome)) {
+            throw new IllegalStateException("Canonical job submit returned no outcome");
+        }
+        if ("REQUEST_ACKNOWLEDGED".equals(outcome)) {
+            validateCanonicalRenderAdmissionAcknowledgment(request, principal, response);
+        }
+        int status = switch (outcome) {
+            case "REQUEST_ACKNOWLEDGED" -> 202;
+            case "UNKNOWN_OUTCOME" -> 503;
+            case "REJECTED" -> 422;
+            default -> throw new IllegalStateException("Canonical job submit returned an unsupported outcome");
+        };
+        if ("REQUEST_ACKNOWLEDGED".equals(outcome)
+                && response.get("durableAdmissionReceipt") instanceof Map<?, ?> receipt
+                && receipt.get("jobId") instanceof String jobId
+                && OPAQUE_ARTIFACT_ID.matcher(jobId).matches()) {
+            operationStatusHeaders(exchange, "/api/v2/jobs/" + jobId);
+        }
+        json(exchange, status, response);
+    }
+
+    /**
+     * Checks the PDP-1 submit-render ACK joins before the handler exposes HTTP 202. Runtime admission is
+     * currently disabled; this guard keeps a future ACK path fail-closed until it can prove the complete
+     * request/receipt identity contract.
+     */
+    static void validateCanonicalRenderAdmissionAcknowledgment(
+            MediaCanonicalJobSubmitRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal,
+            Map<String, Object> response) {
+        if (request == null || principal == null || response == null) {
+            throw invalidCanonicalRenderAcknowledgment("request identity is missing");
+        }
+        requireExactAcknowledgmentKeys(response, Set.of(
+                "operationRef", "operationVersion", "outcome", "requestId", "requestFingerprint",
+                "logicalJobId", "canonicalStatus", "sourceSnapshotDigest", "renderProfileRef",
+                "renderProfileVersionRef", "durableAdmissionReceipt"), "admission result");
+        requireAcknowledgmentConstant(response, "operationRef", "media.operation.action.submit-render");
+        requireAcknowledgmentInteger(response, "operationVersion", 1);
+        requireAcknowledgmentConstant(response, "outcome", "REQUEST_ACKNOWLEDGED");
+        requireAcknowledgmentConstant(response, "canonicalStatus", "QUEUED");
+
+        Map<String, Object> canonicalRequest = request.canonicalRequest();
+        Map<String, Object> directFields = request.directRequestFields();
+        Map<?, ?> profile = acknowledgmentObject(canonicalRequest.get("profile"), "submitted profile");
+        Map<?, ?> sourceSnapshot = acknowledgmentObject(directFields.get("sourceSnapshot"), "submitted source snapshot");
+        String requestId = request.requestId();
+        String expectedSourceDigest = acknowledgmentText(
+                sourceSnapshot.get("snapshotDigest"), "submitted source snapshot digest", CANONICAL_SHA256, 71);
+        String expectedProfileRef = acknowledgmentText(
+                profile.get("profileRef"), "submitted render profile reference", null, 384);
+        String expectedProfileVersionRef = acknowledgmentText(
+                profile.get("profileVersionRef"), "submitted render profile version reference", null, 384);
+        requireAcknowledgmentEqual(
+                directFields.get("renderProfileRef"), expectedProfileRef, "submitted renderProfileRef");
+
+        requireAcknowledgmentEqual(response.get("requestId"), requestId, "requestId");
+        requireAcknowledgmentEqual(response.get("sourceSnapshotDigest"), expectedSourceDigest, "sourceSnapshotDigest");
+        requireAcknowledgmentEqual(response.get("renderProfileRef"), expectedProfileRef, "renderProfileRef");
+        requireAcknowledgmentEqual(response.get("renderProfileVersionRef"), expectedProfileVersionRef,
+                "renderProfileVersionRef");
+
+        String expectedFingerprint = MediaRuntime.canonicalRenderSubmissionFingerprint(
+                canonicalRequest, directFields, principal);
+        String requestFingerprint = acknowledgmentText(
+                response.get("requestFingerprint"), "requestFingerprint", CANONICAL_SHA256, 71);
+        if (!expectedFingerprint.equals(requestFingerprint)) {
+            throw invalidCanonicalRenderAcknowledgment("requestFingerprint does not match the submitted request");
+        }
+
+        Map<?, ?> receipt = acknowledgmentObject(response.get("durableAdmissionReceipt"), "durable admission receipt");
+        requireExactAcknowledgmentKeys(receipt, Set.of(
+                "outcome", "operationRef", "operationVersion", "requestId", "requestFingerprint", "jobId",
+                "canonicalStatus", "observationLocation", "replayDisposition", "acceptedAt"),
+                "durable admission receipt");
+        requireAcknowledgmentConstant(receipt, "outcome", "REQUEST_ACKNOWLEDGED");
+        requireAcknowledgmentConstant(receipt, "operationRef", "media.operation.job.submit.v1");
+        requireAcknowledgmentInteger(receipt, "operationVersion", 1);
+        requireAcknowledgmentEqual(receipt.get("requestId"), requestId, "receipt.requestId");
+        requireAcknowledgmentEqual(receipt.get("requestFingerprint"), expectedFingerprint,
+                "receipt.requestFingerprint");
+        requireAcknowledgmentConstant(receipt, "canonicalStatus", "QUEUED");
+        requireAcknowledgmentTimestamp(receipt.get("acceptedAt"), "receipt.acceptedAt");
+        if (!(receipt.get("replayDisposition") instanceof String replayDisposition)
+                || !Set.of("NEW_LOGICAL_REQUEST", "SAME_REQUEST_REPLAY").contains(replayDisposition)) {
+            throw invalidCanonicalRenderAcknowledgment("receipt.replayDisposition is invalid");
+        }
+
+        String jobId = acknowledgmentText(receipt.get("jobId"), "receipt.jobId",
+                OPAQUE_ARTIFACT_ID, 128);
+        requireAcknowledgmentEqual(response.get("logicalJobId"), jobId, "logicalJobId");
+        Map<?, ?> observation = acknowledgmentObject(receipt.get("observationLocation"), "receipt observation location");
+        requireExactAcknowledgmentKeys(observation, Set.of("operationRef", "jobId", "observedAt"),
+                "receipt observation location");
+        requireAcknowledgmentConstant(observation, "operationRef", "media.operation-slice.inspect-job");
+        requireAcknowledgmentEqual(observation.get("jobId"), jobId, "receipt observation jobId");
+        requireAcknowledgmentTimestamp(observation.get("observedAt"), "receipt observation observedAt");
+    }
+
+    private static void requireExactAcknowledgmentKeys(Map<?, ?> value, Set<String> expected, String field) {
+        if (!expected.equals(value.keySet())) {
+            throw invalidCanonicalRenderAcknowledgment(field + " fields do not match the closed PDP-1 schema");
+        }
+    }
+
+    private static Map<?, ?> acknowledgmentObject(Object value, String field) {
+        if (!(value instanceof Map<?, ?> object)) {
+            throw invalidCanonicalRenderAcknowledgment(field + " must be an object");
+        }
+        return object;
+    }
+
+    private static void requireAcknowledgmentConstant(Map<?, ?> value, String field, String expected) {
+        requireAcknowledgmentEqual(value.get(field), expected, field);
+    }
+
+    private static void requireAcknowledgmentInteger(Map<?, ?> value, String field, int expected) {
+        Object actual = value.get(field);
+        if (!(actual instanceof Number number) || !Integer.toString(expected).equals(number.toString())) {
+            throw invalidCanonicalRenderAcknowledgment(field + " must equal " + expected);
+        }
+    }
+
+    private static void requireAcknowledgmentEqual(Object actual, Object expected, String field) {
+        if (!expected.equals(actual)) {
+            throw invalidCanonicalRenderAcknowledgment(field + " does not join to the submitted request");
+        }
+    }
+
+    private static String acknowledgmentText(Object value, String field, Pattern pattern, int maximumLength) {
+        if (!(value instanceof String text) || text.isEmpty() || text.length() > maximumLength
+                || !text.equals(text.trim()) || (pattern != null && !pattern.matcher(text).matches())) {
+            throw invalidCanonicalRenderAcknowledgment(field + " is invalid");
+        }
+        return text;
+    }
+
+    private static void requireAcknowledgmentTimestamp(Object value, String field) {
+        if (!(value instanceof String timestamp)) {
+            throw invalidCanonicalRenderAcknowledgment(field + " must be a date-time");
+        }
+        try {
+            java.time.OffsetDateTime.parse(timestamp);
+        } catch (java.time.DateTimeException invalid) {
+            throw invalidCanonicalRenderAcknowledgment(field + " must be a date-time");
+        }
+    }
+
+    private static IllegalStateException invalidCanonicalRenderAcknowledgment(String detail) {
+        return new IllegalStateException("Canonical render admission acknowledgment is invalid: " + detail);
+    }
+
     private void listJobs(HttpExchange exchange, String tenantId, String principalId) throws IOException {
         var observation = runtime.jobListSnapshot(tenantId, principalId, jobListLimit(exchange));
         if (!observation.observed()) {
@@ -1487,6 +1668,17 @@ public final class MediaHttpHandler implements HttpHandler {
         ProcessingJob job = runtime.job(tenantId, principalId, jobId).orElse(null);
         if (job == null || !matchesRequestIdentity(job, requestId)) {
             error(exchange, 404, "JOB_NOT_FOUND", "Media job not found"); return;
+        }
+        json(exchange, 200, runtime.projectJobView(job));
+    }
+
+    private void canonicalJob(HttpExchange exchange, String tenantId, String principalId, String jobId)
+            throws IOException {
+        rejectQuery(exchange);
+        ProcessingJob job = runtime.job(tenantId, principalId, jobId).orElse(null);
+        if (job == null) {
+            error(exchange, 404, "JOB_NOT_FOUND", "Media job not found");
+            return;
         }
         json(exchange, 200, runtime.projectJobView(job));
     }

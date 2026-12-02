@@ -5,7 +5,23 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBinding;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptExecutionKind;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptStart;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingAttempt;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderPlanVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderProfileVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Assumptions;
@@ -17,11 +33,13 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -189,10 +207,15 @@ class MediaDevCompositeRenderHttpTest {
             List<String> sourceIds = sources.stream().map(s -> (String) object(s).get("artifactId")).toList();
             assertThat(sourceIds).containsExactlyInAnyOrder(fx.a.artifactId(), fx.b.artifactId(), fx.narration.artifactId(),
                     fx.music.artifactId(), fx.graphic.artifactId(), fx.vtt.artifactId());
+            Map<String, String> sourceVersions = Map.of(
+                    fx.a.artifactId(), fx.a.versionId(), fx.b.artifactId(), fx.b.versionId(),
+                    fx.narration.artifactId(), fx.narration.versionId(), fx.music.artifactId(), fx.music.versionId(),
+                    fx.graphic.artifactId(), fx.graphic.versionId(), fx.vtt.artifactId(), fx.vtt.versionId());
             for (Object source : sources) {
                 Map<String, Object> entry = object(source);
-                assertThat(entry.get("artifactVersionId")).asString().startsWith("sha256:");
-                assertThat(entry.get("sha256")).asString().hasSize(64);
+                assertThat(entry.get("artifactVersionId"))
+                        .isEqualTo(sourceVersions.get(entry.get("artifactId")));
+                assertThat(entry.get("sha256")).asString().matches("[a-f0-9]{64}");
             }
             assertThat(String.valueOf(lineage.get("rightsDecision"))).contains("att-" + fx.a.artifactId());
             assertThat(object(lineage.get("encoding"))).containsEntry("videoFrameCount", 100).containsEntry("embeddedClipAudioUsed", false);
@@ -241,6 +264,196 @@ class MediaDevCompositeRenderHttpTest {
         } finally {
             server.stop(0);
             deleteTree(root);
+        }
+    }
+
+    @Test
+    void claimedRenderProducesVerifiedOutputWithoutRegisteringAndClosesItsWorkspace() throws Exception {
+        tools();
+        Path root = Files.createTempDirectory("media-dev-composite-output-only-");
+        Path temp = Files.createDirectories(root.resolve("work"));
+        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
+        try {
+            Fixture fx = fixture(base(server), runtime, root);
+            int registeredBefore = registrations.get();
+            MediaDevCompositeRenderRuntime.Request request = new MediaDevCompositeRenderRuntime.Request(
+                    "job-output-only", fx.projectId(), fx.revisionId(), "timeline-main", plainSpec(), 1 << 20);
+            RenderSubmissionSnapshot snapshot = renderSnapshot(request.requestId(), fx);
+
+            assertThatThrown(() -> composite.renderVerifiedOutput(
+                    renderClaim("different-job-id", "job-mismatch", snapshot), snapshot, request, () -> true,
+                    () -> currentRightsReadback(renderClaim("different-job-id", "job-mismatch", snapshot), snapshot)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("matching durable LOCAL_RENDER attempt");
+            assertThat(registrations.get()).isEqualTo(registeredBefore);
+            assertThat(composite.inFlightCount()).isZero();
+
+            List<RenderSourceArtifactVersionRef> mismatchedRefs = new ArrayList<>(snapshot.sourceSnapshot().artifactVersionRefs());
+            RenderSourceArtifactVersionRef last = mismatchedRefs.get(mismatchedRefs.size() - 1);
+            mismatchedRefs.set(mismatchedRefs.size() - 1, new RenderSourceArtifactVersionRef(
+                    last.tenantId(), last.artifactId(), last.versionId() + "-different"));
+            RenderSubmissionSnapshot wrongSources = renderSnapshot(request.requestId(), mismatchedRefs);
+            assertThatThrown(() -> composite.renderVerifiedOutput(
+                    renderClaim(request.requestId(), "job-output-only", wrongSources), wrongSources, request, () -> true,
+                    () -> currentRightsReadback(
+                            renderClaim(request.requestId(), "job-output-only", wrongSources), wrongSources)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("sources do not match the accepted render snapshot");
+            assertThat(composite.inFlightCount()).isZero();
+            try (var workspaces = Files.list(temp)) {
+                assertThat(workspaces).isEmpty();
+            }
+
+            AtomicInteger fenceChecks = new AtomicInteger();
+            assertThatThrown(() -> composite.renderVerifiedOutput(
+                    renderClaim(request.requestId(), "job-output-only", snapshot), snapshot, request,
+                    () -> fenceChecks.incrementAndGet() < 3,
+                    () -> currentRightsReadback(
+                            renderClaim(request.requestId(), "job-output-only", snapshot), snapshot)))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("render attempt fence is stale");
+            assertThat(fenceChecks).hasValue(3);
+            assertThat(registrations.get()).isEqualTo(registeredBefore);
+            assertThat(composite.inFlightCount()).isZero();
+            try (var workspaces = Files.list(temp)) {
+                assertThat(workspaces).isEmpty();
+            }
+
+            Path outputPath;
+            try (var output = composite.renderVerifiedOutput(
+                    renderClaim(request.requestId(), "job-output-only", snapshot), snapshot, request, () -> true,
+                    () -> currentRightsReadback(
+                            renderClaim(request.requestId(), "job-output-only", snapshot), snapshot))) {
+                outputPath = output.file();
+                byte[] bytes = Files.readAllBytes(outputPath);
+                String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+                assertThat(Files.size(outputPath)).isEqualTo(output.sizeBytes()).isPositive();
+                assertThat(digest).isEqualTo(output.sha256());
+                assertThat(output.verification()).containsEntry("videoCodec", "h264")
+                        .containsEntry("subtitleCodec", "mov_text");
+                assertThat(run(ffprobe, "-v", "error", "-show_entries", "format=format_name",
+                        "-of", "default=noprint_wrappers=1:nokey=1", outputPath.toString()))
+                        .contains("mp4");
+                assertThat(composite.inFlightCount()).isEqualTo(1);
+                assertThat(registrations.get()).isEqualTo(registeredBefore);
+            }
+            assertThat(Files.exists(outputPath)).isFalse();
+            assertThat(composite.inFlightCount()).isZero();
+            try (var workspaces = Files.list(temp)) {
+                assertThat(workspaces).isEmpty();
+            }
+            assertThat(registrations.get()).isEqualTo(registeredBefore);
+
+            verdicts.put(fx.narration().artifactId(), Verdict.REVOKED);
+            MediaDevCompositeRenderRuntime.Request revoked = new MediaDevCompositeRenderRuntime.Request(
+                    "job-output-revoked", fx.projectId(), fx.revisionId(), "timeline-main", plainSpec(), 1 << 20);
+            RenderSubmissionSnapshot revokedSnapshot = renderSnapshot(revoked.requestId(), fx);
+            assertThatThrown(() -> composite.renderVerifiedOutput(
+                    renderClaim(revoked.requestId(), "job-output-revoked", revokedSnapshot), revokedSnapshot, revoked,
+                    () -> true,
+                    () -> currentRightsReadback(
+                            renderClaim(revoked.requestId(), "job-output-revoked", revokedSnapshot), revokedSnapshot)))
+                    .isInstanceOf(MediaDevSpeechRuntime.SpeechRefusedException.class);
+            assertThat(registrations.get()).isEqualTo(registeredBefore);
+            assertThat(composite.inFlightCount()).isZero();
+            try (var workspaces = Files.list(temp)) {
+                assertThat(workspaces).isEmpty();
+            }
+        } finally {
+            server.stop(0);
+            deleteTree(root);
+        }
+    }
+
+    @Test
+    void currentRightsReadbackIsRevalidatedAtAllRenderCheckpoints() throws Exception {
+        tools();
+        Path root = Files.createTempDirectory("media-dev-composite-rights-readback-");
+        Path temp = Files.createDirectories(root.resolve("work"));
+        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
+        try {
+            Fixture fx = fixture(base(server), runtime, root);
+            MediaDevCompositeRenderRuntime.Request request = new MediaDevCompositeRenderRuntime.Request(
+                    "job-output-rights-checkpoints", fx.projectId(), fx.revisionId(),
+                    "timeline-main", plainSpec(), 1 << 20);
+            RenderSubmissionSnapshot snapshot = renderSnapshot(request.requestId(), fx);
+            AttemptStart claim = renderClaim(request.requestId(), "job-rights-checkpoints", snapshot);
+
+            List<RenderSourceArtifactVersionRef> reversedSources = new ArrayList<>(
+                    snapshot.sourceSnapshot().artifactVersionRefs());
+            java.util.Collections.reverse(reversedSources);
+            List<Map<String, Object>> mismatches = List.of(
+                    Map.of("requestId", "different-request"),
+                    Map.of("requestFingerprint", "c".repeat(64)),
+                    Map.of("logicalJobId", "different-job"),
+                    Map.of("attemptNumber", 2),
+                    Map.of("fencingToken", 2L),
+                    Map.of("sourceSnapshotId", "different-snapshot"),
+                    Map.of("sourceSnapshotDigest", "sha256:" + "d".repeat(64)),
+                    Map.of("exactSourceVersionRefs", List.copyOf(reversedSources)),
+                    Map.of("purposeBinding", new RenderPurposeBinding("media.other-purpose", "purpose-other")),
+                    Map.of("resolvedPlanVersionRef",
+                            new RenderPlanVersionRef(TENANT, "different-plan", "sha256:" + "e".repeat(64))),
+                    Map.of("renderProfileRef", "different-profile"),
+                    Map.of("renderProfileVersionRef", "different-profile-version"),
+                    Map.of("expectedOutputSlotRef", "different-output-slot"));
+            AtomicInteger beforePreparationChecks = new AtomicInteger();
+            for (Map<String, Object> mismatch : mismatches) {
+                assertThatThrown(() -> composite.renderVerifiedOutput(claim, snapshot, request, () -> true, () -> {
+                    beforePreparationChecks.incrementAndGet();
+                    return currentRightsReadback(claim, snapshot, mismatch);
+                }))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("stale or mismatched");
+            }
+            assertThat(beforePreparationChecks).hasValue(mismatches.size());
+            assertNoRenderWorkspace(temp);
+
+            AtomicInteger failedSupplierChecks = new AtomicInteger();
+            assertThatThrown(() -> composite.renderVerifiedOutput(claim, snapshot, request, () -> true, () -> {
+                failedSupplierChecks.incrementAndGet();
+                throw new IllegalStateException("rights authority unavailable");
+            }))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("current source rights could not be established");
+            assertThat(failedSupplierChecks).hasValue(1);
+            assertNoRenderWorkspace(temp);
+
+            AtomicInteger afterPreparationChecks = new AtomicInteger();
+            assertThatThrown(() -> composite.renderVerifiedOutput(claim, snapshot, request, () -> true, () -> {
+                if (afterPreparationChecks.incrementAndGet() == 1) return currentRightsReadback(claim, snapshot);
+                return currentRightsReadback(claim, snapshot,
+                        Map.of("sourceSnapshotDigest", "sha256:" + "d".repeat(64)));
+            }))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("stale or mismatched");
+            assertThat(afterPreparationChecks).hasValue(2);
+            assertNoRenderWorkspace(temp);
+
+            AtomicInteger beforeEncoderChecks = new AtomicInteger();
+            assertThatThrown(() -> composite.renderVerifiedOutput(claim, snapshot, request, () -> true, () -> {
+                if (beforeEncoderChecks.incrementAndGet() < 3) return currentRightsReadback(claim, snapshot);
+                Instant verifiedAt = Instant.now().minusSeconds(60);
+                Instant expiredAt = Instant.now().minusSeconds(1);
+                return currentRightsReadback(claim, snapshot,
+                        Map.of("verifiedAt", verifiedAt, "expiresAt", expiredAt));
+            }))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("stale or mismatched");
+            assertThat(beforeEncoderChecks).hasValue(3);
+            assertNoRenderWorkspace(temp);
+            assertThat(composite.inFlightCount()).isZero();
+        } finally {
+            server.stop(0);
+            deleteTree(root);
+        }
+    }
+
+    private static void assertNoRenderWorkspace(Path temp) throws IOException {
+        try (var workspaces = Files.list(temp)) {
+            assertThat(workspaces).isEmpty();
         }
     }
 
@@ -581,7 +794,7 @@ class MediaDevCompositeRenderHttpTest {
     private static Map<String, Object> clip(String id, String track, MediaArtifact source, long inMs, long outMs,
                                             long startMs, long durationMs) {
         return Map.of("type", "putClip", "clip", Map.of("clipId", id, "sceneId", "scene-main", "trackId", track,
-                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.version().value()),
+                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId()),
                 "sourceIn", time(inMs, "SOURCE_PRESENTATION"), "sourceOut", time(outMs, "SOURCE_PRESENTATION"),
                 "storyStart", time(startMs, "STORY"), "storyDuration", time(durationMs, "STORY")));
     }
@@ -607,6 +820,92 @@ class MediaDevCompositeRenderHttpTest {
         return new MediaDevCompositePlan.Spec(W, H, FPS, MediaDevCompositePlan.GapPolicy.REFUSE,
                 MediaDevCompositePlan.CaptionMode.MUX, MediaDevCompositePlan.Color.NEUTRAL,
                 List.of(new MediaDevCompositePlan.Overlay("ov-1", 20, 100, 1.0)), List.of());
+    }
+
+    private static AttemptStart renderClaim(String requestId, String jobId, RenderSubmissionSnapshot snapshot) {
+        String fingerprint = snapshot.requestFingerprint();
+        var running = new ProcessingJob(jobId, requestId, TENANT, OWNER, "", JobType.RENDER, "", JobStatus.RUNNING,
+                java.time.Instant.now(), java.time.Instant.now(), null, Map.of(), "", 2, "", fingerprint,
+                RenderSubmissionSnapshot.OPERATION_REF, 1L);
+        var attempt = new ProcessingAttempt(TENANT, jobId, requestId, 1, 1, fingerprint, "", "", "",
+                AttemptFinality.UNKNOWN, "", "", java.time.Instant.now(), AttemptExecutionKind.LOCAL_RENDER,
+                snapshot.outputSlotId());
+        return new AttemptStart(running, attempt);
+    }
+
+    private static CurrentRightsReadback currentRightsReadback(
+            AttemptStart claim, RenderSubmissionSnapshot snapshot) {
+        return currentRightsReadback(claim, snapshot, Map.of());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static CurrentRightsReadback currentRightsReadback(
+            AttemptStart claim, RenderSubmissionSnapshot snapshot, Map<String, Object> overrides) {
+        var running = claim.running();
+        var attempt = claim.attempt();
+        RenderPurposeBinding purpose = (RenderPurposeBinding) overrides.getOrDefault(
+                "purposeBinding", RenderPurposeBinding.fromSnapshot(snapshot));
+        List<RenderSourceArtifactVersionRef> exactSources = (List<RenderSourceArtifactVersionRef>) overrides
+                .getOrDefault("exactSourceVersionRefs", snapshot.sourceSnapshot().artifactVersionRefs());
+        Instant verifiedAt = (Instant) overrides.getOrDefault("verifiedAt", Instant.now().minusSeconds(1));
+        Instant expiresAt = (Instant) overrides.getOrDefault("expiresAt", Instant.now().plusSeconds(60));
+        List<SourceRightsDecisionRef> decisions = new ArrayList<>();
+        for (int index = 0; index < exactSources.size(); index++) {
+            decisions.add(new SourceRightsDecisionRef("fixture-rights-authority", "decision-" + index,
+                    exactSources.get(index), purpose.purpose(), verifiedAt, expiresAt, 0));
+        }
+        return new CurrentRightsReadback(
+                MediaRecorderRenderContracts.CURRENT_RIGHTS_READBACK_VERSION,
+                purpose,
+                (String) overrides.getOrDefault("requestId", running.requestId()),
+                (String) overrides.getOrDefault("requestFingerprint", running.requestFingerprint()),
+                (String) overrides.getOrDefault("logicalJobId", running.jobId()),
+                ((Number) overrides.getOrDefault("attemptNumber", attempt.attemptNumber())).intValue(),
+                ((Number) overrides.getOrDefault("fencingToken", attempt.fencingToken())).longValue(),
+                (String) overrides.getOrDefault("sourceSnapshotId", snapshot.sourceSnapshot().snapshotId()),
+                (String) overrides.getOrDefault("sourceSnapshotDigest", snapshot.sourceSnapshot().snapshotDigest()),
+                exactSources,
+                decisions,
+                (RenderPlanVersionRef) overrides.getOrDefault("resolvedPlanVersionRef", snapshot.resolvedPlan()),
+                (String) overrides.getOrDefault("renderProfileRef", snapshot.renderProfile().profileRef()),
+                (String) overrides.getOrDefault("renderProfileVersionRef", snapshot.renderProfile().profileVersionRef()),
+                (String) overrides.getOrDefault("expectedOutputSlotRef", snapshot.outputSlotId()));
+    }
+
+    private RenderSubmissionSnapshot renderSnapshot(String requestId, Fixture fx) {
+        var timeline = projects.revision(TENANT, OWNER, fx.projectId(), fx.revisionId()).timelines().stream()
+                .filter(candidate -> candidate.timelineId().equals("timeline-main")).findFirst().orElseThrow();
+        var planned = MediaDevCompositePlan.plan(timeline, plainSpec(), new MediaDevCompositePlan.Limits(64, 120));
+        List<String> artifactIds = new ArrayList<>();
+        for (var segment : planned.video()) if (!segment.black()) artifactIds.add(segment.clip().source().artifactId());
+        for (var overlay : planned.overlays()) artifactIds.add(overlay.clip().source().artifactId());
+        for (var clip : planned.audio()) artifactIds.add(clip.source().artifactId());
+        for (var clip : planned.captions()) artifactIds.add(clip.source().artifactId());
+        Map<String, MediaArtifact> artifacts = Map.of(
+                fx.a().artifactId(), fx.a(), fx.b().artifactId(), fx.b(),
+                fx.graphic().artifactId(), fx.graphic(), fx.narration().artifactId(), fx.narration(),
+                fx.music().artifactId(), fx.music(), fx.vtt().artifactId(), fx.vtt());
+        return renderSnapshot(requestId, artifactIds.stream().map(id -> sourceRef(artifacts.get(id))).distinct().toList());
+    }
+
+    private static RenderSubmissionSnapshot renderSnapshot(
+            String requestId, List<RenderSourceArtifactVersionRef> sourceRefs) {
+        String fingerprint = "a".repeat(64);
+        String digest = "sha256:" + "b".repeat(64);
+        return new RenderSubmissionSnapshot(RenderSubmissionSnapshot.VERSION, requestId, fingerprint,
+                RenderSubmissionSnapshot.OPERATION_REF, 1,
+                new RenderPlanVersionRef(TENANT, "fixture-plan", digest),
+                new RenderSourceSnapshot("fixture-source-snapshot", sourceRefs, digest, true,
+                        "fixture-project-revision"),
+                Map.of("confirmationReceiptRef", "fixture-confirmation"),
+                new RenderProfileVersionRef("fixture-profile", "1", "fixture-profile-v1", digest),
+                List.of(Map.of("slotId", "input1"), Map.of("slotId", "input2")), List.of(),
+                Map.of("purpose", "media.recording.render", "purposeRef", "fixture-purpose",
+                        "rightsDecisionRef", "fixture-rights"), "recording");
+    }
+
+    private static RenderSourceArtifactVersionRef sourceRef(MediaArtifact artifact) {
+        return new RenderSourceArtifactVersionRef(TENANT, artifact.artifactId(), artifact.versionId());
     }
 
     private Map<String, Object> spec(String revisionId, String requestId, String captions, Map<String, Object> color) {

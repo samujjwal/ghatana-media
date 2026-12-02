@@ -20,6 +20,13 @@ import type {
   MediaRuntimeStreamState,
   MediaTranscodeResult,
 } from "@audio-video/types/contracts";
+import { submitFinalRenderJob as orchestrateFinalRenderJob } from "./recorder-orchestrator.js";
+import type {
+  CanonicalFinalRenderJobSubmitPort,
+  CanonicalFinalRenderJobSubmitRequest,
+  FinalRenderJobSubmissionInput,
+  FinalRenderJobSubmissionResult,
+} from "./recorder-orchestrator.js";
 
 /**
  * Canonical `/api/v1/jobs`, native lifecycle pull, and `/api/v1/streams` client bound to
@@ -673,6 +680,44 @@ export function parseCanonicalProcessingJob(input: unknown): CanonicalProcessing
   };
 }
 
+function parseCanonicalFinalRenderJobStatus(
+  input: unknown,
+  expected: {
+    readonly tenantId: string;
+    readonly principalId: string;
+    readonly jobId: string;
+    readonly requestId: string;
+    readonly requestFingerprint: string;
+  },
+): CanonicalJobStatus {
+  const value = asRecord(input, "Canonical Media final-render job status");
+  for (const key of PROCESSING_JOB_FIELDS) {
+    if (!Object.hasOwn(value, key)) {
+      throw new TypeError(`Canonical Media final-render job is missing required field ${key}.`);
+    }
+  }
+  if (value.tenantId !== expected.tenantId || value.principalId !== expected.principalId) {
+    throw new TypeError("Canonical Media final-render job is outside the caller's tenant and principal scope.");
+  }
+  if (value.jobId !== expected.jobId) {
+    throw new TypeError("Canonical Media final-render job identity does not match the requested job.");
+  }
+  if (value.jobType !== "RENDER") {
+    throw new TypeError("Canonical Media final-render readback must identify a RENDER job.");
+  }
+  if (value.requestId !== expected.requestId) {
+    throw new TypeError("Canonical Media final-render job requestId does not match the expected request.");
+  }
+  if (value.requestFingerprint !== expected.requestFingerprint) {
+    throw new TypeError("Canonical Media final-render job requestFingerprint does not match the expected request.");
+  }
+  const status = requiredText(value, "status", "Canonical Media final-render job");
+  if (!JOB_STATUSES.has(status)) {
+    throw new TypeError("Canonical Media final-render job status is outside the runtime enum.");
+  }
+  return status as CanonicalJobStatus;
+}
+
 function parseCanonicalJobCancellationResponse(input: unknown): CanonicalJobCancellationResponse {
   const value = asRecord(input, "Canonical Media job cancellation");
   const fields = new Set(["operationRef", "requestId", "cancellationRequestId", "state", "replayed", "observedAt",
@@ -799,6 +844,32 @@ export class MediaCanonicalClient {
     this.transport = new MediaHttpTransport(config);
   }
 
+  /**
+   * Submit the immutable canonical render intent through the existing job route.
+   * This records admission only; the host job owns rendering and publication.
+   */
+  public submitFinalRenderJob(
+    input: FinalRenderJobSubmissionInput,
+    signal?: AbortSignal,
+  ): Promise<FinalRenderJobSubmissionResult> {
+    const scopedSubmitter: CanonicalFinalRenderJobSubmitPort = {
+      submitJob: (request, submitSignal) => {
+        let principalId: string;
+        try {
+          principalId = this.requirePrincipalId("render job submit");
+        } catch {
+          throw new MediaOperationNotAdmittedError("media.operation.action.submit-render");
+        }
+        if (input.authenticatedContext.tenantId !== this.tenantId
+          || input.authenticatedContext.principalId !== principalId) {
+          throw new MediaOperationNotAdmittedError("media.operation.action.submit-render");
+        }
+        return this.submitCanonicalFinalRenderJob(request, submitSignal);
+      },
+    };
+    return orchestrateFinalRenderJob(input, scopedSubmitter, signal);
+  }
+
   private get tenantId(): string {
     return this.transport.tenantId;
   }
@@ -884,6 +955,74 @@ export class MediaCanonicalClient {
     return job;
   }
 
+  /**
+   * POST /api/v2/jobs — submit the exact canonical recorder DTO. The route's
+   * stable body requestId is the idempotency identity; tenant and principal
+   * are supplied only by this client's authenticated transport configuration.
+   * Typed 202/422/503 bodies are returned intact for the recorder response
+   * parser to validate. Any malformed or unexpected dispatched response is
+   * ambiguous and must be reconciled using the same request identity.
+   */
+  private async submitCanonicalFinalRenderJob(
+    request: CanonicalFinalRenderJobSubmitRequest,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const route = canonicalMediaHttpRoutes.submitFinalRenderJob;
+    let stableRequestId: string;
+    let serializedBody: string;
+    try {
+      this.requirePrincipalId("render job submit");
+      stableRequestId = safeIdentityHeader("requestId", request?.requestId) ?? "";
+      if (!/^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$/u.test(stableRequestId)) {
+        throw new Error("Canonical render requestId is invalid.");
+      }
+      // Capture the exact DTO before asynchronous token acquisition.
+      serializedBody = JSON.stringify(request);
+      if (typeof serializedBody !== "string") throw new Error("Canonical render request is not serializable.");
+    } catch {
+      throw new MediaOperationNotAdmittedError("media.operation.action.submit-render");
+    }
+
+    let dispatched = false;
+    let transportRequestId: string | undefined;
+    try {
+      return await this.transport.fetchRawMutation(
+        `${this.transport.baseUrl}${route}`,
+        { method: "POST", body: serializedBody },
+        { "X-Request-ID": stableRequestId, "Content-Type": "application/json" },
+        async (response) => {
+          const expectedOutcome = response.status === 202 ? "REQUEST_ACKNOWLEDGED"
+            : response.status === 422 ? "REJECTED"
+              : response.status === 503 ? "UNKNOWN_OUTCOME" : undefined;
+          if (expectedOutcome !== undefined) {
+            const value: unknown = await response.json();
+            const outcome = value && typeof value === "object" && !Array.isArray(value)
+              ? (value as Record<string, unknown>).outcome : undefined;
+            if (outcome !== expectedOutcome) {
+              throw new TypeError(`Canonical render HTTP ${response.status} response outcome is invalid.`);
+            }
+            return value;
+          }
+          if (!response.ok) throw await this.transport.errorFromResponse(response);
+          throw new TypeError(`Canonical render submit returned unexpected HTTP ${response.status}.`);
+        },
+        signal,
+        (id) => { dispatched = true; transportRequestId = id; },
+      );
+    } catch (failure) {
+      if (dispatched && isDefinitiveClientRejection(failure)) {
+        throw new MediaOperationNotAdmittedError("media.operation.action.submit-render");
+      }
+      if (dispatched) {
+        throw new MediaOperationAmbiguousError(route, failure, {
+          requestId: transportRequestId ?? stableRequestId,
+          requestKey: stableRequestId,
+        });
+      }
+      throw new MediaOperationNotAdmittedError("media.operation.action.submit-render");
+    }
+  }
+
   /** GET /api/v1/jobs/{jobId} — scope-verified point-in-time job read. */
   public async getJob(jobId: string, signal?: AbortSignal): Promise<CanonicalProcessingJob> {
     return this.readJob(jobId, undefined, signal);
@@ -904,6 +1043,43 @@ export class MediaCanonicalClient {
       throw new Error("Canonical job requestId must contain between 1 and 255 visible characters.");
     }
     return this.readJob(jobId, requestedRequestId, signal);
+  }
+
+  /**
+   * GET /api/v2/jobs/{jobId} — verify the exact RENDER job identity and return
+   * only its point-in-time status. This method does not interpret `result` or
+   * turn COMPLETED into a publication claim.
+   */
+  public async getFinalRenderJobStatus(
+    jobId: string,
+    expectedRequestId: string,
+    expectedRequestFingerprint: string,
+    signal?: AbortSignal,
+  ): Promise<CanonicalJobStatus> {
+    const principalId = this.requirePrincipalId("final-render job reads");
+    const requestedJobId = safePathSegment("jobId", jobId);
+    const requestId = safeIdentityHeader("requestId", expectedRequestId);
+    if (!requestId || !/^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$/u.test(requestId)) {
+      throw new Error("Canonical final-render requestId is invalid.");
+    }
+    if (!/^sha256:[a-f0-9]{64}$/u.test(expectedRequestFingerprint)) {
+      throw new Error("Canonical final-render requestFingerprint must be sha256:<hex>.");
+    }
+    return this.transport.request(
+      "GET",
+      canonicalMediaHttpRoutes.getFinalRenderJob.replace("{jobId}", encodeURIComponent(requestedJobId)),
+      undefined,
+      {
+        parse: (input) => parseCanonicalFinalRenderJobStatus(input, {
+          tenantId: this.tenantId,
+          principalId,
+          jobId: requestedJobId,
+          requestId,
+          requestFingerprint: expectedRequestFingerprint,
+        }),
+      },
+      signal,
+    );
   }
 
   private async readJob(

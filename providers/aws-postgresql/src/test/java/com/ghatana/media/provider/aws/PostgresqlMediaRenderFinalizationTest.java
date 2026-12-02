@@ -5,9 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.DecoderProbeEvidence;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.FinalizationEvidence;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBinding;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobLease;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
@@ -143,6 +146,30 @@ class PostgresqlMediaRenderFinalizationTest {
         }
     }
 
+    @Test
+    void currentRightsReadbackRejectsReorderedPerSourceOwnerDecisions() {
+        Instant now = Instant.now();
+        RenderSourceArtifactVersionRef sourceA = new RenderSourceArtifactVersionRef(
+                "tenant-render", "artifact-a", "version-a");
+        RenderSourceArtifactVersionRef sourceB = new RenderSourceArtifactVersionRef(
+                "tenant-render", "artifact-b", "version-b");
+        RenderPurposeBinding purpose = new RenderPurposeBinding("media.recording.render", "purpose-render");
+
+        assertThatThrownBy(() -> new CurrentRightsReadback(
+                MediaRecorderRenderContracts.CURRENT_RIGHTS_READBACK_VERSION,
+                purpose, "request-render", FINGERPRINT, "job-render", 1, 1,
+                "snapshot-render", SOURCE_DIGEST, List.of(sourceA, sourceB),
+                List.of(
+                        new SourceRightsDecisionRef("owner-authority", "decision-b", sourceB,
+                                purpose.purpose(), now, now.plusSeconds(60), 3),
+                        new SourceRightsDecisionRef("owner-authority", "decision-a", sourceA,
+                                purpose.purpose(), now, now.plusSeconds(60), 2)),
+                new RenderPlanVersionRef("tenant-render", "plan-render", SOURCE_DIGEST),
+                "profile-render", "profile-version-render", SLOT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("exact snapshot source order");
+    }
+
     private static HttpServer server() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -177,13 +204,19 @@ class PostgresqlMediaRenderFinalizationTest {
                 snapshot.sourceSnapshot().artifactVersionRefs(), snapshot.resolvedPlan(),
                 snapshot.renderProfile().profileRef(), snapshot.renderProfile().profileVersionRef(),
                 snapshot.outputSlotId(), output, DIGEST, true, true, now);
+        var exactSourceRefs = snapshot.sourceSnapshot().artifactVersionRefs();
+        SourceRightsDecisionRef sourceDecision = new SourceRightsDecisionRef(
+                "source-rights-authority", "source-decision-1", exactSourceRefs.getFirst(),
+                "media.recording.render", now, now.plusSeconds(60), 4);
         CurrentRightsReadback rights = new CurrentRightsReadback(
-                "current-rights-readback-ref", attempt.requestId(), FINGERPRINT, attempt.jobId(),
+                MediaRecorderRenderContracts.CURRENT_RIGHTS_READBACK_VERSION,
+                new RenderPurposeBinding("media.recording.render", "purpose-render"),
+                attempt.requestId(), FINGERPRINT, attempt.jobId(),
                 attempt.attemptNumber(), attempt.fencingToken(),
                 snapshot.sourceSnapshot().snapshotId(), snapshot.sourceSnapshot().snapshotDigest(),
-                snapshot.sourceSnapshot().artifactVersionRefs(), snapshot.resolvedPlan(),
+                exactSourceRefs, List.of(sourceDecision), snapshot.resolvedPlan(),
                 snapshot.renderProfile().profileRef(), snapshot.renderProfile().profileVersionRef(),
-                snapshot.outputSlotId(), now, now.plusSeconds(60));
+                snapshot.outputSlotId());
         return new FinalizationEvidence(output, DIGEST, probe, rights);
     }
 
@@ -204,7 +237,7 @@ class PostgresqlMediaRenderFinalizationTest {
                 Map.of("confirmationReceiptRef", "confirmation-render"),
                 new RenderProfileVersionRef("profile-render", "1", "profile-version-render", SOURCE_DIGEST),
                 List.of(Map.of("slotId", "input1"), Map.of("slotId", "input2")),
-                List.of(), Map.of("purposeRef", "purpose-render", "rightsDecisionRef", "rights-render"), SLOT);
+                List.of(), Map.of("purpose", "media.recording.render", "purposeRef", "purpose-render"), SLOT);
     }
 
     private static Map<String, String> environment(int s3Port) {

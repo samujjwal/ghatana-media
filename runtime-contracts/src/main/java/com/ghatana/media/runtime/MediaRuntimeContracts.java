@@ -2631,6 +2631,50 @@ public final class MediaRuntimeContracts {
         public ArtifactCompletionResult { java.util.Objects.requireNonNull(artifact, "artifact"); }
     }
 
+    /**
+     * Owner-scoped durable upload lookup by the exact idempotency key. The fingerprint is the canonical upload
+     * request fingerprint persisted by the artifact store, not a rights decision or proof that a render may be retried.
+     * A completed receipt carries the exact current artifact row; incomplete states and absence do not establish that
+     * no earlier render effect occurred or that retry is safe.
+     */
+    public record UploadReceipt(
+            UploadSession session,
+            String idempotencyKey,
+            String requestFingerprint,
+            String artifactId,
+            java.util.Optional<MediaArtifact> artifact) {
+        public UploadReceipt {
+            session = java.util.Objects.requireNonNull(session, "session");
+            idempotencyKey = required(idempotencyKey, "idempotencyKey");
+            requestFingerprint = required(requestFingerprint, "requestFingerprint");
+            if (!requestFingerprint.matches("sha256:[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("requestFingerprint must be sha256:<64 lowercase hex>");
+            }
+            artifactId = optional(artifactId);
+            artifact = artifact == null ? java.util.Optional.empty() : artifact;
+            if (session.status() == UploadStatus.COMPLETED) {
+                if (session.bytesReceived() != session.expectedSizeBytes() || artifactId.isBlank()) {
+                    throw new IllegalArgumentException("completed upload receipt must bind all bytes and an artifact id");
+                }
+                MediaArtifact value = artifact.orElseThrow(
+                        () -> new IllegalArgumentException("completed upload receipt requires exact artifact readback"));
+                if (!session.tenantId().equals(value.tenantId())
+                        || !session.principalId().equals(value.principalId())
+                        || !artifactId.equals(value.artifactId())
+                        || session.expectedSizeBytes() != value.sizeBytes()
+                        || !session.expectedSha256().equals(value.sha256())
+                        || !session.fileName().equals(value.fileName())
+                        || !session.contentType().equals(value.contentType())
+                        || !session.classification().equals(value.classification())
+                        || !session.metadata().equals(value.metadata())) {
+                    throw new IllegalArgumentException("completed upload receipt artifact does not match its persisted session");
+                }
+            } else if (!artifactId.isBlank() || artifact.isPresent()) {
+                throw new IllegalArgumentException("incomplete upload receipt cannot claim an artifact");
+            }
+        }
+    }
+
     public interface MediaArtifactStore extends AutoCloseable {
         String storeId();
         UploadSession begin(UploadRequest request, String idempotencyKey);
@@ -2688,6 +2732,16 @@ public final class MediaRuntimeContracts {
             throw new SecurityException("Authenticated principal is required to finalize an upload");
         }
         Optional<UploadSession> upload(String tenantId, String uploadId);
+        /**
+         * Read an upload receipt using tenant, authenticated principal and stable idempotency key. Implementations must
+         * verify the persisted request fingerprint and exact completed artifact row. Empty means only that no matching
+         * upload row was observed in a successful owner-scoped read; it does not prove absence of an earlier render or
+         * authorize a retry. Stores without durable key lookup fail closed.
+         */
+        default java.util.Optional<UploadReceipt> findUploadReceipt(
+                String tenantId, String principalId, String idempotencyKey) {
+            throw new UnsupportedOperationException("Durable upload receipt readback is not supported by this store");
+        }
         Optional<MediaArtifact> artifact(String tenantId, String artifactId);
         /**
          * Resolve the current artifact row for an exact opaque artifact version reference. This is identity/version

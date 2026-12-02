@@ -1157,6 +1157,91 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     }
 
     /**
+     * Strict source-defined transport boundary for recorder submit-render. The wire contract is available, but the
+     * canonical resolved-plan and render-profile owners are not implemented in this runtime yet. Until those owners
+     * can resolve and verify the exact immutable plan/profile versions and their single output slot, this method
+     * returns a definitive pre-admission rejection and never creates a job or starts codec work.
+     */
+    public Map<String, Object> submitCanonicalRenderJob(
+            MediaCanonicalJobSubmitRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        ensureOpen();
+        java.util.Objects.requireNonNull(request, "request");
+        java.util.Objects.requireNonNull(authenticated, "authenticated");
+        Map<String, Object> canonicalRequest = request.canonicalRequest();
+        Map<String, Object> directRequestFields = request.directRequestFields();
+        Object rawTargets = directRequestFields.get("exactTargetRefs");
+        if (!(rawTargets instanceof List<?> targets) || targets.size() != 1
+                || !(targets.getFirst() instanceof Map<?, ?> target)
+                || !(target.get("identity") instanceof Map<?, ?> targetIdentity)
+                || !(targetIdentity.get("tenantId") instanceof String targetTenantId)
+                || !authenticated.tenantId().equals(targetTenantId)) {
+            throw new SecurityException("Canonical render request does not match the authenticated tenant");
+        }
+        Object rawProfile = canonicalRequest.get("profile");
+        if (!(rawProfile instanceof Map<?, ?> profile)
+                || !java.util.Objects.equals(profile.get("profileRef"), directRequestFields.get("renderProfileRef"))) {
+            throw new IllegalArgumentException("Canonical render profile references do not match");
+        }
+        String requestFingerprint = canonicalRenderSubmissionFingerprint(
+                canonicalRequest, directRequestFields, authenticated);
+        return Map.of(
+                "outcome", "REJECTED",
+                "operationRef", "media.operation.job.submit.v1",
+                "operationVersion", 1,
+                "requestId", request.requestId(),
+                "requestFingerprint", requestFingerprint,
+                "observedAt", clock.instant().toString(),
+                "error", Map.of(
+                        "code", "NOT_ADMITTED",
+                        "message", "The exact recorder render plan and profile are not currently resolvable by their canonical owners."));
+    }
+
+    static String canonicalRenderSubmissionFingerprint(
+            Map<String, Object> canonicalRequest,
+            Map<String, Object> directRequestFields,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        Object rawSnapshot = directRequestFields.get("sourceSnapshot");
+        if (!(rawSnapshot instanceof Map<?, ?> snapshot)
+                || !(snapshot.get("artifactVersionRefs") instanceof List<?> sourceRefs)
+                || !(snapshot.get("projectBacked") instanceof Boolean projectBacked)) {
+            throw new IllegalArgumentException("Canonical source snapshot is invalid");
+        }
+        Map<String, Object> canonicalSnapshot = new LinkedHashMap<>();
+        canonicalSnapshot.put("snapshotId", snapshot.get("snapshotId"));
+        canonicalSnapshot.put("artifactVersionRefs", sourceRefs);
+        canonicalSnapshot.put("projectBacked", projectBacked);
+        if (projectBacked) canonicalSnapshot.put("projectRevisionRef", snapshot.get("projectRevisionRef"));
+        String recomputedSnapshotDigest = "sha256:" + sha256Hex(
+                MediaJobRequestFingerprint.canonicalJson(canonicalSnapshot));
+        if (!recomputedSnapshotDigest.equals(snapshot.get("snapshotDigest"))) {
+            throw new IllegalArgumentException(
+                    "Canonical source snapshot digest does not match its ordered source versions");
+        }
+
+        Map<String, Object> fingerprintMaterial = new LinkedHashMap<>();
+        fingerprintMaterial.put("schema", "media.operation.job.submit.v1#media.operation.action.submit-render");
+        fingerprintMaterial.put("operationRef", canonicalRequest.get("operationRef"));
+        fingerprintMaterial.put("operationVersion", canonicalRequest.get("operationVersion"));
+        fingerprintMaterial.put("capabilityRef", canonicalRequest.get("capabilityRef"));
+        fingerprintMaterial.put("targetOperationRef", canonicalRequest.get("targetOperationRef"));
+        fingerprintMaterial.put("targetOperationVersion", canonicalRequest.get("targetOperationVersion"));
+        fingerprintMaterial.put("requestId", canonicalRequest.get("requestId"));
+        fingerprintMaterial.put("tenantId", authenticated.tenantId());
+        fingerprintMaterial.put("principalId", authenticated.principalId());
+        fingerprintMaterial.put("typedInputs", canonicalRequest.get("typedInputs"));
+        fingerprintMaterial.put("parameters", canonicalRequest.get("parameters"));
+        fingerprintMaterial.put("profile", canonicalRequest.get("profile"));
+        fingerprintMaterial.put("fallbackPolicy", canonicalRequest.get("fallbackPolicy"));
+        fingerprintMaterial.put("deadline", canonicalRequest.get("deadline"));
+        fingerprintMaterial.put("resourceBudget", canonicalRequest.get("resourceBudget"));
+        fingerprintMaterial.put("purpose", canonicalRequest.get("purpose"));
+        fingerprintMaterial.put("purposeRef", canonicalRequest.get("purposeRef"));
+        fingerprintMaterial.put("directRequestFields", directRequestFields);
+        return "sha256:" + sha256Hex(MediaJobRequestFingerprint.canonicalJson(fingerprintMaterial));
+    }
+
+    /**
      * Prepares the legacy fixed-DAG local H-02 prototype through MediaRuntime.
      * This compatibility path lacks exact source/schema/compiler input refs and
      * does not create a job, mutate a project, or authorize provider dispatch.
@@ -1922,8 +2007,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     /** Projects only from the row in the list snapshot; it does not issue an out-of-snapshot attempt read. */
     public MediaJobView projectJobListView(ProcessingJob job) {
-        return MediaJobView.of(job, MediaLifecycleProjection.projectJob(
-                job, null, MediaLifecycleProjection.JobFacts.none()));
+        return withholdUnvalidatedRenderResult(MediaJobView.of(job, MediaLifecycleProjection.projectJob(
+                job, null, MediaLifecycleProjection.JobFacts.none())));
     }
 
     /**
@@ -1934,8 +2019,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
      */
     public MediaJobView projectJobView(ProcessingJob job) {
         JobAttempt latest = jobStore.latestAttempt(job.tenantId(), job.jobId()).orElse(null);
-        return MediaJobView.of(job, MediaLifecycleProjection.projectJob(
-                job, latest, MediaLifecycleProjection.JobFacts.none()));
+        return withholdUnvalidatedRenderResult(MediaJobView.of(job, MediaLifecycleProjection.projectJob(
+                job, latest, MediaLifecycleProjection.JobFacts.none())));
+    }
+
+    /** Generic job projections cannot disclose recorder output without live current-rights readback. */
+    private static MediaJobView withholdUnvalidatedRenderResult(MediaJobView view) {
+        if (view.jobType() != JobType.RENDER) return view;
+        return new MediaJobView(
+                view.jobId(), view.requestId(), view.tenantId(), view.principalId(), view.artifactId(),
+                view.jobType(), view.providerId(), view.status(), view.logicalStatus(), view.createdAt(),
+                view.startedAt(), view.completedAt(), Map.of(), view.failureCode(), view.version(),
+                view.expectedArtifactVersion(), view.requestFingerprint());
     }
 
     public enum JobCancellationState { CANCEL_REQUESTED, ALREADY_TERMINAL, UNKNOWN_OUTCOME }

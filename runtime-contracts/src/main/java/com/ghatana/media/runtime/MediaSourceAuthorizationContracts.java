@@ -302,6 +302,15 @@ public final class MediaSourceAuthorizationContracts {
         Decision resolve(Request request, AuthenticatedPrincipal authenticated);
         Decision revalidate(
                 Request request, Evidence expectedEvidence, AuthenticatedPrincipal authenticated);
+        /**
+         * Revalidates an authority-issued decision using only its durable recorder readback reference. Authorities
+         * that cannot reconstruct the original request and evidence from trusted records fail closed by default.
+         */
+        default Decision revalidatePersistedDecision(
+                MediaRecorderRenderContracts.SourceRightsDecisionRef expectedReference,
+                AuthenticatedPrincipal authenticated) {
+            return new Decision(Status.UNAVAILABLE, null);
+        }
         @Override default void close() { }
     }
 

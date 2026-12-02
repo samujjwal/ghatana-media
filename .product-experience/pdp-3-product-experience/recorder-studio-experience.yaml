@@ -57,7 +57,10 @@ stepOperationBindingSemantics:
           operationRef: "media.operation-slice.inspect-job"
           operationVersion: 1
           canonicalHttpOperation: {method: "GET", path: "/api/v2/jobs/{jobId}"}
-          predicate: "Authenticate the original tenant/principal and require returned requestId and requestFingerprint to equal the accepted request before interpreting terminal state."
+          readbackResultSchemaRef: ".product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema"
+          recorderResultSpecializationRef: ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization"
+          resultPath: "job.result.recorderRenderResult"
+          predicate: "Authenticate the original tenant/principal and require returned requestId and requestFingerprint to equal the accepted request before interpreting terminal state. For RENDER only, PUBLISHED requires the typed recorder result and every exact request/job revision/attempt fence/source snapshot and version/plan/profile version/required slot/artifact digest/registration receipt/decode-probe/current per-source rights/result-authority join in the PDP-1 recorder specialization. Missing evidence remains OUTPUT_REGISTRATION_UNVERIFIED or UNKNOWN. Preserve OUTCOME_UNKNOWN and RECONCILING as distinct non-final states; neither is PUBLISHED."
         legacyV1Disposition: "POST /api/v1/jobs remains an unresolved legacy projection and is not selected."
         runtimeAdmission: "NOT_ADMITTED"
       limit: "Exact technical mapping only; runtime and transport remain NOT_ADMITTED; admission is not render completion or delivery"

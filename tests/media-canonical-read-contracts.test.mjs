@@ -37,7 +37,13 @@ test('renamed route, missing principal guard and leaked absence each reject the 
   assert.ok(validateCanonicalMediaReads(wire).some(x => x.includes('OpenAPI')));
   const guard = fixture(); guard.runtimeSource = guard.runtimeSource.replaceAll('.principalId().equals(principalId)', '.principalId().equals("other")');
   assert.equal(validateCanonicalMediaReads(guard).filter(x => x.includes('runtime guard')).length, 3);
-  const handler = fixture(); handler.handlerSource = handler.handlerSource.replace('runtime.artifact(tenantId, principalId, artifactId)', 'runtime.artifact(tenantId, artifactId)');
+  const handler = fixture();
+  const artifactHandler = 'private void artifact(HttpExchange exchange, String tenantId, String principalId, String artifactId)';
+  const artifactHandlerStart = handler.handlerSource.indexOf(artifactHandler);
+  assert.notEqual(artifactHandlerStart, -1);
+  const artifactHandlerSource = handler.handlerSource.slice(artifactHandlerStart).replace(
+    'runtime.artifact(tenantId, principalId, artifactId)', 'runtime.artifact(tenantId, artifactId)');
+  handler.handlerSource = handler.handlerSource.slice(0, artifactHandlerStart) + artifactHandlerSource;
   assert.ok(validateCanonicalMediaReads(handler).some(x => x.includes('handler scope')));
   const finality = fixture(); finality.operations.individualOperationContracts.records.find(r => r.id.endsWith('.inspect-job')).readSemantics.noResultMeaning = 'no-external-effect';
   assert.ok(validateCanonicalMediaReads(finality).some(x => x.includes('absence')));

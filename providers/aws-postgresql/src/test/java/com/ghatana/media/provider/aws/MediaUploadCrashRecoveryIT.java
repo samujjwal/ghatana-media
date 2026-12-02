@@ -4,6 +4,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
+import com.ghatana.media.runtime.MediaUploadRequestFingerprint;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.localstack.LocalStackContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -141,6 +142,84 @@ class MediaUploadCrashRecoveryIT {
                 assertThat(workerB.complete("tenant-a", "principal-a", begun.uploadId()))
                         .isEqualTo(artifact);
             }
+        }
+    }
+
+    @Test
+    void receiptReadbackReconcilesExactCompletedArtifactAndStaysPrincipalScoped() throws Exception {
+        try (Harness h = harness();
+             S3PostgresqlMediaArtifactStore anchor = new S3PostgresqlMediaArtifactStore()) {
+            byte[] payload = wav("receipt-readback".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            UploadRequest baseRequest = request("tenant-receipt", "principal-owner", payload);
+            UploadRequest request = new UploadRequest(
+                    baseRequest.tenantId(), baseRequest.principalId(), " clip\r\n.wav ", baseRequest.contentType(),
+                    baseRequest.expectedSizeBytes(), baseRequest.expectedSha256(), baseRequest.classification(),
+                    baseRequest.retention(), baseRequest.metadata(), baseRequest.absoluteExpiresAt());
+            UploadRequest canonicalRequest = new UploadRequest(
+                    baseRequest.tenantId(), baseRequest.principalId(), "clip__.wav", baseRequest.contentType(),
+                    baseRequest.expectedSizeBytes(), baseRequest.expectedSha256(), baseRequest.classification(),
+                    baseRequest.retention(), baseRequest.metadata(), baseRequest.absoluteExpiresAt());
+            String idempotencyKey = "receipt-readback-key";
+            String uploadId;
+            MediaArtifact originalArtifact;
+            try (S3PostgresqlMediaArtifactStore firstWorker = new S3PostgresqlMediaArtifactStore()) {
+                UploadSession begun = firstWorker.begin(request, idempotencyKey);
+                uploadId = begun.uploadId();
+                var incomplete = firstWorker.findUploadReceipt(
+                        "tenant-receipt", "principal-owner", idempotencyKey).orElseThrow();
+                assertThat(incomplete.session().status()).isEqualTo(UploadStatus.OPEN);
+                assertThat(incomplete.artifact()).isEmpty();
+                assertThat(incomplete.requestFingerprint())
+                        .isEqualTo(MediaUploadRequestFingerprint.compute(canonicalRequest));
+                firstWorker.append("tenant-receipt", "principal-owner", uploadId, 0, payload);
+                originalArtifact = firstWorker.complete("tenant-receipt", "principal-owner", uploadId);
+            }
+
+            try (S3PostgresqlMediaArtifactStore restartedWorker = new S3PostgresqlMediaArtifactStore()) {
+                var receipt = restartedWorker.findUploadReceipt(
+                        "tenant-receipt", "principal-owner", idempotencyKey).orElseThrow();
+                MediaArtifact artifact = receipt.artifact().orElseThrow();
+                assertThat(receipt.session().uploadId()).isEqualTo(uploadId);
+                assertThat(receipt.session().status()).isEqualTo(UploadStatus.COMPLETED);
+                assertThat(receipt.idempotencyKey()).isEqualTo(idempotencyKey);
+                assertThat(receipt.requestFingerprint())
+                        .isEqualTo(MediaUploadRequestFingerprint.compute(canonicalRequest));
+                assertThat(restartedWorker.begin(request, idempotencyKey).uploadId()).isEqualTo(uploadId);
+                assertThat(artifact.artifactId()).isEqualTo(originalArtifact.artifactId());
+                assertThat(artifact.versionId()).isEqualTo(originalArtifact.versionId());
+                assertThat(artifact.fileName()).isEqualTo("clip__.wav");
+                assertThat(artifact.sha256()).isEqualTo(sha256(payload));
+                assertThat(artifact.sizeBytes()).isEqualTo(payload.length);
+                assertThat(artifact.principalId()).isEqualTo("principal-owner");
+                assertThat(restartedWorker.findUploadReceipt("tenant-foreign", "principal-owner", idempotencyKey))
+                        .isEmpty();
+                assertThat(restartedWorker.findUploadReceipt("tenant-receipt", "principal-foreign", idempotencyKey))
+                        .isEmpty();
+            }
+        }
+    }
+
+    @Test
+    void receiptReadbackRejectsPersistedRequestFingerprintMismatch() throws Exception {
+        try (Harness h = harness();
+             S3PostgresqlMediaArtifactStore anchor = new S3PostgresqlMediaArtifactStore();
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
+            byte[] payload = wav("receipt-fingerprint".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String idempotencyKey = "receipt-fingerprint-key";
+            UploadRequest request = request("tenant-fingerprint", "principal-owner", payload);
+            UploadSession begun = store.begin(request, idempotencyKey);
+            try (var connection = DriverManager.getConnection(h.jdbcUrl(), "sa", "");
+                 var update = connection.prepareStatement(
+                         "UPDATE media_upload_sessions SET request_fingerprint=? WHERE tenant_id=? AND upload_id=?")) {
+                update.setString(1, "sha256:" + "0".repeat(64));
+                update.setString(2, "tenant-fingerprint");
+                update.setString(3, begun.uploadId());
+                assertThat(update.executeUpdate()).isEqualTo(1);
+            }
+            assertThatThrownBy(() -> store.findUploadReceipt(
+                    "tenant-fingerprint", "principal-owner", idempotencyKey))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("request fingerprint");
         }
     }
 

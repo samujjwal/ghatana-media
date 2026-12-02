@@ -7,9 +7,12 @@ import com.ghatana.governance.PolicyEngineLifecycle;
 import com.ghatana.governance.PolicyEvaluationContext;
 import com.ghatana.governance.PolicyEvaluationRequest;
 import com.ghatana.governance.PolicyReasonCode;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.RegisterRequest;
@@ -86,6 +89,131 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     authenticated("tenant-reg", "principal-a"));
             assertThat(revalidated.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
             assertThat(revalidated.evidence()).isEqualTo(evidence);
+        }
+    }
+
+    @Test
+    void persistedRightsReferenceRevalidatesAgainstTheCurrentAuthority() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-persisted-rights-current";
+            String principal = "principal-a";
+            String artifact = "artifact-a";
+            var authenticated = authenticated(tenant, principal);
+            fixture.administration().register(renderRegister(tenant, principal, artifact), authenticated);
+            var allowed = fixture.authority().resolve(renderRequest(tenant, principal, artifact), authenticated);
+            assertThat(allowed.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+            SourceRightsDecisionRef reference = rightsReference(allowed.evidence());
+            var fresh = fixture.authority().revalidatePersistedDecision(reference, authenticated);
+
+            assertThat(fresh.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(rightsReference(fresh.evidence())).isEqualTo(reference);
+        }
+    }
+
+    @Test
+    void persistedRightsReferenceRechecksRevocationAndSourceEpochAdvance() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-persisted-rights-revocation";
+            String principal = "principal-a";
+            var authenticated = authenticated(tenant, principal);
+            fixture.administration().register(
+                    renderRegister(tenant, principal, "artifact-revoked"), authenticated);
+            fixture.administration().register(
+                    renderRegister(tenant, principal, "artifact-epoch"), authenticated);
+            var revokedDecision = fixture.authority().resolve(
+                    renderRequest(tenant, principal, "artifact-revoked"), authenticated);
+            var epochDecision = fixture.authority().resolve(
+                    renderRequest(tenant, principal, "artifact-epoch"), authenticated);
+            assertThat(revokedDecision.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(epochDecision.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+            SourceRightsDecisionRef revokedReference = rightsReference(revokedDecision.evidence());
+            SourceRightsDecisionRef epochReference = rightsReference(epochDecision.evidence());
+            fixture.administration().revoke(
+                    tenant, "artifact-revoked", versionId(DIGEST), authenticated, "corr-persisted-revoke");
+            advanceRevocationEpoch(fixture.state(), tenant, "artifact-epoch", versionId(DIGEST));
+
+            assertThat(fixture.authority().revalidatePersistedDecision(revokedReference, authenticated).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+            assertThat(fixture.authority().revalidatePersistedDecision(epochReference, authenticated).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+        }
+    }
+
+    @Test
+    void persistedRightsReferenceRejectsPrincipalSourceAndReferenceMismatches() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-persisted-rights-mismatch";
+            String principal = "principal-a";
+            var authenticated = authenticated(tenant, principal);
+            fixture.administration().register(renderRegister(tenant, principal, "artifact-a"), authenticated);
+            var allowed = fixture.authority().resolve(renderRequest(tenant, principal, "artifact-a"), authenticated);
+            assertThat(allowed.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            SourceRightsDecisionRef reference = rightsReference(allowed.evidence());
+            var authority = fixture.authority();
+
+            var otherOperation = authority.resolve(
+                    speechRequestForRenderPurpose(tenant, principal, "artifact-a"), authenticated);
+            assertThat(otherOperation.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(authority.revalidatePersistedDecision(
+                    rightsReference(otherOperation.evidence()), authenticated).status())
+                    .as("a source-rights decision for another operation cannot authorize recorder rendering")
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+
+            assertThat(authority.revalidatePersistedDecision(
+                    reference, authenticated(tenant, "other-principal")).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+            assertThat(authority.revalidatePersistedDecision(
+                    reference, authenticated("other-tenant", principal)).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+
+            List<SourceRightsDecisionRef> mismatches = List.of(
+                    new SourceRightsDecisionRef("different-authority", reference.decisionId(),
+                            reference.exactSourceArtifactVersionRef(), reference.purpose(), reference.verifiedAt(),
+                            reference.expiresAt(), reference.revocationEpoch()),
+                    new SourceRightsDecisionRef(reference.authorityId(), "missing-decision",
+                            reference.exactSourceArtifactVersionRef(), reference.purpose(), reference.verifiedAt(),
+                            reference.expiresAt(), reference.revocationEpoch()),
+                    new SourceRightsDecisionRef(reference.authorityId(), reference.decisionId(),
+                            new RenderSourceArtifactVersionRef(tenant, "other-artifact", versionId(DIGEST)),
+                            reference.purpose(), reference.verifiedAt(), reference.expiresAt(),
+                            reference.revocationEpoch()),
+                    new SourceRightsDecisionRef(reference.authorityId(), reference.decisionId(),
+                            reference.exactSourceArtifactVersionRef(), "dubbing", reference.verifiedAt(),
+                            reference.expiresAt(), reference.revocationEpoch()),
+                    new SourceRightsDecisionRef(reference.authorityId(), reference.decisionId(),
+                            reference.exactSourceArtifactVersionRef(), reference.purpose(),
+                            reference.verifiedAt().plusMillis(1), reference.expiresAt(), reference.revocationEpoch()),
+                    new SourceRightsDecisionRef(reference.authorityId(), reference.decisionId(),
+                            reference.exactSourceArtifactVersionRef(), reference.purpose(), reference.verifiedAt(),
+                            reference.expiresAt().plusMillis(1), reference.revocationEpoch()),
+                    new SourceRightsDecisionRef(reference.authorityId(), reference.decisionId(),
+                            reference.exactSourceArtifactVersionRef(), reference.purpose(), reference.verifiedAt(),
+                            reference.expiresAt(), reference.revocationEpoch() + 1));
+            for (SourceRightsDecisionRef mismatch : mismatches) {
+                assertThat(authority.revalidatePersistedDecision(mismatch, authenticated).status())
+                        .as("mismatched persisted rights reference %s", mismatch)
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+            }
+        }
+    }
+
+    @Test
+    void persistedRightsReferenceReturnsUnavailableWhenAuthorityIsUnavailable() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-persisted-rights-unavailable";
+            String principal = "principal-a";
+            var authenticated = authenticated(tenant, principal);
+            fixture.administration().register(renderRegister(tenant, principal, "artifact-a"), authenticated);
+            var allowed = fixture.authority().resolve(renderRequest(tenant, principal, "artifact-a"), authenticated);
+            assertThat(allowed.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            SourceRightsDecisionRef reference = rightsReference(allowed.evidence());
+
+            fixture.authority().close();
+
+            assertThat(fixture.authority().revalidatePersistedDecision(reference, authenticated).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
         }
     }
 
@@ -531,6 +659,22 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
         return request(tenant, principal, artifact, "transcription", "local", ProviderDataRetention.NONE);
     }
 
+    private static MediaSourceAuthorizationContracts.Request renderRequest(
+            String tenant, String principal, String artifact) {
+        return new MediaSourceAuthorizationContracts.Request(
+                tenant, principal, artifact, new ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                RenderSubmissionSnapshot.OPERATION_REF, "recorder-final-render", "provider-a", "v1",
+                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, versionId(DIGEST));
+    }
+
+    private static MediaSourceAuthorizationContracts.Request speechRequestForRenderPurpose(
+            String tenant, String principal, String artifact) {
+        return new MediaSourceAuthorizationContracts.Request(
+                tenant, principal, artifact, new ArtifactVersion("sha256:" + DIGEST), DIGEST,
+                "SPEECH_TO_TEXT", "recorder-final-render", "provider-a", "v1",
+                ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, versionId(DIGEST));
+    }
+
     private static MediaSourceAuthorizationContracts.Request request(
             String tenant, String principal, String artifact,
             String purpose, String region, ProviderDataRetention retention) {
@@ -559,8 +703,41 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                 tenant, principal, Instant.now());
     }
 
+    private static SourceRightsDecisionRef rightsReference(MediaSourceAuthorizationContracts.Evidence evidence) {
+        return new SourceRightsDecisionRef(
+                evidence.authorityId(), evidence.decisionId(),
+                new RenderSourceArtifactVersionRef(
+                        evidence.tenantId(), evidence.artifactId(), evidence.sourceVersionId()),
+                evidence.purpose(), evidence.verifiedAt(), evidence.expiresAt(), evidence.revocationEpoch());
+    }
+
+    private static void advanceRevocationEpoch(
+            MediaAwsPostgresqlRuntimeState state, String tenant, String artifact, String sourceVersion)
+            throws Exception {
+        try (Connection connection = state.connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE media_source_records SET revocation_epoch=revocation_epoch+1 "
+                             + "WHERE tenant_id=? AND artifact_id=? AND source_version=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, artifact);
+            statement.setString(3, sourceVersion);
+            assertThat(statement.executeUpdate()).isEqualTo(1);
+        }
+    }
+
     private static RegisterRequest register(String tenant, String principal, String artifact) {
         return register(tenant, principal, artifact, DIGEST);
+    }
+
+    private static RegisterRequest renderRegister(String tenant, String principal, String artifact) {
+        return new RegisterRequest(
+                tenant, principal, artifact, versionId(DIGEST), DIGEST, principal,
+                MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                "", Set.of(RenderSubmissionSnapshot.OPERATION_REF, "speech_to_text"),
+                Set.of("recorder-final-render"), Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                "source-clock-ref-render", "provenance://record/render", Instant.now().plus(Duration.ofHours(1)),
+                "corr-render-register");
     }
 
     private static RegisterRequest register(String tenant, String principal, String artifact, String digest) {

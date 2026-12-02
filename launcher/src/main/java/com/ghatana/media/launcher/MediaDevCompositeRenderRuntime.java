@@ -6,6 +6,8 @@ import com.ghatana.media.launcher.MediaDevCompositePlan.Spec;
 import com.ghatana.media.launcher.MediaDevCompositePlan.Timed;
 import com.ghatana.media.launcher.MediaDevSpeechRuntime.SpeechRefusedException;
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBinding;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
@@ -13,6 +15,13 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptExecutionKind;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptStart;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
@@ -37,7 +46,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -127,8 +139,75 @@ final class MediaDevCompositeRenderRuntime {
 
     private record Resolved(Clip clip, TrackKind kind, MediaArtifact artifact) { }
 
+    private record PreparedRender(Revision revision, TimelineSnapshot timeline, Planned planned,
+                                  List<Resolved> sources, List<String> evidence, String requestFingerprint) {
+        private PreparedRender {
+            sources = List.copyOf(sources);
+            evidence = List.copyOf(evidence);
+        }
+    }
+
     private record Probe(double durationSeconds, int width, int height, int channels, int sampleRate,
                          boolean hasVideo, boolean hasAudio) { }
+
+    /**
+     * Verified, temporary MP4 bytes produced inside an already claimed LOCAL_RENDER attempt.
+     * The caller owns this handle and must close it after artifact registration/finalization.
+     */
+    final class VerifiedRenderOutput implements AutoCloseable {
+        private final Path workDirectory;
+        private final Path outputFile;
+        private final String requestKey;
+        private final BoundedProcessRunner.CancellationSource cancellation;
+        private final String sha256;
+        private final long sizeBytes;
+        private final Map<String, Object> verification;
+        private final Built built;
+        private final int cueCount;
+        private final AtomicBoolean closed = new AtomicBoolean();
+
+        private VerifiedRenderOutput(Path workDirectory, Path outputFile, String requestKey,
+                                     BoundedProcessRunner.CancellationSource cancellation, String sha256,
+                                     long sizeBytes, Map<String, Object> verification, Built built, int cueCount) {
+            this.workDirectory = workDirectory;
+            this.outputFile = outputFile;
+            this.requestKey = requestKey;
+            this.cancellation = cancellation;
+            this.sha256 = sha256;
+            this.sizeBytes = sizeBytes;
+            this.verification = Map.copyOf(verification);
+            this.built = built;
+            this.cueCount = cueCount;
+        }
+
+        Path file() {
+            requireOpen();
+            return outputFile;
+        }
+
+        String sha256() { return sha256; }
+
+        long sizeBytes() { return sizeBytes; }
+
+        Map<String, Object> verification() { return verification; }
+
+        private void requireOpen() {
+            if (closed.get()) throw new IllegalStateException("verified render output is already closed");
+            cancelled(cancellation);
+            if (!Files.isRegularFile(outputFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("OUTPUT_UNAVAILABLE");
+            }
+        }
+
+        @Override public void close() {
+            if (!closed.compareAndSet(false, true)) return;
+            try {
+                deleteTree(workDirectory);
+            } finally {
+                inFlight.remove(requestKey, cancellation);
+            }
+        }
+    }
 
     private final MediaRuntime runtime;
     private final MediaDevProjectTimelineRuntime projects;
@@ -246,6 +325,88 @@ final class MediaDevCompositeRenderRuntime {
     }
 
     private Result renderAdmitted(String tenantId, String principalId, Request request) {
+        PreparedRender prepared = prepare(tenantId, principalId, request);
+        return ledger.run(tenantId, principalId, LANE, request.requestId(), prepared.requestFingerprint(),
+                outputs -> replay(tenantId, principalId, outputs),
+                () -> produce(tenantId, principalId, request, prepared),
+                result -> List.of(new OutputRef("render", result.artifact().artifactId(),
+                        result.artifact().versionId())),
+                () -> new MediaDevSpeechRuntime.SpeechRequestReusedException(
+                        new IllegalArgumentException("requestId used with a different request")));
+    }
+
+    /**
+     * Produces verified local output only after the caller has durably started the exact LOCAL_RENDER attempt.
+     * This method does not claim a request, register an artifact, create an upload, or finalize a job. The returned
+     * handle owns its bounded temporary workspace until closed by the caller.
+     * The supplied fence check must freshly read the exact job lease from the canonical job store; it is checked
+     * before source preparation, after preparation, and immediately before FFmpeg dispatch. The rights supplier
+     * must freshly resolve each exact source version for the accepted purpose every time it is called; a prior
+     * positive result is never reused across render stages.
+     */
+    VerifiedRenderOutput renderVerifiedOutput(
+            AttemptStart claim,
+            RenderSubmissionSnapshot snapshot,
+            Request request,
+            BooleanSupplier currentClaimFence,
+            Supplier<CurrentRightsReadback> currentRightsReadback) {
+        Objects.requireNonNull(claim, "claim");
+        Objects.requireNonNull(snapshot, "snapshot");
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(currentClaimFence, "currentClaimFence");
+        Objects.requireNonNull(currentRightsReadback, "currentRightsReadback");
+        var running = claim.running();
+        var attempt = claim.attempt();
+        if (running.status() != JobStatus.RUNNING || running.jobType() != JobType.RENDER
+                || !RenderSubmissionSnapshot.OPERATION_REF.equals(running.canonicalTargetOperationRef())
+                || !Long.valueOf(1L).equals(running.canonicalTargetOperationVersion())
+                || !running.requestId().equals(request.requestId())
+                || !running.requestId().equals(snapshot.requestId())
+                || !running.requestFingerprint().equals(snapshot.requestFingerprint())
+                || !RenderSubmissionSnapshot.OPERATION_REF.equals(snapshot.targetOperationRef())
+                || snapshot.targetOperationVersion() != 1L
+                || !running.tenantId().equals(snapshot.resolvedPlan().tenantId())
+                || !snapshot.sourceSnapshot().projectBacked()
+                || snapshot.sourceSnapshot().projectRevisionRef().isBlank()
+                || !attempt.tenantId().equals(running.tenantId())
+                || !attempt.jobId().equals(running.jobId())
+                || !attempt.requestId().equals(running.requestId())
+                || !attempt.requestFingerprint().equals(running.requestFingerprint())
+                || attempt.executionKind() != AttemptExecutionKind.LOCAL_RENDER
+                || attempt.finality() != AttemptFinality.UNKNOWN
+                || attempt.outputSlotId().isBlank()
+                || !attempt.outputSlotId().equals(snapshot.outputSlotId())) {
+            throw new IllegalArgumentException("verified render output requires the matching durable LOCAL_RENDER attempt");
+        }
+        requireCurrentRenderFence(currentClaimFence);
+        requireCurrentRenderRights(claim, snapshot, currentRightsReadback);
+        io.micrometer.core.instrument.Timer.Sample renderSample = runtime.startWorkflowStage();
+        try {
+            PreparedRender prepared = prepare(running.tenantId(), running.principalId(), request);
+            List<RenderSourceArtifactVersionRef> resolvedSourceRefs = exactSourceVersionRefs(running.tenantId(), prepared.sources());
+            if (!resolvedSourceRefs.equals(snapshot.sourceSnapshot().artifactVersionRefs())) {
+                throw new IllegalArgumentException("verified render output sources do not match the accepted render snapshot");
+            }
+            requireCurrentRenderFence(currentClaimFence);
+            requireCurrentRenderRights(claim, snapshot, currentRightsReadback);
+            return produceVerifiedOutput(running.tenantId(), running.principalId(), request, prepared,
+                    currentClaimFence, () -> requireCurrentRenderRights(claim, snapshot, currentRightsReadback));
+        } finally {
+            runtime.stopWorkflowStage(renderSample,
+                    com.ghatana.audiovideo.observability.MediaWorkflowMetrics.Stage.RENDER);
+        }
+    }
+
+    private static List<RenderSourceArtifactVersionRef> exactSourceVersionRefs(String tenantId, List<Resolved> sources) {
+        LinkedHashSet<RenderSourceArtifactVersionRef> refs = new LinkedHashSet<>();
+        for (Resolved source : sources) {
+            refs.add(new RenderSourceArtifactVersionRef(tenantId, source.artifact().artifactId(),
+                    source.artifact().versionId()));
+        }
+        return List.copyOf(refs);
+    }
+
+    private PreparedRender prepare(String tenantId, String principalId, Request request) {
         Revision revision = projects.revision(tenantId, principalId, request.projectId(), request.revisionId());
         TimelineSnapshot timeline = revision.timelines().stream()
                 .filter(snapshot -> snapshot.timelineId().equals(request.timelineId())).findFirst()
@@ -284,13 +445,7 @@ final class MediaDevCompositeRenderRuntime {
                     + source.artifact().versionId() + "|" + source.artifact().sha256());
         }
         String fingerprint = MediaDevRequestLedger.fingerprint(SCHEMA, fingerprintParts.toArray());
-        return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs),
-                () -> produce(tenantId, principalId, request, revision, timeline, planned, sources, evidence),
-                result -> List.of(new OutputRef("render", result.artifact().artifactId(),
-                        result.artifact().versionId())),
-                () -> new MediaDevSpeechRuntime.SpeechRequestReusedException(
-                        new IllegalArgumentException("requestId used with a different request")));
+        return new PreparedRender(revision, timeline, planned, sources, evidence, fingerprint);
     }
 
     private List<Resolved> resolve(String tenantId, String principalId, Planned planned, Map<String, Track> tracks) {
@@ -338,9 +493,33 @@ final class MediaDevCompositeRenderRuntime {
 
     // ---------------------------------------------------------------- production
 
-    private Result produce(String tenantId, String principalId, Request request, Revision revision,
-                           TimelineSnapshot timeline, Planned planned, List<Resolved> sources, List<String> evidence) {
+    private Result produce(String tenantId, String principalId, Request request, PreparedRender prepared) {
+        try (VerifiedRenderOutput output = produceVerifiedOutput(tenantId, principalId, request, prepared)) {
+            return register(tenantId, principalId, request, prepared.revision(), prepared.timeline(), prepared.planned(),
+                    prepared.sources(), prepared.evidence(), output.built, output.verification,
+                    Files.readAllBytes(output.file()), output.cueCount);
+        } catch (IOException failure) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("IO_ERROR");
+        }
+    }
+
+    private VerifiedRenderOutput produceVerifiedOutput(
+            String tenantId, String principalId, Request request, PreparedRender prepared) {
+        return produceVerifiedOutput(tenantId, principalId, request, prepared, () -> true);
+    }
+
+    private VerifiedRenderOutput produceVerifiedOutput(
+            String tenantId, String principalId, Request request, PreparedRender prepared,
+            BooleanSupplier currentClaimFence) {
+        return produceVerifiedOutput(tenantId, principalId, request, prepared, currentClaimFence, () -> { });
+    }
+
+    private VerifiedRenderOutput produceVerifiedOutput(
+            String tenantId, String principalId, Request request, PreparedRender prepared,
+            BooleanSupplier currentClaimFence, Runnable beforeEncoderDispatch) {
         Spec spec = request.spec();
+        Planned planned = prepared.planned();
+        List<Resolved> sources = prepared.sources();
         String key = tenantId + "\u0000" + principalId + "\u0000" + request.requestId();
         BoundedProcessRunner.CancellationSource cancellation = new BoundedProcessRunner.CancellationSource();
         if (inFlight.putIfAbsent(key, cancellation) != null) {
@@ -348,6 +527,7 @@ final class MediaDevCompositeRenderRuntime {
                     "the same requestId is already rendering in this process; retry the same requestId");
         }
         Path work = null;
+        boolean outputOwnsWorkspace = false;
         try {
             long staged = 0;
             for (Resolved source : sources) staged += source.artifact().sizeBytes();
@@ -377,21 +557,86 @@ final class MediaDevCompositeRenderRuntime {
             validateSources(planned, sources, probes, request.spec());
             List<MediaDevWebVtt.Cue> cues = captions(tenantId, principalId, planned, sources, request.spec());
             cancelled(cancellation);
+            if (!planned.audio().isEmpty()) {
+                beforeEncoderDispatch.run();
+                requireCurrentRenderFence(currentClaimFence);
+            }
             AudioMix mix = mixAudio(request, planned, sources, files, probes, work, cancellation);
             Built built = build(request, planned, sources, files, probes, cues, work, mix);
             Path output = work.resolve("out.mp4");
+            beforeEncoderDispatch.run();
+            requireCurrentRenderFence(currentClaimFence);
             run(built.command(), work, output, request.maxOutputBytes(), cancellation);
             cancelled(cancellation);
             Map<String, Object> measured = verify(output, request.spec(), planned, built, cancellation);
-            byte[] bytes = Files.readAllBytes(output);
+            if (!Files.isRegularFile(output, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("NO_OUTPUT");
+            }
+            long sizeBytes = Files.size(output);
+            if (sizeBytes < 1 || sizeBytes > request.maxOutputBytes()) {
+                throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("OUTPUT_SIZE_OUT_OF_RANGE");
+            }
+            String outputDigest = sha256(output);
             cancelled(cancellation);
-            return register(tenantId, principalId, request, revision, timeline, planned, sources, evidence, built,
-                    measured, bytes, cues.size());
+            VerifiedRenderOutput result = new VerifiedRenderOutput(
+                    work, output, key, cancellation, outputDigest, sizeBytes, measured, built, cues.size());
+            outputOwnsWorkspace = true;
+            return result;
         } catch (IOException failure) {
             throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("IO_ERROR");
         } finally {
-            inFlight.remove(key);
-            deleteTree(work);
+            if (!outputOwnsWorkspace) {
+                inFlight.remove(key, cancellation);
+                deleteTree(work);
+            }
+        }
+    }
+
+    private static void requireCurrentRenderFence(BooleanSupplier currentClaimFence) {
+        final boolean current;
+        try {
+            current = currentClaimFence.getAsBoolean();
+        } catch (RuntimeException unavailable) {
+            throw new IllegalStateException(
+                    "render attempt fence could not be established before encoder dispatch", unavailable);
+        }
+        if (!current) {
+            throw new IllegalStateException("render attempt fence is stale before encoder dispatch");
+        }
+    }
+
+    private static void requireCurrentRenderRights(
+            AttemptStart claim,
+            RenderSubmissionSnapshot snapshot,
+            Supplier<CurrentRightsReadback> currentRightsReadback) {
+        final CurrentRightsReadback rights;
+        try {
+            rights = Objects.requireNonNull(currentRightsReadback.get(), "current rights readback");
+        } catch (RuntimeException unavailable) {
+            throw new IllegalStateException(
+                    "current source rights could not be established for the render attempt", unavailable);
+        }
+
+        var running = claim.running();
+        var attempt = claim.attempt();
+        RenderPurposeBinding expectedPurpose = RenderPurposeBinding.fromSnapshot(snapshot);
+        if (!rights.requestId().equals(running.requestId())
+                || !rights.requestFingerprint().equals(running.requestFingerprint())
+                || !rights.logicalJobId().equals(running.jobId())
+                || rights.attemptNumber() != attempt.attemptNumber()
+                || rights.fencingToken() != attempt.fencingToken()
+                || !rights.sourceSnapshotId().equals(snapshot.sourceSnapshot().snapshotId())
+                || !rights.sourceSnapshotDigest().equals(snapshot.sourceSnapshot().snapshotDigest())
+                || !rights.exactSourceVersionRefs().equals(snapshot.sourceSnapshot().artifactVersionRefs())
+                || !rights.purposeBinding().equals(expectedPurpose)
+                || !rights.resolvedPlanVersionRef().equals(snapshot.resolvedPlan())
+                || !rights.renderProfileRef().equals(snapshot.renderProfile().profileRef())
+                || !rights.renderProfileVersionRef().equals(snapshot.renderProfile().profileVersionRef())
+                || !rights.expectedOutputSlotRef().equals(snapshot.outputSlotId())
+                || !attempt.outputSlotId().equals(snapshot.outputSlotId())
+                || !rights.currentAt(java.time.Instant.now())) {
+            throw new IllegalStateException(
+                    "current source rights readback is stale or mismatched for the exact render attempt");
         }
     }
 
@@ -1154,5 +1399,18 @@ final class MediaDevCompositeRenderRuntime {
         } catch (java.security.NoSuchAlgorithmException impossible) {
             throw new IllegalStateException("SHA-256 is unavailable", impossible);
         }
+    }
+
+    private static String sha256(Path file) throws IOException {
+        MessageDigest digest = digest();
+        try (var input = Files.newInputStream(file)) {
+            byte[] buffer = new byte[64 * 1024];
+            while (true) {
+                int count = input.read(buffer);
+                if (count < 0) break;
+                digest.update(buffer, 0, count);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 }

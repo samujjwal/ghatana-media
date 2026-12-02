@@ -119,6 +119,93 @@ class PostgresqlMediaRenderAttemptTest {
         }
     }
 
+    @Test
+    void renderClaimIsExclusiveAndExpiredDispatchIntentReconcilesUnknownWithoutRetry() throws Exception {
+        HttpServer s3 = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        s3.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        s3.start();
+        Map<String, String> environment = environment(s3.getAddress().getPort());
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore workerA = new PostgresqlMediaJobStore();
+             PostgresqlMediaJobStore workerB = new PostgresqlMediaJobStore()) {
+            String requestId = "request-render-exclusive-" + UUID.randomUUID();
+            ProcessingJob accepted = renderJob(requestId);
+            workerA.createRenderJob(accepted, FINGERPRINT, snapshot(requestId, SLOT));
+
+            JobLease leaseA = workerA.claim(accepted, "render-worker-a", Instant.now().plusSeconds(90));
+            assertThatThrownBy(() -> workerB.claim(
+                    accepted, "render-worker-b", Instant.now().plusSeconds(90)))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("leased by another worker");
+            assertThat(workerB.recoverableAfter(10, null)).isEmpty();
+
+            ProcessingJob running = withStatus(accepted, JobStatus.RUNNING,
+                    accepted.version() + 1, Instant.now());
+            var started = workerA.startRenderAttempt(accepted, running, leaseA, 1, FINGERPRINT, SLOT);
+            try (var connection = DriverManager.getConnection(
+                    environment.get("MEDIA_POSTGRES_JDBC_URL"), "sa", "");
+                 var query = connection.prepareStatement(
+                         "SELECT state FROM media_processing_attempts WHERE tenant_id=? AND job_id=? "
+                                 + "AND attempt_number=1")) {
+                query.setString(1, accepted.tenantId());
+                query.setString(2, accepted.jobId());
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString("state")).isEqualTo("DISPATCH_INTENDED");
+                }
+            }
+
+            try (var connection = DriverManager.getConnection(
+                    environment.get("MEDIA_POSTGRES_JDBC_URL"), "sa", "");
+                 var expire = connection.prepareStatement(
+                         "UPDATE media_processing_jobs SET lease_expires_at=? WHERE tenant_id=? AND job_id=?")) {
+                expire.setLong(1, System.currentTimeMillis() - 1);
+                expire.setString(2, accepted.tenantId());
+                expire.setString(3, accepted.jobId());
+                assertThat(expire.executeUpdate()).isEqualTo(1);
+            }
+
+            ProcessingJob expiredRunning = workerB.recoverableAfter(10, null).stream()
+                    .filter(job -> job.jobId().equals(accepted.jobId()))
+                    .findFirst().orElseThrow();
+            ProcessingJob unknown = withStatus(expiredRunning, JobStatus.OUTCOME_UNKNOWN,
+                    expiredRunning.version() + 1, null);
+            workerB.reconcileExpired(expiredRunning, unknown, event(unknown));
+
+            assertThat(workerB.find(accepted.tenantId(), accepted.jobId()).orElseThrow().status())
+                    .isEqualTo(JobStatus.OUTCOME_UNKNOWN);
+            assertThat(workerB.findProcessingAttempt(accepted.tenantId(), accepted.jobId(), 1))
+                    .hasValueSatisfying(attempt -> {
+                        assertThat(attempt.executionKind()).isEqualTo(AttemptExecutionKind.LOCAL_RENDER);
+                        assertThat(attempt.finality()).isEqualTo(AttemptFinality.UNKNOWN);
+                        assertThat(attempt.fencingToken()).isEqualTo(started.attempt().fencingToken());
+                    });
+            try (var connection = DriverManager.getConnection(
+                    environment.get("MEDIA_POSTGRES_JDBC_URL"), "sa", "");
+                 var query = connection.prepareStatement(
+                         "SELECT state FROM media_processing_attempts WHERE tenant_id=? AND job_id=? "
+                                 + "AND attempt_number=1")) {
+                query.setString(1, accepted.tenantId());
+                query.setString(2, accepted.jobId());
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString("state")).isEqualTo("OUTCOME_UNKNOWN");
+                }
+            }
+            assertThat(workerB.recoverableAfter(10, null)).isEmpty();
+            assertThatThrownBy(() -> workerA.startRenderAttempt(
+                    accepted, running, leaseA, 2, FINGERPRINT, SLOT))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("stale Media attempt fence");
+            assertThat(workerB.findProcessingAttempt(accepted.tenantId(), accepted.jobId(), 2)).isEmpty();
+        } finally {
+            s3.stop(0);
+        }
+    }
+
     private static ProcessingJob renderJob(String requestId) {
         return new ProcessingJob("job-render-" + UUID.randomUUID(), requestId,
                 "tenant-render", "principal-render", null, JobType.RENDER, null, JobStatus.ACCEPTED,

@@ -344,6 +344,7 @@ records:
         canonicalHttpOperation: {method: GET, path: "/api/v2/jobs/{jobId}", operationRef: media.operation-slice.inspect-job}
         authenticatedIdentity: same-trusted-tenant-and-principal-as-original-submit
         exactness: require-readback.requestId-and-requestFingerprint-equal-original-ownerRequest-before-terminal-interpretation
+        recorderTerminalReadbackRef: .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml#identity=getMediaJob/recorderFinalRenderReadbackBinding
         unknown: preserve-OUTCOME_UNKNOWN-if-same-request-replay-or-exact-job-readback-is-unavailable-or-mismatched
       legacyRouteDisposition: POST /api/v1/jobs-remains-the-unresolved-legacy-projection; not-selected-for-PXD-288
       runtimeAdmission: NOT_ADMITTED
@@ -413,6 +414,16 @@ records:
       sourceFields: [jobId, requestId, tenantId, principalId, artifactId, jobType, providerId, status, createdAt, startedAt, completedAt, result, failureCode, version, requestFingerprint]
       canonicalRequiredButUnrepresentable: [canonical-state-evidence, attempt-finality, authorityReceipt]
       rule: Status and version remain exact runtime observations; no canonical state or effect-finality conversion.
+    recorderFinalRenderReadbackBinding:
+      decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+      appliesWhen: ownerResult.job.jobType=RENDER
+      resultPath: ownerResult.job.result.recorderRenderResult
+      resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
+      specializationRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization
+      publishedPredicate: Require job.status=COMPLETED, readObservation.effectFinality=PUBLISHED, exact COMPLETED canonicalStateMapping, and every recorderOutputResultSpecialization.exactResultBindings and terminalFinality.publishedRequires predicate. Bind the result to the original tenant, principal, requestId, requestFingerprint, logicalJobId, job revision, completed attempt/fencing token, accepted source snapshot and ordered source versions, plan/profile versions, one required output slot, registered artifact version/digest, registration receipt, successful independent decode/probe, current per-source rights at observedAt, and resultAuthorityRef.
+      nonPublishedPredicate: Missing or invalid typed result, expired or revoked source rights, any identity/version/fence mismatch, incomplete output registration or unavailable authority remains OUTPUT_REGISTRATION_UNVERIFIED or UNKNOWN; never infer PUBLISHED from status, artifactId, or legacy result projection.
+      otherJobTypes: Preserve the existing generic inspect-job status and finality semantics; recorderRenderResult is forbidden outside RENDER jobs.
+      unknownAndReconciliation: Preserve OUTCOME_UNKNOWN and RECONCILING as distinct non-final states; neither is mapped to PUBLISHED.
     routeDisposition: V1_CANONICAL_PARITY_NOT_ADMITTED
 
   - identity: cancelMediaJob

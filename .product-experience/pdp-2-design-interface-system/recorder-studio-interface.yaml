@@ -758,6 +758,12 @@ pdp0AcceptanceCaseProjection:
         immediateResult: media.operation.job.submit.v1-REQUEST_ACKNOWLEDGED; map-same-requestId-fingerprint-jobId-as-logicalJobId-canonicalStatus-QUEUED-and-original-admission-receipt; include-exact-sourceSnapshotDigest-and-renderProfileRef/versionRef-from-the-accepted-request
         lostAcknowledgmentRecovery: replay-identical-media.operation.job.submit.v1-request-with-same-requestId-and-fingerprint-to-recover-original-jobId
         unknownRecovery: authenticate-exact-tenant-and-principal; GET /api/v2/jobs/{jobId} through media.operation-slice.inspect-job@1; require-readback-requestId-and-requestFingerprint-to-match-before-terminal-interpretation; reconcile-the-same-request-and-receipts-before-retry
+        terminalResultBinding:
+          readbackContractRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
+          recorderSpecializationRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization
+          resultPath: job.result.recorderRenderResult
+          publishedPredicate: Only the typed RENDER result with exact request/job/revision/attempt fence, source snapshot and versions, plan/profile versions, one required slot, registered artifact digest, receipt, decoder/probe evidence, current per-source rights, and resultAuthorityRef joins may map to PUBLISHED.
+          unknownAndReconciliation: Preserve OUTCOME_UNKNOWN and RECONCILING as distinct non-final outcomes; never infer PUBLISHED from job status alone.
         terminalOutput: exactly-one-required-playable-recording; no-partial-success
         legacyRouteDisposition: POST /api/v1/jobs-remains-unresolved-and-is-not-selected
         runtimeAdmission: NOT_ADMITTED

@@ -427,6 +427,80 @@ class MediaJobReconciliationReadTest {
     }
 
     @Test
+    void canonicalJobReadWithholdsRenderResultUntilCurrentRightsReadbackExists() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-job-readback-");
+        var jobs = new LocalMediaRuntimeSupport.JobStore();
+        jobs.create(new ProcessingJob(
+                "render-job", "render-request", "tenant-a", "principal-a", "", JobType.RENDER,
+                "", JobStatus.COMPLETED, Instant.EPOCH, Instant.EPOCH, Instant.EPOCH,
+                Map.of("recorderRenderResult", Map.of("artifactId", "render-output-secret"),
+                        "completionProof", "not-authoritative-current-rights"), "", 5,
+                "", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "media.operation.action.submit-render", 1L));
+        jobs.create(new ProcessingJob(
+                "vision-job", "vision-request", "tenant-a", "principal-a", "artifact-1", JobType.VISION,
+                "provider-1", JobStatus.COMPLETED, Instant.EPOCH, Instant.EPOCH, Instant.EPOCH,
+                Map.of("providerOutcome", "SUCCEEDED"), "", 4));
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root), jobs,
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(processingProvider(new AtomicInteger())),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        try {
+            MediaHttpHandler handler = new MediaHttpHandler(runtime);
+
+            ExchangeResult renderRead = request(handler, "/api/v2/jobs/render-job");
+            assertThat(renderRead.status()).isEqualTo(200);
+            var render = JSON.readTree(renderRead.body());
+            assertThat(render.path("jobId").asString()).isEqualTo("render-job");
+            assertThat(render.path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(render.path("logicalStatus").asString()).isEqualTo("COMPLETED");
+            assertThat(render.path("result").isObject()).isTrue();
+            assertThat(render.path("result").isEmpty()).isTrue();
+            assertThat(renderRead.body()).doesNotContain("recorderRenderResult", "render-output-secret",
+                    "not-authoritative-current-rights");
+
+            ExchangeResult legacyRenderRead = request(handler, "/api/v1/jobs/render-job");
+            assertThat(legacyRenderRead.status()).isEqualTo(200);
+            var legacyRender = JSON.readTree(legacyRenderRead.body());
+            assertThat(legacyRender.path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(legacyRender.path("result").isEmpty()).isTrue();
+            assertThat(legacyRenderRead.body()).doesNotContain(
+                    "recorderRenderResult", "render-output-secret", "not-authoritative-current-rights");
+
+            ExchangeResult visionRead = request(handler, "/api/v2/jobs/vision-job");
+            assertThat(visionRead.status()).isEqualTo(200);
+            var vision = JSON.readTree(visionRead.body());
+            assertThat(vision.path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(vision.path("result").path("providerOutcome").asString()).isEqualTo("SUCCEEDED");
+
+            ExchangeResult listRead = request(handler, "/api/v1/jobs?limit=10");
+            assertThat(listRead.status()).isEqualTo(200);
+            var listedJobs = JSON.readTree(listRead.body()).path("jobs");
+            assertThat(listedJobs.size()).isEqualTo(2);
+            boolean sawRender = false;
+            boolean sawVision = false;
+            for (var listedJob : listedJobs) {
+                if ("render-job".equals(listedJob.path("jobId").asString())) {
+                    sawRender = true;
+                    assertThat(listedJob.path("result").isEmpty()).isTrue();
+                } else if ("vision-job".equals(listedJob.path("jobId").asString())) {
+                    sawVision = true;
+                    assertThat(listedJob.path("result").path("providerOutcome").asString())
+                            .isEqualTo("SUCCEEDED");
+                }
+            }
+            assertThat(sawRender).isTrue();
+            assertThat(sawVision).isTrue();
+            assertThat(listRead.body()).doesNotContain("render-output-secret", "not-authoritative-current-rights");
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void unknownEnumAndMalformedJobSubmitAreRejectedWithoutEffect() throws Exception {
         var root = Files.createTempDirectory("media-unknown-enum-");
         var runtime = new MediaRuntime(

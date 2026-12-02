@@ -27,6 +27,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RecoveryCursor;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.DecoderProbeEvidence;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.FinalizationEvidence;
@@ -34,6 +35,7 @@ import com.ghatana.media.runtime.MediaRecorderRenderContracts.JobRevisionRef;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.PlanIdentityRef;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RecorderRenderResult;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RegistrationReceiptRef;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBinding;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.ResultAuthorityRef;
 
 import java.sql.Connection;
@@ -61,6 +63,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class PostgresqlMediaJobStore implements MediaJobStore {
     private static final String SCENE_TEXT_OBSERVATION_CREATE_V1 =
             "media.operation.capability.media-vision-scene-text-observation-create";
+    private static final String SCENE_TEXT_REGION_TRACK_V1 =
+            "media.operation.capability.media-vision-scene-text-region-track";
     private static final String SCENE_TEXT_OBSERVATION_MEDIA_TYPE =
             "application/vnd.ghatana.media.scene-text-observation+json";
     private static final long SCENE_TEXT_OBSERVATION_MAX_BYTES = 65_536L;
@@ -109,7 +113,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             "media.operation.capability.media-vision-scene-text-region-track",
             "media.operation.capability.media-vision-scene-text-observation-create");
     private static final Set<String> VISION_V1_ARTIFACT_OUTPUT_OPERATION_REFS = Set.of(
-            SCENE_TEXT_OBSERVATION_CREATE_V1);
+            SCENE_TEXT_REGION_TRACK_V1, SCENE_TEXT_OBSERVATION_CREATE_V1);
     private static final Set<String> MULTIMODAL_V1_MAPPED_OUTPUT_OPERATION_REFS = Set.of(
             "media.operation.capability.media-multimodal-analyze-cross-modal",
             "media.operation.capability.media-multimodal-describe",
@@ -2284,8 +2288,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
 
     /**
      * The local typed-inline VISION mappings cover all 20 PDP-1 v1 inline operations: their results are
-     * nonpersistent and create no MediaArtifact output. Keep this keyed to the exact job binding; the one
-     * locally supported artifact-backed operation is validated by validVisionArtifactManifest instead.
+     * nonpersistent and create no MediaArtifact output. Keep this keyed to the exact job binding; the locally
+     * supported artifact-backed operations are validated by validVisionArtifactManifest instead.
      */
     private static boolean validTypedInlineVisionManifest(
             ProcessingJob terminal, List<MediaArtifactVersionReference> outputs) {
@@ -2387,7 +2391,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         return VISION_V1_TYPED_INLINE_EMPTY_OUTPUT_OPERATION_REFS;
     }
 
-    /** Exact PDP-1 artifact-backed VISION refs currently implemented by the local output boundary. */
+    /** Exact PDP-1 artifact-backed VISION refs implemented by the local output boundary. */
     static Set<String> locallyImplementedVisionArtifactOutputOperationRefs() {
         return VISION_V1_ARTIFACT_OUTPUT_OPERATION_REFS;
     }
@@ -2436,7 +2440,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     || persistedSha256 == null || !persistedSha256.matches("[0-9a-f]{64}")) {
                 throw new SQLException("completed Media output artifact version does not match committed artifact state");
             }
-            if (isVisionArtifactOutputBinding(binding(terminal))
+            if (isSceneTextObservationCreateOutputBinding(binding(terminal))
                     && (!SCENE_TEXT_OBSERVATION_MEDIA_TYPE.equals(contentType)
                             || sizeBytes < 1 || sizeBytes > SCENE_TEXT_OBSERVATION_MAX_BYTES)) {
                 throw new SQLException(
@@ -2468,10 +2472,17 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         }
     }
 
+    private static boolean isSceneTextObservationCreateOutputBinding(PersistedJobOperationBinding binding) {
+        return binding != null && binding.jobType() == JobType.VISION
+                && Long.valueOf(1L).equals(binding.operationVersion())
+                && SCENE_TEXT_OBSERVATION_CREATE_V1.equals(binding.operationRef());
+    }
+
     private RecorderRenderResult recorderRenderResult(
             ProcessingJob job, ProcessingAttempt attempt, RenderSubmissionSnapshot snapshot,
             FinalizationEvidence evidence, long terminalVersion) {
         return new RecorderRenderResult(
+                MediaRecorderRenderContracts.RECORDER_RENDER_RESULT_VERSION,
                 job.requestId(), job.requestFingerprint(), job.jobId(),
                 new JobRevisionRef(job.tenantId(), job.jobId(), terminalVersion),
                 snapshot.sourceSnapshot().snapshotId(), snapshot.sourceSnapshot().snapshotDigest(),
@@ -2481,7 +2492,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 snapshot.outputSlotId(), evidence.artifactVersionRef(), evidence.contentDigest(),
                 new RegistrationReceiptRef("media_processing_attempt_outputs", job.tenantId(), job.jobId(),
                         attempt.attemptNumber(), evidence.artifactVersionRef()),
-                evidence.decoderProbeEvidence().evidenceRef(), evidence.currentRightsReadback().decisionRef(),
+                evidence.decoderProbeEvidence().evidenceRef(), evidence.currentRightsReadback().purposeBinding(),
+                evidence.currentRightsReadback().sourceRightsDecisionRefs(),
                 new ResultAuthorityRef("media_processing_jobs", job.tenantId(), job.jobId(), terminalVersion,
                         attempt.attemptNumber(), attempt.fencingToken()));
     }
@@ -2490,7 +2502,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         return prior.artifactVersionRef().equals(evidence.artifactVersionRef())
                 && prior.contentDigest().equals(evidence.contentDigest())
                 && prior.decoderProbeEvidenceRef().equals(evidence.decoderProbeEvidence().evidenceRef())
-                && prior.currentRightsDecisionRef().equals(evidence.currentRightsReadback().decisionRef());
+                && prior.purposeBinding().equals(evidence.currentRightsReadback().purposeBinding())
+                && prior.sourceRightsDecisionRefs().equals(
+                        evidence.currentRightsReadback().sourceRightsDecisionRefs());
     }
 
     private void verifyRecorderRenderFinalizationFence(
@@ -2601,9 +2615,12 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 }
             }
         }
-        if (!evidence.currentRightsReadback().expiresAt().isAfter(Instant.ofEpochMilli(now))) {
-            throw new IllegalStateException("recorder current-rights readback expired before finality commit");
+        if (!evidence.currentRightsReadback().currentAt(Instant.ofEpochMilli(now))) {
+            throw new IllegalStateException("a per-source current-rights decision expired before finality commit");
         }
+        // V024 source_records persists only sha256-derived source_version values and has no opaque source-version-ID
+        // column. A DB join here cannot truthfully prove these opaque snapshot refs or consent scope; the runtime
+        // source-rights authority must freshly revalidate each source and policy before supplying this readback.
         verifyRecorderRenderArtifact(connection, job, evidence, now);
     }
 
@@ -2625,6 +2642,10 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 || !result.sourceSnapshotId().equals(snapshot.sourceSnapshot().snapshotId())
                 || !result.sourceSnapshotDigest().equals(snapshot.sourceSnapshot().snapshotDigest())
                 || !result.exactSourceVersionRefs().equals(snapshot.sourceSnapshot().artifactVersionRefs())
+                || !result.purposeBinding().equals(RenderPurposeBinding.fromSnapshot(snapshot))
+                || !result.sourceRightsDecisionRefs().stream()
+                        .map(decision -> decision.exactSourceArtifactVersionRef()).toList()
+                        .equals(snapshot.sourceSnapshot().artifactVersionRefs())
                 || !result.resolvedPlanRef().tenantId().equals(snapshot.resolvedPlan().tenantId())
                 || !result.resolvedPlanRef().planId().equals(snapshot.resolvedPlan().planId())
                 || !result.resolvedPlanVersionRef().equals(snapshot.resolvedPlan())
@@ -2693,7 +2714,6 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         || !probe.contentDigest().equals(result.contentDigest())
                         || !probe.independentDecodePassed() || !probe.profileProbePassed()
                         || probe.observedAt().isAfter(now)
-                        || !rights.decisionRef().equals(result.currentRightsDecisionRef())
                         || !rights.requestId().equals(job.requestId())
                         || !rights.requestFingerprint().equals(job.requestFingerprint())
                         || !rights.logicalJobId().equals(job.jobId())
@@ -2702,11 +2722,13 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         || !rights.sourceSnapshotId().equals(snapshot.sourceSnapshot().snapshotId())
                         || !rights.sourceSnapshotDigest().equals(snapshot.sourceSnapshot().snapshotDigest())
                         || !rights.exactSourceVersionRefs().equals(snapshot.sourceSnapshot().artifactVersionRefs())
+                        || !rights.purposeBinding().equals(RenderPurposeBinding.fromSnapshot(snapshot))
+                        || !rights.sourceRightsDecisionRefs().equals(result.sourceRightsDecisionRefs())
                         || !rights.resolvedPlanVersionRef().equals(snapshot.resolvedPlan())
                         || !rights.renderProfileRef().equals(snapshot.renderProfile().profileRef())
                         || !rights.renderProfileVersionRef().equals(snapshot.renderProfile().profileVersionRef())
                         || !rights.expectedOutputSlotRef().equals(snapshot.outputSlotId())
-                        || rights.verifiedAt().isAfter(now) || !rights.expiresAt().isAfter(now)) {
+                        || !rights.currentAt(now)) {
                     throw new SQLException("recorder result probe or current-rights readback is stale or mismatched");
                 }
             }

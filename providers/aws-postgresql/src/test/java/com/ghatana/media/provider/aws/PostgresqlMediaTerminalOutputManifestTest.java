@@ -421,6 +421,50 @@ class PostgresqlMediaTerminalOutputManifestTest {
     }
 
     @Test
+    void regionTrackRequiresOneExactCommittedArtifactButKeepsItsGenericOutputSchema() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("manifest-scene-text-region-track", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture valid = started(store, suffix + "-valid", true,
+                    JobType.VISION, VISION_ARTIFACT_BACKED_V1, 1L);
+            String outputId = "scene-text-region-track-output-" + suffix;
+            String outputVersion = insertArtifact(
+                    valid.tenantId(), valid.principalId(), outputId, sha256("region-track:" + suffix), bucket);
+            // region.track retains its generic source-defined output schema; observation.create's MIME/size
+            // constraints must not be applied to it.
+            setArtifactMediaTypeAndSize(valid.tenantId(), outputId, "application/octet-stream", 65_537);
+            String outputRef = reference(outputId, outputVersion);
+            ProcessingJob completed = terminal(valid.running(), JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of(outputRef)), "");
+
+            ProcessingJob persisted = store.commitFinalOutcome(valid.running(), valid.attempt(), completed,
+                    emptyResultObservation(valid), terminalEvent(completed, "media.job.completed"));
+
+            assertThat(persisted.status()).isEqualTo(JobStatus.COMPLETED);
+            assertThat(persisted.canonicalTargetOperationRef()).isEqualTo(VISION_ARTIFACT_BACKED_V1);
+            assertThat(persisted.canonicalTargetOperationVersion()).isEqualTo(1L);
+            assertThat(readOutputRows(valid.tenantId(), valid.jobId())).containsExactly(outputId + ":" + outputVersion);
+            assertThat(readOutputsRecorded(valid.tenantId(), valid.jobId())).isTrue();
+            assertThat(countNativeTerminalEvents(valid.tenantId(), valid.jobId())).isEqualTo(1);
+            @SuppressWarnings("unchecked") Map<String, Object> attributes =
+                    (Map<String, Object>) readEvent(valid.tenantId(), valid.jobId()).get("attributes");
+            assertThat(attributes).containsEntry("outputVersionRefs", List.of(outputRef));
+
+            Fixture empty = started(store, suffix + "-empty", true,
+                    JobType.VISION, VISION_ARTIFACT_BACKED_V1, 1L);
+            ProcessingJob emptyCompleted = terminal(empty.running(), JobStatus.COMPLETED,
+                    Map.of("outputVersionRefs", List.of()), "");
+            assertThatThrownBy(() -> store.commitFinalOutcome(empty.running(), empty.attempt(), emptyCompleted,
+                    emptyResultObservation(empty), terminalEvent(emptyCompleted, "media.job.completed")))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("source-defined operation output mapping");
+            assertFinalizationWasRejectedWithoutWrites(store, empty);
+        }
+    }
+
+    @Test
     void mappedOperationRegistryMatchesP1TerminalOutputMappings() throws Exception {
         Path repositoryRoot = mediaRepositoryRoot();
         String source = Files.readString(repositoryRoot.resolve(".product-experience/pdp-1-domain-data/events.yaml"));
@@ -457,8 +501,7 @@ class PostgresqlMediaTerminalOutputManifestTest {
                         "media.operation.capability.media-vision-scene-text-observation-create",
                         "media.operation.vision-analysis");
         assertThat(PostgresqlMediaJobStore.locallyImplementedVisionArtifactOutputOperationRefs())
-                .containsExactly(SCENE_TEXT_OBSERVATION_CREATE_V1)
-                .doesNotContain(VISION_ARTIFACT_BACKED_V1);
+                .containsExactlyInAnyOrder(SCENE_TEXT_OBSERVATION_CREATE_V1, VISION_ARTIFACT_BACKED_V1);
         assertThat(PostgresqlMediaJobStore.mappedTerminalOutputOperationRefs(JobType.VISION))
                 .containsExactlyInAnyOrderElementsOf(sourceVisionRefs);
         assertThat(PostgresqlMediaJobStore.mappedTerminalOutputOperationRefs(JobType.MULTIMODAL))
@@ -476,6 +519,7 @@ class PostgresqlMediaTerminalOutputManifestTest {
                     new OperationBinding(JobType.MULTIMODAL,
                             "media.operation.capability.media-multimodal-observe-source-grounded", 1L),
                     new OperationBinding(JobType.VISION, VISION_DETECT_V1, 1L),
+                    new OperationBinding(JobType.VISION, VISION_ARTIFACT_BACKED_V1, 1L),
                     new OperationBinding(JobType.VISION, SCENE_TEXT_OBSERVATION_CREATE_V1, 1L));
             int mappedOperationIndex = 0;
             for (OperationBinding binding : mappedOperations) {
@@ -628,7 +672,7 @@ class PostgresqlMediaTerminalOutputManifestTest {
     }
 
     @Test
-    void rejectsEmptyManifestForWrongVisionRefOrVersionBeforePersistingFinality() throws Exception {
+    void rejectsEmptyManifestForUnsupportedOrArtifactBackedVisionBindingBeforePersistingFinality() throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String bucket = bucket("manifest-vision-wrong-binding", suffix);
         createBucket(bucket);
@@ -648,7 +692,7 @@ class PostgresqlMediaTerminalOutputManifestTest {
 
                 assertThatThrownBy(() -> store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
                         observation(fixture), terminalEvent(completed, "media.job.completed")))
-                        .as("empty manifest for wrong Vision binding %s v%s",
+                        .as("empty manifest for Vision binding %s v%s",
                                 binding.operationRef(), binding.operationVersion())
                         .isInstanceOf(IllegalArgumentException.class)
                         .hasMessageContaining("source-defined operation output mapping");

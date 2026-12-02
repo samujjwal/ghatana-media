@@ -669,6 +669,95 @@ paths:
           requiredPermissions: [],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
+  /api/v2/jobs:
+    post:
+      tags: [Jobs]
+      operationId: submitCanonicalMediaJob
+      summary: Submit the existing canonical render job operation
+      description: >-
+        Strict owner-defined adapter for media.operation.job.submit.v1 targeting
+        media.operation.action.submit-render. Tenant and principal are taken only
+        from the authenticated host context. The direct request fields are closed
+        to the six declared submit-render fields; typedInputs and parameters are empty.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MediaCanonicalJobSubmitRequest" }
+      responses:
+        "202":
+          description: The canonical request was acknowledged; this confirms admission only.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaCanonicalJobSubmitResponse" }
+          headers:
+            Location:
+              required: false
+              description: Exact principal-scoped job readback location when the durable admission receipt includes a jobId.
+              schema: { type: string, format: uri-reference }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422":
+          description: The canonical operation rejected the request before admission.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaCanonicalJobSubmitResponse" }
+        "503":
+          description: Admission outcome is unknown and must be reconciled using the same request identity.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaCanonicalJobSubmitResponse" }
+      x-ghatana-routeId: POST /api/v2/jobs
+      x-ghatana-operationId: submitCanonicalMediaJob
+      x-ghatana-source-operationRef: media.operation.job.submit.v1
+      x-ghatana-security:
+        {
+          sensitivity: SENSITIVE,
+          requiredAccess: OPERATOR,
+          requiresAuth: true,
+          requiresTenant: true,
+          requiredPermissions: [],
+        }
+      x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
+      x-ghatana-idempotency:
+        required: true
+        payloadHashRequired: true
+        scopeTemplate: authenticatedTenantId|authenticatedPrincipalId|requestId
+  /api/v2/jobs/{jobId}:
+    get:
+      tags: [Jobs]
+      operationId: inspectCanonicalMediaJob
+      summary: Read a job in the authenticated principal scope
+      description: >-
+        Returns the existing runtime job projection. Recovery callers must compare
+        both requestId and requestFingerprint with the original submit before
+        treating the observation as proof for that request.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: Exact job observation scoped by authenticated tenant and principal.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProcessingJob" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+      x-ghatana-routeId: GET /api/v2/jobs/{jobId}
+      x-ghatana-operationId: inspectCanonicalMediaJob
+      x-ghatana-source-operationRef: media.operation-slice.inspect-job
+      x-ghatana-security:
+        {
+          sensitivity: SENSITIVE,
+          requiredAccess: OPERATOR,
+          requiresAuth: true,
+          requiresTenant: true,
+          requiredPermissions: [],
+        }
+      x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
   /api/v1/lifecycle-events:
     get:
       tags: [Events]
@@ -1926,6 +2015,229 @@ components:
               }
         governanceContext:
           { $ref: "#/components/schemas/MediaGovernanceContext" }
+    MediaCanonicalJobSubmitRequest:
+      type: object
+      additionalProperties: false
+      required:
+        [operationRef, operationVersion, capabilityRef, targetOperationRef, targetOperationVersion,
+         directRequestFields, parameters, requestId, typedInputs, profile, fallbackPolicy,
+         deadline, resourceBudget, purpose, purposeRef]
+      properties:
+        operationRef: { const: media.operation.job.submit.v1 }
+        operationVersion: { const: 1 }
+        capabilityRef: { const: media.job.submit }
+        targetOperationRef: { const: media.operation.action.submit-render }
+        targetOperationVersion: { const: 1 }
+        directRequestFields: { $ref: "#/components/schemas/MediaCanonicalRenderDirectRequestFields" }
+        parameters: { type: object, additionalProperties: false, maxProperties: 0 }
+        requestId:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$'
+          minLength: 1
+          maxLength: 128
+        typedInputs: { type: array, maxItems: 0, items: { not: {} } }
+        profile: { $ref: "#/components/schemas/MediaCanonicalJobProfile" }
+        fallbackPolicy:
+          type: object
+          additionalProperties: false
+          required: [mode, alternatives]
+          properties:
+            mode: { const: DENY }
+            alternatives: { type: array, maxItems: 0, items: { not: {} } }
+        deadline:
+          type: object
+          additionalProperties: false
+          required: [maximumDurationMs]
+          properties:
+            maximumDurationMs: { type: integer, minimum: 1, maximum: 600000 }
+        resourceBudget:
+          type: object
+          additionalProperties: false
+          required: [maximumInputBytes, maximumOutputBytes, maximumAttempts, maximumCostUnits]
+          properties:
+            maximumInputBytes: { type: integer, minimum: 1, maximum: 1073741824 }
+            maximumOutputBytes: { type: integer, minimum: 1, maximum: 1073741824 }
+            maximumAttempts: { type: integer, minimum: 1, maximum: 4 }
+            maximumCostUnits: { type: integer, minimum: 0, maximum: 100000000 }
+        purpose: { type: string, minLength: 1, maxLength: 240 }
+        purposeRef: { type: string, minLength: 1, maxLength: 256 }
+    MediaCanonicalRenderDirectRequestFields:
+      type: object
+      additionalProperties: false
+      required: [exactTargetRefs, admittedOperationRef, explicitConfirmation, sourceSnapshot, renderProfileRef, destinationOptions]
+      properties:
+        exactTargetRefs:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: { $ref: "#/components/schemas/MediaCanonicalResolvedPlanTarget" }
+        admittedOperationRef: { const: media.operation.action.submit-render }
+        explicitConfirmation: { $ref: "#/components/schemas/MediaCanonicalRenderConfirmation" }
+        sourceSnapshot: { $ref: "#/components/schemas/MediaCanonicalRenderSourceSnapshot" }
+        renderProfileRef: { type: string, minLength: 1, maxLength: 384 }
+        destinationOptions: { type: array, maxItems: 0, items: { not: {} } }
+    MediaCanonicalResolvedPlanTarget:
+      type: object
+      additionalProperties: false
+      required: [objectType, identity, exactVersion]
+      properties:
+        objectType: { const: media.domain.resolved-plan }
+        identity:
+          type: object
+          additionalProperties: false
+          required: [tenantId, planId]
+          properties:
+            tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+            planId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+        exactVersion:
+          type: object
+          additionalProperties: false
+          required: [planId, fingerprint]
+          properties:
+            planId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+            fingerprint: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+    MediaCanonicalRenderConfirmation:
+      type: object
+      additionalProperties: false
+      required: [confirmed, targetRef, effectDigest]
+      properties:
+        confirmed: { const: true }
+        targetRef:
+          type: object
+          additionalProperties: false
+          required: [objectType, identity]
+          properties:
+            objectType: { const: media.domain.resolved-plan }
+            identity:
+              type: object
+              additionalProperties: false
+              required: [tenantId, planId]
+              properties:
+                tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                planId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+        effectDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+    MediaCanonicalRenderSourceSnapshot:
+      type: object
+      additionalProperties: false
+      required: [snapshotId, artifactVersionRefs, snapshotDigest, projectBacked]
+      properties:
+        snapshotId:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$'
+          minLength: 1
+          maxLength: 256
+        artifactVersionRefs:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/MediaCanonicalArtifactVersionRef" }
+        snapshotDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+        projectBacked: { type: boolean }
+        projectRevisionRef: { type: string, minLength: 1, maxLength: 384 }
+      allOf:
+        - if:
+            properties: { projectBacked: { const: true } }
+            required: [projectBacked]
+          then: { required: [projectRevisionRef] }
+        - if:
+            properties: { projectBacked: { const: false } }
+            required: [projectBacked]
+          then: { properties: { projectRevisionRef: { not: {} } } }
+    MediaCanonicalArtifactVersionRef:
+      type: object
+      additionalProperties: false
+      required: [objectType, identity]
+      properties:
+        objectType: { const: media.domain.artifact-version }
+        identity:
+          type: object
+          additionalProperties: false
+          required: [tenantId, artifactId, versionId]
+          properties:
+            tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+            artifactId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+            versionId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$', maxLength: 128 }
+    MediaCanonicalJobProfile:
+      type: object
+      additionalProperties: false
+      required: [profileRef, profileVersion, profileVersionRef, configurationDigest]
+      properties:
+        profileRef: { type: string, minLength: 1, maxLength: 384 }
+        profileVersion: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9.+:-]*$', minLength: 1, maxLength: 128 }
+        profileVersionRef: { type: string, minLength: 1, maxLength: 384 }
+        configurationDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+    MediaCanonicalJobSubmitResponse:
+      oneOf:
+        - $ref: "#/components/schemas/MediaCanonicalJobSubmitAcknowledged"
+        - $ref: "#/components/schemas/MediaCanonicalJobSubmitUnknown"
+        - $ref: "#/components/schemas/MediaCanonicalJobSubmitRejected"
+    MediaCanonicalJobSubmitAcknowledged:
+      type: object
+      additionalProperties: false
+      required: [operationRef, operationVersion, outcome, requestId, requestFingerprint, logicalJobId, canonicalStatus, sourceSnapshotDigest, renderProfileRef, renderProfileVersionRef, durableAdmissionReceipt]
+      properties:
+        operationRef: { const: media.operation.action.submit-render }
+        operationVersion: { const: 1 }
+        outcome: { const: REQUEST_ACKNOWLEDGED }
+        requestId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$', maxLength: 128 }
+        requestFingerprint: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+        logicalJobId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+        canonicalStatus: { const: QUEUED }
+        sourceSnapshotDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+        renderProfileRef: { type: string, minLength: 1, maxLength: 384 }
+        renderProfileVersionRef: { type: string, minLength: 1, maxLength: 384 }
+        durableAdmissionReceipt: { $ref: "#/components/schemas/MediaCanonicalJobSubmitDurableReceipt" }
+    MediaCanonicalJobSubmitDurableReceipt:
+      type: object
+      additionalProperties: false
+      required: [outcome, operationRef, operationVersion, requestId, requestFingerprint, jobId, canonicalStatus, observationLocation, replayDisposition, acceptedAt]
+      properties:
+        outcome: { const: REQUEST_ACKNOWLEDGED }
+        operationRef: { const: media.operation.job.submit.v1 }
+        operationVersion: { const: 1 }
+        requestId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$', maxLength: 128 }
+        requestFingerprint: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+        jobId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+        canonicalStatus: { const: QUEUED }
+        observationLocation:
+          type: object
+          additionalProperties: false
+          required: [operationRef, jobId, observedAt]
+          properties:
+            operationRef: { const: media.operation-slice.inspect-job }
+            jobId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+            observedAt: { type: string, format: date-time }
+        replayDisposition: { type: string, enum: [NEW_LOGICAL_REQUEST, SAME_REQUEST_REPLAY] }
+        acceptedAt: { type: string, format: date-time }
+    MediaCanonicalJobSubmitUnknown:
+      type: object
+      additionalProperties: false
+      required: [outcome, operationRef, operationVersion, requestId, requestFingerprint, observedAt, uncertaintyReason]
+      properties:
+        outcome: { const: UNKNOWN_OUTCOME }
+        operationRef: { const: media.operation.job.submit.v1 }
+        operationVersion: { const: 1 }
+        requestId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$', maxLength: 128 }
+        requestFingerprint: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+        observedAt: { type: string, format: date-time }
+        uncertaintyReason: { type: string, minLength: 1, maxLength: 256 }
+    MediaCanonicalJobSubmitRejected:
+      type: object
+      additionalProperties: false
+      required: [outcome, operationRef, operationVersion, requestId, requestFingerprint, observedAt, error]
+      properties:
+        outcome: { const: REJECTED }
+        operationRef: { const: media.operation.job.submit.v1 }
+        operationVersion: { const: 1 }
+        requestId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$', maxLength: 128 }
+        requestFingerprint: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+        observedAt: { type: string, format: date-time }
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code: { type: string, minLength: 1, maxLength: 128 }
+            message: { type: string, minLength: 1, maxLength: 512 }
     ProcessingJob:
       type: object
       additionalProperties: true

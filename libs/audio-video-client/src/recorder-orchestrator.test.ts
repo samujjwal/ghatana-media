@@ -1,9 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { join } from "node:path";
 import {
   ScenarioError,
   changedSceneLineages,
@@ -17,7 +15,7 @@ import {
   submitFinalRenderJob,
   type Scenario,
 } from "./recorder-orchestrator";
-import { MediaOperationAmbiguousError, type MediaOperationClient } from "./operations";
+import { MediaOperationAmbiguousError } from "./operations";
 import {
   CaptureNotAdmittedError,
   CaptureOutcomeUnknownError,
@@ -27,11 +25,6 @@ import {
 } from "./capture-adapters";
 import { HttpApiCaptureAdapter } from "./http-capture-adapter";
 import { MediaFileCaptureAdapter } from "./file-capture-adapter";
-
-const execFileAsync = promisify(execFile);
-const pinnedPreviewToolchainAvailable = Boolean(
-  process.env.GHATANA_MEDIA_FFMPEG && process.env.GHATANA_MEDIA_FFPROBE,
-);
 
 function scenario(overrides: Partial<Scenario> = {}): Scenario {
   const source = (identity: string, sourceVersionRef: string) => ({
@@ -861,6 +854,37 @@ describe("final render canonical job submission", () => {
     purposeRef: "purpose:recording-production-v1",
     ...overrides,
   });
+  const acknowledgedAdmission = (submission: ReturnType<typeof createFinalRenderJobSubmission>) => {
+    const durableAdmissionReceipt = {
+      operationRef: "media.operation.job.submit.v1",
+      operationVersion: 1,
+      outcome: "REQUEST_ACKNOWLEDGED",
+      requestId: submission.requestId,
+      requestFingerprint: digest("e"),
+      jobId: "logical-job-demo",
+      canonicalStatus: "QUEUED",
+      observationLocation: {
+        operationRef: "media.operation-slice.inspect-job",
+        jobId: "logical-job-demo",
+        observedAt: "2026-12-01T12:00:00Z",
+      },
+      replayDisposition: "NEW_LOGICAL_REQUEST",
+      acceptedAt: "2026-12-01T12:00:00Z",
+    };
+    return {
+      operationRef: "media.operation.action.submit-render",
+      operationVersion: 1,
+      outcome: "REQUEST_ACKNOWLEDGED",
+      requestId: submission.requestId,
+      requestFingerprint: digest("e"),
+      logicalJobId: "logical-job-demo",
+      canonicalStatus: "QUEUED",
+      sourceSnapshotDigest: submission.directRequestFields.sourceSnapshot.snapshotDigest,
+      renderProfileRef: submission.directRequestFields.renderProfileRef,
+      renderProfileVersionRef: submission.profile.profileVersionRef,
+      durableAdmissionReceipt,
+    };
+  };
 
   it("builds an immutable stable job.submit.v1 request with six exact target fields", () => {
     const first = createFinalRenderJobSubmission(input());
@@ -931,23 +955,8 @@ describe("final render canonical job submission", () => {
 
   it("returns only durable admission and does not invoke any render effect", async () => {
     const submission = createFinalRenderJobSubmission(input());
-    const outerReceipt = {
-      operationRef: "media.operation.job.submit.v1",
-      operationVersion: 1,
-      outcome: "REQUEST_ACKNOWLEDGED",
-      requestId: submission.requestId,
-      requestFingerprint: digest("e"),
-      jobId: "logical-job-demo",
-      canonicalStatus: "QUEUED",
-      observationLocation: {
-        operationRef: "media.operation-slice.inspect-job",
-        jobId: "logical-job-demo",
-        observedAt: "2026-12-01T12:00:00Z",
-      },
-      replayDisposition: "NEW_LOGICAL_REQUEST",
-      acceptedAt: "2026-12-01T12:00:00Z",
-    };
-    const submitJob = vi.fn(async () => outerReceipt);
+    const admission = acknowledgedAdmission(submission);
+    const submitJob = vi.fn(async () => admission);
 
     const result = await submitFinalRenderJob(input(), { submitJob });
 
@@ -962,9 +971,34 @@ describe("final render canonical job submission", () => {
       sourceSnapshotDigest: submission.directRequestFields.sourceSnapshot.snapshotDigest,
       renderProfileRef: submission.profile.profileRef,
       renderProfileVersionRef: submission.profile.profileVersionRef,
-      durableAdmissionReceipt: outerReceipt,
+      durableAdmissionReceipt: admission.durableAdmissionReceipt,
     });
     expect(Object.hasOwn(result, "artifact")).toBe(false);
+  });
+
+  it("preserves UNKNOWN when the nested durable receipt is missing or mismatched", async () => {
+    const submission = createFinalRenderJobSubmission(input());
+    const mismatchedRequest = acknowledgedAdmission(submission);
+    mismatchedRequest.durableAdmissionReceipt.requestId = "different-request";
+    const mismatchedFingerprint = acknowledgedAdmission(submission);
+    mismatchedFingerprint.durableAdmissionReceipt.requestFingerprint = digest("f");
+    const mismatchedJob = acknowledgedAdmission(submission);
+    mismatchedJob.durableAdmissionReceipt.jobId = "different-job";
+    const missing = { ...acknowledgedAdmission(submission) } as Record<string, unknown>;
+    delete missing.durableAdmissionReceipt;
+
+    for (const response of [mismatchedRequest, mismatchedFingerprint, mismatchedJob, missing]) {
+      const submitJob = vi.fn(async () => response);
+      const result = await submitFinalRenderJob(input(), { submitJob });
+
+      expect(result).toMatchObject({
+        outcome: "OUTCOME_UNKNOWN",
+        requestId: submission.requestId,
+        automaticRetryAllowed: false,
+      });
+      if (result.outcome !== "OUTCOME_UNKNOWN") throw new Error("expected unknown submit outcome");
+      expect(result.submission).toEqual(submission);
+    }
   });
 
   it("keeps a canonical UNKNOWN_OUTCOME receipt on the same request identity", async () => {
@@ -993,22 +1027,10 @@ describe("final render canonical job submission", () => {
   });
 
   it("does not strip a bare runtime fingerprint into the prefixed public receipt form", async () => {
-    const submitJob = vi.fn(async () => ({
-      operationRef: "media.operation.job.submit.v1",
-      operationVersion: 1,
-      outcome: "REQUEST_ACKNOWLEDGED",
-      requestId: "render-intent:demo-v1",
-      requestFingerprint: "e".repeat(64),
-      jobId: "logical-job-demo",
-      canonicalStatus: "QUEUED",
-      observationLocation: {
-        operationRef: "media.operation-slice.inspect-job",
-        jobId: "logical-job-demo",
-        observedAt: "2026-12-01T12:00:00Z",
-      },
-      replayDisposition: "NEW_LOGICAL_REQUEST",
-      acceptedAt: "2026-12-01T12:00:00Z",
-    }));
+    const submission = createFinalRenderJobSubmission(input());
+    const admission = acknowledgedAdmission(submission);
+    admission.durableAdmissionReceipt.requestFingerprint = "e".repeat(64);
+    const submitJob = vi.fn(async () => admission);
 
     const result = await submitFinalRenderJob(input(), { submitJob });
 
@@ -1063,1260 +1085,40 @@ describe("final render canonical job submission", () => {
   });
 });
 
-describe("publishFinalRender", () => {
-  it("fails closed before upload when the runtime digest provider is unavailable", async () => {
-    const digestFailure = vi.spyOn(globalThis.crypto.subtle, "digest")
-      .mockRejectedValue(new Error("digest unavailable"));
-    const client = fakeClient();
-    try {
-      await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-        outcome: "NOT_ADMITTED",
-        reason: expect.stringContaining("digest verification is unavailable"),
-      });
-    } finally {
-      digestFailure.mockRestore();
-    }
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).not.toHaveBeenCalled();
-  });
-
-  const request = () => ({
-    renderId: "render/demo/v1",
-    plan: orchestrateScenario(scenario()),
-    frameRate: { numerator: 30, denominator: 1 },
-    variableFrameRate: false,
-    timeBase: { numerator: 1, denominator: 90_000 },
-    durationTicks: 1_350_000,
-    captions: [{ captionRef: "captions/intro@v1", startTicks: 90_000, endTicks: 180_000 }],
-    creditRefs: ["credits/demo@v1"],
-    fileName: "demo.mp4",
-    retention: "P30D",
-    classification: "INTERNAL" as const,
-  });
-  const verifiedContainer = (bytes = new Uint8Array([1, 2, 3])) => ({
-    bytes,
-    contentType: "video/mp4",
-    probe: {
-      container: "mov,mp4,m4a,3gp,3g2,mj2",
+describe("deprecated publishFinalRender", () => {
+  it("fails closed before authority, codec, or upload effects", async () => {
+    const request = {
+      renderId: "render/demo/v1",
+      plan: orchestrateScenario(scenario()),
       frameRate: { numerator: 30, denominator: 1 },
       variableFrameRate: false,
       timeBase: { numerator: 1, denominator: 90_000 },
       durationTicks: 1_350_000,
-      decodedFrameCount: 450,
-      audioTrackCount: 1,
-      narrationTrackRefs: ["narration/intro@v1"],
-      captionTrackCount: 1,
-      captionTimings: [{ captionRef: "captions/intro@v1", startTicks: 90_000, endTicks: 180_000 }],
-      creditRefsIncluded: ["credits/demo@v1"],
-    },
-  });
-  const admitted = { admit: async () => ({ status: "ADMITTED" as const, decisionRefs: ["rights-decision/demo"] }) };
-  const muxer = { muxAndVerify: async () => verifiedContainer() };
-
-  it("forwards mux cancellation and does not create an artifact upload", async () => {
-    const controller = new AbortController();
-    const client = fakeClient();
-    let forwardedSignal: AbortSignal | undefined;
-    const cancellableMuxer = {
-      muxAndVerify: vi.fn(async (_request: ReturnType<typeof request>, signal?: AbortSignal) => {
-        forwardedSignal = signal;
-        controller.abort();
-        throw new Error("local codec stopped");
-      }),
+      captions: [],
+      creditRefs: [],
+      fileName: "demo.mp4",
+      retention: "PT720H",
+      classification: "INTERNAL" as const,
     };
+    const admission = {
+      admit: vi.fn(async () => ({ status: "ADMITTED" as const, decisionRefs: ["rights/demo/v1"] })),
+    };
+    const muxer = { muxAndVerify: vi.fn(async () => { throw new Error("must not run"); }) };
+    const client = {
+      createUploadSession: vi.fn(),
+      uploadPart: vi.fn(),
+      completeUploadSession: vi.fn(),
+    };
+    const artifactClient = client as unknown as NonNullable<Parameters<typeof publishFinalRender>[3]>;
 
-    await expect(publishFinalRender(request(), admitted, cancellableMuxer, client, controller.signal))
-      .resolves.toMatchObject({
-        outcome: "NOT_ADMITTED",
-        reason: expect.stringContaining("cancelled during codec work"),
-      });
-
-    expect(forwardedSignal).toBe(controller.signal);
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).not.toHaveBeenCalled();
-  });
-
-  it("accepts adjacent out-of-order caption cues without reordering the caller snapshot", async () => {
-    const base = scenario();
-    const plan = orchestrateScenario({
-      ...base,
-      scenes: [{ ...base.scenes[0]!, captionRefs: ["captions/intro@v1", "captions/second@v1"] }, base.scenes[1]!],
+    await expect(publishFinalRender(request, admission, muxer, artifactClient)).resolves.toMatchObject({
+      outcome: "NOT_ADMITTED",
+      reason: expect.stringContaining("canonical render job"),
     });
-    const captions = [
-      { captionRef: "captions/second@v1", startTicks: 20, endTicks: 30 },
-      { captionRef: "captions/intro@v1", startTicks: 10, endTicks: 20 },
-    ];
-    const requestWithCaptions = { ...request(), plan, captions };
-    const orderedMuxer = {
-      muxAndVerify: async () => {
-        const container = verifiedContainer();
-        return { ...container, probe: { ...container.probe, captionTrackCount: 2, captionTimings: captions } };
-      },
-    };
-
-    await expect(publishFinalRender(requestWithCaptions, admitted, orderedMuxer, fakeClient()))
-      .resolves.toMatchObject({ outcome: "PUBLISHED" });
-  });
-
-  it("rejects overlapping caption cues before authority, mux, or upload effects", async () => {
-    const base = scenario();
-    const plan = orchestrateScenario({
-      ...base,
-      scenes: [{ ...base.scenes[0]!, captionRefs: ["captions/intro@v1", "captions/second@v1"] }, base.scenes[1]!],
-    });
-    const captions = [
-      { captionRef: "captions/intro@v1", startTicks: 10, endTicks: 21 },
-      { captionRef: "captions/second@v1", startTicks: 20, endTicks: 30 },
-    ];
-    const admission = { admit: vi.fn(admitted.admit) };
-    const checkedMuxer = { muxAndVerify: vi.fn(muxer.muxAndVerify) };
-    const client = fakeClient() as unknown as {
-      createUploadSession: ReturnType<typeof vi.fn>;
-      uploadPart: ReturnType<typeof vi.fn>;
-      completeUploadSession: ReturnType<typeof vi.fn>;
-    };
-
-    await expect(publishFinalRender({ ...request(), plan, captions }, admission, checkedMuxer,
-      client as unknown as MediaOperationClient)).rejects.toBeInstanceOf(ScenarioError);
     expect(admission.admit).not.toHaveBeenCalled();
-    expect(checkedMuxer.muxAndVerify).not.toHaveBeenCalled();
+    expect(muxer.muxAndVerify).not.toHaveBeenCalled();
     expect(client.createUploadSession).not.toHaveBeenCalled();
     expect(client.uploadPart).not.toHaveBeenCalled();
     expect(client.completeUploadSession).not.toHaveBeenCalled();
-  });
-
-  const uploadSession = (overrides: Record<string, unknown> = {}) => ({
-    uploadId: "upload-1", tenantId: "tenant-1", principalId: "principal-1", fileName: "demo.mp4",
-    contentType: "video/mp4", expectedSizeBytes: 3, expectedSha256: "a".repeat(64), classification: "INTERNAL",
-    retention: "PT720H", createdAt: "2026-11-05T00:00:00Z", expiresAt: "2026-11-06T00:00:00Z", bytesReceived: 0,
-    nextChunkIndex: 0, status: "OPEN", metadata: {}, ...overrides,
-  });
-  const fakeClient = (overrides: Record<string, unknown> = {}) => {
-    let submittedSha256 = "";
-    return ({
-    createUploadSession: vi.fn(async (input: {
-      readonly fileName: string;
-      readonly contentType: string;
-      readonly expectedSizeBytes: number;
-      readonly expectedSha256: string;
-      readonly classification: string;
-      readonly retention: string;
-      readonly metadata?: Readonly<Record<string, unknown>>;
-    }) => {
-      submittedSha256 = input.expectedSha256;
-      return uploadSession({
-        fileName: input.fileName,
-        contentType: input.contentType,
-        expectedSizeBytes: input.expectedSizeBytes,
-        expectedSha256: submittedSha256,
-        classification: input.classification,
-        retention: input.retention,
-        metadata: input.metadata ?? {},
-      });
-    }),
-    uploadPart: vi.fn(async (session: ReturnType<typeof uploadSession>, _index: number, blob: Blob) =>
-      uploadSession({ ...session,
-        bytesReceived: session.bytesReceived + blob.size,
-        nextChunkIndex: session.nextChunkIndex + 1,
-      })),
-    completeUploadSession: vi.fn(async (session: ReturnType<typeof uploadSession>) => ({
-      tenantId: session.tenantId, principalId: session.principalId, artifactId: "artifact-1", fileName: session.fileName,
-      contentType: session.contentType, sizeBytes: session.expectedSizeBytes,
-      sha256: submittedSha256, objectReference: "objects/demo",
-      classification: session.classification, createdAt: "2026-11-05T00:00:00Z", expiresAt: "2026-12-05T00:00:00Z",
-      metadata: session.metadata,
-    })),
-    ...overrides,
-  }) as unknown as MediaOperationClient;
-  };
-
-  it.skipIf(!pinnedPreviewToolchainAvailable)(
-    "passes real local FFmpeg preview bytes through publishFinalRender with only synthetic authority and artifact ports",
-    async () => {
-      const parent = await mkdtemp(join(tmpdir(), "media-recorder-publish-preview-"));
-      const outputDir = join(parent, "preview");
-      const previewScript = resolve(import.meta.dirname, "../../../examples/recorder-mux-preview/preview.mjs");
-      const ffprobe = process.env.GHATANA_MEDIA_FFPROBE!;
-      try {
-        await execFileAsync(process.execPath, [previewScript, outputDir], { env: process.env });
-        const mediaBytes = new Uint8Array(await readFile(join(outputDir, "local-preview.mp4")));
-        const manifest = JSON.parse(await readFile(join(outputDir, "preview-manifest.json"), "utf8")) as {
-          readonly output: { readonly sha256: string; readonly contentType: string };
-        };
-        const { stdout } = await execFileAsync(ffprobe, [
-          "-v", "error", "-count_frames",
-          "-show_entries",
-          "format=format_name:stream=codec_type,codec_name,channels,sample_rate,nb_read_frames,r_frame_rate,avg_frame_rate,time_base,duration_ts,duration",
-          "-of", "json", join(outputDir, "local-preview.mp4"),
-        ]);
-        const observed = JSON.parse(stdout) as {
-          readonly format: { readonly format_name: string };
-          readonly streams: readonly {
-            readonly codec_type: string;
-            readonly channels?: number;
-            readonly sample_rate?: string;
-            readonly nb_read_frames?: string;
-            readonly r_frame_rate?: string;
-            readonly avg_frame_rate?: string;
-            readonly time_base?: string;
-            readonly duration_ts?: string;
-            readonly duration?: string;
-          }[];
-        };
-        const video = observed.streams.find((stream) => stream.codec_type === "video");
-        const audio = observed.streams.filter((stream) => stream.codec_type === "audio");
-        const subtitles = observed.streams.filter((stream) => stream.codec_type === "subtitle");
-        expect(video).toBeDefined();
-        expect(subtitles).toHaveLength(1);
-        const parseRational = (value: string | undefined) => {
-          const [numerator, denominator] = (value ?? "").split("/").map(Number);
-          if (!Number.isSafeInteger(numerator) || !Number.isSafeInteger(denominator)
-            || numerator! < 1 || denominator! < 1) {
-            throw new Error("FFprobe returned an invalid fixture clock");
-          }
-          return { numerator: numerator!, denominator: denominator! };
-        };
-        const frameRate = parseRational(video!.r_frame_rate);
-        const timeBase = parseRational(video!.time_base);
-        const durationTicks = Number(video!.duration_ts);
-        const captionEndTicks = Math.round(Number(subtitles[0]!.duration) * timeBase.denominator / timeBase.numerator);
-        expect(Number.isSafeInteger(durationTicks)).toBe(true);
-        expect(Number.isSafeInteger(captionEndTicks)).toBe(true);
-
-        const captionRef = "captions/local-fixture-preview@v1";
-        const syntheticPlan = orchestrateScenario(scenario({
-          scenarioId: "local-preview-fixture",
-          revision: "synthetic-v1",
-          actors: [],
-          scenes: [{
-            sceneId: "local-preview",
-            sourceRef: {
-              kind: "TERMINAL",
-              sourceIdentity: "local-fixture:recorder-mux-preview",
-              purposeRef: "purpose/local-fixture-only",
-              exactRightsScope: "rights/local-fixture-only",
-              sourceVersionRef: "local-fixture:recorder-mux-preview:v1",
-              secretsRef: "secrets/local-fixture-only",
-              frameClockRef: "clock/local-fixture-video-v1",
-            },
-            actorRefs: [],
-            narration: [],
-            captionRefs: [captionRef],
-            durationMillis: 1_000,
-          }],
-        }));
-        const syntheticRequest = {
-          ...request(),
-          renderId: "local-preview-fixture/v1",
-          plan: syntheticPlan,
-          frameRate,
-          variableFrameRate: video!.r_frame_rate !== video!.avg_frame_rate,
-          timeBase,
-          durationTicks,
-          captions: [{ captionRef, startTicks: 0, endTicks: captionEndTicks }],
-          creditRefs: [],
-          fileName: "local-preview.mp4",
-        };
-        const muxer = {
-          muxAndVerify: async () => ({
-            bytes: mediaBytes,
-            contentType: manifest.output.contentType,
-            probe: {
-              container: observed.format.format_name,
-              frameRate,
-              variableFrameRate: video!.r_frame_rate !== video!.avg_frame_rate,
-              timeBase,
-              durationTicks,
-              decodedFrameCount: Number(video!.nb_read_frames),
-              audioTrackCount: audio.length,
-              narrationTrackRefs: [],
-              captionTrackCount: subtitles.length,
-              captionTimings: [{ captionRef, startTicks: 0, endTicks: captionEndTicks }],
-              creditRefsIncluded: [],
-            },
-          }),
-        };
-        const fixtureAdmission = {
-          admit: async () => ({
-            status: "ADMITTED" as const,
-            decisionRefs: ["local-fixture-only:recorder-preview"],
-          }),
-        };
-        const client = fakeClient();
-
-        const result = await publishFinalRender(syntheticRequest, fixtureAdmission, muxer, client);
-
-        // PUBLISHED is the local function result for this fake client, not a canonical artifact claim.
-        expect(result).toMatchObject({
-          outcome: "PUBLISHED",
-          sha256: manifest.output.sha256,
-          artifact: { artifactId: "artifact-1" },
-        });
-        const createSession = (client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession;
-        expect(createSession.mock.calls[0]?.[0]).toMatchObject({
-          fileName: "local-preview.mp4",
-          contentType: "video/mp4",
-          expectedSizeBytes: mediaBytes.byteLength,
-          expectedSha256: manifest.output.sha256,
-          metadata: { operation: "media.recorder.final-render.v1" },
-        });
-        const uploadPart = (client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart;
-        expect(uploadPart).toHaveBeenCalledOnce();
-        const uploaded = uploadPart.mock.calls[0]?.[2] as Blob;
-        expect(new Uint8Array(await uploaded.arrayBuffer())).toEqual(mediaBytes);
-        expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-          .toHaveBeenCalledOnce();
-      } finally {
-        await rm(parent, { recursive: true, force: true });
-      }
-    },
-  );
-
-  it("fails closed when trusted codec/probe or canonical artifact client is absent", async () => {
-    const client = fakeClient();
-    const uncheckedMuxer = { muxAndVerify: vi.fn(muxer.muxAndVerify) };
-    await expect(publishFinalRender(request(), undefined, uncheckedMuxer, client))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect(uncheckedMuxer.muxAndVerify).not.toHaveBeenCalled();
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession).not.toHaveBeenCalled();
-  });
-
-  it("fails closed before authority or artifact effects when no codec/probe host is available", async () => {
-    const client = fakeClient();
-    const admission = { admit: vi.fn(admitted.admit) };
-
-    await expect(publishFinalRender(request(), admission, undefined, client)).resolves.toMatchObject({
-      outcome: "NOT_ADMITTED",
-      reason: expect.stringContaining("codec/probe"),
-    });
-
-    expect(admission.admit).not.toHaveBeenCalled();
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).not.toHaveBeenCalled();
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("snapshots caller-owned rational components once before validation and normalization", async () => {
-    let numeratorReads = 0;
-    let denominatorReads = 0;
-    const changingFrameRate = {
-      get numerator() { numeratorReads += 1; return 60; },
-      get denominator() { denominatorReads += 1; return denominatorReads === 1 ? 2 : 0; },
-    };
-    const client = fakeClient();
-
-    await expect(publishFinalRender({ ...request(), frameRate: changingFrameRate }, admitted, muxer, client))
-      .resolves.toMatchObject({ outcome: "PUBLISHED" });
-    expect(numeratorReads).toBe(1);
-    expect(denominatorReads).toBe(1);
-  });
-
-  it("rejects caption timing refs that are not declared by the scenario plan before any effect", async () => {
-    const client = fakeClient();
-    const admission = { admit: vi.fn(async () => ({ status: "ADMITTED" as const, decisionRefs: ["rights-decision/demo"] })) };
-    const mux = { muxAndVerify: vi.fn(async () => verifiedContainer()) };
-
-    await expect(publishFinalRender({
-      ...request(),
-      captions: [{ captionRef: "captions/unbound@v1", startTicks: 90_000, endTicks: 180_000 }],
-    }, admission, mux, client)).rejects.toThrowError(/not declared by the scenario plan/u);
-
-    expect(admission.admit).not.toHaveBeenCalled();
-    expect(mux.muxAndVerify).not.toHaveBeenCalled();
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("does not start authority, codec, or upload work for an already-aborted signal", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    const client = fakeClient();
-    const admission = { admit: vi.fn(async () => ({ status: "ADMITTED" as const, decisionRefs: ["rights-decision/demo"] })) };
-    const mux = { muxAndVerify: vi.fn(async () => verifiedContainer()) };
-
-    await expect(publishFinalRender(request(), admission, mux, client, controller.signal))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect(admission.admit).not.toHaveBeenCalled();
-    expect(mux.muxAndVerify).not.toHaveBeenCalled();
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("does not create an upload when cancellation occurs during muxing", async () => {
-    const controller = new AbortController();
-    const client = fakeClient();
-    const mux = { muxAndVerify: vi.fn(async () => {
-      controller.abort();
-      return verifiedContainer();
-    }) };
-
-    await expect(publishFinalRender(request(), admitted, mux, client, controller.signal))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect(mux.muxAndVerify).toHaveBeenCalledOnce();
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("does not create an upload when cancellation arrives during the pre-create authority recheck", async () => {
-    const controller = new AbortController();
-    let checks = 0;
-    const admission = { admit: vi.fn(async () => {
-      checks++;
-      if (checks === 2) controller.abort();
-      return { status: "ADMITTED" as const, decisionRefs: [`rights-decision/${checks}`] };
-    }) };
-    const client = fakeClient();
-
-    await expect(publishFinalRender(request(), admission, muxer, client, controller.signal))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED", reason: expect.stringContaining("cancelled") });
-    expect(checks).toBe(2);
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("does not dispatch a chunk when cancellation arrives during the pre-chunk authority recheck", async () => {
-    const controller = new AbortController();
-    let checks = 0;
-    const admission = { admit: vi.fn(async () => {
-      checks++;
-      if (checks === 3) controller.abort();
-      return { status: "ADMITTED" as const, decisionRefs: [`rights-decision/${checks}`] };
-    }) };
-    const client = fakeClient();
-
-    await expect(publishFinalRender(request(), admission, muxer, client, controller.signal))
-      .resolves.toMatchObject({ outcome: "PARTIAL_UPLOAD_NOT_FINALIZED", reason: expect.stringContaining("cancelled") });
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).not.toHaveBeenCalled();
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("does not complete an upload when cancellation arrives during the pre-completion authority recheck", async () => {
-    const controller = new AbortController();
-    let checks = 0;
-    const admission = { admit: vi.fn(async () => {
-      checks++;
-      if (checks === 4) controller.abort();
-      return { status: "ADMITTED" as const, decisionRefs: [`rights-decision/${checks}`] };
-    }) };
-    const client = fakeClient();
-
-    await expect(publishFinalRender(request(), admission, muxer, client, controller.signal))
-      .resolves.toMatchObject({ outcome: "PARTIAL_UPLOAD_NOT_FINALIZED", reason: expect.stringContaining("cancelled") });
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).toHaveBeenCalledOnce();
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("rejects unbounded or malformed authority references before mux dispatch", async () => {
-    const client = fakeClient();
-    const mux = { muxAndVerify: vi.fn(async () => verifiedContainer()) };
-    const excessiveRefs = { admit: async () => ({
-      status: "ADMITTED" as const,
-      decisionRefs: Array.from({ length: 65 }, (_, index) => `rights-decision/${index}`),
-    }) };
-
-    await expect(publishFinalRender(request(), excessiveRefs, mux, client))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect(mux.muxAndVerify).not.toHaveBeenCalled();
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("rejects probe timing drift before the canonical upload effect", async () => {
-    const client = fakeClient();
-    const badMuxer = { muxAndVerify: async () => ({
-      ...verifiedContainer(),
-      probe: { ...verifiedContainer().probe, durationTicks: 1_350_001 },
-    }) };
-    await expect(publishFinalRender(request(), admitted, badMuxer, client)).resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession).not.toHaveBeenCalled();
-  });
-
-  it("rejects decoded CFR frame counts that disagree with the declared rational duration", async () => {
-    const client = fakeClient();
-    const badMuxer = { muxAndVerify: async () => ({
-      ...verifiedContainer(),
-      probe: { ...verifiedContainer().probe, decodedFrameCount: 449 },
-    }) };
-
-    await expect(publishFinalRender(request(), admitted, badMuxer, client))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("rejects a CFR request whose rational duration does not imply an integer frame count before effects", async () => {
-    const client = fakeClient();
-    const admission = { admit: vi.fn(admitted.admit) };
-    const mux = { muxAndVerify: vi.fn(async () => verifiedContainer()) };
-
-    await expect(publishFinalRender({
-      ...request(),
-      durationTicks: 1,
-    }, admission, mux, client)).rejects.toThrowError(/positive integer frame count/u);
-
-    expect(admission.admit).not.toHaveBeenCalled();
-    expect(mux.muxAndVerify).not.toHaveBeenCalled();
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["video/mp4", "matroska,webm"],
-    ["video/quicktime", "matroska,webm"],
-    ["video/x-matroska", "mov,mp4,m4a,3gp,3g2,mj2"],
-    ["video/webm", "mov,mp4,m4a,3gp,3g2,mj2"],
-  ])("rejects disjoint container family %s / %s before upload", async (contentType, container) => {
-    const client = fakeClient();
-    const mislabeledMuxer = { muxAndVerify: async () => ({
-      ...verifiedContainer(),
-      contentType,
-      probe: { ...verifiedContainer().probe, container },
-    }) };
-
-    await expect(publishFinalRender(request(), admitted, mislabeledMuxer, client))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["video/mp4", "mov,mp4,m4a,3gp,3g2,mj2"],
-    ["video/quicktime", "mov,mp4,m4a,3gp,3g2,mj2"],
-    ["video/webm", "matroska,webm"],
-    ["video/x-matroska", "matroska,webm"],
-  ])("accepts known FFmpeg family alias %s / %s", async (contentType, container) => {
-    const client = fakeClient();
-    const compatibleMuxer = { muxAndVerify: async () => ({
-      ...verifiedContainer(),
-      contentType,
-      probe: { ...verifiedContainer().probe, container },
-    }) };
-
-    await expect(publishFinalRender(request(), admitted, compatibleMuxer, client))
-      .resolves.toMatchObject({ outcome: "PUBLISHED" });
-  });
-
-  it("rejects oversized container-family observations before upload", async () => {
-    const client = fakeClient();
-    const oversizedProbe = { muxAndVerify: async () => ({
-      ...verifiedContainer(),
-      probe: { ...verifiedContainer().probe, container: `mov,${"x".repeat(512)}` },
-    }) };
-
-    await expect(publishFinalRender(request(), admitted, oversizedProbe, client))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("rejects oversized probe observation arrays before traversing host data", async () => {
-    let indexedReads = 0;
-    const oversizedTrackRefs = new Proxy(new Array<string>(100_000), {
-      get(target, property, receiver) {
-        if (typeof property === "string" && /^\d+$/u.test(property)) indexedReads += 1;
-        return Reflect.get(target, property, receiver);
-      },
-    });
-    const badMuxer = { muxAndVerify: async () => ({
-      ...verifiedContainer(),
-      probe: { ...verifiedContainer().probe, narrationTrackRefs: oversizedTrackRefs },
-    }) };
-    const client = fakeClient();
-
-    await expect(publishFinalRender(request(), admitted, badMuxer, client))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect(indexedReads).toBe(0);
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("reads changing host array lengths once and traverses only the request-bound entries", async () => {
-    let lengthReads = 0;
-    let indexedReads = 0;
-    const changingLengthTrackRefs = new Proxy(["narration/intro@v1"], {
-      get(target, property, receiver) {
-        if (property === "length") {
-          lengthReads += 1;
-          return lengthReads === 1 ? 1 : 100_000;
-        }
-        if (typeof property === "string" && /^\d+$/u.test(property)) indexedReads += 1;
-        return Reflect.get(target, property, receiver);
-      },
-    });
-    const badMuxer = { muxAndVerify: async () => ({
-      ...verifiedContainer(),
-      probe: { ...verifiedContainer().probe, narrationTrackRefs: changingLengthTrackRefs },
-    }) };
-    const client = fakeClient();
-
-    await expect(publishFinalRender(request(), admitted, badMuxer, client))
-      .resolves.toMatchObject({ outcome: "PUBLISHED" });
-    expect(lengthReads).toBe(1);
-    expect(indexedReads).toBe(1);
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .toHaveBeenCalledTimes(1);
-  });
-
-  it("rejects an oversized host buffer before copying it", async () => {
-    let copyCalled = false;
-    const target = new Uint8Array([1]);
-    const oversized = new Proxy(target, {
-      get(buffer, property) {
-        if (property === "byteLength") return Number.MAX_SAFE_INTEGER;
-        if (property === "slice") {
-          return () => {
-            copyCalled = true;
-            return buffer.slice();
-          };
-        }
-        return Reflect.get(buffer, property, buffer);
-      },
-    });
-    const client = fakeClient();
-    const hostMuxer = { muxAndVerify: async () => verifiedContainer(oversized) };
-
-    await expect(publishFinalRender(request(), admitted, hostMuxer, client))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect(copyCalled).toBe(false);
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("rejects shared host bytes before upload so verified bytes cannot change during snapshotting", async () => {
-    const sharedBytes = new Uint8Array(new SharedArrayBuffer(3));
-    sharedBytes.set([1, 2, 3]);
-    const client = fakeClient();
-    const hostMuxer = {
-      muxAndVerify: async () => verifiedContainer(sharedBytes as unknown as Uint8Array<ArrayBuffer>),
-    };
-
-    await expect(publishFinalRender(request(), admitted, hostMuxer, client))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("snapshots host bytes and content type without invoking mutable adapter methods", async () => {
-    let sliceCalled = false;
-    let byteLengthReads = 0;
-    let contentTypeReads = 0;
-    const hostBytes = new Uint8Array([1, 2, 3]);
-    Object.defineProperty(hostBytes, "slice", {
-      value: () => {
-        sliceCalled = true;
-        return new Uint8Array(1024 * 1024);
-      },
-    });
-    Object.defineProperty(hostBytes, "byteLength", {
-      get: () => {
-        byteLengthReads += 1;
-        return 2;
-      },
-    });
-    const hostContainer = verifiedContainer(hostBytes);
-    Object.defineProperty(hostContainer, "contentType", {
-      get: () => {
-        contentTypeReads += 1;
-        return contentTypeReads === 1 ? "video/mp4" : "video/webm";
-      },
-    });
-    const client = fakeClient();
-
-    await expect(publishFinalRender(request(), admitted,
-      { muxAndVerify: async () => hostContainer }, client))
-      .resolves.toMatchObject({ outcome: "PUBLISHED" });
-    expect(sliceCalled).toBe(false);
-    expect(byteLengthReads).toBe(0);
-    expect(contentTypeReads).toBe(1);
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .toHaveBeenCalledWith(expect.objectContaining({ contentType: "video/mp4", expectedSizeBytes: 3 }), undefined);
-  });
-
-  it("rejects a forged scenario identity or lineage before authority or upload calls", async () => {
-    const client = fakeClient();
-    const admission = { admit: vi.fn(async () => ({ status: "ADMITTED" as const, decisionRefs: ["rights-decision/demo"] })) };
-    const input = request();
-    const forged = {
-      ...input,
-      plan: { ...input.plan, planIdentity: `${input.plan.planIdentity}tampered` },
-    };
-
-    await expect(publishFinalRender(forged, admission, muxer, client))
-      .rejects.toMatchObject({ code: "INVALID_SCENARIO" });
-    expect(admission.admit).not.toHaveBeenCalled();
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("rejects missing narration, caption-track, or credit inclusion observations", async () => {
-    for (const missing of [
-      { narrationTrackRefs: [] },
-      { captionTrackCount: 0 },
-      { creditRefsIncluded: [] },
-    ]) {
-      const client = fakeClient();
-      const noEvidenceMuxer = { muxAndVerify: async () => ({
-        ...verifiedContainer(), probe: { ...verifiedContainer().probe, ...missing },
-      }) };
-      await expect(publishFinalRender(request(), admitted, noEvidenceMuxer, client))
-        .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-      expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-        .not.toHaveBeenCalled();
-    }
-  });
-
-  it("rechecks rights after mux and before creating the canonical artifact", async () => {
-    let checks = 0;
-    const revokesAfterMux = { admit: async () => ({
-      status: ++checks === 1 ? "ADMITTED" as const : "NOT_ADMITTED" as const,
-      decisionRefs: checks === 1 ? ["rights-decision/demo"] : [],
-    }) };
-    const client = fakeClient();
-    await expect(publishFinalRender(request(), revokesAfterMux, muxer, client))
-      .resolves.toMatchObject({ outcome: "NOT_ADMITTED" });
-    expect(checks).toBe(2);
-    expect((client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("rechecks rights between chunks and leaves a revoked partial upload unfinalized", async () => {
-    const bigBytes = new Uint8Array(4 * 1024 * 1024 + 1);
-    let checks = 0;
-    const revokeOnSecondChunk = { admit: async () => ({
-      status: ++checks === 4 ? "NOT_ADMITTED" as const : "ADMITTED" as const,
-      decisionRefs: ["rights-decision/demo"],
-    }) };
-    const uploadPart = vi.fn(async (session: ReturnType<typeof uploadSession>, _index: number, blob: Blob) =>
-      uploadSession({ ...session,
-        bytesReceived: session.bytesReceived + blob.size,
-        nextChunkIndex: session.nextChunkIndex + 1,
-      }));
-    const client = fakeClient({ uploadPart });
-    await expect(publishFinalRender(request(), revokeOnSecondChunk,
-      { muxAndVerify: async () => verifiedContainer(bigBytes) }, client)).resolves.toMatchObject({
-      outcome: "PARTIAL_UPLOAD_NOT_FINALIZED", uploadId: "upload-1",
-    });
-    expect(checks).toBe(4);
-    expect(uploadPart).toHaveBeenCalledTimes(1);
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("rechecks rights immediately before completion", async () => {
-    let checks = 0;
-    const revokeBeforeComplete = { admit: async () => ({
-      status: ++checks === 4 ? "NOT_ADMITTED" as const : "ADMITTED" as const,
-      decisionRefs: ["rights-decision/demo"],
-    }) };
-    const client = fakeClient();
-    await expect(publishFinalRender(request(), revokeBeforeComplete, muxer, client)).resolves.toMatchObject({
-      outcome: "PARTIAL_UPLOAD_NOT_FINALIZED", uploadId: "upload-1",
-    });
-    expect(checks).toBe(4);
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("clones mux output before an asynchronous authority recheck can mutate it", async () => {
-    const muxBytes = new Uint8Array([1, 2, 3]);
-    let checks = 0;
-    const mutateDuringRecheck = { admit: async () => {
-      checks += 1;
-      if (checks === 2) muxBytes.fill(9);
-      return { status: "ADMITTED" as const, decisionRefs: [`rights-decision/${checks}`] };
-    } };
-    let uploadedBytes: number[] = [];
-    const client = fakeClient({
-      uploadPart: vi.fn(async (session: ReturnType<typeof uploadSession>, _index: number, blob: Blob) => {
-        uploadedBytes = [...new Uint8Array(await blob.arrayBuffer())];
-        return uploadSession({ ...session, bytesReceived: 3, nextChunkIndex: 1 });
-      }),
-    });
-    await expect(publishFinalRender(request(), mutateDuringRecheck,
-      { muxAndVerify: async () => verifiedContainer(muxBytes) }, client))
-      .resolves.toMatchObject({ outcome: "PUBLISHED" });
-    expect(uploadedBytes).toEqual([1, 2, 3]);
-  });
-
-  it("uploads the hashed byte snapshot even if the mux buffer slice method is replaced", async () => {
-    let uploadedBytes: number[] = [];
-    const client = fakeClient({
-      uploadPart: vi.fn(async (session: ReturnType<typeof uploadSession>, _index: number, blob: Blob) => {
-        uploadedBytes = [...new Uint8Array(await blob.arrayBuffer())];
-        return uploadSession({ ...session, bytesReceived: blob.size, nextChunkIndex: 1 });
-      }),
-    });
-    const replacedSlice = vi.spyOn(Uint8Array.prototype, "slice")
-      .mockImplementation(() => new Uint8Array([9, 9, 9]));
-    try {
-      await expect(publishFinalRender(request(), admitted, muxer, client))
-        .resolves.toMatchObject({ outcome: "PUBLISHED" });
-    } finally {
-      replacedSlice.mockRestore();
-    }
-    expect(uploadedBytes).toEqual([1, 2, 3]);
-  });
-
-  it("uses one duplicate fence for equivalent rational FPS and time-base inputs", async () => {
-    const client = fakeClient();
-    const firstRequest = request();
-    const secondRequest = {
-      ...request(),
-      frameRate: { denominator: 2, numerator: 60 },
-      timeBase: { denominator: 180_000, numerator: 2 },
-    };
-    const first = await publishFinalRender(firstRequest, admitted, muxer, client);
-    const second = await publishFinalRender(secondRequest, admitted, muxer, client);
-    expect(first).toMatchObject({ outcome: "PUBLISHED", artifact: { artifactId: "artifact-1" } });
-    expect(second).toMatchObject({ outcome: "PUBLISHED" });
-    const create = (client as unknown as { createUploadSession: ReturnType<typeof vi.fn> }).createUploadSession;
-    expect(create.mock.calls[0]![0].idempotencyKey).toBe(create.mock.calls[1]![0].idempotencyKey);
-    expect(create.mock.calls[0]![0].metadata.sourceLineage).toEqual(
-      firstRequest.plan.sceneRuns.map(({ sceneId, lineageId, sourceRevision }) => ({ sceneId, lineageId, sourceRevision })));
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).toHaveBeenCalledTimes(2);
-  });
-
-  it("preserves UNKNOWN after a chunk transport rejection without a canonical acknowledgement", async () => {
-    const client = fakeClient({
-      uploadPart: vi.fn(async () => { throw new Error("transport interruption"); }),
-    });
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN", uploadId: "upload-1",
-      reason: expect.stringContaining("chunk acknowledgement is missing"),
-    });
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession).not.toHaveBeenCalled();
-  });
-
-  it("does not dispatch render bytes when the created upload session binds another digest", async () => {
-    const client = fakeClient({
-      createUploadSession: vi.fn(async () => uploadSession({
-        expectedSha256: "b".repeat(64),
-      })),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("does not bind the verified render request"),
-    });
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).not.toHaveBeenCalled();
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("does not dispatch render bytes when the created upload session changes retention", async () => {
-    const client = fakeClient({
-      createUploadSession: vi.fn(async () => uploadSession({ retention: "P31D" })),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("does not bind the verified render request"),
-    });
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).not.toHaveBeenCalled();
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("accepts an equivalent ISO spelling for the created upload session retention", async () => {
-    const client = fakeClient();
-    const createSession = client.createUploadSession.bind(client);
-    (client as unknown as { createUploadSession: (input: Parameters<typeof createSession>[0]) => Promise<unknown> })
-      .createUploadSession = async (input) => ({ ...(await createSession(input)), retention: "PT720H" });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "PUBLISHED",
-      artifact: { artifactId: "artifact-1" },
-    });
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).toHaveBeenCalledOnce();
-  });
-
-  it("accepts the exact created session when JSON metadata object keys are reordered", async () => {
-    const reverseJsonKeys = (value: unknown): unknown => {
-      if (Array.isArray(value)) return value.map(reverseJsonKeys);
-      if (value !== null && typeof value === "object") {
-        return Object.fromEntries(Object.entries(value).reverse().map(([key, nested]) => [key, reverseJsonKeys(nested)]));
-      }
-      return value;
-    };
-    let submittedSha256 = "";
-    const client = fakeClient({
-      createUploadSession: vi.fn(async (input: {
-        readonly fileName: string;
-        readonly contentType: string;
-        readonly expectedSizeBytes: number;
-        readonly expectedSha256: string;
-        readonly classification: string;
-        readonly metadata?: Readonly<Record<string, unknown>>;
-      }) => {
-        submittedSha256 = input.expectedSha256;
-        return uploadSession({
-          fileName: input.fileName,
-          contentType: input.contentType,
-          expectedSizeBytes: input.expectedSizeBytes,
-          expectedSha256: input.expectedSha256,
-          classification: input.classification,
-          metadata: reverseJsonKeys(input.metadata),
-        });
-      }),
-      completeUploadSession: vi.fn(async (session: ReturnType<typeof uploadSession>) => ({
-        tenantId: session.tenantId, principalId: session.principalId, artifactId: "artifact-1",
-        fileName: session.fileName, contentType: session.contentType,
-        sizeBytes: session.expectedSizeBytes, sha256: submittedSha256, objectReference: "objects/demo",
-        classification: session.classification, createdAt: "2026-11-05T00:00:00Z",
-        expiresAt: "2026-12-05T00:00:00Z", metadata: reverseJsonKeys(session.metadata),
-      })),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "PUBLISHED",
-      artifact: { artifactId: "artifact-1" },
-    });
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).toHaveBeenCalledTimes(1);
-  });
-
-  it("preserves UNKNOWN when a dispatched chunk has no canonical acknowledgement", async () => {
-    const client = fakeClient({
-      uploadPart: vi.fn(async () => {
-        throw new MediaOperationAmbiguousError(
-          "/api/v1/artifacts/uploads/upload-1/chunks/0",
-          new Error("connection closed after dispatch"),
-        );
-      }),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("chunk acknowledgement is missing"),
-    });
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("preserves UNKNOWN when cancellation interrupts a dispatched chunk without its canonical acknowledgement", async () => {
-    const controller = new AbortController();
-    const client = fakeClient({
-      uploadPart: vi.fn(async () => {
-        controller.abort();
-        throw new MediaOperationAmbiguousError(
-          "/api/v1/artifacts/uploads/upload-1/chunks/0",
-          new Error("request cancelled after dispatch"),
-        );
-      }),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client, controller.signal)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("chunk acknowledgement is missing"),
-    });
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("keeps a confirmed chunk partial when cancellation arrives before canonical completion", async () => {
-    const controller = new AbortController();
-    const uploadPart = vi.fn(async (session: ReturnType<typeof uploadSession>, _index: number, blob: Blob) => {
-      const acknowledged = uploadSession({ ...session,
-        bytesReceived: session.bytesReceived + blob.size,
-        nextChunkIndex: session.nextChunkIndex + 1,
-      });
-      // The remote chunk effect is confirmed, but cancellation wins before the
-      // next authorization/completion boundary.
-      controller.abort();
-      return acknowledged;
-    });
-    const client = fakeClient({ uploadPart });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client, controller.signal)).resolves.toMatchObject({
-      outcome: "PARTIAL_UPLOAD_NOT_FINALIZED",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("cancelled"),
-    });
-    expect(uploadPart).toHaveBeenCalledOnce();
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("does not complete when the chunk receipt fails to confirm exact session progress", async () => {
-    const client = fakeClient({
-      uploadPart: vi.fn(async (session: ReturnType<typeof uploadSession>) =>
-        uploadSession({ ...session, bytesReceived: 2, nextChunkIndex: 1 })),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("does not confirm the exact upload session progress"),
-    });
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("validates the detached chunk ACK snapshot before using it for completion", async () => {
-    let tenantReads = 0;
-    const uploadPart = vi.fn(async (session: ReturnType<typeof uploadSession>, _index: number, blob: Blob) => {
-      const acknowledged = uploadSession({
-        ...session,
-        bytesReceived: session.bytesReceived + blob.size,
-        nextChunkIndex: session.nextChunkIndex + 1,
-      });
-      Object.defineProperty(acknowledged, "tenantId", {
-        enumerable: true,
-        get: () => {
-          tenantReads += 1;
-          return tenantReads === 1 ? "tenant-1" : "tenant-attacker";
-        },
-      });
-      return acknowledged;
-    });
-    const client = fakeClient({ uploadPart });
-
-    const result = await publishFinalRender(request(), admitted, muxer, client);
-
-    expect(result).toMatchObject({ outcome: "PUBLISHED", artifact: { tenantId: "tenant-1" } });
-    expect(tenantReads).toBe(1);
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> })
-      .completeUploadSession.mock.calls[0]?.[0]).toMatchObject({ tenantId: "tenant-1" });
-  });
-
-  it("keeps the validated upload identity when the client mutates its returned session during re-admission", async () => {
-    let clientOwnedSession: ReturnType<typeof uploadSession> | undefined;
-    let admissionChecks = 0;
-    const admission = { admit: vi.fn(async () => {
-      admissionChecks += 1;
-      if (admissionChecks === 3 && clientOwnedSession) {
-        clientOwnedSession.tenantId = "tenant-attacker";
-        clientOwnedSession.principalId = "principal-attacker";
-        clientOwnedSession.bytesReceived = 3;
-      }
-      return { status: "ADMITTED" as const, decisionRefs: [`rights-decision/${admissionChecks}`] };
-    }) };
-    const client = fakeClient({
-      createUploadSession: vi.fn(async (input: {
-        readonly fileName: string;
-        readonly contentType: string;
-        readonly expectedSizeBytes: number;
-        readonly expectedSha256: string;
-        readonly classification: string;
-        readonly metadata?: Readonly<Record<string, unknown>>;
-      }) => {
-        clientOwnedSession = uploadSession({
-          fileName: input.fileName,
-          contentType: input.contentType,
-          expectedSizeBytes: input.expectedSizeBytes,
-          expectedSha256: input.expectedSha256,
-          classification: input.classification,
-          metadata: input.metadata ?? {},
-        });
-        return clientOwnedSession;
-      }),
-      completeUploadSession: vi.fn(async (session: ReturnType<typeof uploadSession>) => ({
-        tenantId: session.tenantId,
-        principalId: session.principalId,
-        artifactId: "artifact-1",
-        fileName: session.fileName,
-        contentType: session.contentType,
-        sizeBytes: session.expectedSizeBytes,
-        sha256: session.expectedSha256,
-        objectReference: "objects/demo",
-        classification: session.classification,
-        createdAt: "2026-11-05T00:00:00Z",
-        expiresAt: "2026-12-05T00:00:00Z",
-        metadata: session.metadata,
-      })),
-    });
-    const uploadPart = (client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart;
-
-    await expect(publishFinalRender(request(), admission, muxer, client)).resolves.toMatchObject({ outcome: "PUBLISHED" });
-
-    expect(uploadPart).toHaveBeenCalledOnce();
-    expect(uploadPart.mock.calls[0]?.[0]).toMatchObject({
-      tenantId: "tenant-1",
-      principalId: "principal-1",
-      bytesReceived: 0,
-      nextChunkIndex: 0,
-    });
-  });
-
-  it("returns a detached frozen artifact receipt after validating completion", async () => {
-    let clientOwnedReceipt: Record<string, unknown> | undefined;
-    const client = fakeClient({
-      completeUploadSession: vi.fn(async (session: ReturnType<typeof uploadSession>) => {
-        clientOwnedReceipt = {
-          tenantId: session.tenantId,
-          principalId: session.principalId,
-          artifactId: "artifact-1",
-          fileName: session.fileName,
-          contentType: session.contentType,
-          sizeBytes: session.expectedSizeBytes,
-          sha256: session.expectedSha256,
-          objectReference: "objects/demo",
-          classification: session.classification,
-          createdAt: "2026-11-05T00:00:00Z",
-          expiresAt: "2026-12-05T00:00:00Z",
-          metadata: JSON.parse(JSON.stringify(session.metadata)) as Record<string, unknown>,
-        };
-        return clientOwnedReceipt;
-      }),
-    });
-
-    const result = await publishFinalRender(request(), admitted, muxer, client);
-    expect(result.outcome).toBe("PUBLISHED");
-    if (result.outcome !== "PUBLISHED" || !clientOwnedReceipt) throw new Error("expected published receipt");
-    const verifiedSha256 = clientOwnedReceipt.sha256;
-    clientOwnedReceipt.artifactId = "artifact-rebound";
-    clientOwnedReceipt.sha256 = "f".repeat(64);
-    (clientOwnedReceipt.metadata as Record<string, unknown>).operation = "tampered";
-
-    expect(result.artifact.artifactId).toBe("artifact-1");
-    expect(result.artifact.sha256).toBe(verifiedSha256);
-    expect(result.artifact.metadata).toMatchObject({ operation: "media.recorder.final-render.v1" });
-    expect(Object.isFrozen(result.artifact)).toBe(true);
-    expect(Object.isFrozen(result.artifact.metadata)).toBe(true);
-  });
-
-  it("keeps completion finality unknown when the receipt cannot be safely snapshotted", async () => {
-    const client = fakeClient({
-      completeUploadSession: vi.fn(async (session: ReturnType<typeof uploadSession>) => {
-        const metadata: Record<string, unknown> = {};
-        metadata.self = metadata;
-        return {
-          tenantId: session.tenantId,
-          principalId: session.principalId,
-          artifactId: "artifact-1",
-          fileName: session.fileName,
-          contentType: session.contentType,
-          sizeBytes: session.expectedSizeBytes,
-          sha256: session.expectedSha256,
-          objectReference: "objects/demo",
-          classification: session.classification,
-          createdAt: "2026-11-05T00:00:00Z",
-          expiresAt: "2026-12-05T00:00:00Z",
-          metadata,
-        };
-      }),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("completion acknowledgement is missing"),
-    });
-  });
-
-  it("does not publish when the completed artifact receipt changes upload scope", async () => {
-    const client = fakeClient({
-      completeUploadSession: vi.fn(async (session: ReturnType<typeof uploadSession>) => ({
-        tenantId: "tenant-other", principalId: session.principalId, artifactId: "artifact-1",
-        fileName: session.fileName, contentType: session.contentType, sizeBytes: session.expectedSizeBytes,
-        sha256: session.expectedSha256, objectReference: "objects/demo", classification: session.classification,
-        createdAt: "2026-11-05T00:00:00Z", expiresAt: "2026-12-05T00:00:00Z", metadata: session.metadata,
-      })),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("upload scope"),
-    });
-  });
-
-  it.each([
-    ["artifact ID", { artifactId: " " }],
-    ["object reference", { objectReference: "" }],
-  ])("does not publish when the completed artifact receipt has no %s", async (_label, invalidIdentity) => {
-    const client = fakeClient({
-      completeUploadSession: vi.fn(async (session: ReturnType<typeof uploadSession>) => ({
-        tenantId: session.tenantId, principalId: session.principalId, artifactId: "artifact-1",
-        fileName: session.fileName, contentType: session.contentType, sizeBytes: session.expectedSizeBytes,
-        sha256: session.expectedSha256, objectReference: "objects/demo", classification: session.classification,
-        createdAt: "2026-11-05T00:00:00Z", expiresAt: "2026-12-05T00:00:00Z", metadata: session.metadata,
-        ...invalidIdentity,
-      })),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("canonical artifact receipt does not identify"),
-    });
-  });
-
-  it("does not dispatch or complete when a resumed session chunk index contradicts its byte offset", async () => {
-    const client = fakeClient({
-      createUploadSession: vi.fn(async (input: {
-        readonly expectedSha256: string;
-        readonly metadata?: Readonly<Record<string, unknown>>;
-      }) => uploadSession({
-        expectedSha256: input.expectedSha256,
-        metadata: input.metadata ?? {},
-        bytesReceived: 3,
-        nextChunkIndex: 0,
-      })),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("resume position"),
-    });
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).not.toHaveBeenCalled();
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("rejects a negative aligned resume offset before dispatch", async () => {
-    const client = fakeClient({
-      createUploadSession: vi.fn(async (input: {
-        readonly expectedSha256: string;
-        readonly metadata?: Readonly<Record<string, unknown>>;
-      }) => uploadSession({
-        expectedSha256: input.expectedSha256,
-        metadata: input.metadata ?? {},
-        bytesReceived: -4 * 1024 * 1024,
-        nextChunkIndex: -1,
-      })),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("resume position"),
-    });
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).not.toHaveBeenCalled();
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
-  });
-
-  it("rejects a negative resume chunk index before dispatch", async () => {
-    const client = fakeClient({
-      createUploadSession: vi.fn(async (input: {
-        readonly expectedSha256: string;
-        readonly metadata?: Readonly<Record<string, unknown>>;
-      }) => uploadSession({
-        expectedSha256: input.expectedSha256,
-        metadata: input.metadata ?? {},
-        bytesReceived: 0,
-        nextChunkIndex: -1,
-      })),
-    });
-
-    await expect(publishFinalRender(request(), admitted, muxer, client)).resolves.toMatchObject({
-      outcome: "OUTCOME_UNKNOWN",
-      uploadId: "upload-1",
-      reason: expect.stringContaining("resume position"),
-    });
-    expect((client as unknown as { uploadPart: ReturnType<typeof vi.fn> }).uploadPart).not.toHaveBeenCalled();
-    expect((client as unknown as { completeUploadSession: ReturnType<typeof vi.fn> }).completeUploadSession)
-      .not.toHaveBeenCalled();
   });
 });

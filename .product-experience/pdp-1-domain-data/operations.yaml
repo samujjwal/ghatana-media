@@ -5945,6 +5945,7 @@ individualOperationContracts:
                         - TEXT_TO_SPEECH
                         - VISION
                         - MULTIMODAL
+                        - RENDER
                     providerId:
                       oneOf:
                         - *a1_scope_1_scope_1_scope_1_scope_1_scope_1
@@ -6012,6 +6013,244 @@ individualOperationContracts:
                               type: string
                               minLength: 1
                               maxLength: 1048576
+                        - type: object
+                          additionalProperties: false
+                          required: [outputVersionRefs, recorderRenderResult]
+                          properties:
+                            outputVersionRefs:
+                              type: array
+                              minItems: 1
+                              maxItems: 1
+                              items:
+                                type: string
+                                format: opaque-versioned-reference
+                                minLength: 1
+                                maxLength: 384
+                            recorderRenderResult:
+                              type: object
+                              additionalProperties: false
+                              required:
+                                - schemaVersion
+                                - requestId
+                                - requestFingerprint
+                                - logicalJobId
+                                - jobRevisionRef
+                                - sourceSnapshotId
+                                - sourceSnapshotDigest
+                                - exactSourceVersionRefs
+                                - resolvedPlanRef
+                                - resolvedPlanVersionRef
+                                - renderProfileRef
+                                - renderProfileVersionRef
+                                - expectedOutputSlotRef
+                                - artifactVersionRef
+                                - contentDigest
+                                - registrationReceiptRef
+                                - decoderProbeEvidenceRef
+                                - purposeBinding
+                                - sourceRightsDecisionRefs
+                                - resultAuthorityRef
+                              properties:
+                                schemaVersion:
+                                  const: media.recorder.render-result.v2
+                                requestId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                requestFingerprint:
+                                  type: string
+                                  pattern: ^[a-f0-9]{64}$
+                                logicalJobId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                jobRevisionRef:
+                                  type: object
+                                  additionalProperties: false
+                                  required: [tenantId, jobId, revision]
+                                  properties:
+                                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                    jobId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                    revision:
+                                      type: integer
+                                      minimum: 1
+                                sourceSnapshotId:
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 256
+                                sourceSnapshotDigest:
+                                  type: string
+                                  pattern: ^sha256:[a-f0-9]{64}$
+                                exactSourceVersionRefs:
+                                  type: array
+                                  minItems: 1
+                                  items:
+                                    type: object
+                                    additionalProperties: false
+                                    required: [tenantId, artifactId, versionId]
+                                    properties:
+                                      tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                      artifactId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                      versionId:
+                                        type: string
+                                        format: opaque-version-id
+                                        minLength: 1
+                                        maxLength: 128
+                                resolvedPlanRef:
+                                  type: object
+                                  additionalProperties: false
+                                  required: [tenantId, planId]
+                                  properties:
+                                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                    planId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                resolvedPlanVersionRef:
+                                  type: object
+                                  additionalProperties: false
+                                  required: [tenantId, planId, fingerprint]
+                                  properties:
+                                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                    planId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                    fingerprint:
+                                      type: string
+                                      pattern: ^sha256:[a-f0-9]{64}$
+                                renderProfileRef:
+                                  type: string
+                                  format: versioned-profile-reference
+                                  minLength: 1
+                                  maxLength: 384
+                                renderProfileVersionRef:
+                                  type: object
+                                  additionalProperties: false
+                                  required: [profileRef, profileVersion, profileVersionRef, configurationDigest]
+                                  properties:
+                                    profileRef:
+                                      type: string
+                                      format: versioned-profile-reference
+                                      minLength: 1
+                                      maxLength: 384
+                                    profileVersion:
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 128
+                                    profileVersionRef:
+                                      type: string
+                                      format: opaque-versioned-reference
+                                      minLength: 1
+                                      maxLength: 512
+                                    configurationDigest:
+                                      type: string
+                                      pattern: ^sha256:[a-f0-9]{64}$
+                                expectedOutputSlotRef:
+                                  type: string
+                                  format: opaque-versioned-reference
+                                  minLength: 1
+                                  maxLength: 384
+                                artifactVersionRef:
+                                  type: object
+                                  additionalProperties: false
+                                  required: [artifactId, versionId]
+                                  properties:
+                                    artifactId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                    versionId:
+                                      type: string
+                                      format: opaque-version-id
+                                      minLength: 1
+                                      maxLength: 128
+                                contentDigest:
+                                  type: string
+                                  pattern: ^[a-f0-9]{64}$
+                                registrationReceiptRef:
+                                  type: object
+                                  additionalProperties: false
+                                  required: [owner, tenantId, jobId, attemptNumber, artifactVersionRef]
+                                  properties:
+                                    owner:
+                                      const: media_processing_attempt_outputs
+                                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                    jobId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                    attemptNumber:
+                                      type: integer
+                                      minimum: 1
+                                    artifactVersionRef:
+                                      type: object
+                                      additionalProperties: false
+                                      required: [artifactId, versionId]
+                                      properties:
+                                        artifactId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                        versionId:
+                                          type: string
+                                          format: opaque-version-id
+                                          minLength: 1
+                                          maxLength: 128
+                                decoderProbeEvidenceRef:
+                                  type: string
+                                  format: opaque-versioned-reference
+                                  minLength: 1
+                                  maxLength: 384
+                                purposeBinding:
+                                  type: object
+                                  additionalProperties: false
+                                  required: [purpose, purposeRef]
+                                  properties:
+                                    purpose:
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 240
+                                    purposeRef:
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 256
+                                sourceRightsDecisionRefs:
+                                  type: array
+                                  minItems: 1
+                                  items:
+                                    type: object
+                                    additionalProperties: false
+                                    required:
+                                      - authorityId
+                                      - decisionId
+                                      - exactSourceArtifactVersionRef
+                                      - purpose
+                                      - verifiedAt
+                                      - expiresAt
+                                      - revocationEpoch
+                                    properties:
+                                      authorityId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                      decisionId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                      exactSourceArtifactVersionRef:
+                                        type: object
+                                        additionalProperties: false
+                                        required: [tenantId, artifactId, versionId]
+                                        properties:
+                                          tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                          artifactId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                          versionId:
+                                            type: string
+                                            format: opaque-version-id
+                                            minLength: 1
+                                            maxLength: 128
+                                      purpose:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 240
+                                      verifiedAt: *a2_scope_1_scope_1_scope_1_scope_1_scope_1
+                                      expiresAt: *a2_scope_1_scope_1_scope_1_scope_1_scope_1
+                                      revocationEpoch:
+                                        type: integer
+                                        minimum: 0
+                                resultAuthorityRef:
+                                  type: object
+                                  additionalProperties: false
+                                  required: [owner, tenantId, jobId, revision, attemptNumber, fencingToken]
+                                  properties:
+                                    owner:
+                                      const: media_processing_jobs
+                                    tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                    jobId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                    revision:
+                                      type: integer
+                                      minimum: 1
+                                    attemptNumber:
+                                      type: integer
+                                      minimum: 1
+                                    fencingToken:
+                                      type: integer
+                                      minimum: 1
+                              invariant: The owner serializer preserves every declared field. Bind requestId and requestFingerprint to the stored job; logicalJobId and jobRevisionRef to job.jobId, tenantId and version; exactSourceVersionRefs in manifest order and sourceSnapshotDigest to the immutable accepted snapshot; resolvedPlanRef/resolvedPlanVersionRef and renderProfileRef/renderProfileVersionRef to the accepted versions; expectedOutputSlotRef to the single required recorder slot; outputVersionRefs to exactly the canonical ref for artifactVersionRef; artifactVersionRef and contentDigest to the one registered immutable output; registrationReceiptRef.artifactVersionRef to artifactVersionRef; decoderProbeEvidenceRef to successful independent decode/profile-probe evidence for that same attempt; purposeBinding to the accepted purpose and purposeRef; sourceRightsDecisionRefs one-to-one and in source order with exactSourceVersionRefs and the persisted purposeBinding. Bind registrationReceiptRef and resultAuthorityRef to the same attemptNumber; resultAuthorityRef tenantId/jobId/revision to the current job and jobRevisionRef; and resultAuthorityRef.fencingToken to that attempt's completed fence. Revalidate the source-rights authority at read time against the recorded purpose, validity interval and current revocation epoch at readObservation.observedAt; expired, revoked, missing or mismatched authority is not current and cannot yield PUBLISHED.
                     failureCode:
                       oneOf:
                         - type: string
@@ -6056,6 +6295,7 @@ individualOperationContracts:
                         - EFFECT_MAY_BE_ACTIVE
                         - OUTCOME_UNKNOWN
                         - OUTPUT_REGISTRATION_UNVERIFIED
+                        - PUBLISHED
                         - CONTINUATION_FINALITY_UNVERIFIED
                         - CANCELLATION_EFFECTS_UNFENCED
                     canonicalStateMapping:
@@ -6099,6 +6339,26 @@ individualOperationContracts:
                                 registration and no executing attempt.
                             canonicalStateRef:
                               not: {}
+                        - type: object
+                          additionalProperties: false
+                          required:
+                            - sourceStatus
+                            - disposition
+                            - reason
+                            - canonicalStateRef
+                          properties:
+                            sourceStatus:
+                              const: COMPLETED
+                            disposition:
+                              const: EXACT_CANONICAL_STATE
+                            reason:
+                              const: RENDER completion is canonical only when the typed recorder result is
+                                joined to the exact request, job revision, successful attempt fence,
+                                immutable source and plan/profile versions, required output slot, registered
+                                artifact digest, decode/probe evidence, current per-source rights decisions,
+                                and result authority.
+                            canonicalStateRef:
+                              const: .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED
                         - type: object
                           additionalProperties: false
                           required:
@@ -6152,6 +6412,26 @@ individualOperationContracts:
                                 required by PDP-1 COMPLETED.
                             canonicalStateRef:
                               not: {}
+                        - type: object
+                          additionalProperties: false
+                          required:
+                            - sourceStatus
+                            - disposition
+                            - reason
+                            - canonicalStateRef
+                          properties:
+                            sourceStatus:
+                              const: COMPLETED
+                            disposition:
+                              const: EXACT_CANONICAL_STATE
+                            reason:
+                              const: RENDER completion is canonical only when the typed recorder result is
+                                joined to the exact request, job revision, successful attempt fence,
+                                immutable source and plan/profile versions, required output slot, registered
+                                artifact digest, decode/probe evidence, current per-source rights decisions,
+                                and result authority.
+                            canonicalStateRef:
+                              const: .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED
                         - type: object
                           additionalProperties: false
                           required:
@@ -6257,9 +6537,36 @@ individualOperationContracts:
                     properties:
                       job:
                         properties:
+                          jobType:
+                            not:
+                              const: RENDER
+                          result:
+                            required:
+                              - recorderRenderResult
+                        required:
+                          - jobType
+                          - result
+                    required:
+                      - job
+                  then:
+                    properties:
+                      job:
+                        properties:
+                          result:
+                            not:
+                              required:
+                                - recorderRenderResult
+                - if:
+                    properties:
+                      job:
+                        properties:
+                          jobType:
+                            not:
+                              const: RENDER
                           status:
                             const: COMPLETED
                         required:
+                          - jobType
                           - status
                     required:
                       - job
@@ -6275,6 +6582,95 @@ individualOperationContracts:
                                 const: COMPLETED
                               disposition:
                                 const: NOT_MAPPED_RUNTIME_ONLY
+                - if:
+                    properties:
+                      job:
+                        properties:
+                          jobType:
+                            const: RENDER
+                          status:
+                            const: COMPLETED
+                          result:
+                            required:
+                              - recorderRenderResult
+                        required:
+                          - jobType
+                          - status
+                          - result
+                    required:
+                      - job
+                  then:
+                    properties:
+                      readObservation:
+                        properties:
+                          effectFinality:
+                            const: PUBLISHED
+                          canonicalStateMapping:
+                            properties:
+                              sourceStatus:
+                                const: COMPLETED
+                              disposition:
+                                const: EXACT_CANONICAL_STATE
+                              canonicalStateRef:
+                                const: .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED
+                - if:
+                    properties:
+                      job:
+                        properties:
+                          jobType:
+                            const: RENDER
+                          status:
+                            const: COMPLETED
+                          result:
+                            not:
+                              required:
+                                - recorderRenderResult
+                        required:
+                          - jobType
+                          - status
+                          - result
+                    required:
+                      - job
+                  then:
+                    properties:
+                      readObservation:
+                        properties:
+                          effectFinality:
+                            const: OUTPUT_REGISTRATION_UNVERIFIED
+                          canonicalStateMapping:
+                            properties:
+                              sourceStatus:
+                                const: COMPLETED
+                              disposition:
+                                const: NOT_MAPPED_RUNTIME_ONLY
+                              canonicalStateRef:
+                                not: {}
+                - if:
+                    properties:
+                      job:
+                        properties:
+                          jobType:
+                            const: RENDER
+                          status:
+                            not:
+                              const: COMPLETED
+                          result:
+                            required:
+                              - recorderRenderResult
+                        required:
+                          - jobType
+                          - status
+                          - result
+                    required:
+                      - job
+                  then:
+                    properties:
+                      job:
+                        properties:
+                          result:
+                            not:
+                              required:
+                                - recorderRenderResult
                 - if:
                     properties:
                       job:
@@ -18292,12 +18688,23 @@ ownerDefinedOperationContracts:
           partialSuccessAllowed: false
           deliveryIncluded: false
         exactResultBindings:
-          required: [requestId, requestFingerprint, logicalJobId, jobRevisionRef, sourceSnapshotId, sourceSnapshotDigest, exactSourceVersionRefs, resolvedPlanRef, resolvedPlanVersionRef, renderProfileRef, renderProfileVersionRef, expectedOutputSlotRef, artifactVersionRef, contentDigest, registrationReceiptRef, decoderProbeEvidenceRef, currentRightsDecisionRef, resultAuthorityRef]
+          resultSchemaVersion: media.recorder.render-result.v2
+          required: [schemaVersion, requestId, requestFingerprint, logicalJobId, jobRevisionRef, sourceSnapshotId, sourceSnapshotDigest, exactSourceVersionRefs, resolvedPlanRef, resolvedPlanVersionRef, renderProfileRef, renderProfileVersionRef, expectedOutputSlotRef, artifactVersionRef, contentDigest, registrationReceiptRef, decoderProbeEvidenceRef, purposeBinding, sourceRightsDecisionRefs, resultAuthorityRef]
           identityRule: Every result and receipt joins to the original request, job, source snapshot, exact plan/profile versions, and required slot; a stale fence cannot publish or return success.
+          attemptFenceRule: registrationReceiptRef.attemptNumber and resultAuthorityRef.attemptNumber identify the same successful LOCAL_RENDER attempt; resultAuthorityRef.fencingToken is the exact completed fence for that attempt and jobRevisionRef.
+          rightsRule: purposeBinding is the exact persisted submit-render purpose and purposeRef; sourceRightsDecisionRefs are one-to-one, ordered with exactSourceVersionRefs, bind each exact source version and purpose, and are revalidated for expiry and revocation by the owner at every readback.
+        inspectJobResultBinding:
+          operationRef: media.operation-slice.inspect-job
+          operationVersion: 1
+          readbackResultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
+          resultPath: job.result.recorderRenderResult
+          appliesOnlyWhen: jobType=RENDER-and-status=COMPLETED
+          otherJobs: preserve-the-existing-generic-inspect-job-projection
+          missingOrInvalidRecorderResult: OUTPUT_REGISTRATION_UNVERIFIED-and-NOT_MAPPED_RUNTIME_ONLY
         terminalFinality:
-          publishedRequires: [required-slot-produced, immutable-artifact-registered, matching-content-digest, independent-decode-and-probe, authoritative-current-job-and-rights-readback]
+          publishedRequires: [required-slot-produced, exact-request-and-job-revision-join, exact-completed-attempt-and-fencing-join, exact-source-plan-profile-and-output-slot-join, immutable-artifact-registered, matching-content-digest, independent-decode-and-probe, current-per-source-rights-at-observedAt, authoritative-resultAuthorityRef-readback]
           admissionOnly: [durableAdmissionReceipt, http-response, codec-return, upload-session-acknowledgment, uncommitted-bytes]
-          unknownBehavior: Preserve OUTCOME_UNKNOWN and reconcile the original request and exact receipts before any retry.
+          unknownBehavior: Preserve OUTCOME_UNKNOWN and RECONCILING as distinct non-final states; neither maps to PUBLISHED, and the original request and exact receipts are reconciled before any retry.
         authorityBoundary: This recorder specialization does not assert runtime admission, owner acceptance, independent review, legal source rights, delivery, or release qualification.
       effectSemantics: Create one logical render job for the exact immutable source
         snapshot and selected render profile; no source revision mutation or

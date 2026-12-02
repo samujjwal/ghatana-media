@@ -21,11 +21,8 @@ import {
   MediaOperationAmbiguousError,
   MediaOperationNotAdmittedError,
   type MediaOperationClient,
-  type CanonicalMediaArtifactObservation,
   type CanonicalMediaClassification,
-  type CanonicalMediaUploadSessionObservation,
 } from "./operations.js";
-import { sameMediaRetention } from "./retention-duration.js";
 
 export interface ScenarioActor {
   readonly actorId: string;
@@ -987,23 +984,50 @@ function parseCanonicalRenderJobSubmitResponse(
   const rawOutcome = (value as Record<string, unknown>).outcome;
   const fields = submission.directRequestFields;
   if (rawOutcome === "REQUEST_ACKNOWLEDGED") {
-    const receipt = renderJobRecord(value, "job.submit.v1 ACK", [
-      "outcome", "operationRef", "operationVersion", "requestId", "requestFingerprint", "jobId",
-      "canonicalStatus", "observationLocation", "replayDisposition", "acceptedAt",
+    const admission = renderJobRecord(value, "submit-render admission ACK", [
+      "operationRef", "operationVersion", "outcome", "requestId", "requestFingerprint", "logicalJobId",
+      "canonicalStatus", "sourceSnapshotDigest", "renderProfileRef", "renderProfileVersionRef",
+      "durableAdmissionReceipt",
     ]);
-    const fingerprint = renderJobDigest(receipt.requestFingerprint, "job.submit.v1 ACK.requestFingerprint");
-    const jobId = renderJobText(receipt.jobId, "job.submit.v1 ACK.jobId", 128, RENDER_JOB_OPAQUE_ID);
-    const observation = renderJobRecord(receipt.observationLocation, "job.submit.v1 ACK.observationLocation",
+    const fingerprint = renderJobDigest(admission.requestFingerprint,
+      "submit-render admission ACK.requestFingerprint");
+    const durableReceipt = renderJobRecord(admission.durableAdmissionReceipt,
+      "submit-render admission ACK.durableAdmissionReceipt", [
+        "outcome", "operationRef", "operationVersion", "requestId", "requestFingerprint", "jobId",
+        "canonicalStatus", "observationLocation", "replayDisposition", "acceptedAt",
+      ]);
+    const durableFingerprint = renderJobDigest(durableReceipt.requestFingerprint,
+      "durableAdmissionReceipt.requestFingerprint");
+    const jobId = renderJobText(admission.logicalJobId, "submit-render admission ACK.logicalJobId",
+      128, RENDER_JOB_OPAQUE_ID);
+    const receiptJobId = renderJobText(durableReceipt.jobId, "durableAdmissionReceipt.jobId",
+      128, RENDER_JOB_OPAQUE_ID);
+    const observation = renderJobRecord(durableReceipt.observationLocation,
+      "durableAdmissionReceipt.observationLocation",
       ["operationRef", "jobId", "observedAt"]);
-    if (receipt.outcome !== "REQUEST_ACKNOWLEDGED" || receipt.operationRef !== RENDER_JOB_SUBMIT_OPERATION
-      || receipt.operationVersion !== 1 || receipt.requestId !== submission.requestId
-      || receipt.canonicalStatus !== "QUEUED"
-      || (receipt.replayDisposition !== "NEW_LOGICAL_REQUEST" && receipt.replayDisposition !== "SAME_REQUEST_REPLAY")
+    const snapshotDigest = renderJobDigest(admission.sourceSnapshotDigest,
+      "submit-render admission ACK.sourceSnapshotDigest");
+    const renderProfileRef = renderJobText(admission.renderProfileRef,
+      "submit-render admission ACK.renderProfileRef", 384);
+    const renderProfileVersionRef = renderJobText(admission.renderProfileVersionRef,
+      "submit-render admission ACK.renderProfileVersionRef", 384);
+    if (admission.operationRef !== RENDER_ACTION_OPERATION || admission.operationVersion !== 1
+      || admission.outcome !== "REQUEST_ACKNOWLEDGED" || admission.requestId !== submission.requestId
+      || admission.canonicalStatus !== "QUEUED"
+      || snapshotDigest !== fields.sourceSnapshot.snapshotDigest
+      || renderProfileRef !== fields.renderProfileRef
+      || renderProfileVersionRef !== submission.profile.profileVersionRef
+      || durableReceipt.outcome !== "REQUEST_ACKNOWLEDGED"
+      || durableReceipt.operationRef !== RENDER_JOB_SUBMIT_OPERATION || durableReceipt.operationVersion !== 1
+      || durableReceipt.requestId !== submission.requestId || durableFingerprint !== fingerprint
+      || durableReceipt.canonicalStatus !== "QUEUED" || receiptJobId !== jobId
+      || (durableReceipt.replayDisposition !== "NEW_LOGICAL_REQUEST"
+        && durableReceipt.replayDisposition !== "SAME_REQUEST_REPLAY")
       || observation.operationRef !== "media.operation-slice.inspect-job" || observation.jobId !== jobId) {
-      throw new TypeError("Canonical job.submit.v1 ACK does not match the submitted render identity.");
+      throw new TypeError("Canonical submit-render admission does not match its durable job receipt or request.");
     }
-    renderJobDateTime(observation.observedAt, "job.submit.v1 ACK.observationLocation.observedAt");
-    renderJobDateTime(receipt.acceptedAt, "job.submit.v1 ACK.acceptedAt");
+    renderJobDateTime(observation.observedAt, "durableAdmissionReceipt.observationLocation.observedAt");
+    renderJobDateTime(durableReceipt.acceptedAt, "durableAdmissionReceipt.acceptedAt");
     return freezeRenderValue({
       operationRef: RENDER_ACTION_OPERATION,
       operationVersion: 1,
@@ -1012,10 +1036,10 @@ function parseCanonicalRenderJobSubmitResponse(
       requestFingerprint: fingerprint,
       logicalJobId: jobId,
       canonicalStatus: "QUEUED",
-      sourceSnapshotDigest: fields.sourceSnapshot.snapshotDigest,
-      renderProfileRef: fields.renderProfileRef,
-      renderProfileVersionRef: submission.profile.profileVersionRef,
-      durableAdmissionReceipt: JSON.parse(JSON.stringify(receipt)) as unknown,
+      sourceSnapshotDigest: snapshotDigest,
+      renderProfileRef,
+      renderProfileVersionRef,
+      durableAdmissionReceipt: JSON.parse(JSON.stringify(durableReceipt)) as unknown,
     });
   }
   if (rawOutcome === "UNKNOWN_OUTCOME") {
@@ -1120,39 +1144,10 @@ export interface FinalRenderMuxAndProbePort {
   muxAndVerify(request: FinalRenderRequest, signal?: AbortSignal): Promise<RenderedContainer>;
 }
 
-/** Number of frames implied by an exact CFR duration and rational clocks. */
-function expectedConstantFrameCount(
-  frameRate: RenderRational,
-  timeBase: RenderRational,
-  durationTicks: number,
-): number | undefined {
-  const numerator = BigInt(durationTicks) * BigInt(timeBase.numerator) * BigInt(frameRate.numerator);
-  const denominator = BigInt(timeBase.denominator) * BigInt(frameRate.denominator);
-  if (denominator <= 0n || numerator <= 0n || numerator % denominator !== 0n) return undefined;
-  const frames = numerator / denominator;
-  if (frames < 1n || frames > BigInt(Number.MAX_SAFE_INTEGER)) return undefined;
-  return Number(frames);
+export interface FinalRenderPublishResult {
+  readonly outcome: "NOT_ADMITTED";
+  readonly reason: string;
 }
-
-export type FinalRenderPublishResult =
-  | { readonly outcome: "PUBLISHED"; readonly artifact: CanonicalMediaArtifactObservation; readonly sha256: string }
-  | { readonly outcome: "NOT_ADMITTED"; readonly reason: string }
-  | { readonly outcome: "PARTIAL_UPLOAD_NOT_FINALIZED"; readonly reason: string; readonly uploadId: string }
-  | { readonly outcome: "OUTCOME_UNKNOWN"; readonly reason: string; readonly uploadId?: string };
-
-const MAX_RENDER_BYTES = 1_073_741_824;
-const UINT8_ARRAY_BYTE_LENGTH_GETTER = Object.getOwnPropertyDescriptor(
-  Object.getPrototypeOf(Uint8Array.prototype),
-  "byteLength",
-)?.get;
-const UINT8_ARRAY_BUFFER_GETTER = Object.getOwnPropertyDescriptor(
-  Object.getPrototypeOf(Uint8Array.prototype),
-  "buffer",
-)?.get;
-const UINT8_ARRAY_SET = Uint8Array.prototype.set;
-const RENDER_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
-const MAX_RENDER_AUTHORITY_REFS_PER_CHECK = 64;
-const MAX_RENDER_AUTHORITY_REFS_TOTAL = 256;
 
 function freezeRenderValue<T>(value: T): T {
   if (value && typeof value === "object" && !Object.isFrozen(value)) {
@@ -1162,584 +1157,20 @@ function freezeRenderValue<T>(value: T): T {
   return value;
 }
 
-/** JSON object key order is not part of the canonical metadata value. */
-function sameRenderJson(actual: unknown, expected: unknown): boolean {
-  if (Object.is(actual, expected)) return true;
-  if (actual === null || expected === null || typeof actual !== "object" || typeof expected !== "object") {
-    return false;
-  }
-  if (Array.isArray(actual) || Array.isArray(expected)) {
-    return Array.isArray(actual) && Array.isArray(expected) && actual.length === expected.length
-      && actual.every((value, index) => sameRenderJson(value, expected[index]));
-  }
-  const actualRecord = actual as Record<string, unknown>;
-  const expectedRecord = expected as Record<string, unknown>;
-  const actualKeys = Object.keys(actualRecord);
-  const expectedKeys = Object.keys(expectedRecord);
-  return actualKeys.length === expectedKeys.length
-    && actualKeys.every((key) => Object.hasOwn(expectedRecord, key)
-      && sameRenderJson(actualRecord[key], expectedRecord[key]));
-}
-
-function normalizeRenderRational(value: RenderRational, field: string): RenderRational {
-  if (!value || typeof value !== "object") {
-    throw new ScenarioError("INVALID_SCENARIO", `${field} must be a positive rational`);
-  }
-  let numerator: number;
-  let denominator: number;
-  try {
-    // Request values can be caller-owned accessors/proxies. Snapshot each
-    // component exactly once so validation and normalization share one value.
-    numerator = value.numerator;
-    denominator = value.denominator;
-  } catch {
-    throw new ScenarioError("INVALID_SCENARIO", `${field} must be a positive rational`);
-  }
-  if (!Number.isSafeInteger(numerator) || numerator < 1
-    || !Number.isSafeInteger(denominator) || denominator < 1) {
-    throw new ScenarioError("INVALID_SCENARIO", `${field} must be a positive rational`);
-  }
-  let a = numerator;
-  let b = denominator;
-  while (b !== 0) {
-    const remainder = a % b;
-    a = b;
-    b = remainder;
-  }
-  numerator /= a;
-  denominator /= a;
-  return { numerator, denominator };
-}
-
-function validateAndSnapshotRenderRequest(request: FinalRenderRequest): FinalRenderRequest {
-  requireText(request.renderId, "renderId");
-  if (!request.plan || request.plan.dryRunOnly !== true) {
-    throw new ScenarioError("INVALID_SCENARIO", "render plan must be a validated scenario plan");
-  }
-  assertBoundedSceneRuns(request.plan, "prior");
-  if (request.plan.sceneRuns.length < 1 || request.plan.sceneRuns.length > MAX_SCENES) {
-    throw new ScenarioError("INVALID_SCENARIO", `render plan must contain 1..${MAX_SCENES} scenes`);
-  }
-  requireText(request.plan.scenarioId, "plan.scenarioId");
-  requireText(request.plan.revision, "plan.revision");
-  if (typeof request.plan.planIdentity !== "string" || request.plan.planIdentity.trim().length === 0
-    || request.plan.planIdentity.length > MAX_PLAN_IDENTITY_CHARS + 256
-    || request.plan.planIdentity !== request.plan.planIdentity.trim()) {
-    throw new ScenarioError("INVALID_SCENARIO", "plan.planIdentity must be canonical and bounded");
-  }
-
-  // Rebuild the plan from its typed materialization. A caller-supplied digest,
-  // lineage ID, or partial scene object is not accepted as proof of the plan.
-  const actorsById = new Map<string, ScenarioActor>();
-  for (const [index, run] of request.plan.sceneRuns.entries()) {
-    if (!Array.isArray(run.actorBindings) || run.actorBindings.length > MAX_ACTORS
-      || !Array.isArray(run.narration) || run.narration.length > MAX_SCENE_NARRATION_CUES
-      || !Array.isArray(run.captionRefs) || run.captionRefs.length > MAX_SCENE_CAPTION_REFS) {
-      throw new ScenarioError("INVALID_SCENARIO", `plan.sceneRuns[${index}] exceeds bounded actor, narration, or caption inputs`);
-    }
-    for (const [actorIndex, actor] of run.actorBindings.entries()) {
-      if (!actor || typeof actor !== "object") {
-        throw new ScenarioError("INVALID_SCENARIO", `plan.sceneRuns[${index}].actorBindings[${actorIndex}] must be an object`);
-      }
-      const actorId = requireText(actor.actorId, `plan.sceneRuns[${index}].actorBindings[${actorIndex}].actorId`);
-      const role = requireText(actor.role, `plan.sceneRuns[${index}].actorBindings[${actorIndex}].role`);
-      const existing = actorsById.get(actorId);
-      if (existing && existing.role !== role) {
-        throw new ScenarioError("INVALID_SCENARIO", `actor ${actorId} has inconsistent roles across render scenes`);
-      }
-      actorsById.set(actorId, { actorId, role });
-    }
-  }
-  const canonicalPlan = orchestrateScenario({
-    scenarioId: request.plan.scenarioId,
-    revision: request.plan.revision,
-    actors: [...actorsById.values()],
-    scenes: request.plan.sceneRuns.map((run) => ({
-      sceneId: run.sceneId,
-      sourceRef: run.capturePlan,
-      actorRefs: run.actorBindings.map((actor) => actor.actorId),
-      narration: run.narration,
-      captionRefs: run.captionRefs,
-      durationMillis: run.durationMillis,
-    })),
-  });
-  if (canonicalPlan.planIdentity !== request.plan.planIdentity
-    || canonicalPlan.sceneRuns.some((run, index) => run.lineageId !== request.plan.sceneRuns[index]?.lineageId
-      || run.sourceRevision !== request.plan.sceneRuns[index]?.sourceRevision)) {
-    throw new ScenarioError("INVALID_SCENARIO", "render plan identity or scene lineage does not match its materialized inputs");
-  }
-
-  const frameRate = normalizeRenderRational(request.frameRate, "frameRate");
-  const timeBase = normalizeRenderRational(request.timeBase, "timeBase");
-  if (!Number.isSafeInteger(request.durationTicks) || request.durationTicks < 1) {
-    throw new ScenarioError("INVALID_SCENARIO", "durationTicks must be a positive safe integer");
-  }
-  if (typeof request.variableFrameRate !== "boolean") {
-    throw new ScenarioError("INVALID_SCENARIO", "variableFrameRate must be a boolean");
-  }
-  if (!request.variableFrameRate
-    && expectedConstantFrameCount(frameRate, timeBase, request.durationTicks) === undefined) {
-    throw new ScenarioError("INVALID_SCENARIO",
-      "constant-frame-rate duration must resolve to a positive integer frame count from its rational clocks");
-  }
-  if (!Array.isArray(request.captions) || request.captions.length > 4096) {
-    throw new ScenarioError("INVALID_SCENARIO", "captions must contain at most 4096 timed cues");
-  }
-  const seenCaptionRefs = new Set<string>();
-  const plannedCaptionRefs = new Set(canonicalPlan.sceneRuns.flatMap((run) => run.captionRefs));
-  const captions = request.captions.map((caption, index) => {
-    const ref = requireText(caption.captionRef, `captions[${index}].captionRef`);
-    if (seenCaptionRefs.has(ref)) throw new ScenarioError("INVALID_SCENARIO", `duplicate captionRef: ${ref}`);
-    if (!plannedCaptionRefs.has(ref)) {
-      throw new ScenarioError("INVALID_SCENARIO", `captions[${index}].captionRef is not declared by the scenario plan`);
-    }
-    seenCaptionRefs.add(ref);
-    if (!Number.isSafeInteger(caption.startTicks) || !Number.isSafeInteger(caption.endTicks)
-      || caption.startTicks < 0 || caption.endTicks <= caption.startTicks
-      || caption.endTicks > request.durationTicks) {
-      throw new ScenarioError("INVALID_SCENARIO", `captions[${index}] is outside the render timebase`);
-    }
-    return { captionRef: ref, startTicks: caption.startTicks, endTicks: caption.endTicks };
-  });
-  const captionsByStart = [...captions].sort((left, right) =>
-    left.startTicks < right.startTicks ? -1 : left.startTicks > right.startTicks ? 1
-      : left.endTicks < right.endTicks ? -1 : left.endTicks > right.endTicks ? 1 : 0);
-  for (let index = 1; index < captionsByStart.length; index += 1) {
-    if (captionsByStart[index]!.startTicks < captionsByStart[index - 1]!.endTicks) {
-      throw new ScenarioError("INVALID_SCENARIO", "caption cues must not overlap in the render timebase");
-    }
-  }
-  if (!Array.isArray(request.creditRefs) || request.creditRefs.length > 256) {
-    throw new ScenarioError("INVALID_SCENARIO", "creditRefs must contain at most 256 references");
-  }
-  const creditsSeen = new Set<string>();
-  const creditRefs = request.creditRefs.map((refValue, index) => {
-    const ref = requireText(refValue, `creditRefs[${index}]`);
-    if (creditsSeen.has(ref)) throw new ScenarioError("INVALID_SCENARIO", `duplicate creditRef: ${ref}`);
-    creditsSeen.add(ref);
-    return ref;
-  });
-  if (request.classification !== "PUBLIC" && request.classification !== "INTERNAL"
-    && request.classification !== "CONFIDENTIAL" && request.classification !== "RESTRICTED") {
-    throw new ScenarioError("INVALID_SCENARIO", "classification is outside the canonical media enum");
-  }
-  const snapshot: FinalRenderRequest = {
-    renderId: request.renderId,
-    plan: canonicalPlan,
-    frameRate,
-    variableFrameRate: request.variableFrameRate,
-    timeBase,
-    durationTicks: request.durationTicks,
-    captions,
-    creditRefs,
-    fileName: requireText(request.fileName, "fileName"),
-    retention: requireText(request.retention, "retention"),
-    classification: request.classification,
-  };
-  return freezeRenderValue(snapshot);
-}
-
-function stableRenderIdentity(request: FinalRenderRequest): string {
-  return JSON.stringify([
-    request.renderId,
-    request.plan.planIdentity,
-    request.plan.sceneRuns.map((run) => [run.sceneId, run.lineageId, run.sourceRevision]),
-    [request.frameRate.numerator, request.frameRate.denominator],
-    request.variableFrameRate,
-    [request.timeBase.numerator, request.timeBase.denominator],
-    request.durationTicks,
-    request.captions.map(({ captionRef, startTicks, endTicks }) => [captionRef, startTicks, endTicks]),
-    request.creditRefs,
-    request.fileName,
-    request.retention,
-    request.classification,
-  ]);
-}
-
-/** Compare a chunk receipt to the exact immutable session that authorized dispatch. */
-function sameUploadSessionIdentity(
-  actual: CanonicalMediaUploadSessionObservation,
-  expected: CanonicalMediaUploadSessionObservation,
-): boolean {
-  return actual.uploadId === expected.uploadId
-    && actual.tenantId === expected.tenantId
-    && actual.principalId === expected.principalId
-    && actual.fileName === expected.fileName
-    && actual.contentType === expected.contentType
-    && actual.expectedSizeBytes === expected.expectedSizeBytes
-    && actual.expectedSha256 === expected.expectedSha256
-    && actual.classification === expected.classification
-    && sameMediaRetention(actual.retention, expected.retention)
-    && actual.createdAt === expected.createdAt
-    && actual.expiresAt === expected.expiresAt
-    && sameRenderJson(actual.metadata, expected.metadata);
-}
-
-/** Keep adapter-owned session objects from changing across later awaits. */
-function snapshotUploadSession(
-  session: CanonicalMediaUploadSessionObservation,
-): CanonicalMediaUploadSessionObservation {
-  return freezeRenderValue(JSON.parse(JSON.stringify(session)) as CanonicalMediaUploadSessionObservation);
-}
-
-/** Keep the validated final receipt stable after returning it to the caller. */
-function snapshotArtifactObservation(
-  artifact: CanonicalMediaArtifactObservation,
-): CanonicalMediaArtifactObservation {
-  return freezeRenderValue(JSON.parse(JSON.stringify(artifact)) as CanonicalMediaArtifactObservation);
-}
-
-/** Copy an adapter-owned array using one observed length and an explicit bound. */
-function copyExactHostArray<T>(value: unknown, expectedLength: number): T[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const length: unknown = value.length;
-  if (!Number.isSafeInteger(length) || length !== expectedLength) return undefined;
-  const copy: T[] = [];
-  for (let index = 0; index < expectedLength; index += 1) copy.push(value[index] as T);
-  return copy;
-}
-
-/** Copy host bytes without invoking an adapter-owned slice/species implementation. */
-function copyBoundedHostBytes(value: unknown): Uint8Array | undefined {
-  try {
-    if (!(value instanceof Uint8Array)) return undefined;
-    if (!UINT8_ARRAY_BYTE_LENGTH_GETTER || !UINT8_ARRAY_BUFFER_GETTER) return undefined;
-    const length = Reflect.apply(UINT8_ARRAY_BYTE_LENGTH_GETTER, value, []) as number;
-    if (!Number.isSafeInteger(length) || length < 1 || length > MAX_RENDER_BYTES) return undefined;
-    const buffer = Reflect.apply(UINT8_ARRAY_BUFFER_GETTER, value, []) as ArrayBufferLike;
-    // A SharedArrayBuffer can change while the host snapshot is copied, making
-    // the verified probe observations apply to different bytes than uploaded.
-    if (typeof SharedArrayBuffer !== "undefined" && buffer instanceof SharedArrayBuffer) return undefined;
-    const copy = new Uint8Array(length);
-    // Use captured intrinsics so adapter-owned properties cannot run and the
-    // bounded copy stays on the engine's native typed-array path.
-    Reflect.apply(UINT8_ARRAY_SET, copy, [value]);
-    return copy;
-  } catch {
-    // Detached/proxied host buffers are invalid observations, not escaping failures.
-    return undefined;
-  }
-}
-
-/** Reject clearly disjoint ffprobe container families; format names are not exact MIME proof. */
-function containerFamilyCompatible(container: string, contentType: string): boolean {
-  if (container.length > 256) return false;
-  const formats = new Set(container.toLowerCase().split(",").map((format) => format.trim()).filter(Boolean));
-  const subtype = contentType.slice("video/".length).toLowerCase();
-  const families: Readonly<Record<string, readonly string[]>> = {
-    mp4: ["mov", "mp4"],
-    quicktime: ["mov", "mp4"],
-    webm: ["matroska", "webm"],
-    "x-matroska": ["matroska", "webm"],
-  };
-  const familyFormats = families[subtype];
-  if (!familyFormats) return false;
-  const knownFamilies: readonly (readonly string[])[] = [
-    ["mov", "mp4"],
-    ["matroska", "webm"],
-  ];
-  const observedFamilies = knownFamilies.filter((family) => family.some((format) => formats.has(format)));
-  return observedFamilies.length === 1
-    && observedFamilies[0]?.length === familyFormats.length
-    && observedFamilies[0]?.every((format) => familyFormats.includes(format)) === true;
-}
-
-/** Snapshot and compare probe observations without serializing host-owned values. */
-function probeMatchesRequest(
-  probe: RenderedContainer["probe"],
-  request: FinalRenderRequest,
-  narrationRefs: readonly string[],
-  contentType: string,
-): boolean {
-  try {
-    if (!probe || typeof probe !== "object") return false;
-    const container = probe.container;
-    const frameRate = probe.frameRate;
-    const variableFrameRate = probe.variableFrameRate;
-    const timeBase = probe.timeBase;
-    const durationTicks = probe.durationTicks;
-    const decodedFrameCount = probe.decodedFrameCount;
-    const audioTrackCount = probe.audioTrackCount;
-    const captionTrackCount = probe.captionTrackCount;
-    const narrationRefsValue = probe.narrationTrackRefs;
-    const captionTimingsValue = probe.captionTimings;
-    const creditRefsValue = probe.creditRefsIncluded;
-    const observedNarrationRefs = copyExactHostArray<unknown>(narrationRefsValue, narrationRefs.length);
-    const observedCaptionTimings = copyExactHostArray<unknown>(captionTimingsValue, request.captions.length);
-    const observedCreditRefs = copyExactHostArray<unknown>(creditRefsValue, request.creditRefs.length);
-    if (!observedNarrationRefs || !observedCaptionTimings || !observedCreditRefs
-      || typeof container !== "string" || container.trim().length === 0
-      || !containerFamilyCompatible(container, contentType)
-      || !frameRate || !timeBase
-      || frameRate.numerator !== request.frameRate.numerator
-      || frameRate.denominator !== request.frameRate.denominator
-      || variableFrameRate !== request.variableFrameRate
-      || timeBase.numerator !== request.timeBase.numerator
-      || timeBase.denominator !== request.timeBase.denominator
-      || durationTicks !== request.durationTicks
-      || !Number.isSafeInteger(decodedFrameCount) || decodedFrameCount < 1
-      || (!request.variableFrameRate
-        && decodedFrameCount !== expectedConstantFrameCount(request.frameRate, request.timeBase, request.durationTicks))
-      || !Number.isSafeInteger(audioTrackCount) || audioTrackCount < 0
-      || (narrationRefs.length > 0 && audioTrackCount < 1)
-      || !Number.isSafeInteger(captionTrackCount) || captionTrackCount < 0
-      || (request.captions.length > 0 && captionTrackCount < 1)) return false;
-    for (let index = 0; index < narrationRefs.length; index += 1) {
-      if (observedNarrationRefs[index] !== narrationRefs[index]) return false;
-    }
-    for (let index = 0; index < request.captions.length; index += 1) {
-      const observed = observedCaptionTimings[index];
-      const expected = request.captions[index];
-      if (!observed || typeof observed !== "object" || !expected) return false;
-      const item = observed as Record<string, unknown>;
-      const captionRef = item.captionRef;
-      const startTicks = item.startTicks;
-      const endTicks = item.endTicks;
-      if (captionRef !== expected.captionRef || startTicks !== expected.startTicks
-        || endTicks !== expected.endTicks) return false;
-    }
-    for (let index = 0; index < request.creditRefs.length; index += 1) {
-      if (observedCreditRefs[index] !== request.creditRefs[index]) return false;
-    }
-    return true;
-  } catch {
-    // Proxies/getters supplied by an unavailable or hostile host adapter are
-    // invalid observations, not an exception that escapes the typed boundary.
-    return false;
-  }
-}
 
 /**
- * Publishes only bytes returned by the admitted mux+decoder/probe host port.
- * The canonical upload's declared idempotency key is stable for the same
- * validated render request. Runtime replay guarantees remain unqualified;
- * this function never retries an ambiguous mutation. Incomplete uploads are
- * deliberately never finalized as artifacts.
+ * @deprecated Direct client-side rendering and upload cannot establish the canonical job claim or terminal
+ * result readback. This compatibility entry point fails closed until publication is driven by that host flow.
  */
 export async function publishFinalRender(
-  request: FinalRenderRequest,
-  admission: FinalRenderAdmissionPort | undefined,
-  muxer: FinalRenderMuxAndProbePort | undefined,
-  artifactClient: MediaOperationClient | undefined,
-  signal?: AbortSignal,
+  _request: FinalRenderRequest,
+  _admission: FinalRenderAdmissionPort | undefined,
+  _muxer: FinalRenderMuxAndProbePort | undefined,
+  _artifactClient: MediaOperationClient | undefined,
+  _signal?: AbortSignal,
 ): Promise<FinalRenderPublishResult> {
-  const safeRequest = validateAndSnapshotRenderRequest(request);
-  if (signal?.aborted) {
-    return { outcome: "NOT_ADMITTED", reason: "render publication was cancelled before authority or codec work began" };
-  }
-  if (!admission || !muxer || !artifactClient) {
-    return { outcome: "NOT_ADMITTED", reason: "trusted render authority, codec/probe, and canonical artifact client are required" };
-  }
-  const admittedRefs = new Set<string>();
-  const checkAdmission = async (): Promise<boolean> => {
-    try {
-      const decision: RenderAdmissionDecision = await admission.admit(safeRequest);
-      if (decision.status !== "ADMITTED" || !Array.isArray(decision.decisionRefs)
-        || decision.decisionRefs.length === 0
-        || decision.decisionRefs.length > MAX_RENDER_AUTHORITY_REFS_PER_CHECK) {
-        return false;
-      }
-      const refs = decision.decisionRefs.map((ref) => {
-        if (typeof ref !== "string" || ref.trim().length === 0 || ref.length > 384 || ref !== ref.trim()) {
-          throw new TypeError("render authority reference is invalid");
-        }
-        return ref;
-      });
-      const combinedRefs = new Set([...admittedRefs, ...refs]);
-      if (combinedRefs.size > MAX_RENDER_AUTHORITY_REFS_TOTAL) return false;
-      for (const ref of refs) admittedRefs.add(ref);
-      return true;
-    } catch {
-      return false;
-    }
+  return {
+    outcome: "NOT_ADMITTED",
+    reason: "direct publication is disabled; submit through the canonical render job and await its terminal result readback",
   };
-  if (!await checkAdmission()) {
-    return { outcome: "NOT_ADMITTED", reason: "render rights or source authority did not admit this request" };
-  }
-  if (signal?.aborted) {
-    return { outcome: "NOT_ADMITTED", reason: "render publication was cancelled before codec work began" };
-  }
-
-  let rendered: RenderedContainer;
-  try {
-    rendered = await muxer.muxAndVerify(safeRequest, signal);
-  } catch {
-    return { outcome: "NOT_ADMITTED", reason: signal?.aborted
-      ? "render publication was cancelled during codec work"
-      : "qualified mux/decoder verification is unavailable or failed" };
-  }
-  if (signal?.aborted) {
-    return { outcome: "NOT_ADMITTED", reason: "render publication was cancelled before artifact upload began" };
-  }
-  // Detach from caller/adapter-owned memory before any further await.
-  if (!rendered || typeof rendered !== "object") {
-    return { outcome: "NOT_ADMITTED", reason: "muxer did not return a bounded verified video container" };
-  }
-  let contentType: string;
-  let bytes: Uint8Array | undefined;
-  try {
-    contentType = rendered.contentType;
-    if (typeof contentType !== "string" || !/^video\/[a-z0-9.+-]+$/u.test(contentType)) {
-      return { outcome: "NOT_ADMITTED", reason: "muxer did not return a bounded verified video container" };
-    }
-    // Inspect the byte bound once, then copy only that many indexed bytes.
-    // Calling host-owned slice() could invoke an overridden implementation or
-    // species constructor and allocate outside the checked bound.
-    bytes = copyBoundedHostBytes(rendered.bytes);
-  } catch {
-    return { outcome: "NOT_ADMITTED", reason: "muxer did not return a bounded verified video container" };
-  }
-  if (!bytes) {
-    return { outcome: "NOT_ADMITTED", reason: "muxer did not return a bounded verified video container" };
-  }
-  const narrationRefs = [...new Set(safeRequest.plan.sceneRuns.flatMap((run) => run.narration.map((cue) => cue.trackRef)))];
-  let probeIsValid = false;
-  try {
-    probeIsValid = probeMatchesRequest(rendered.probe, safeRequest, narrationRefs, contentType);
-  } catch {
-    // Includes revoked proxies encountered while obtaining the probe object.
-  }
-  if (!probeIsValid) {
-    return { outcome: "NOT_ADMITTED", reason: "decoder/probe or mux observations do not prove requested frame timing, narration, caption track/timing, or credit inclusion" };
-  }
-
-  let sha256: string;
-  let identityDigest: string;
-  try {
-    sha256 = await sha256Hex(bytes);
-    identityDigest = await sha256Hex(new TextEncoder().encode(stableRenderIdentity(safeRequest)));
-  } catch {
-    // Hashing is a required precondition for binding the canonical upload to
-    // these exact verified bytes. If the runtime digest provider is unavailable,
-    // fail before creating an upload session and preserve the typed boundary.
-    return { outcome: "NOT_ADMITTED", reason: "render digest verification is unavailable" };
-  }
-  const idempotencyKey = `media-render-v1-${identityDigest}`;
-  let uploadId: string | undefined;
-  let completionStarted = false;
-  let chunkDispatchAwaitingAck = false;
-  try {
-    if (signal?.aborted) {
-      return { outcome: "NOT_ADMITTED", reason: "render publication was cancelled before canonical artifact creation" };
-    }
-    if (!await checkAdmission()) {
-      return { outcome: "NOT_ADMITTED", reason: "render authority was denied or unavailable before canonical artifact creation" };
-    }
-    if (signal?.aborted) {
-      return { outcome: "NOT_ADMITTED", reason: "render publication was cancelled before canonical artifact creation" };
-    }
-    const uploadMetadata = freezeRenderValue({
-      operation: "media.recorder.final-render.v1",
-      renderIdentitySha256: identityDigest,
-      sourceLineage: safeRequest.plan.sceneRuns.map((run) => ({
-        sceneId: run.sceneId, lineageId: run.lineageId, sourceRevision: run.sourceRevision,
-      })),
-      authorityDecisionRefs: [...admittedRefs],
-      frameRate: safeRequest.frameRate,
-      variableFrameRate: safeRequest.variableFrameRate,
-      timeBase: safeRequest.timeBase,
-      durationTicks: safeRequest.durationTicks,
-      captions: safeRequest.captions,
-      creditRefs: safeRequest.creditRefs,
-    });
-    const createdSession = await artifactClient.createUploadSession({
-      fileName: safeRequest.fileName,
-      contentType,
-      expectedSizeBytes: bytes.byteLength,
-      expectedSha256: sha256,
-      classification: safeRequest.classification,
-      retention: safeRequest.retention,
-      metadata: uploadMetadata,
-      idempotencyKey,
-    }, signal);
-    // The client owns its returned object. Detach immediately so a later
-    // awaited admission check cannot rewrite the identity we validated.
-    let session = snapshotUploadSession(createdSession);
-    uploadId = session.uploadId;
-    if (session.status !== "OPEN") {
-      return { outcome: "OUTCOME_UNKNOWN", reason: "idempotent upload session is not open; read canonical state before replay", uploadId };
-    }
-    if (session.fileName !== safeRequest.fileName || session.contentType !== contentType
-      || session.expectedSizeBytes !== bytes.byteLength || session.expectedSha256 !== sha256
-      || session.classification !== safeRequest.classification
-      || !sameMediaRetention(session.retention, safeRequest.retention)
-      || !sameRenderJson(session.metadata, uploadMetadata)) {
-      return { outcome: "OUTCOME_UNKNOWN", reason: "canonical upload session does not bind the verified render request; inspect state before replay", uploadId };
-    }
-    let offset = session.bytesReceived;
-    let chunkIndex = session.nextChunkIndex;
-    const expectedChunkIndex = Math.ceil(offset / RENDER_UPLOAD_CHUNK_BYTES);
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset > bytes.byteLength
-      || (offset !== bytes.byteLength && offset % RENDER_UPLOAD_CHUNK_BYTES !== 0)
-      || !Number.isSafeInteger(chunkIndex) || chunkIndex < 0 || chunkIndex !== expectedChunkIndex) {
-      return { outcome: "OUTCOME_UNKNOWN", reason: "canonical upload resume position does not align with a verified chunk boundary", uploadId };
-    }
-    while (offset < bytes.byteLength) {
-      if (!await checkAdmission()) {
-        return { outcome: "PARTIAL_UPLOAD_NOT_FINALIZED", reason: "render authority was denied or unavailable before a chunk dispatch", uploadId };
-      }
-      if (signal?.aborted) {
-        return { outcome: "PARTIAL_UPLOAD_NOT_FINALIZED", reason: "render publication was cancelled before a chunk dispatch", uploadId };
-      }
-      const end = Math.min(offset + RENDER_UPLOAD_CHUNK_BYTES, bytes.byteLength);
-      // Preserve the exact pre-dispatch receipt; an adapter may mutate its
-      // session object while handling the request, so never compare against
-      // that same mutable reference after awaiting the chunk effect.
-      const dispatchedSession = JSON.parse(JSON.stringify(session)) as CanonicalMediaUploadSessionObservation;
-      chunkDispatchAwaitingAck = true;
-      // Copy directly from the exact private byte snapshot that was hashed
-      // above. Do not dispatch through replaceable slice/subarray methods or
-      // typed-array species hooks that could produce different bytes.
-      const chunk = new Uint8Array(end - offset);
-      for (let index = offset; index < end; index += 1) chunk[index - offset] = bytes[index]!;
-      const acknowledgedSession = await artifactClient.uploadPart(session, chunkIndex,
-        new Blob([chunk], { type: "application/octet-stream" }), { signal });
-      chunkDispatchAwaitingAck = false;
-      let acknowledgedSnapshot: CanonicalMediaUploadSessionObservation;
-      try {
-        // Validate and retain the same detached observation. Reading the
-        // adapter-owned ACK once for validation and again for snapshotting
-        // could accept one identity, then carry a different one into completion.
-        acknowledgedSnapshot = snapshotUploadSession(acknowledgedSession);
-      } catch {
-        return { outcome: "OUTCOME_UNKNOWN", reason: "canonical chunk acknowledgement could not be snapshotted; read upload state before replay", uploadId };
-      }
-      if (acknowledgedSnapshot.status !== "OPEN"
-        || !sameUploadSessionIdentity(acknowledgedSnapshot, dispatchedSession)
-        || acknowledgedSnapshot.bytesReceived !== end
-        || acknowledgedSnapshot.nextChunkIndex !== chunkIndex + 1) {
-        return { outcome: "OUTCOME_UNKNOWN", reason: "canonical chunk acknowledgement does not confirm the exact upload session progress", uploadId };
-      }
-      // Keep the validated receipt detached from the adapter before the next
-      // admission check or completion call can yield control.
-      session = acknowledgedSnapshot;
-      offset = end;
-      chunkIndex += 1;
-    }
-    if (!await checkAdmission()) {
-      return { outcome: "PARTIAL_UPLOAD_NOT_FINALIZED", reason: "render authority was denied or unavailable before canonical completion", uploadId };
-    }
-    if (signal?.aborted) {
-      return { outcome: "PARTIAL_UPLOAD_NOT_FINALIZED", reason: "render publication was cancelled before canonical completion", uploadId };
-    }
-    completionStarted = true;
-    const artifact = snapshotArtifactObservation(await artifactClient.completeUploadSession(session, signal));
-    if (typeof artifact.artifactId !== "string" || artifact.artifactId.trim().length === 0
-      || typeof artifact.objectReference !== "string" || artifact.objectReference.trim().length === 0
-      || artifact.tenantId !== session.tenantId || artifact.principalId !== session.principalId
-      || artifact.sha256 !== sha256 || artifact.sizeBytes !== bytes.byteLength
-      || artifact.fileName !== safeRequest.fileName || artifact.contentType !== contentType) {
-      return { outcome: "OUTCOME_UNKNOWN", reason: "canonical artifact receipt does not identify the verified render bytes or upload scope", uploadId };
-    }
-    if (artifact.classification !== session.classification
-      || !sameRenderJson(artifact.metadata, session.metadata)) {
-      return { outcome: "OUTCOME_UNKNOWN", reason: "canonical artifact receipt does not bind to the completed upload metadata", uploadId };
-    }
-    return { outcome: "PUBLISHED", artifact, sha256 };
-  } catch (error) {
-    if (completionStarted) return { outcome: "OUTCOME_UNKNOWN", reason: "canonical completion acknowledgement is missing; read upload/artifact state before replay", uploadId };
-    if (chunkDispatchAwaitingAck || error instanceof MediaOperationAmbiguousError) return { outcome: "OUTCOME_UNKNOWN", reason: "canonical chunk acknowledgement is missing; read upload state before replay", uploadId };
-    if (uploadId) return { outcome: "PARTIAL_UPLOAD_NOT_FINALIZED", reason: "upload failed before canonical artifact completion; session is left for canonical recovery/expiry", uploadId };
-    return { outcome: "OUTCOME_UNKNOWN", reason: "canonical upload creation outcome is unknown" };
-  }
 }

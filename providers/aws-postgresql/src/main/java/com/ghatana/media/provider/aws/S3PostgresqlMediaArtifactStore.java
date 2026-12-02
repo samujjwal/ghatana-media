@@ -20,6 +20,7 @@ import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
 import com.ghatana.media.runtime.MediaUploadRequestFingerprint;
 import software.amazon.awssdk.core.ResponseBytes;
@@ -168,7 +169,11 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         java.util.Objects.requireNonNull(request, "request");
         require(idempotencyKey, "Idempotency-Key");
         if (idempotencyKey.length() > 255) throw new IllegalArgumentException("Idempotency-Key must not exceed 255 characters");
-        String fingerprint = MediaUploadRequestFingerprint.compute(request);
+        UploadRequest canonicalRequest = new UploadRequest(
+                request.tenantId(), request.principalId(), safeFileName(request.fileName()), request.contentType(),
+                request.expectedSizeBytes(), request.expectedSha256(), request.classification(), request.retention(),
+                request.metadata(), request.absoluteExpiresAt());
+        String fingerprint = MediaUploadRequestFingerprint.compute(canonicalRequest);
         if (request.expectedSizeBytes() > MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES) {
             throw new IllegalArgumentException("Upload exceeds the Media artifact size limit");
         }
@@ -611,6 +616,106 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             return row == null ? Optional.empty() : Optional.of(row.session());
         } catch (SQLException failure) {
             throw databaseFailure("read Media upload", failure);
+        }
+    }
+
+    /**
+     * Reconciles a persisted upload by its tenant/principal scoped idempotency key. An empty result is a complete
+     * readback of the upload table for this key only; the caller must still reconcile the durable job attempt before
+     * deciding whether another render may run.
+     */
+    @Override
+    public Optional<UploadReceipt> findUploadReceipt(String tenantId, String principalId, String idempotencyKey) {
+        ensureOpen();
+        require(tenantId, "tenantId");
+        require(principalId, "principalId");
+        require(idempotencyKey, "Idempotency-Key");
+        if (idempotencyKey.length() > 255) {
+            throw new IllegalArgumentException("Idempotency-Key must not exceed 255 characters");
+        }
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try {
+                UploadRow row = readUploadByIdempotencyKey(
+                        connection, tenantId, principalId, idempotencyKey, true);
+                if (row == null) {
+                    connection.commit();
+                    return Optional.empty();
+                }
+                if (!tenantId.equals(row.tenantId()) || !principalId.equals(row.principalId())
+                        || !idempotencyKey.equals(row.idempotencyKey())) {
+                    throw new IllegalStateException("Persisted Media upload key resolved outside its authenticated scope");
+                }
+                verifyPersistedUploadRequestFingerprint(row);
+                Optional<MediaArtifact> artifact = Optional.empty();
+                if (row.status() == UploadStatus.COMPLETED) {
+                    if (row.scanStatus() == null || !row.scanStatus().equals("CLEAN")) {
+                        throw new IllegalStateException("Completed Media upload has no clean scan readback");
+                    }
+                    artifact = Optional.of(readReceiptArtifact(connection, row));
+                } else if (row.artifactId() != null && !row.artifactId().isBlank()) {
+                    throw new IllegalStateException("Incomplete Media upload unexpectedly references a registered artifact");
+                }
+                UploadReceipt receipt = new UploadReceipt(
+                        row.session(), row.idempotencyKey(), row.requestFingerprint(), row.artifactId(), artifact);
+                connection.commit();
+                return Optional.of(receipt);
+            } catch (SQLException | RuntimeException failure) {
+                rollback(connection, failure);
+                if (failure instanceof RuntimeException runtime) throw runtime;
+                throw databaseFailure("read Media upload receipt", (SQLException) failure);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("open Media upload receipt transaction", failure);
+        }
+    }
+
+    private MediaArtifact readReceiptArtifact(Connection connection, UploadRow upload) throws SQLException {
+        String sql = "SELECT principal_id,version_id,file_name,content_type,size_bytes,sha256,object_reference,classification,"
+                + "created_at,expires_at,metadata_json FROM media_artifacts "
+                + "WHERE tenant_id=? AND artifact_id=? AND principal_id=? AND expires_at>? AND scan_status='CLEAN' "
+                + FORMAT_ADMISSION_PREDICATE;
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, upload.tenantId());
+            statement.setString(2, upload.artifactId());
+            statement.setString(3, upload.principalId());
+            statement.setLong(4, System.currentTimeMillis());
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    throw new IllegalStateException("Completed Media upload has no current exact artifact row");
+                }
+                MediaArtifact artifact = readArtifact(upload.tenantId(), upload.artifactId(), result);
+                if (result.next()) throw new IllegalStateException("Completed Media upload resolved to multiple artifact rows");
+                if (upload.expectedSizeBytes() != artifact.sizeBytes()
+                        || !upload.expectedSha256().equals(artifact.sha256())
+                        || !upload.fileName().equals(artifact.fileName())
+                        || !upload.contentType().equals(artifact.contentType())
+                        || !upload.classification().equals(artifact.classification())
+                        || !artifactMetadata(upload.metadata()).equals(artifact.metadata())) {
+                    throw new IllegalStateException("Completed Media artifact does not match its immutable upload receipt");
+                }
+                Instant fixedExpiry = absoluteExpiry(upload.metadata());
+                if (fixedExpiry != null && !fixedExpiry.equals(artifact.expiresAt())) {
+                    throw new IllegalStateException("Completed Media artifact expiry does not match its upload receipt");
+                }
+                return artifact;
+            }
+        }
+    }
+
+    private static void verifyPersistedUploadRequestFingerprint(UploadRow upload) {
+        if (upload.idempotencyKey() == null || upload.idempotencyKey().isBlank()
+                || upload.requestFingerprint() == null
+                || !upload.requestFingerprint().matches("sha256:[0-9a-f]{64}")) {
+            throw new IllegalStateException("Persisted Media upload receipt has no valid key/request fingerprint");
+        }
+        UploadRequest persistedRequest = new UploadRequest(
+                upload.tenantId(), upload.principalId(), upload.fileName(), upload.contentType(),
+                upload.expectedSizeBytes(), upload.expectedSha256(), upload.classification(),
+                Duration.ofMillis(upload.retentionMillis()), publicUploadMetadata(upload.metadata()),
+                absoluteExpiry(upload.metadata()));
+        if (!upload.requestFingerprint().equals(MediaUploadRequestFingerprint.compute(persistedRequest))) {
+            throw new IllegalStateException("Persisted Media upload request fingerprint does not match its exact request fields");
         }
     }
 

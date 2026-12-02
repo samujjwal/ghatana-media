@@ -5,8 +5,11 @@ import com.ghatana.governance.PolicyDecisionRecord;
 import com.ghatana.governance.PolicyEngine;
 import com.ghatana.governance.PolicyEvaluationRequest;
 import com.ghatana.governance.VerifiedPolicyContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.SourceRecord;
 import com.ghatana.security.identity.PrincipalIdentity;
@@ -165,6 +168,56 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                     MediaSourceAuthorizationContracts.Status.ALLOWED,
                     canonicalEvidence(request, record, decision));
         } catch (IllegalStateException unavailable) {
+            return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+    }
+
+    @Override
+    public MediaSourceAuthorizationContracts.Decision revalidatePersistedDecision(
+            SourceRightsDecisionRef expectedReference,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        if (expectedReference == null || authenticated == null) {
+            return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        var sourceRef = expectedReference.exactSourceArtifactVersionRef();
+        if (!authenticated.tenantId().equals(sourceRef.tenantId())) {
+            return decision(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        try {
+            ensureOpen();
+            if (!AUTHORITY_ID.equals(expectedReference.authorityId())) {
+                return decision(MediaSourceAuthorizationContracts.Status.DENIED);
+            }
+            DecisionRow stored = readDecisionForUpdate(authenticated.tenantId(), expectedReference.decisionId());
+            if (stored == null) return decision(MediaSourceAuthorizationContracts.Status.DENIED);
+            if (!stored.decisionId().equals(expectedReference.decisionId())
+                    || !stored.artifactId().equals(sourceRef.artifactId())
+                    || !stored.sourceVersion().equals(sourceRef.versionId())
+                    || !stored.principalId().equals(authenticated.principalId())
+                    || !RenderSubmissionSnapshot.OPERATION_REF.equals(stored.operation())
+                    || !stored.purpose().equals(expectedReference.purpose())
+                    || !stored.decidedAt().equals(expectedReference.verifiedAt())
+                    || !stored.expiresAt().equals(expectedReference.expiresAt())
+                    || stored.revocationEpoch() != expectedReference.revocationEpoch()) {
+                return decision(MediaSourceAuthorizationContracts.Status.DENIED);
+            }
+
+            SourceRecord record = readRecord(
+                    authenticated.tenantId(), stored.artifactId(), stored.sourceVersion());
+            if (record == null) return decision(MediaSourceAuthorizationContracts.Status.DENIED);
+            MediaSourceAuthorizationContracts.Request originalRequest =
+                    new MediaSourceAuthorizationContracts.Request(
+                            authenticated.tenantId(), stored.principalId(), stored.artifactId(),
+                            ArtifactVersion.fromSha256(record.sourceSha256()), record.sourceSha256(),
+                            stored.operation(), stored.purpose(), stored.providerId(), stored.providerVersion(),
+                            stored.boundary(), stored.region(), stored.retention(), stored.sourceVersion());
+            MediaSourceAuthorizationContracts.Evidence originalEvidence =
+                    canonicalEvidence(originalRequest, record, stored);
+            if (!matches(expectedReference, originalEvidence)) {
+                return decision(MediaSourceAuthorizationContracts.Status.DENIED);
+            }
+            return revalidate(originalRequest, originalEvidence, authenticated);
+        } catch (RuntimeException unavailable) {
             return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
         }
     }
@@ -461,8 +514,23 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 request.providerRetention(), record.allowedOperations(), record.allowedRegions(),
                 record.allowedProviderRetentions(), decision.decisionId(), decision.policyDecisionId(),
                 decision.policyVersion(), record.sourceKind(), record.humanConsentDisposition(),
-                record.consentDecisionId(), record.sourceClockEvidenceRef(), record.revocationEpoch(),
+                record.consentDecisionId(), record.sourceClockEvidenceRef(), decision.revocationEpoch(),
                 decision.decidedAt(), decision.expiresAt(), request.sourceVersionId());
+    }
+
+    private static boolean matches(
+            SourceRightsDecisionRef reference,
+            MediaSourceAuthorizationContracts.Evidence evidence) {
+        var source = reference.exactSourceArtifactVersionRef();
+        return AUTHORITY_ID.equals(reference.authorityId())
+                && reference.decisionId().equals(evidence.decisionId())
+                && source.tenantId().equals(evidence.tenantId())
+                && source.artifactId().equals(evidence.artifactId())
+                && source.versionId().equals(evidence.sourceVersionId())
+                && reference.purpose().equals(evidence.purpose())
+                && reference.verifiedAt().equals(evidence.verifiedAt())
+                && reference.expiresAt().equals(evidence.expiresAt())
+                && reference.revocationEpoch() == evidence.revocationEpoch();
     }
 
     private DecisionRow readDecisionForUpdate(String tenantId, String decisionId) {
