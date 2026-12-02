@@ -22,7 +22,9 @@ test("register counts and source identity coverage come from actual rows", () =>
     states[task.state] = (states[task.state] ?? 0) + 1;
     groups[task.group] = (groups[task.group] ?? 0) + 1;
     starts[task.workStartReadiness] = (starts[task.workStartReadiness] ?? 0) + 1;
+    assert.match(task.id, /^media\.dev\.[a-z0-9-]+$/u, "invalid stable task ID");
     assert.ok(task.workStartReadiness, task.id);
+    assert.equal(task.workStartReadiness === "ALREADY_VERIFIED_AS_REPORTED", task.state === "VERIFIED", `${task.id}: readiness contradicts state`);
     assert.equal(task.startApproval, "AUTHORIZED_ORDINARY_MEDIA_ENGINEERING");
     assert.deepEqual(task.integrationPrerequisites, task.requires);
     for (const dep of task.requires) assert.ok(ids.includes(dep), task.id + " -> " + dep);
