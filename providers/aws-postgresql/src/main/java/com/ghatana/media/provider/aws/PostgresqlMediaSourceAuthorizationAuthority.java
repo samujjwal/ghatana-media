@@ -608,16 +608,21 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
 
     private PolicyDecisionRecord evaluatePolicy(PolicyEvaluationRequest evaluation) {
         if (policyEngine == null) return null;
+        java.util.concurrent.CompletableFuture<PolicyDecisionRecord> result = null;
         CompletionStage<PolicyDecisionRecord> stage;
         try {
             stage = policyEngine.evaluate(evaluation);
             if (stage == null) return null;
-            return stage.toCompletableFuture().get(
-                    POLICY_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS);
+            result = stage.toCompletableFuture();
+            return result.get(POLICY_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS);
         } catch (InterruptedException interrupted) {
+            if (result != null) result.cancel(true);
             Thread.currentThread().interrupt();
             return null;
-        } catch (ExecutionException | TimeoutException | RuntimeException failure) {
+        } catch (TimeoutException timeout) {
+            if (result != null) result.cancel(true);
+            return null;
+        } catch (ExecutionException | RuntimeException failure) {
             return null;
         }
     }

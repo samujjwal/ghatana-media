@@ -76,6 +76,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class PostgresqlMediaJobStore implements MediaJobStore {
     private static final String ABSOLUTE_EXPIRY_METADATA_KEY = "__mediaRuntimeAbsoluteExpiresAtEpochMillis";
+    private static final String UNKNOWN_RENDER_RECONCILIATION_OWNER_PREFIX = "media-recorder-render-reconcile-";
     private static final String SCENE_TEXT_OBSERVATION_CREATE_V1 =
             "media.operation.capability.media-vision-scene-text-observation-create";
     private static final String SCENE_TEXT_REGION_TRACK_V1 =
@@ -178,8 +179,25 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     @Override
     public ProcessingJob createRenderJob(
             ProcessingJob job, String submissionDigest, RenderSubmissionSnapshot renderSnapshot) {
+        return createRenderJob(job, submissionDigest, renderSnapshot, acceptedRenderEvent(job, "RESTRICTED"));
+    }
+
+    @Override
+    public ProcessingJob createRenderJob(
+            ProcessingJob job, String submissionDigest, RenderSubmissionSnapshot renderSnapshot,
+            MediaLifecycleEvent acceptedEvent) {
         validateRenderSubmissionIdentity(job, renderSnapshot);
-        return createInternal(job, submissionDigest, null, null, renderSnapshot, null);
+        validateAcceptedEventMatchesJob(job, acceptedEvent);
+        return createInternal(job, submissionDigest, null, null, renderSnapshot, acceptedEvent);
+    }
+
+    private static MediaLifecycleEvent acceptedRenderEvent(ProcessingJob job, String classification) {
+        return new MediaLifecycleEvent(
+                "media:media.job.accepted:" + job.jobId() + ":" + job.version(),
+                "media.job.accepted", job.tenantId(), job.principalId(), job.requestId(), job.requestId(),
+                "processing-job", job.jobId(), job.version(), classification, job.createdAt(),
+                Map.of("jobId", job.jobId(), "operationRef", "media.operation-slice.submit-job",
+                        "admissionState", "ACCEPTED"));
     }
 
     private ProcessingJob createInternal(
@@ -216,7 +234,12 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             connection.setAutoCommit(false);
             try {
                 if (acceptedEvent != null) {
-                    validateAcceptedEventClassification(connection, persistable, acceptedEvent);
+                    if (renderSnapshot == null) {
+                        validateAcceptedEventClassification(connection, persistable, acceptedEvent);
+                    } else {
+                        validateAcceptedRenderEventClassification(
+                                connection, persistable, acceptedEvent, renderSnapshot);
+                    }
                 }
                 ProcessingJob existing = byRequest(connection, persistable.tenantId(), persistable.requestId(), true);
                 if (existing != null) {
@@ -836,6 +859,33 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             }
         } catch (SQLException failure) {
             throw databaseFailure("verify Media job worker lease", failure);
+        }
+    }
+
+    @Override
+    public boolean unknownRecorderRenderReconciliationLeaseValid(JobLease lease) {
+        ensureOpen();
+        if (lease == null || !lease.ownerId().startsWith(UNKNOWN_RENDER_RECONCILIATION_OWNER_PREFIX)
+                || !lease.expiresAt().isAfter(Instant.now())) {
+            return false;
+        }
+        try (Connection connection = state.connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT 1 FROM media_processing_jobs WHERE tenant_id=? AND job_id=? "
+                             + "AND job_type='RENDER' AND status='OUTCOME_UNKNOWN' "
+                             + "AND canonical_target_operation_ref=? AND canonical_target_operation_version=1 "
+                             + "AND lease_owner=? AND lease_token=? AND lease_expires_at>?")) {
+            statement.setString(1, lease.tenantId());
+            statement.setString(2, lease.jobId());
+            statement.setString(3, RenderSubmissionSnapshot.OPERATION_REF);
+            statement.setString(4, lease.ownerId());
+            statement.setLong(5, lease.fencingToken());
+            statement.setLong(6, System.currentTimeMillis());
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("verify UNKNOWN recorder render reconciliation lease", failure);
         }
     }
 
@@ -1674,6 +1724,12 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 if (!outputRefs.equals(List.of(result.artifactVersionRef().canonicalRef()))) {
                     throw new SQLException("completed recorder result is not the exact one-slot job output manifest");
                 }
+                if (hasErasedRecorderOutput(connection, tenantId, result)) {
+                    // Erasure is a known loss of publication, not an unavailable database read. Keep the durable
+                    // job observable while withholding the no-longer-current result from callers.
+                    connection.commit();
+                    return Optional.empty();
+                }
                 verifyRecorderRenderReadback(connection, job, snapshot, result);
                 connection.commit();
                 return Optional.of(result);
@@ -1685,6 +1741,31 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         } catch (SQLException failure) {
             throw databaseFailure("open recorder render result readback", failure);
         }
+    }
+
+    private static boolean hasErasedRecorderOutput(
+            Connection connection, String tenantId, RecorderRenderResult result) throws SQLException {
+        List<Map.Entry<String, String>> outputs = new ArrayList<>();
+        outputs.add(Map.entry(result.artifactVersionRef().artifactId(), result.contentDigest()));
+        for (CompanionArtifactResult companion : result.companionArtifacts()) {
+            outputs.add(Map.entry(companion.artifactVersionRef().artifactId(), companion.contentDigest()));
+        }
+        boolean erased = false;
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT sha256 FROM media_erasure_tombstones WHERE tenant_id=? AND artifact_id=?")) {
+            for (Map.Entry<String, String> output : outputs) {
+                query.setString(1, tenantId);
+                query.setString(2, output.getKey());
+                try (ResultSet row = query.executeQuery()) {
+                    if (!row.next()) continue;
+                    if (!output.getValue().equals(row.getString("sha256")) || row.next()) {
+                        throw new SQLException("recorder output erasure tombstone does not match its exact digest");
+                    }
+                    erased = true;
+                }
+            }
+        }
+        return erased;
     }
 
     private RecorderRenderResult readPersistedRecorderAttemptResult(
@@ -3093,6 +3174,54 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         }
     }
 
+    private static void validateAcceptedRenderEventClassification(
+            Connection connection, ProcessingJob job, MediaLifecycleEvent event,
+            RenderSubmissionSnapshot snapshot) throws SQLException {
+        List<RenderSourceArtifactVersionRef> sourceRefs = snapshot.sourceSnapshot().artifactVersionRefs();
+        if (sourceRefs.isEmpty()) {
+            throw new IllegalStateException("Canonical render accepted event requires exact source versions");
+        }
+        DataClassification sourceFloor = DataClassification.PUBLIC;
+        String sourceSql = "SELECT version_id,classification,scan_status FROM media_artifacts "
+                + "WHERE tenant_id=? AND artifact_id=? AND version_id=? FOR UPDATE";
+        for (RenderSourceArtifactVersionRef source : sourceRefs) {
+            if (!job.tenantId().equals(source.tenantId())) {
+                throw new IllegalStateException("Canonical render accepted event contains a cross-tenant source");
+            }
+            try (PreparedStatement statement = connection.prepareStatement(sourceSql)) {
+                statement.setString(1, job.tenantId());
+                statement.setString(2, source.artifactId());
+                statement.setString(3, source.versionId());
+                try (ResultSet result = statement.executeQuery()) {
+                    if (!result.next() || !source.versionId().equals(result.getString("version_id"))
+                            || !"CLEAN".equals(result.getString("scan_status"))) {
+                        throw new IllegalStateException(
+                                "Canonical render accepted event requires retained exact clean source versions");
+                    }
+                    DataClassification classification;
+                    try {
+                        classification = DataClassification.valueOf(result.getString("classification"));
+                    } catch (RuntimeException invalidClassification) {
+                        throw new IllegalStateException(
+                                "Canonical render source classification is missing or unrecognized",
+                                invalidClassification);
+                    }
+                    if (classification.ordinal() > sourceFloor.ordinal()) sourceFloor = classification;
+                    if (result.next()) {
+                        throw new IllegalStateException("Canonical render source version is ambiguous");
+                    }
+                }
+            }
+        }
+        DataClassification requiredFloor = sourceFloor.isAtLeast(DataClassification.INTERNAL)
+                ? sourceFloor : DataClassification.INTERNAL;
+        DataClassification acceptedClassification = DataClassification.valueOf(event.classification());
+        if (!acceptedClassification.isAtLeast(requiredFloor)) {
+            throw new IllegalArgumentException(
+                    "Canonical render accepted event classification must not understate the exact source version floor");
+        }
+    }
+
     private static List<MediaArtifactVersionReference> parseCompletedOutputManifest(ProcessingJob terminal) {
         if (!terminal.result().containsKey("outputVersionRefs")) {
             throw new IllegalArgumentException(
@@ -3789,6 +3918,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 requireUploadMetadataInteger(requestMetadata, "attemptNumber", attemptNumber);
                 requireUploadMetadataInteger(requestMetadata, "fencingToken", fencingToken);
                 requireUploadMetadataEquals(requestMetadata, "outputSlotId", outputSlotId);
+                requireUploadMetadataEquals(requestMetadata, "outputSha256", contentDigest);
                 if (expectedCompanionKind == null) {
                     if (requestMetadata.containsKey("companionKind")) {
                         throw new SQLException("playable output upload session must not assert a companion kind");

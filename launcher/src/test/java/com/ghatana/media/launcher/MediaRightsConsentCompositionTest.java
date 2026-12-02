@@ -1,6 +1,8 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.InMemoryMediaRightsAttestationStore;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
 import com.ghatana.media.runtime.MediaRightsConsentAuthority;
 import com.ghatana.media.runtime.MediaRightsConsentAuthority.AttestRequest;
 import com.ghatana.media.runtime.MediaRightsConsentAuthority.Code;
@@ -21,6 +23,7 @@ import java.util.Locale;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -88,16 +91,23 @@ class MediaRightsConsentCompositionTest {
         var decision = composed.authority().resolve(request, principal());
         assertThat(decision.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
         assertThat(decision.evidence().policyDecisionId()).isEqualTo("policy-1");
+        SourceRightsDecisionRef reference = sourceDecisionRef(decision.evidence());
+        assertThat(composed.authority().revalidatePersistedDecision(reference, principal()).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+        assertThat(composed.authority().revalidatePersistedDecision(reference,
+                new AuthenticatedPrincipal("tenant-a", "principal-other", Instant.now())).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+        admin.revoke(principal(), record.attestation().attestationId(), "TEST revoke");
+        assertThat(composed.authority().revalidatePersistedDecision(reference, principal()).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+        assertThat(composed.authority().resolve(request, principal()).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
         var sameDigestDifferentVersion = new MediaSourceAuthorizationContracts.Request(
                 "tenant-a", "principal-a", "artifact-1", new ArtifactVersion(LEGACY_VERSION), DIGEST,
                 "VISION", "analysis", "provider", "v1", ProcessingBoundary.LOCAL, "local",
                 ProviderDataRetention.NONE, "av1_other_composition_source_version");
         assertThat(composed.authority().resolve(sameDigestDifferentVersion, principal()).status())
                 .isEqualTo(MediaSourceAuthorizationContracts.Status.STALE);
-
-        admin.revoke(principal(), record.attestation().attestationId(), "TEST revoke");
-        assertThat(composed.authority().resolve(request, principal()).status())
-                .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
         composed.authority().close();
     }
 
@@ -191,8 +201,16 @@ class MediaRightsConsentCompositionTest {
                 ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, VERSION);
     }
 
+    private static SourceRightsDecisionRef sourceDecisionRef(MediaSourceAuthorizationContracts.Evidence evidence) {
+        return new SourceRightsDecisionRef(evidence.authorityId(), evidence.decisionId(),
+                new RenderSourceArtifactVersionRef(evidence.tenantId(), evidence.artifactId(),
+                        evidence.sourceVersionId()), evidence.purpose(), evidence.verifiedAt(), evidence.expiresAt(),
+                evidence.revocationEpoch());
+    }
+
     /** TEST DOUBLE for the Shared-policy authority: always allows; the gate decides on attestations. */
     private static MediaSourceAuthorizationContracts.Authority policyDouble(int[] calls) {
+        AtomicReference<MediaSourceAuthorizationContracts.Evidence> latestEvidence = new AtomicReference<>();
         return new MediaSourceAuthorizationContracts.Authority() {
             @Override public String authorityId() { return "fixture-policy-double"; }
             @Override public boolean ready() { return true; }
@@ -212,6 +230,7 @@ class MediaRightsConsentCompositionTest {
                         MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
                         "", "fixture-clock", 0, now.minusSeconds(1), now.plusSeconds(300),
                         request.sourceVersionId());
+                latestEvidence.set(evidence);
                 return new MediaSourceAuthorizationContracts.Decision(
                         MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
             }
@@ -220,6 +239,15 @@ class MediaRightsConsentCompositionTest {
                     MediaSourceAuthorizationContracts.Evidence expected, AuthenticatedPrincipal authenticated) {
                 return new MediaSourceAuthorizationContracts.Decision(
                         MediaSourceAuthorizationContracts.Status.ALLOWED, expected);
+            }
+            @Override public MediaSourceAuthorizationContracts.Decision revalidatePersistedDecision(
+                    SourceRightsDecisionRef reference, AuthenticatedPrincipal authenticated) {
+                MediaSourceAuthorizationContracts.Evidence evidence = latestEvidence.get();
+                return evidence == null
+                        ? new MediaSourceAuthorizationContracts.Decision(
+                                MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null)
+                        : new MediaSourceAuthorizationContracts.Decision(
+                                MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
             }
         };
     }

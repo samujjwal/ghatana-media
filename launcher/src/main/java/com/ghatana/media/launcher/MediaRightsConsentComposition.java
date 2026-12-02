@@ -1,5 +1,6 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
 import com.ghatana.media.runtime.MediaRightsConsentAuthority;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.AssurancePolicy;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationStore;
@@ -200,6 +201,11 @@ final class MediaRightsConsentComposition {
                 MediaSourceAuthorizationContracts.Request request,
                 MediaSourceAuthorizationContracts.Evidence expected, AuthenticatedPrincipal authenticated) {
             return gated.revalidate(request, expected, authenticated);
+        }
+
+        @Override public MediaSourceAuthorizationContracts.Decision revalidatePersistedDecision(
+                SourceRightsDecisionRef expectedReference, AuthenticatedPrincipal authenticated) {
+            return gated.revalidatePersistedDecision(expectedReference, authenticated);
         }
 
         @Override public void close() {

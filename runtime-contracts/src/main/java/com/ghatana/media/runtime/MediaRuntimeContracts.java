@@ -3039,6 +3039,16 @@ public final class MediaRuntimeContracts {
                 ProcessingJob job, String submissionDigest, RenderSubmissionSnapshot renderSnapshot) {
             throw new UnsupportedOperationException("durable render submission snapshot persistence is not supported");
         }
+        /** Atomically creates a canonical RENDER job, its snapshot, and its accepted lifecycle event. */
+        default ProcessingJob createRenderJob(
+                ProcessingJob job, String submissionDigest, RenderSubmissionSnapshot renderSnapshot,
+                MediaLifecycleEvent acceptedEvent) {
+            if (acceptedEvent != null) {
+                throw new UnsupportedOperationException(
+                        "atomic render accepted lifecycle event persistence is not supported");
+            }
+            return createRenderJob(job, submissionDigest, renderSnapshot);
+        }
         /** Reconstructs the exact accepted submit-render request for restart and replay. */
         default Optional<RenderSubmissionSnapshot> findRenderSubmissionSnapshot(String tenantId, String jobId) {
             throw new UnsupportedOperationException("durable render submission snapshot readback is not supported");
@@ -3096,6 +3106,8 @@ public final class MediaRuntimeContracts {
                 ProcessingJob expectedUnknown, String ownerId, Instant expiresAt) {
             throw new UnsupportedOperationException("UNKNOWN recorder render reconciliation claim is not supported");
         }
+        /** Checks a read-only UNKNOWN recorder reconciliation fence without treating UNKNOWN as nonterminal. */
+        default boolean unknownRecorderRenderReconciliationLeaseValid(JobLease lease) { return false; }
         boolean leaseValid(JobLease lease);
         void release(JobLease lease);
         List<ProcessingJob> recoverable(int limit);

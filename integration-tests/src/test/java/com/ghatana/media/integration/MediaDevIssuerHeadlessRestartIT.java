@@ -467,6 +467,7 @@ class MediaDevIssuerHeadlessRestartIT {
         Path ffmpeg = Path.of(ffmpegValue).toRealPath();
         Path ffprobe = Path.of(ffprobeValue).toRealPath();
         String run = UUID.randomUUID().toString().replace("-", "");
+        String uploadAckGateRequestId = "render-vtt-ack-gate-" + run;
         String tenant = "tenant-dev-recorder-" + run;
         String principal = "media-dev-recorder-owner-" + run;
         String bucket = "media-dev-recorder-" + run;
@@ -475,7 +476,10 @@ class MediaDevIssuerHeadlessRestartIT {
         try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
         Path services = Files.createTempDirectory("media-dev-recorder-services-");
         Path work = Files.createTempDirectory("media-dev-recorder-sources-");
+        Path uploadAckGateMarker = work.resolve("caption-upload-committed.marker");
         Path log = Files.createTempFile("media-dev-recorder-process-", ".log");
+        CanonicalRenderMuxGate muxGate = installCanonicalRenderMuxGate(work, ffmpeg);
+        CanonicalRenderProbeGate probeGate = installCanonicalRenderProbeGate(work, ffprobe);
         Process launcher = null;
         try {
             try (S3Client s3 = s3()) {
@@ -486,6 +490,7 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = environment(bucket, port);
+            environment.put("MEDIA_DEV_ERASURE_ENABLED", "true");
             environment.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
             environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
             environment.put("MEDIA_PROJECT_TIMELINE_SCHEMA", schema);
@@ -493,8 +498,8 @@ class MediaDevIssuerHeadlessRestartIT {
             environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE",
                     "secret:env:MEDIA_PROJECT_TIMELINE_DB_PASSWORD");
             environment.put("MEDIA_PROJECT_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
-            environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg.toString());
-            environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe.toString());
+            environment.put("MEDIA_DEV_RENDER_FFMPEG", muxGate.ffmpeg().toString());
+            environment.put("MEDIA_DEV_RENDER_FFPROBE", probeGate.ffprobe().toString());
             environment.put("MEDIA_DEV_FFMPEG_JOB_SPOOL", services.resolve("ffmpeg-job-spool").toString());
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_RIGHTS_AUTHORITY", "postgresql");
@@ -556,6 +561,8 @@ class MediaDevIssuerHeadlessRestartIT {
             launcher = null;
             try (AutoCloseable installed = TestAwsStateInstall.install(environment);
                  PostgresqlMediaSourceRightsAdministration rights = new PostgresqlMediaSourceRightsAdministration()) {
+                var authenticatedOwner = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                        tenant, principal, Instant.now());
                 for (Map.Entry<String, RecorderSource> entry : sources.entrySet()) {
                     RecorderSource source = entry.getValue();
                     rights.register(new MediaSourceRightsAdministration.RegisterRequest(
@@ -565,7 +572,7 @@ class MediaDevIssuerHeadlessRestartIT {
                             "", Set.of("media.operation.action.submit-render"), Set.of("media.recording.render"),
                             Set.of("local"), Set.of(ProviderDataRetention.NONE),
                             "fixture-clock-evidence-" + run, "fixture:canonical-render-r8",
-                            Instant.now().plusSeconds(7_200), "canonical-render-rights-" + run));
+                            Instant.now().plusSeconds(7_200), "canonical-render-rights-" + run), authenticatedOwner);
                 }
             }
             Map<String, Object> policyBinding = Map.of(
@@ -582,6 +589,10 @@ class MediaDevIssuerHeadlessRestartIT {
                             "sha256", source.sha256())).toList());
             environment.put("MEDIA_FIXTURE_CANONICAL_RENDER_BINDING_JSON",
                     JSON.writeValueAsString(policyBinding));
+            Files.deleteIfExists(uploadAckGateMarker);
+            environment.put("MEDIA_POSTGRES_DRIVER", MediaRenderUploadAckGateDriver.class.getName());
+            environment.put("MEDIA_RENDER_UPLOAD_ACK_GATE_MARKER", uploadAckGateMarker.toString());
+            environment.put("MEDIA_RENDER_UPLOAD_ACK_GATE_REQUEST_ID", uploadAckGateRequestId);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port, log);
 
@@ -611,6 +622,8 @@ class MediaDevIssuerHeadlessRestartIT {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(requestJson))
                     .build();
+            int parallelSubmitMuxCountBefore = Files.exists(muxGate.dispatchLog())
+                    ? Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size() : 0;
             CompletableFuture<HttpResponse<String>> concurrentA = client.sendAsync(
                     concurrentRequest, HttpResponse.BodyHandlers.ofString());
             CompletableFuture<HttpResponse<String>> concurrentB = client.sendAsync(
@@ -632,7 +645,18 @@ class MediaDevIssuerHeadlessRestartIT {
                     acknowledgmentB.path("durableAdmissionReceipt").path("replayDisposition").asString()))
                     .contains("NEW_LOGICAL_REQUEST", "SAME_REQUEST_REPLAY");
 
-            JsonNode publishedBeforeRestart = awaitCanonicalPublished(port, tenant, token, jobId);
+            JsonNode publishedBeforeRestart;
+            try {
+                publishedBeforeRestart = awaitCanonicalPublished(port, tenant, token, jobId);
+            } catch (AssertionError failure) {
+                throw new AssertionError(failure.getMessage() + "\nPersisted render diagnostics:\n"
+                        + canonicalRenderAttemptDiagnostics(tenant, jobId)
+                        + "\nLauncher log:\n" + Files.readString(log), failure);
+            }
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(parallelSubmitMuxCountBefore + 1);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, jobId)).isEqualTo(1L);
             assertCanonicalRenderOutput(bucket, port, tenant, principal, token, ffprobe, work,
                     publishedBeforeRestart, sources);
 
@@ -674,7 +698,14 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(lostAckReceipt.path("requestFingerprint").asString())
                     .isEqualTo(lostAckReplayBody.path("requestFingerprint").asString());
             assertThat(lostAckReceipt.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
-            JsonNode lostAckPublished = awaitCanonicalPublished(port, tenant, token, lostAckJobId);
+            JsonNode lostAckPublished;
+            try {
+                lostAckPublished = awaitCanonicalPublished(port, tenant, token, lostAckJobId);
+            } catch (AssertionError failure) {
+                throw new AssertionError(failure.getMessage() + "\nPersisted render diagnostics:\n"
+                        + canonicalRenderAttemptDiagnostics(tenant, lostAckJobId)
+                        + "\nLauncher log:\n" + Files.readString(log), failure);
+            }
             JsonNode lostAckJob = lostAckPublished.path("job");
             JsonNode lostAckResult = lostAckJob.path("result").path("recorderRenderResult");
             assertThat(lostAckJob.path("requestId").asString()).isEqualTo(lostAckRequestId);
@@ -694,13 +725,460 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(lostAckReplayBody.path("renderProfileRef").asString())
                     .isEqualTo(lostAckResult.path("renderProfileRef").asString());
             assertThat(lostAckReplayBody.path("renderProfileVersionRef").asString())
-                    .isEqualTo(lostAckResult.path("renderProfileVersionRef").asString());
+                    .isEqualTo(lostAckResult.path("renderProfileVersionRef").path("profileVersionRef").asString());
             assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
                     tenant, lostAckRequestId)).isEqualTo(1L);
-            assertThat(countRows("SELECT COUNT(*) FROM media_processing_job_attempts WHERE tenant_id=? AND job_id=?",
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
                     tenant, lostAckJobId)).isEqualTo(1L);
             assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs WHERE tenant_id=? AND job_id=?",
                     tenant, lostAckJobId)).isEqualTo(2L);
+
+            // Erase the exact published output tree(s) through the owner-reviewed plans, then prove an exact replay
+            // preserves the original logical job and cannot regenerate its erased playable or caption artifact.
+            String lostAckPlayableId = lostAckResult.path("artifactVersionRef").path("artifactId").asString();
+            String lostAckPlayableDigest = lostAckResult.path("contentDigest").asString();
+            JsonNode lostAckCaption = lostAckResult.path("companionArtifacts").get(0);
+            String lostAckCaptionId = lostAckCaption.path("artifactVersionRef").path("artifactId").asString();
+            String lostAckCaptionDigest = lostAckCaption.path("contentDigest").asString();
+            assertThat(lostAckPlayableId).isNotBlank();
+            assertThat(lostAckCaptionId).isNotBlank().isNotEqualTo(lostAckPlayableId);
+
+            Set<String> erasedArtifactIds = new java.util.LinkedHashSet<>(eraseRecorderArtifactTree(
+                    port, tenant, principal, token, lostAckPlayableId, lostAckPlayableDigest,
+                    "erase-lost-ack-playable-" + run));
+            if (!erasedArtifactIds.contains(lostAckCaptionId)) {
+                erasedArtifactIds.addAll(eraseRecorderArtifactTree(
+                        port, tenant, principal, token, lostAckCaptionId, lostAckCaptionDigest,
+                        "erase-lost-ack-caption-" + run));
+            }
+            assertThat(erasedArtifactIds).contains(lostAckPlayableId, lostAckCaptionId);
+            for (String erasedArtifactId : List.of(lostAckPlayableId, lostAckCaptionId)) {
+                HttpResponse<String> erasedContent = send(port, tenant, token, "GET",
+                        "/dev/v1/artifacts/" + erasedArtifactId + "/content", "", null, null);
+                assertThat(erasedContent.statusCode()).as(erasedContent.body()).isEqualTo(410);
+                assertThat(erasedContent.body()).contains("ARTIFACT_ERASED");
+            }
+
+            int muxCountBeforeErasedReplay = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
+            HttpResponse<String> erasedOutputReplay = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    lostAckRequestJson, "application/json", null);
+            assertThat(erasedOutputReplay.statusCode()).as(erasedOutputReplay.body()).isEqualTo(202);
+            JsonNode erasedOutputReplayBody = JSON.readTree(erasedOutputReplay.body());
+            JsonNode erasedOutputReplayReceipt = erasedOutputReplayBody.path("durableAdmissionReceipt");
+            assertThat(erasedOutputReplayReceipt.path("jobId").asString()).isEqualTo(lostAckJobId);
+            assertThat(erasedOutputReplayReceipt.path("requestId").asString()).isEqualTo(lostAckRequestId);
+            assertThat(erasedOutputReplayReceipt.path("requestFingerprint").asString())
+                    .isEqualTo(lostAckReceipt.path("requestFingerprint").asString());
+            assertThat(erasedOutputReplayReceipt.path("acceptedAt").asString())
+                    .isEqualTo(lostAckReceipt.path("acceptedAt").asString());
+            assertThat(erasedOutputReplayReceipt.path("observationLocation"))
+                    .isEqualTo(lostAckReceipt.path("observationLocation"));
+            assertThat(erasedOutputReplayReceipt.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                    tenant, lostAckRequestId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, lostAckJobId)).isEqualTo(1L);
+            HttpResponse<String> erasedOutputReadback = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + lostAckJobId, "", "application/json", null);
+            assertThat(erasedOutputReadback.statusCode()).as(erasedOutputReadback.body()).isEqualTo(200);
+            JsonNode erasedOutputObservation = JSON.readTree(erasedOutputReadback.body());
+            assertThat(erasedOutputObservation.path("outcome").asString()).isEqualTo("OBSERVED");
+            assertThat(erasedOutputObservation.path("job").path("requestId").asString()).isEqualTo(lostAckRequestId);
+            assertThat(erasedOutputObservation.path("job").path("requestFingerprint").asString())
+                    .isEqualTo(lostAckReceipt.path("requestFingerprint").asString());
+            assertThat(erasedOutputObservation.path("job").path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(erasedOutputObservation.path("job").path("result").path("disposition").asString())
+                    .isEqualTo("RENDER_RESULT_WITHHELD");
+            assertThat(erasedOutputObservation.path("job").path("result").has("recorderRenderResult")).isFalse();
+            assertThat(erasedOutputObservation.path("job").path("result").has("outputVersionRefs")).isFalse();
+            assertThat(erasedOutputObservation.path("readObservation").path("effectFinality").asString())
+                    .isEqualTo("OUTPUT_REGISTRATION_UNVERIFIED");
+            assertNoAdditionalMuxInvocation(muxGate.dispatchLog(), muxCountBeforeErasedReplay, 3);
+
+            // Commit the required VTT upload, then lose the acknowledgment before result finalization. Restart must
+            // reconcile the exact durable MP4/VTT receipts under the same attempt fence without invoking FFmpeg.
+            Map<String, Object> uploadAckGateRequest =
+                    com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
+                            environment, tenant, principal, validProject, revisionId, uploadAckGateRequestId);
+            String uploadAckGateRequestJson = JSON.writeValueAsString(uploadAckGateRequest);
+            int muxCountBeforeUploadAckGate = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
+            HttpResponse<String> uploadAckGateSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    uploadAckGateRequestJson, "application/json", null);
+            assertThat(uploadAckGateSubmit.statusCode()).as(uploadAckGateSubmit.body()).isEqualTo(202);
+            JsonNode uploadAckGateAcknowledgment = JSON.readTree(uploadAckGateSubmit.body());
+            JsonNode uploadAckGateReceipt = uploadAckGateAcknowledgment.path("durableAdmissionReceipt");
+            String uploadAckGateJobId = uploadAckGateReceipt.path("jobId").asString();
+            assertThat(uploadAckGateJobId).isNotBlank();
+            awaitFileExists(uploadAckGateMarker, launcher, "committed caption upload", 60);
+            JsonNode uploadAckGateMarkerValue = JSON.readTree(Files.readString(uploadAckGateMarker));
+            assertThat(uploadAckGateMarkerValue.path("state").asString()).isEqualTo("POSTGRES_COMMITTED_RETURNED");
+            assertThat(uploadAckGateMarkerValue.path("requestId").asString()).isEqualTo(uploadAckGateRequestId);
+            assertThat(uploadAckGateMarkerValue.path("tenantId").asString()).isEqualTo(tenant);
+
+            Map<String, CanonicalOutputUpload> uploadAckGateUploads = assertCanonicalOutputUploadSessions(
+                    tenant, principal, uploadAckGateRequestId, uploadAckGateJobId,
+                    uploadAckGateAcknowledgment.path("requestFingerprint").asString());
+            CanonicalOutputUpload captionUpload = uploadAckGateUploads.get("text/vtt");
+            CanonicalOutputUpload playableUpload = uploadAckGateUploads.get("video/mp4");
+            assertThat(uploadAckGateMarkerValue.path("uploadId").asString()).isEqualTo(captionUpload.uploadId());
+            assertThat(uploadAckGateMarkerValue.path("artifactId").asString()).isEqualTo(captionUpload.artifactId());
+            assertThat(playableUpload.artifactId()).isNotBlank();
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(muxCountBeforeUploadAckGate + 1);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND job_id=? "
+                            + "AND status='RUNNING' AND result_json NOT LIKE '%recorderRenderResult%'",
+                    tenant, uploadAckGateJobId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=? "
+                            + "AND attempt_number=1 AND state='DISPATCHED'", tenant, uploadAckGateJobId))
+                    .isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs WHERE tenant_id=? AND job_id=?",
+                    tenant, uploadAckGateJobId)).isZero();
+            HttpResponse<String> uploadAckGateRead = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + uploadAckGateJobId, "", "application/json", null);
+            assertThat(uploadAckGateRead.statusCode()).as(uploadAckGateRead.body()).isEqualTo(200);
+            JsonNode uploadAckGateJob = JSON.readTree(uploadAckGateRead.body()).path("job");
+            assertThat(uploadAckGateJob.path("status").asString()).isEqualTo("RUNNING");
+            assertThat(uploadAckGateJob.path("result").has("recorderRenderResult")).isFalse();
+            assertThat(uploadAckGateJob.path("result").has("outputVersionRefs")).isFalse();
+
+            forceKillLauncherAndMuxWrapper(
+                    launcher, work.resolve("upload-ack-gate-no-child-wrapper.pid"));
+            launcher = null;
+            environment.put("MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver");
+            environment.remove("MEDIA_RENDER_UPLOAD_ACK_GATE_MARKER");
+            environment.remove("MEDIA_RENDER_UPLOAD_ACK_GATE_REQUEST_ID");
+            try (var connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var expire = connection.prepareStatement(
+                         "UPDATE media_processing_jobs SET lease_expires_at=? "
+                                 + "WHERE tenant_id=? AND job_id=? AND status='RUNNING'")) {
+                expire.setLong(1, System.currentTimeMillis() - 1);
+                expire.setString(2, tenant);
+                expire.setString(3, uploadAckGateJobId);
+                assertThat(expire.executeUpdate()).isEqualTo(1);
+            }
+
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND job_id=? "
+                            + "AND status='OUTCOME_UNKNOWN'", tenant, uploadAckGateJobId))
+                    .isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=? "
+                            + "AND attempt_number=1 AND state='OUTCOME_UNKNOWN'", tenant, uploadAckGateJobId))
+                    .isEqualTo(1L);
+            HttpResponse<String> uploadAckGateReplay = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    uploadAckGateRequestJson, "application/json", null);
+            assertThat(uploadAckGateReplay.statusCode()).as(uploadAckGateReplay.body()).isEqualTo(202);
+            JsonNode uploadAckGateReplayBody = JSON.readTree(uploadAckGateReplay.body());
+            JsonNode uploadAckGateReplayReceipt = uploadAckGateReplayBody.path("durableAdmissionReceipt");
+            assertThat(uploadAckGateReplayReceipt.path("jobId").asString()).isEqualTo(uploadAckGateJobId);
+            assertThat(uploadAckGateReplayReceipt.path("requestId").asString()).isEqualTo(uploadAckGateRequestId);
+            assertThat(uploadAckGateReplayReceipt.path("requestFingerprint").asString())
+                    .isEqualTo(uploadAckGateReceipt.path("requestFingerprint").asString());
+            assertThat(uploadAckGateReplayReceipt.path("acceptedAt").asString())
+                    .isEqualTo(uploadAckGateReceipt.path("acceptedAt").asString());
+            assertThat(uploadAckGateReplayReceipt.path("observationLocation"))
+                    .isEqualTo(uploadAckGateReceipt.path("observationLocation"));
+            assertThat(uploadAckGateReplayReceipt.path("replayDisposition").asString())
+                    .isEqualTo("SAME_REQUEST_REPLAY");
+            JsonNode uploadAckGatePublished;
+            try {
+                uploadAckGatePublished = awaitCanonicalPublished(port, tenant, token, uploadAckGateJobId);
+            } catch (AssertionError failure) {
+                throw new AssertionError(failure.getMessage() + "\nPersisted render diagnostics:\n"
+                        + canonicalRenderAttemptDiagnostics(tenant, uploadAckGateJobId)
+                        + "\nLauncher log tail:\n" + boundedLogTail(log), failure);
+            }
+            assertCanonicalRenderOutput(bucket, port, tenant, principal, token, ffprobe, work,
+                    uploadAckGatePublished, sources);
+            assertThat(uploadAckGatePublished.path("job").path("jobId").asString()).isEqualTo(uploadAckGateJobId);
+            assertThat(uploadAckGatePublished.path("job").path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(uploadAckGatePublished.path("job").path("result").path("outputVersionRefs").size())
+                    .isEqualTo(1);
+            assertThat(uploadAckGatePublished.path("job").path("result").path("recorderRenderResult")
+                    .path("companionArtifacts").size()).isEqualTo(1);
+            assertCanonicalOutputUploadSessions(tenant, principal, uploadAckGateRequestId, uploadAckGateJobId,
+                    uploadAckGateAcknowledgment.path("requestFingerprint").asString());
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, uploadAckGateJobId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs WHERE tenant_id=? AND job_id=?",
+                    tenant, uploadAckGateJobId)).isEqualTo(2L);
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(muxCountBeforeUploadAckGate + 1);
+
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                    tenant, uploadAckGateRequestId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, uploadAckGateJobId)).isEqualTo(1L);
+            assertNoAdditionalMuxInvocation(muxGate.dispatchLog(), muxCountBeforeUploadAckGate + 1, 3);
+
+            // Crash after the final local mux returns successfully but before the launcher can inspect/upload it.
+            String crashRequestId = "render-crash-after-mux-" + run;
+            Map<String, Object> crashRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
+                    environment, tenant, principal, validProject, revisionId, crashRequestId);
+            String crashRequestJson = JSON.writeValueAsString(crashRequest);
+            int priorMuxInvocationCount = Files.exists(muxGate.dispatchLog())
+                    ? Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size() : 0;
+            Files.writeString(muxGate.armed(), "hold", StandardCharsets.UTF_8);
+            HttpResponse<String> crashSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    crashRequestJson, "application/json", null);
+            assertThat(crashSubmit.statusCode()).as(crashSubmit.body()).isEqualTo(202);
+            JsonNode crashAck = JSON.readTree(crashSubmit.body());
+            JsonNode crashReceipt = crashAck.path("durableAdmissionReceipt");
+            String crashJobId = crashReceipt.path("jobId").asString();
+            assertThat(crashJobId).isNotBlank();
+            awaitFileExists(muxGate.afterMuxMarker(), launcher, "final MP4 mux", 60);
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(priorMuxInvocationCount + 1);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND job_id=? "
+                            + "AND status='RUNNING'", tenant, crashJobId))
+                    .isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=? "
+                            + "AND attempt_number=1 AND state='DISPATCHED'", tenant, crashJobId))
+                    .isEqualTo(1L);
+            int crashAttemptNumber;
+            long crashAttemptFence;
+            try (var connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var query = connection.prepareStatement(
+                         "SELECT attempt_number,fencing_token FROM media_processing_attempts "
+                                 + "WHERE tenant_id=? AND job_id=?")) {
+                query.setString(1, tenant);
+                query.setString(2, crashJobId);
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    crashAttemptNumber = row.getInt("attempt_number");
+                    crashAttemptFence = row.getLong("fencing_token");
+                    assertThat(row.next()).isFalse();
+                }
+            }
+            assertThat(crashAttemptNumber).isEqualTo(1);
+            String crashFingerprint = crashAck.path("requestFingerprint").asString();
+            assertThat(crashFingerprint).startsWith("sha256:");
+            String crashFingerprintHex = crashFingerprint.substring("sha256:".length());
+            assertThat(crashFingerprintHex).matches("[0-9a-f]{64}");
+            String playableUploadKey = com.ghatana.media.runtime.MediaRecorderRenderContracts
+                    .renderOutputUploadIdempotencyKey(tenant, crashJobId, crashRequestId, crashFingerprintHex,
+                            crashAttemptNumber, crashAttemptFence, "final-playable-recording");
+            String captionUploadKey = com.ghatana.media.runtime.MediaRecorderRenderContracts
+                    .renderCompanionUploadIdempotencyKey(tenant, crashJobId, crashRequestId, crashFingerprintHex,
+                            crashAttemptNumber, crashAttemptFence, "final-playable-recording",
+                            com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifactKind
+                                    .CAPTION_WEBVTT_SIDECAR);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs "
+                            + "WHERE tenant_id=? AND job_id=?", tenant, crashJobId))
+                    .isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, playableUploadKey)).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, captionUploadKey)).isZero();
+
+            forceKillLauncherAndMuxWrapper(launcher, muxGate.wrapperPid());
+            launcher = null;
+            try (var connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var expire = connection.prepareStatement(
+                         "UPDATE media_processing_jobs SET lease_expires_at=? "
+                                 + "WHERE tenant_id=? AND job_id=? AND status='RUNNING'")) {
+                expire.setLong(1, System.currentTimeMillis() - 1);
+                expire.setString(2, tenant);
+                expire.setString(3, crashJobId);
+                assertThat(expire.executeUpdate()).isEqualTo(1);
+            }
+
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+            HttpResponse<String> unknownResponse = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + crashJobId, "", "application/json", null);
+            assertThat(unknownResponse.statusCode()).as(unknownResponse.body()).isEqualTo(200);
+            JsonNode unknownReadback = JSON.readTree(unknownResponse.body());
+            assertThat(unknownReadback.path("job").path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(unknownReadback.path("job").path("result").has("recorderRenderResult")).isFalse();
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=? "
+                            + "AND attempt_number=1 AND state='OUTCOME_UNKNOWN'", tenant, crashJobId))
+                    .isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs "
+                            + "WHERE tenant_id=? AND job_id=?", tenant, crashJobId))
+                    .isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, playableUploadKey)).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, captionUploadKey)).isZero();
+
+            HttpResponse<String> crashReplay = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    crashRequestJson, "application/json", null);
+            assertThat(crashReplay.statusCode()).as(crashReplay.body()).isEqualTo(202);
+            JsonNode crashReplayBody = JSON.readTree(crashReplay.body());
+            JsonNode crashReplayReceipt = crashReplayBody.path("durableAdmissionReceipt");
+            assertThat(crashReplayReceipt.path("jobId").asString()).isEqualTo(crashJobId);
+            assertThat(crashReplayReceipt.path("requestId").asString()).isEqualTo(crashRequestId);
+            assertThat(crashReplayReceipt.path("requestFingerprint").asString())
+                    .isEqualTo(crashReceipt.path("requestFingerprint").asString());
+            assertThat(crashReplayReceipt.path("acceptedAt").asString())
+                    .isEqualTo(crashReceipt.path("acceptedAt").asString());
+            assertThat(crashReplayReceipt.path("observationLocation"))
+                    .isEqualTo(crashReceipt.path("observationLocation"));
+            assertThat(crashReplayReceipt.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
+            HttpResponse<String> crashReplayRead = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + crashJobId, "", "application/json", null);
+            assertThat(crashReplayRead.statusCode()).as(crashReplayRead.body()).isEqualTo(200);
+            JsonNode crashReplayObservation = JSON.readTree(crashReplayRead.body());
+            assertThat(crashReplayObservation.path("job").path("status").asString())
+                    .isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(crashReplayObservation.path("job").path("result").has("recorderRenderResult")).isFalse();
+            assertThat(crashReplayObservation.path("job").path("result").has("outputVersionRefs")).isFalse();
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND job_id=? "
+                            + "AND status='OUTCOME_UNKNOWN'", tenant, crashJobId))
+                    .isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, crashJobId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs "
+                            + "WHERE tenant_id=? AND job_id=?", tenant, crashJobId))
+                    .isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, playableUploadKey)).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, captionUploadKey)).isZero();
+            assertNoAdditionalMuxInvocation(muxGate.dispatchLog(), priorMuxInvocationCount + 1, 3);
+            Files.deleteIfExists(muxGate.armed());
+
+            // Crash after durable LOCAL_RENDER attempt start but while the first read-only source probe is blocked.
+            String preDispatchRequestId = "render-crash-before-dispatch-" + run;
+            Map<String, Object> preDispatchRequest =
+                    com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
+                            environment, tenant, principal, validProject, revisionId, preDispatchRequestId);
+            assertThat(JSON.valueToTree(preDispatchRequest).path("resourceBudget").path("maximumAttempts").asInt())
+                    .isEqualTo(1);
+            String preDispatchRequestJson = JSON.writeValueAsString(preDispatchRequest);
+            int preDispatchProbeCountBefore = Files.exists(probeGate.invocationLog())
+                    ? Files.readAllLines(probeGate.invocationLog(), StandardCharsets.UTF_8).size() : 0;
+            int preDispatchMuxCountBefore = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
+            Files.writeString(probeGate.armed(), "hold", StandardCharsets.UTF_8);
+            HttpResponse<String> preDispatchSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    preDispatchRequestJson, "application/json", null);
+            assertThat(preDispatchSubmit.statusCode()).as(preDispatchSubmit.body()).isEqualTo(202);
+            JsonNode preDispatchAck = JSON.readTree(preDispatchSubmit.body());
+            JsonNode preDispatchReceipt = preDispatchAck.path("durableAdmissionReceipt");
+            String preDispatchJobId = preDispatchReceipt.path("jobId").asString();
+            assertThat(preDispatchJobId).isNotBlank();
+            awaitFileExists(probeGate.startedMarker(), launcher, "render source probe", 60);
+            assertThat(Files.readAllLines(probeGate.invocationLog(), StandardCharsets.UTF_8))
+                    .hasSize(preDispatchProbeCountBefore + 1);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND job_id=? "
+                            + "AND status='RUNNING'", tenant, preDispatchJobId))
+                    .isEqualTo(1L);
+            HttpResponse<String> preDispatchRead = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + preDispatchJobId, "", "application/json", null);
+            assertThat(preDispatchRead.statusCode()).as(preDispatchRead.body()).isEqualTo(200);
+            JsonNode preDispatchJob = JSON.readTree(preDispatchRead.body()).path("job");
+            assertThat(preDispatchJob.path("status").asString()).isEqualTo("RUNNING");
+            assertThat(preDispatchJob.path("result").has("recorderRenderResult")).isFalse();
+            assertThat(preDispatchJob.path("result").has("outputVersionRefs")).isFalse();
+            int preDispatchAttemptNumber;
+            long preDispatchAttemptFence;
+            try (var connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var query = connection.prepareStatement(
+                         "SELECT attempt_number,fencing_token,state,observation_json FROM media_processing_attempts "
+                                 + "WHERE tenant_id=? AND job_id=?")) {
+                query.setString(1, tenant);
+                query.setString(2, preDispatchJobId);
+                try (var row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    preDispatchAttemptNumber = row.getInt("attempt_number");
+                    preDispatchAttemptFence = row.getLong("fencing_token");
+                    assertThat(row.getString("state")).isEqualTo("DISPATCH_INTENDED");
+                    assertThat(row.getString("observation_json"))
+                            .contains("media.recorder.local-render-dispatch.v1")
+                            .contains("DISPATCH_INTENDED");
+                    assertThat(row.next()).isFalse();
+                }
+            }
+            assertThat(preDispatchAttemptNumber).isEqualTo(1);
+            String preDispatchFingerprint = preDispatchAck.path("requestFingerprint").asString();
+            assertThat(preDispatchFingerprint).startsWith("sha256:");
+            String preDispatchFingerprintHex = preDispatchFingerprint.substring("sha256:".length());
+            assertThat(preDispatchFingerprintHex).matches("[0-9a-f]{64}");
+            String preDispatchPlayableKey = com.ghatana.media.runtime.MediaRecorderRenderContracts
+                    .renderOutputUploadIdempotencyKey(tenant, preDispatchJobId, preDispatchRequestId,
+                            preDispatchFingerprintHex, preDispatchAttemptNumber, preDispatchAttemptFence,
+                            "final-playable-recording");
+            String preDispatchCaptionKey = com.ghatana.media.runtime.MediaRecorderRenderContracts
+                    .renderCompanionUploadIdempotencyKey(tenant, preDispatchJobId, preDispatchRequestId,
+                            preDispatchFingerprintHex, preDispatchAttemptNumber, preDispatchAttemptFence,
+                            "final-playable-recording",
+                            com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifactKind
+                                    .CAPTION_WEBVTT_SIDECAR);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs "
+                            + "WHERE tenant_id=? AND job_id=?", tenant, preDispatchJobId))
+                    .isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, preDispatchPlayableKey)).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, preDispatchCaptionKey)).isZero();
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(preDispatchMuxCountBefore);
+
+            forceKillLauncherAndMuxWrapper(launcher, probeGate.wrapperPid());
+            launcher = null;
+            try (var connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var expire = connection.prepareStatement(
+                         "UPDATE media_processing_jobs SET lease_expires_at=? "
+                                 + "WHERE tenant_id=? AND job_id=? AND status='RUNNING'")) {
+                expire.setLong(1, System.currentTimeMillis() - 1);
+                expire.setString(2, tenant);
+                expire.setString(3, preDispatchJobId);
+                assertThat(expire.executeUpdate()).isEqualTo(1);
+            }
+
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+            HttpResponse<String> noEffectRead = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + preDispatchJobId, "", "application/json", null);
+            assertThat(noEffectRead.statusCode()).as(noEffectRead.body()).isEqualTo(200);
+            JsonNode noEffectJob = JSON.readTree(noEffectRead.body()).path("job");
+            assertThat(noEffectJob.path("status").asString()).isEqualTo("FAILED");
+            assertThat(noEffectJob.path("failureCode").asString()).isEqualTo("RENDER_NO_EFFECT_PROVEN");
+            assertThat(noEffectJob.path("result").has("recorderRenderResult")).isFalse();
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=? "
+                            + "AND attempt_number=1 AND state='NO_EFFECT_PROVEN'", tenant, preDispatchJobId))
+                    .isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs "
+                            + "WHERE tenant_id=? AND job_id=?", tenant, preDispatchJobId))
+                    .isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, preDispatchPlayableKey)).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, preDispatchCaptionKey)).isZero();
+
+            HttpResponse<String> noEffectReplay = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    preDispatchRequestJson, "application/json", null);
+            assertThat(noEffectReplay.statusCode()).as(noEffectReplay.body()).isEqualTo(202);
+            JsonNode noEffectReplayReceipt = JSON.readTree(noEffectReplay.body()).path("durableAdmissionReceipt");
+            assertThat(noEffectReplayReceipt.path("jobId").asString()).isEqualTo(preDispatchJobId);
+            assertThat(noEffectReplayReceipt.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
+            HttpResponse<String> noEffectReplayRead = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + preDispatchJobId, "", "application/json", null);
+            assertThat(noEffectReplayRead.statusCode()).as(noEffectReplayRead.body()).isEqualTo(200);
+            JsonNode noEffectReplayJob = JSON.readTree(noEffectReplayRead.body()).path("job");
+            assertThat(noEffectReplayJob.path("status").asString()).isEqualTo("FAILED");
+            assertThat(noEffectReplayJob.path("failureCode").asString()).isEqualTo("RENDER_NO_EFFECT_PROVEN");
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, preDispatchJobId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs "
+                            + "WHERE tenant_id=? AND job_id=?", tenant, preDispatchJobId))
+                    .isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, preDispatchPlayableKey)).isZero();
+            assertThat(countRows("SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND idempotency_key=?",
+                    tenant, preDispatchCaptionKey)).isZero();
+            assertThat(Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8))
+                    .hasSize(preDispatchMuxCountBefore);
+            assertNoAdditionalMuxInvocation(muxGate.dispatchLog(), preDispatchMuxCountBefore, 3);
+            assertThat(Files.readAllLines(probeGate.invocationLog(), StandardCharsets.UTF_8))
+                    .hasSize(preDispatchProbeCountBefore + 1);
+            Files.deleteIfExists(probeGate.armed());
 
             Map<String, Object> conflictingBody = new LinkedHashMap<>(requestBody);
             conflictingBody.put("purposeRef", "purpose-render-conflict-" + run);
@@ -724,7 +1202,7 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(withheld.path("job").path("result").path("disposition").asString())
                     .isEqualTo("RENDER_RESULT_WITHHELD");
             assertThat(withheld.path("job").path("result").has("recorderRenderResult")).isFalse();
-            assertThat(countRows("SELECT COUNT(*) FROM media_processing_job_attempts WHERE tenant_id=? AND job_id=?",
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
                     tenant, jobId)).isEqualTo(1L);
 
             HttpResponse<String> revokedReplay = send(port, tenant, token, "POST", "/api/v2/jobs",
@@ -737,13 +1215,25 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(lostAckRevokedReplay.statusCode()).as(lostAckRevokedReplay.body()).isEqualTo(422);
             assertThat(JSON.readTree(lostAckRevokedReplay.body()).path("error").path("code").asString())
                     .isEqualTo("SOURCE_RIGHTS_NOT_ADMITTED");
-            assertThat(countRows("SELECT COUNT(*) FROM media_processing_job_attempts WHERE tenant_id=? AND job_id=?",
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
                     tenant, jobId)).isEqualTo(1L);
-            assertThat(countRows("SELECT COUNT(*) FROM media_processing_job_attempts WHERE tenant_id=? AND job_id=?",
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
                     tenant, lostAckJobId)).isEqualTo(1L);
+            assertNoAdditionalMuxInvocation(muxGate.dispatchLog(), priorMuxInvocationCount + 1, 3);
         } finally {
             try {
-                if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+                try {
+                    if (launcher != null && Files.exists(probeGate.armed())) {
+                        forceKillLauncherAndMuxWrapper(launcher, probeGate.wrapperPid());
+                    } else if (launcher != null && Files.exists(muxGate.armed())) {
+                        forceKillLauncherAndMuxWrapper(launcher, muxGate.wrapperPid());
+                    } else if (launcher != null && launcher.isAlive()) {
+                        stopLauncher(launcher);
+                    }
+                } finally {
+                    Files.deleteIfExists(probeGate.armed());
+                    Files.deleteIfExists(muxGate.armed());
+                }
             } finally {
                 try { dropSchema(schema); }
                 finally {
@@ -1826,6 +2316,12 @@ class MediaDevIssuerHeadlessRestartIT {
 
     private record RecorderPreview(Path video, JsonNode manifest) { }
 
+    private record CanonicalRenderMuxGate(
+            Path ffmpeg, Path armed, Path afterMuxMarker, Path wrapperPid, Path dispatchLog) { }
+
+    private record CanonicalRenderProbeGate(
+            Path ffprobe, Path armed, Path startedMarker, Path wrapperPid, Path invocationLog) { }
+
     private static String reconcileUploadFromFailure(String tenant, String output) throws Exception {
         String marker = "/api/v1/artifacts/uploads/";
         int start = output.indexOf(marker);
@@ -1961,6 +2457,204 @@ class MediaDevIssuerHeadlessRestartIT {
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
+    private static Set<String> eraseRecorderArtifactTree(
+            int port, String tenant, String principal, String token, String artifactId,
+            String expectedSha256, String erasureId) throws Exception {
+        HttpResponse<String> planResponse = send(port, tenant, token, "GET",
+                "/dev/v1/erasure-plans/" + artifactId, "", null, null);
+        assertThat(planResponse.statusCode()).as(planResponse.body()).isEqualTo(200);
+        JsonNode plan = JSON.readTree(planResponse.body());
+        assertThat(plan.path("scope").asString()).isEqualTo("DEV_ONLY");
+        assertThat(plan.path("rootArtifactId").asString()).isEqualTo(artifactId);
+        assertThat(plan.path("erasable").asBoolean()).isTrue();
+        assertThat(plan.path("blockingHolds").size()).isZero();
+        Set<String> artifactIds = new java.util.LinkedHashSet<>();
+        String rootSha256 = null;
+        for (JsonNode artifact : plan.path("artifacts")) {
+            String plannedArtifactId = artifact.path("artifactId").asString();
+            artifactIds.add(plannedArtifactId);
+            if (artifactId.equals(plannedArtifactId)) rootSha256 = artifact.path("sha256").asString();
+        }
+        assertThat(artifactIds).contains(artifactId);
+        assertThat(plan.path("artifactCount").asInt()).isEqualTo(artifactIds.size());
+        assertThat(rootSha256).isEqualTo(expectedSha256);
+
+        int expectedArtifactCount = plan.path("artifactCount").asInt();
+        HttpResponse<String> eraseResponse = send(port, tenant, token, "POST", "/dev/v1/erasures",
+                JSON.writeValueAsString(Map.of("erasureId", erasureId, "artifactId", artifactId,
+                        "confirm", true, "expectedArtifactCount", expectedArtifactCount)),
+                "application/json", null);
+        assertThat(eraseResponse.statusCode()).as(eraseResponse.body()).isEqualTo(201);
+        JsonNode completed = JSON.readTree(eraseResponse.body());
+        assertThat(completed.path("erasureId").asString()).isEqualTo(erasureId);
+        assertThat(completed.path("rootArtifactId").asString()).isEqualTo(artifactId);
+        assertThat(completed.path("requestedBy").asString()).isEqualTo(principal);
+        assertThat(completed.path("phase").asString()).isEqualTo("COMPLETED");
+        assertThat(completed.path("complete").asBoolean()).isTrue();
+        assertThat(completed.path("contentDisclosed").asString()).isEqualTo("none");
+
+        HttpResponse<String> receiptResponse = send(port, tenant, token, "GET",
+                "/dev/v1/erasures/" + erasureId, "", null, null);
+        assertThat(receiptResponse.statusCode()).as(receiptResponse.body()).isEqualTo(200);
+        JsonNode receipt = JSON.readTree(receiptResponse.body());
+        assertThat(receipt.path("erasureId")).isEqualTo(completed.path("erasureId"));
+        assertThat(receipt.path("rootArtifactId")).isEqualTo(completed.path("rootArtifactId"));
+        assertThat(receipt.path("requestedBy")).isEqualTo(completed.path("requestedBy"));
+        assertThat(receipt.path("phase").asString()).isEqualTo("COMPLETED");
+        assertThat(receipt.path("complete").asBoolean()).isTrue();
+        return Set.copyOf(artifactIds);
+    }
+
+    private static Map<String, CanonicalOutputUpload> assertCanonicalOutputUploadSessions(
+            String tenant, String principal, String requestId, String jobId, String requestFingerprint)
+            throws Exception {
+        assertThat(requestFingerprint).matches("sha256:[0-9a-f]{64}");
+        String persistedRequestFingerprint = requestFingerprint.substring("sha256:".length());
+        String outputSlotId;
+        int attemptNumber;
+        long fencingToken;
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT job.request_fingerprint,job.render_submission_snapshot,render_attempt.attempt_number,"
+                             + "render_attempt.fencing_token FROM media_processing_jobs job "
+                             + "JOIN media_processing_attempts render_attempt ON render_attempt.tenant_id=job.tenant_id "
+                             + "AND render_attempt.job_id=job.job_id WHERE job.tenant_id=? AND job.job_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, jobId);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).as("durable canonical render attempt and accepted snapshot").isTrue();
+                assertThat(rows.getString("request_fingerprint")).isEqualTo(persistedRequestFingerprint);
+                JsonNode snapshot = JSON.readTree(rows.getString("render_submission_snapshot"));
+                outputSlotId = snapshot.path("outputSlotId").asString();
+                attemptNumber = rows.getInt("attempt_number");
+                fencingToken = rows.getLong("fencing_token");
+                assertThat(outputSlotId).isNotBlank();
+                assertThat(rows.next()).as("canonical render has one durable attempt").isFalse();
+            }
+        }
+
+        Map<String, CanonicalOutputUpload> uploads = new HashMap<>();
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT upload.upload_id,upload.content_type,upload.status,upload.artifact_id,"
+                             + "upload.expected_sha256,upload.idempotency_key,upload.request_fingerprint,"
+                             + "upload.metadata_json,artifact.artifact_id AS registered_artifact_id,"
+                             + "artifact.sha256 AS registered_sha256,artifact.content_type AS registered_content_type "
+                             + "FROM media_upload_sessions upload LEFT JOIN media_artifacts artifact "
+                             + "ON artifact.tenant_id=upload.tenant_id AND artifact.artifact_id=upload.artifact_id "
+                             + "AND artifact.principal_id=upload.principal_id "
+                             + "WHERE upload.tenant_id=? AND upload.principal_id=? AND upload.status='COMPLETED' "
+                             + "AND upload.content_type IN ('video/mp4','text/vtt') AND upload.metadata_json LIKE ? "
+                             + "ORDER BY upload.content_type")) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, "%" + requestId + "%");
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    JsonNode metadata = JSON.readTree(rows.getString("metadata_json"));
+                    if (!requestId.equals(metadata.path("requestId").asString())) continue;
+                    String contentType = rows.getString("content_type");
+                    assertThat(metadata.path("renderSchema").asString())
+                            .isEqualTo("media.recorder.canonical-render-output.v1");
+                    assertThat(metadata.path("jobId").asString()).isEqualTo(jobId);
+                    assertThat(metadata.path("requestFingerprint").asString())
+                            .isEqualTo(persistedRequestFingerprint);
+                    assertThat(metadata.path("outputSlotRef").asString()).isEqualTo(outputSlotId);
+                    assertThat(rows.getString("status")).isEqualTo("COMPLETED");
+                    assertThat(rows.getString("artifact_id")).isNotBlank()
+                            .isEqualTo(rows.getString("registered_artifact_id"));
+                    assertThat(rows.getString("expected_sha256"))
+                            .isEqualTo(rows.getString("registered_sha256"))
+                            .isEqualTo(metadata.path("outputSha256").asString());
+                    assertThat(rows.getString("content_type")).isEqualTo(rows.getString("registered_content_type"));
+                    assertThat(rows.getString("request_fingerprint")).matches("sha256:[0-9a-f]{64}");
+                    String expectedIdempotencyKey;
+                    if ("video/mp4".equals(contentType)) {
+                        expectedIdempotencyKey = com.ghatana.media.runtime.MediaRecorderRenderContracts
+                                .renderOutputUploadIdempotencyKey(tenant, jobId, requestId, persistedRequestFingerprint,
+                                        attemptNumber, fencingToken, outputSlotId);
+                    } else {
+                        assertThat(contentType).isEqualTo("text/vtt");
+                        expectedIdempotencyKey = com.ghatana.media.runtime.MediaRecorderRenderContracts
+                                .renderCompanionUploadIdempotencyKey(tenant, jobId, requestId, persistedRequestFingerprint,
+                                        attemptNumber, fencingToken, outputSlotId,
+                                        com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifactKind
+                                                .CAPTION_WEBVTT_SIDECAR);
+                    }
+                    String uploadId = rows.getString("upload_id");
+                    String artifactId = rows.getString("artifact_id");
+                    assertThat(rows.getString("idempotency_key")).isEqualTo(expectedIdempotencyKey);
+                    CanonicalOutputUpload prior = uploads.putIfAbsent(
+                            contentType, new CanonicalOutputUpload(uploadId, artifactId));
+                    assertThat(prior).as("one canonical upload receipt per output kind").isNull();
+                }
+            }
+        }
+        assertThat(uploads.keySet()).containsExactlyInAnyOrder("video/mp4", "text/vtt");
+        return Map.copyOf(uploads);
+    }
+
+    private record CanonicalOutputUpload(String uploadId, String artifactId) { }
+
+    private static String canonicalRenderAttemptDiagnostics(String tenant, String jobId) throws Exception {
+        StringBuilder diagnostic = new StringBuilder();
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT job.status,job.failure_code,attempt.state,"
+                             + "attempt.provider_operation_id,attempt.provider_receipt_id "
+                             + "FROM media_processing_jobs job JOIN media_processing_attempts attempt "
+                             + "ON attempt.tenant_id=job.tenant_id AND attempt.job_id=job.job_id "
+                             + "WHERE job.tenant_id=? AND job.job_id=? ORDER BY attempt.attempt_number")) {
+            statement.setString(1, tenant);
+            statement.setString(2, jobId);
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    diagnostic.append("jobStatus=").append(rows.getString("status"))
+                            .append(" failureCode=").append(rows.getString("failure_code"))
+                            .append(" attemptState=").append(rows.getString("state"))
+                            .append(" providerOperationId=").append(rows.getString("provider_operation_id"))
+                            .append(" providerReceiptId=").append(rows.getString("provider_receipt_id"));
+                }
+            }
+        }
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT upload_id,content_type,status,artifact_id,expected_size_bytes,bytes_received,metadata_json "
+                             + "FROM media_upload_sessions WHERE tenant_id=? AND metadata_json LIKE ? "
+                             + "ORDER BY created_at")) {
+            statement.setString(1, tenant);
+            statement.setString(2, "%" + jobId + "%");
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    JsonNode metadata = JSON.readTree(rows.getString("metadata_json"));
+                    diagnostic.append(" uploadId=").append(rows.getString("upload_id"))
+                            .append(" contentType=").append(rows.getString("content_type"))
+                            .append(" status=").append(rows.getString("status"))
+                            .append(" artifactId=").append(rows.getString("artifact_id"))
+                            .append(" bytes=").append(rows.getLong("bytes_received"))
+                            .append('/').append(rows.getLong("expected_size_bytes"))
+                            .append(" requestId=").append(metadata.path("requestId").asString())
+                            .append(" attemptId=").append(metadata.path("attemptId").asString())
+                            .append(" attemptNumber=").append(metadata.path("attemptNumber").asString())
+                            .append(" fencingToken=").append(metadata.path("fencingToken").asString())
+                            .append(" outputSlotId=").append(metadata.path("outputSlotId").asString())
+                            .append(" outputSha256=").append(metadata.path("outputSha256").asString())
+                            .append(" companionKind=").append(metadata.path("companionKind").asString());
+                }
+            }
+        }
+        return diagnostic.toString();
+    }
+
+    private static String boundedLogTail(Path log) throws Exception {
+        String value = Files.readString(log);
+        return value.substring(Math.max(0, value.length() - 8_000));
+    }
+
     /** Sends one canonical submit request but deliberately never reads its HTTP acknowledgment. */
     private static void postCanonicalRenderAndDropAcknowledgment(
             int port, String tenant, String token, String requestId, String body) throws Exception {
@@ -1989,6 +2683,132 @@ class MediaDevIssuerHeadlessRestartIT {
             }
             throw new AssertionError("Timed out waiting for the lost-ack render request to persist");
         }
+    }
+
+    private static CanonicalRenderMuxGate installCanonicalRenderMuxGate(Path root, Path realFfmpeg)
+            throws Exception {
+        Path wrapper = root.resolve("canonical-render-ffmpeg-wrapper.sh");
+        Path armed = root.resolve("hold-after-canonical-mux");
+        Path afterMux = root.resolve("canonical-mux-complete.marker");
+        Path wrapperPid = root.resolve("canonical-render-wrapper.pid");
+        Path dispatchLog = root.resolve("canonical-render-mux-dispatches.log");
+        String script = """
+                #!/bin/sh
+                real=%s
+                armed=%s
+                after_mux=%s
+                wrapper_pid=%s
+                dispatch_log=%s
+                if [ "$1" = "-version" ]; then exec "$real" "$@"; fi
+                last=
+                for argument in "$@"; do last="$argument"; done
+                case "$last" in */out.mp4) ;; *) exec "$real" "$@" ;; esac
+                printf '%%s\\n' "$$" >> "$dispatch_log"
+                if [ ! -f "$armed" ]; then exec "$real" "$@"; fi
+                "$real" "$@"
+                result=$?
+                if [ "$result" -ne 0 ]; then exit "$result"; fi
+                printf '%%s\\n' "$$" > "$wrapper_pid"
+                : > "$after_mux"
+                while [ -f "$armed" ]; do sleep 0.1; done
+                exit 0
+                """.formatted(shellQuote(realFfmpeg.toString()), shellQuote(armed.toString()),
+                shellQuote(afterMux.toString()), shellQuote(wrapperPid.toString()), shellQuote(dispatchLog.toString()));
+        Files.writeString(wrapper, script, StandardCharsets.UTF_8);
+        Files.setPosixFilePermissions(wrapper,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        return new CanonicalRenderMuxGate(wrapper, armed, afterMux, wrapperPid, dispatchLog);
+    }
+
+    private static CanonicalRenderProbeGate installCanonicalRenderProbeGate(Path root, Path realFfprobe)
+            throws Exception {
+        Path wrapper = root.resolve("canonical-render-ffprobe-wrapper.sh");
+        Path armed = root.resolve("hold-before-canonical-source-probe");
+        Path started = root.resolve("canonical-source-probe-started.marker");
+        Path wrapperPid = root.resolve("canonical-render-ffprobe-wrapper.pid");
+        Path invocationLog = root.resolve("canonical-render-ffprobe-invocations.log");
+        String script = """
+                #!/bin/sh
+                real=%s
+                armed=%s
+                started=%s
+                wrapper_pid=%s
+                invocation_log=%s
+                if [ "$1" = "-version" ]; then exec "$real" "$@"; fi
+                if [ ! -f "$armed" ]; then exec "$real" "$@"; fi
+                printf '%%s\\n' "$$" >> "$invocation_log"
+                printf '%%s\\n' "$$" > "$wrapper_pid"
+                : > "$started"
+                while [ -f "$armed" ]; do sleep 0.1; done
+                exec "$real" "$@"
+                """.formatted(shellQuote(realFfprobe.toString()), shellQuote(armed.toString()),
+                shellQuote(started.toString()), shellQuote(wrapperPid.toString()),
+                shellQuote(invocationLog.toString()));
+        Files.writeString(wrapper, script, StandardCharsets.UTF_8);
+        Files.setPosixFilePermissions(wrapper,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        return new CanonicalRenderProbeGate(wrapper, armed, started, wrapperPid, invocationLog);
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
+    }
+
+    private static void awaitFileExists(Path marker, Process launcher, String phase, int timeoutSeconds)
+            throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        while (System.nanoTime() < deadline) {
+            if (Files.isRegularFile(marker)) return;
+            if (!launcher.isAlive()) {
+                throw new AssertionError("Launcher exited before the " + phase + " marker");
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("Timed out waiting for the " + phase + " marker");
+    }
+
+    private static void forceKillLauncherAndMuxWrapper(Process launcher, Path wrapperPidFile) throws Exception {
+        List<ProcessHandle> descendants = new ArrayList<>(launcher.toHandle().descendants().toList());
+        ProcessHandle wrapper = null;
+        if (Files.isRegularFile(wrapperPidFile)) {
+            try {
+                wrapper = ProcessHandle.of(Long.parseLong(
+                        Files.readString(wrapperPidFile, StandardCharsets.UTF_8).strip())).orElse(null);
+            } catch (NumberFormatException ignored) { }
+        }
+        if (wrapper != null) {
+            boolean wrapperIsDescendant = false;
+            for (ProcessHandle descendant : descendants) {
+                if (descendant.pid() == wrapper.pid()) {
+                    wrapperIsDescendant = true;
+                    break;
+                }
+            }
+            if (!wrapperIsDescendant) descendants.add(wrapper);
+        }
+        descendants.forEach(handle -> {
+            if (handle.isAlive()) handle.destroyForcibly();
+        });
+        launcher.destroyForcibly();
+        assertThat(launcher.waitFor(10, TimeUnit.SECONDS)).isTrue();
+        for (ProcessHandle descendant : descendants) {
+            if (descendant.isAlive()) descendant.onExit().get(10, TimeUnit.SECONDS);
+            assertThat(descendant.isAlive()).as("child process %s has exited", descendant.pid()).isFalse();
+        }
+        if (wrapper != null) {
+            assertThat(wrapper.isAlive()).as("mux wrapper has exited").isFalse();
+        }
+    }
+
+    private static void assertNoAdditionalMuxInvocation(Path dispatchLog, int expected, int observationSeconds)
+            throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(observationSeconds);
+        while (System.nanoTime() < deadline) {
+            int observed = Files.readAllLines(dispatchLog, StandardCharsets.UTF_8).size();
+            assertThat(observed).isLessThanOrEqualTo(expected);
+            Thread.sleep(50);
+        }
+        assertThat(Files.readAllLines(dispatchLog, StandardCharsets.UTF_8)).hasSize(expected);
     }
 
     private static HttpResponse<String> sendBytes(int port, String tenant, String token, String method,

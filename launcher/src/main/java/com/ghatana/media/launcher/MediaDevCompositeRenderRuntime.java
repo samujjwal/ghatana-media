@@ -616,8 +616,11 @@ final class MediaDevCompositeRenderRuntime {
                     beforeFirstMutatingEncoderDispatch.run();
                 }
             };
+            String outputIdentity = com.ghatana.media.runtime.MediaAttemptId.fromPersistedKey(
+                    attempt.tenantId(), attempt.jobId(), attempt.attemptNumber());
             return produceVerifiedOutput(running.tenantId(), running.principalId(), request, prepared,
-                    currentClaimFence, beforeEncoderDispatch, captionCompanionRequirement, ownerRequest);
+                    currentClaimFence, beforeEncoderDispatch, captionCompanionRequirement, ownerRequest,
+                    outputIdentity);
         } finally {
             runtime.stopWorkflowStage(renderSample,
                     com.ghatana.audiovideo.observability.MediaWorkflowMetrics.Stage.RENDER);
@@ -1099,14 +1102,14 @@ final class MediaDevCompositeRenderRuntime {
     }
 
     private CaptionSidecarCandidate prepareCaptionSidecar(
-            Path work, List<MediaDevWebVtt.Cue> cues, RequiredCompanionArtifact requirement, long maxBytes)
-            throws IOException {
+            Path work, List<MediaDevWebVtt.Cue> cues, RequiredCompanionArtifact requirement, long maxBytes,
+            String outputIdentity) throws IOException {
         if (cues.isEmpty()) {
             throw MediaDevCompositePlan.bad("composition.captions", "CAPTION_COMPANION_CUES_EMPTY",
                     "caption sources produced no cues for the required mov_text track and WebVTT companion");
         }
         Path file = work.resolve("caption-companion.vtt");
-        writeWebVtt(file, cues);
+        writeWebVtt(file, cues, outputIdentity);
         long size = Files.size(file);
         if (size < 1 || size > maxBytes) {
             throw MediaDevCompositePlan.bad("composition.captions", "CAPTION_COMPANION_SIZE_LIMIT",
@@ -1145,9 +1148,15 @@ final class MediaDevCompositeRenderRuntime {
                 sidecar.cueCount(), "text/vtt", sidecar.sha256(), playableDigest, sidecar.sizeBytes());
     }
 
-    private static void writeWebVtt(Path target, List<MediaDevWebVtt.Cue> cues) throws IOException {
+    private static void writeWebVtt(
+            Path target, List<MediaDevWebVtt.Cue> cues, String outputIdentity) throws IOException {
         try (var writer = Files.newBufferedWriter(target, StandardCharsets.UTF_8)) {
             writer.write("WEBVTT\n\n");
+            if (outputIdentity != null && !outputIdentity.isBlank()) {
+                writer.write("NOTE media.dev.composite-render attempt=");
+                writer.write(outputIdentity);
+                writer.write("\n\n");
+            }
             for (MediaDevWebVtt.Cue cue : cues) {
                 writer.write(stamp(cue.startMillis(), '.'));
                 writer.write(" --> ");
@@ -1188,6 +1197,10 @@ final class MediaDevCompositeRenderRuntime {
             while ((line = reader.readLine()) != null && !line.isEmpty()) { }
             while ((line = reader.readLine()) != null) {
                 if (line.isEmpty()) continue;
+                if (line.equals("NOTE") || line.startsWith("NOTE ")) {
+                    while ((line = reader.readLine()) != null && !line.isEmpty()) { }
+                    continue;
+                }
                 String timing = line;
                 java.util.regex.Matcher matcher = READBACK_WEBVTT_TIMING.matcher(timing);
                 if (!matcher.matches()) {
@@ -1394,6 +1407,16 @@ final class MediaDevCompositeRenderRuntime {
             BooleanSupplier currentClaimFence, Runnable beforeEncoderDispatch,
             RequiredCompanionArtifact captionCompanionRequirement,
             MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest) {
+        return produceVerifiedOutput(tenantId, principalId, request, prepared, currentClaimFence,
+                beforeEncoderDispatch, captionCompanionRequirement, ownerRequest, "");
+    }
+
+    private VerifiedRenderOutput produceVerifiedOutput(
+            String tenantId, String principalId, Request request, PreparedRender prepared,
+            BooleanSupplier currentClaimFence, Runnable beforeEncoderDispatch,
+            RequiredCompanionArtifact captionCompanionRequirement,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
+            String outputIdentity) {
         Spec spec = request.spec();
         Planned planned = prepared.planned();
         List<Resolved> sources = prepared.sources();
@@ -1453,10 +1476,12 @@ final class MediaDevCompositeRenderRuntime {
             }
             cancelled(processCancellation);
             CaptionSidecarCandidate captionSidecar = captionCompanionRequirement == null ? null
-                    : prepareCaptionSidecar(work, cues, captionCompanionRequirement, request.maxOutputBytes());
+                    : prepareCaptionSidecar(work, cues, captionCompanionRequirement, request.maxOutputBytes(),
+                            outputIdentity);
             AudioMix mix = mixAudio(
                     request, planned, sources, files, probes, work, processCancellation, beforeEncoderDispatch);
-            Built built = build(request, planned, sources, files, probes, cues, work, mix, ownerRequest != null);
+            Built built = build(request, planned, sources, files, probes, cues, work, mix,
+                    ownerRequest != null, outputIdentity);
             Path output = work.resolve("out.mp4");
             run(built.command(), work, output, request.maxOutputBytes(), processCancellation, beforeEncoderDispatch);
             cancelled(processCancellation);
@@ -1828,7 +1853,7 @@ final class MediaDevCompositeRenderRuntime {
 
     private Built build(Request request, Planned planned, List<Resolved> sources, Map<String, Path> files,
                         Map<String, Probe> probes, List<MediaDevWebVtt.Cue> cues, Path work, AudioMix mix,
-                        boolean canonicalFinalPlayableProfile)
+                        boolean canonicalFinalPlayableProfile, String outputIdentity)
             throws IOException {
         Spec spec = request.spec();
         int fps = spec.fps();
@@ -1937,8 +1962,12 @@ final class MediaDevCompositeRenderRuntime {
         if (audio) command.addAll(List.of("-c:a", "aac", "-b:a", (audioBitRateBps / 1000) + "k",
                 "-ar", "48000", "-ac", "2"));
         if (subtitles) command.addAll(List.of("-c:s", "mov_text", "-metadata:s:s:0", "language=und"));
-        command.addAll(List.of("-movflags", "+faststart", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a",
-                "+bitexact", "-metadata", "comment=media.dev.composite-render request=" + request.requestId(),
+        String renderComment = "media.dev.composite-render request=" + request.requestId();
+        if (outputIdentity != null && !outputIdentity.isBlank()) renderComment += " attempt=" + outputIdentity;
+        String movFlags = outputIdentity == null || outputIdentity.isBlank()
+                ? "+faststart" : "+faststart+use_metadata_tags";
+        command.addAll(List.of("-movflags", movFlags, "-fflags", "+bitexact",
+                "-flags:v", "+bitexact", "-flags:a", "+bitexact", "-metadata", "comment=" + renderComment,
                 "-fs", Long.toString(request.maxOutputBytes()), work.resolve("out.mp4").toString()));
         Objects.requireNonNull(totalSeconds);
         return new Built(List.copyOf(command), MediaDevProjectRenderRuntime.sha256Hex(script), audio,

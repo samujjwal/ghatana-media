@@ -778,7 +778,9 @@ class PostgresqlMediaRenderFinalizationTest {
                     .hasMessageContaining("finality fence changed");
 
             JobLease firstReconciliationLease = reconcilerA.claimUnknownRecorderRenderReconciliation(
-                    unknown, "render-reconciler-a", Instant.now().plusSeconds(90));
+                    unknown, "media-recorder-render-reconcile-test-a", Instant.now().plusSeconds(90));
+            assertThat(reconcilerA.unknownRecorderRenderReconciliationLeaseValid(firstReconciliationLease)).isTrue();
+            assertThat(reconcilerA.leaseValid(firstReconciliationLease)).isFalse();
             try (var connection = DriverManager.getConnection(environment.get("MEDIA_POSTGRES_JDBC_URL"), "sa", "");
                  var expire = connection.prepareStatement(
                          "UPDATE media_processing_jobs SET lease_expires_at=? WHERE tenant_id=? AND job_id=?")) {
@@ -788,10 +790,12 @@ class PostgresqlMediaRenderFinalizationTest {
                 assertThat(expire.executeUpdate()).isEqualTo(1);
             }
             JobLease currentReconciliationLease = reconcilerB.claimUnknownRecorderRenderReconciliation(
-                    unknown, "render-reconciler-b", Instant.now().plusSeconds(90));
+                    unknown, "media-recorder-render-reconcile-test-b", Instant.now().plusSeconds(90));
             assertThat(currentReconciliationLease.fencingToken())
                     .isGreaterThan(firstReconciliationLease.fencingToken())
                     .isGreaterThan(started.attempt().fencingToken());
+            assertThat(reconcilerA.unknownRecorderRenderReconciliationLeaseValid(firstReconciliationLease)).isFalse();
+            assertThat(reconcilerB.unknownRecorderRenderReconciliationLeaseValid(currentReconciliationLease)).isTrue();
 
             assertThatThrownBy(() -> reconcilerA.commitReconciledRecorderRenderFinalOutcome(
                     unknown, started.attempt(), firstReconciliationLease, evidence, completedEvent(unknown)))
@@ -1135,7 +1139,7 @@ class PostgresqlMediaRenderFinalizationTest {
                 exactSourceRefs, sourceDecisions, snapshot.resolvedPlan(),
                 snapshot.renderProfile().profileRef(), snapshot.renderProfile().profileVersionRef(),
                 snapshot.outputSlotId());
-        Map<String, Object> uploadMetadata = uploadMetadata(job, attempt);
+        Map<String, Object> uploadMetadata = uploadMetadata(job, attempt, contentDigest);
         UploadRequest uploadRequest = new UploadRequest(
                 job.tenantId(), job.principalId(), artifactId + ".mp4", "video/mp4", 128, contentDigest,
                 "INTERNAL", Duration.ofDays(1), uploadMetadata);
@@ -1181,7 +1185,7 @@ class PostgresqlMediaRenderFinalizationTest {
                 "text/vtt", VTT_DIGEST, DIGEST, 64);
         String versionId = "av1_" + UUID.randomUUID().toString().replace("-", "");
         MediaArtifactVersionReference sidecar = new MediaArtifactVersionReference(artifactId, versionId);
-        Map<String, Object> metadata = companionUploadMetadata(job, attempt, storedCompanionKind);
+        Map<String, Object> metadata = companionUploadMetadata(job, attempt, storedCompanionKind, verified);
         UploadRequest uploadRequest = new UploadRequest(
                 job.tenantId(), job.principalId(), artifactId + ".vtt", "text/vtt", verified.sizeBytes(),
                 VTT_DIGEST, "INTERNAL", Duration.ofDays(1), metadata);
@@ -1216,7 +1220,7 @@ class PostgresqlMediaRenderFinalizationTest {
             throws Exception {
         long createdAt = System.currentTimeMillis();
         long expiresAt = createdAt + Duration.ofDays(1).toMillis();
-        Map<String, Object> uploadMetadata = uploadMetadata(job, attempt);
+        Map<String, Object> uploadMetadata = uploadMetadata(job, attempt, digest);
         String uploadRequestFingerprint = MediaUploadRequestFingerprint.compute(new UploadRequest(
                 job.tenantId(), job.principalId(), artifactId + ".mp4", "video/mp4", 128, digest,
                 "INTERNAL", Duration.ofDays(1), uploadMetadata));
@@ -1239,7 +1243,7 @@ class PostgresqlMediaRenderFinalizationTest {
             insert.setString(10, "INTERNAL");
             insert.setLong(11, createdAt);
             insert.setLong(12, createdAt + 86_400_000L);
-            insert.setString(13, JsonMapper.builder().build().writeValueAsString(uploadMetadata(job, attempt)));
+            insert.setString(13, JsonMapper.builder().build().writeValueAsString(uploadMetadata(job, attempt, digest)));
             insert.setString(14, "CLEAN");
             assertThat(insert.executeUpdate()).isEqualTo(1);
         }
@@ -1294,7 +1298,7 @@ class PostgresqlMediaRenderFinalizationTest {
         VerifiedCaptionWebVttCompanion verified = companion.verifiedCompanion();
         long createdAt = System.currentTimeMillis();
         long expiresAt = createdAt + Duration.ofDays(1).toMillis();
-        Map<String, Object> metadata = companionUploadMetadata(job, attempt, storedCompanionKind);
+        Map<String, Object> metadata = companionUploadMetadata(job, attempt, storedCompanionKind, verified);
         UploadRequest uploadRequest = new UploadRequest(
                 job.tenantId(), job.principalId(), artifactId + ".vtt", verified.contentType(),
                 verified.sizeBytes(), companion.contentDigest(), "INTERNAL", Duration.ofDays(1), metadata);
@@ -1353,13 +1357,17 @@ class PostgresqlMediaRenderFinalizationTest {
     }
 
     private static Map<String, Object> companionUploadMetadata(
-            ProcessingJob job, ProcessingAttempt attempt, String companionKind) {
-        Map<String, Object> metadata = new LinkedHashMap<>(uploadMetadata(job, attempt));
+            ProcessingJob job, ProcessingAttempt attempt, String companionKind,
+            VerifiedCaptionWebVttCompanion verified) {
+        Map<String, Object> metadata = new LinkedHashMap<>(uploadMetadata(job, attempt, verified.sha256()));
         metadata.put("companionKind", companionKind);
+        metadata.put("companionArtifact", verified.toJsonValue());
+        metadata.put("playableOutputSha256", verified.playableOutputSha256());
         return metadata;
     }
 
-    private static Map<String, Object> uploadMetadata(ProcessingJob job, ProcessingAttempt attempt) {
+    private static Map<String, Object> uploadMetadata(
+            ProcessingJob job, ProcessingAttempt attempt, String outputSha256) {
         return Map.of(
                 "jobId", job.jobId(),
                 "requestId", job.requestId(),
@@ -1368,7 +1376,8 @@ class PostgresqlMediaRenderFinalizationTest {
                         job.tenantId(), job.jobId(), attempt.attemptNumber()),
                 "attemptNumber", attempt.attemptNumber(),
                 "fencingToken", attempt.fencingToken(),
-                "outputSlotId", attempt.outputSlotId());
+                "outputSlotId", attempt.outputSlotId(),
+                "outputSha256", outputSha256);
     }
 
     private static String uploadSessionId(ProcessingAttempt attempt) {
@@ -1384,8 +1393,19 @@ class PostgresqlMediaRenderFinalizationTest {
         try (var connection = state.connection()) {
             connection.setAutoCommit(false);
             try {
+                String eventId = "media:media.job.accepted:" + job.jobId() + ":1";
+                try (var existing = connection.prepareStatement(
+                        "SELECT 1 FROM media_processing_lifecycle_outbox WHERE event_id=?")) {
+                    existing.setString(1, eventId);
+                    try (var row = existing.executeQuery()) {
+                        if (row.next()) {
+                            connection.commit();
+                            return;
+                        }
+                    }
+                }
                 PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(),
-                        new MediaLifecycleEvent("media:media.job.accepted:" + job.jobId() + ":1",
+                        new MediaLifecycleEvent(eventId,
                                 "media.job.accepted", job.tenantId(), job.principalId(),
                                 "correlation-accepted", job.requestId(), "processing-job", job.jobId(), 1,
                                 "INTERNAL", job.createdAt(), Map.of("jobId", job.jobId(),

@@ -1,5 +1,6 @@
 package com.ghatana.media.runtime;
 
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.AssurancePolicy;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Attestation;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.AttestationRecord;
@@ -314,7 +315,74 @@ public final class MediaRightsConsentAuthority implements RightsConsentResolver 
                 return gated(delegate.revalidate(request, expected, authenticated), request);
             }
 
+            @Override public MediaSourceAuthorizationContracts.Decision revalidatePersistedDecision(
+                    SourceRightsDecisionRef expectedReference, AuthenticatedPrincipal authenticated) {
+                if (expectedReference == null || authenticated == null) {
+                    return unavailableSourceDecision();
+                }
+                var exactSource = expectedReference.exactSourceArtifactVersionRef();
+                if (!authenticated.tenantId().equals(exactSource.tenantId())) {
+                    return deniedSourceDecision();
+                }
+
+                final MediaSourceAuthorizationContracts.Decision decision;
+                try {
+                    decision = delegate.revalidatePersistedDecision(expectedReference, authenticated);
+                } catch (RuntimeException unavailable) {
+                    return unavailableSourceDecision();
+                }
+                if (decision == null) return unavailableSourceDecision();
+                if (decision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) return decision;
+
+                MediaSourceAuthorizationContracts.Evidence evidence = decision.evidence();
+                if (!matchesPersistedReference(expectedReference, evidence, authenticated)) {
+                    return deniedSourceDecision();
+                }
+                final MediaSourceAuthorizationContracts.Request request;
+                try {
+                    request = new MediaSourceAuthorizationContracts.Request(
+                            evidence.tenantId(), evidence.principalId(), evidence.artifactId(),
+                            evidence.sourceVersion(), evidence.sourceSha256(), evidence.operation(),
+                            evidence.purpose(), evidence.providerId(), evidence.providerVersion(),
+                            evidence.processingBoundary(), evidence.processingRegion(), evidence.providerRetention(),
+                            evidence.sourceVersionId());
+                } catch (RuntimeException malformedEvidence) {
+                    return deniedSourceDecision();
+                }
+                if (!evidence.matches(request)) return deniedSourceDecision();
+                return gated(decision, request);
+            }
+
             @Override public void close() { delegate.close(); }
+
+            private boolean matchesPersistedReference(
+                    SourceRightsDecisionRef reference,
+                    MediaSourceAuthorizationContracts.Evidence evidence,
+                    AuthenticatedPrincipal authenticated) {
+                if (evidence == null) return false;
+                var exactSource = reference.exactSourceArtifactVersionRef();
+                return evidence.authorityId().equals(reference.authorityId())
+                        && evidence.decisionId().equals(reference.decisionId())
+                        && evidence.tenantId().equals(authenticated.tenantId())
+                        && evidence.principalId().equals(authenticated.principalId())
+                        && evidence.tenantId().equals(exactSource.tenantId())
+                        && evidence.artifactId().equals(exactSource.artifactId())
+                        && evidence.sourceVersionId().equals(exactSource.versionId())
+                        && evidence.purpose().equals(reference.purpose())
+                        && evidence.verifiedAt().equals(reference.verifiedAt())
+                        && evidence.expiresAt().equals(reference.expiresAt())
+                        && evidence.revocationEpoch() == reference.revocationEpoch();
+            }
+
+            private MediaSourceAuthorizationContracts.Decision unavailableSourceDecision() {
+                return new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.UNAVAILABLE, null);
+            }
+
+            private MediaSourceAuthorizationContracts.Decision deniedSourceDecision() {
+                return new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.DENIED, null);
+            }
 
             private MediaSourceAuthorizationContracts.Decision gated(
                     MediaSourceAuthorizationContracts.Decision decision,

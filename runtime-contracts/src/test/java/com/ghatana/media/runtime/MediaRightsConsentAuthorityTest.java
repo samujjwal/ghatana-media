@@ -3,6 +3,8 @@ package com.ghatana.media.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
 import com.ghatana.media.runtime.MediaRightsConsentAuthority.AttestRequest;
 import com.ghatana.media.runtime.MediaRightsConsentAuthority.Code;
 import com.ghatana.media.runtime.MediaRightsConsentAuthority.RightsConsentException;
@@ -218,6 +220,16 @@ class MediaRightsConsentAuthorityTest {
         assertThat(gated.resolve(request, who(UPLOADER)).status()).isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
         authority.confirm(who(REVIEWER), attested.attestation().attestationId(), null);
         assertThat(gated.resolve(request, who(UPLOADER)).status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+        SourceRightsDecisionRef reference = sourceDecisionRef(allowed.evidence());
+        assertThat(gated.revalidatePersistedDecision(reference, who(UPLOADER)).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+        assertThat(gated.revalidatePersistedDecision(reference, who("test-principal-other")).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+        SourceRightsDecisionRef mismatchedReference = new SourceRightsDecisionRef(
+                reference.authorityId(), "different-decision", reference.exactSourceArtifactVersionRef(),
+                reference.purpose(), reference.verifiedAt(), reference.expiresAt(), reference.revocationEpoch());
+        assertThat(gated.revalidatePersistedDecision(mismatchedReference, who(UPLOADER)).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
         var sameDigestDifferentVersion = new MediaSourceAuthorizationContracts.Request(
                 TENANT, UPLOADER, ARTIFACT, new MediaRuntimeContracts.ArtifactVersion("sha256:" + DIGEST), DIGEST,
                 "export", "delivery", "provider-test", "1", MediaRuntimeContracts.ProcessingBoundary.LOCAL,
@@ -227,8 +239,24 @@ class MediaRightsConsentAuthorityTest {
         authority.revoke(who(UPLOADER), attested.attestation().attestationId(), "TEST revoke");
         assertThat(gated.revalidate(request, allowed.evidence(), who(UPLOADER)).status())
                 .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+        assertThat(gated.revalidatePersistedDecision(reference, who(UPLOADER)).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
         assertThat(MediaRightsConsentAuthority.gate(delegate(allowed), RightsConsentResolver.unavailable())
                 .resolve(request, who(UPLOADER)).status()).isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        assertThat(MediaRightsConsentAuthority.gate(delegate(allowed), RightsConsentResolver.unavailable())
+                .revalidatePersistedDecision(reference, who(UPLOADER)).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        assertThat(MediaRightsConsentAuthority.gate(delegateWithoutPersistedDecisionSupport(), authority)
+                .revalidatePersistedDecision(reference, who(UPLOADER)).status())
+                .isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+    }
+
+    private static SourceRightsDecisionRef sourceDecisionRef(
+            MediaSourceAuthorizationContracts.Evidence evidence) {
+        return new SourceRightsDecisionRef(evidence.authorityId(), evidence.decisionId(),
+                new RenderSourceArtifactVersionRef(evidence.tenantId(), evidence.artifactId(),
+                        evidence.sourceVersionId()), evidence.purpose(), evidence.verifiedAt(), evidence.expiresAt(),
+                evidence.revocationEpoch());
     }
 
     private static MediaSourceAuthorizationContracts.Evidence evidence(MediaSourceAuthorizationContracts.Request request) {
@@ -252,6 +280,27 @@ class MediaRightsConsentAuthorityTest {
             @Override public MediaSourceAuthorizationContracts.Decision revalidate(
                     MediaSourceAuthorizationContracts.Request r, MediaSourceAuthorizationContracts.Evidence e,
                     AuthenticatedPrincipal p) { return decision; }
+            @Override public MediaSourceAuthorizationContracts.Decision revalidatePersistedDecision(
+                    SourceRightsDecisionRef reference, AuthenticatedPrincipal p) { return decision; }
+        };
+    }
+
+    private static MediaSourceAuthorizationContracts.Authority delegateWithoutPersistedDecisionSupport() {
+        return new MediaSourceAuthorizationContracts.Authority() {
+            @Override public String authorityId() { return "legacy-test-delegate"; }
+            @Override public boolean ready() { return true; }
+            @Override public boolean productionEligible() { return false; }
+            @Override public MediaSourceAuthorizationContracts.Decision resolve(
+                    MediaSourceAuthorizationContracts.Request r, AuthenticatedPrincipal p) {
+                return new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.ALLOWED, evidence(r));
+            }
+            @Override public MediaSourceAuthorizationContracts.Decision revalidate(
+                    MediaSourceAuthorizationContracts.Request r, MediaSourceAuthorizationContracts.Evidence e,
+                    AuthenticatedPrincipal p) {
+                return new MediaSourceAuthorizationContracts.Decision(
+                        MediaSourceAuthorizationContracts.Status.ALLOWED, e);
+            }
         };
     }
 
