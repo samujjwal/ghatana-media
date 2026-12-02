@@ -2212,7 +2212,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         Instant observedAt = clock.instant();
         for (int index = 0; index < references.size(); index++) {
-            if (!persistedDecisionMatches(references.get(index), evidence.get(index), authenticated, observedAt)) {
+            if (!sourceArtifacts.get(index).expiresAt().isAfter(observedAt)
+                    || !persistedDecisionMatches(references.get(index), evidence.get(index), authenticated, observedAt)) {
                 throw new CanonicalRenderReplayRightsDeniedException(
                         "current source-rights evidence does not match the accepted exact decision");
             }
