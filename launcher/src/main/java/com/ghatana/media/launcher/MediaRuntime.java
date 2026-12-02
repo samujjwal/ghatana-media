@@ -1479,8 +1479,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     return canonicalRenderRejection(request, transportFingerprint,
                             "IDEMPOTENCY_CONFLICT", "requestId is already bound to a different canonical submit-render request");
                 }
-                RenderSubmissionSnapshot stored = jobStore.findRenderSubmissionSnapshot(
-                        existing.tenantId(), existing.jobId()).orElse(null);
+                RenderSubmissionSnapshot stored;
+                try {
+                    stored = jobStore.findRenderSubmissionSnapshot(existing.tenantId(), existing.jobId())
+                            .orElse(null);
+                } catch (RuntimeException unavailableSnapshot) {
+                    return canonicalRenderUnknown(request, transportFingerprint,
+                            "the raced render receipt snapshot could not be read");
+                }
                 if (stored == null) {
                     return canonicalRenderUnknown(request, transportFingerprint,
                             "the original durable admission receipt snapshot could not be read");
@@ -1501,8 +1507,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 return canonicalRenderRejection(request, transportFingerprint,
                         "IDEMPOTENCY_CONFLICT", "requestId is already bound to a different canonical submit-render request");
             }
-            RenderSubmissionSnapshot stored = jobStore.findRenderSubmissionSnapshot(
-                    accepted.tenantId(), accepted.jobId()).orElse(null);
+            RenderSubmissionSnapshot stored;
+            try {
+                stored = jobStore.findRenderSubmissionSnapshot(accepted.tenantId(), accepted.jobId())
+                        .orElse(null);
+            } catch (RuntimeException unavailableSnapshot) {
+                return canonicalRenderUnknown(request, transportFingerprint,
+                        "the raced render receipt snapshot could not be read");
+            }
             if (stored == null) {
                 return canonicalRenderUnknown(request, transportFingerprint,
                         "the original durable admission receipt snapshot could not be read");
@@ -1692,6 +1704,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private void requireRenderReplayMatches(
             ProcessingJob existing,
+            RenderSubmissionSnapshot stored,
             MediaCanonicalRecorderRenderPlanResolver.Resolved resolved,
             String rawFingerprint,
             AuthenticatedPrincipal authenticated,
@@ -1704,9 +1717,6 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || !Long.valueOf(1L).equals(existing.canonicalTargetOperationVersion())) {
             throw new IllegalStateException("render replay identity changed");
         }
-        RenderSubmissionSnapshot stored = jobStore.findRenderSubmissionSnapshot(
-                existing.tenantId(), existing.jobId()).orElseThrow(
-                        () -> new IllegalStateException("persisted render snapshot is unavailable"));
         if (!stored.requestId().equals(existing.requestId())
                 || !stored.requestFingerprint().equals(rawFingerprint)
                 || !RenderSubmissionSnapshot.OPERATION_REF.equals(stored.targetOperationRef())
@@ -1720,19 +1730,23 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         resolved.resolvedPurposeFields().get("purpose"))
                 || !Objects.equals(stored.resolvedPurposeAndRightsDecisionRefs().get("purposeRef"),
                         resolved.resolvedPurposeFields().get("purposeRef"))
-                || !renderExecutionBoundsRequestMatches(
+                || !renderExecutionBoundsCurrentMatches(
                         stored.resolvedPurposeAndRightsDecisionRefs().get("renderExecutionBounds"), executionBounds)
                 || !confirmationReceiptMatches(stored.explicitConfirmation(), resolved.confirmationReceipt())) {
             throw new IllegalStateException("render replay snapshot changed");
         }
     }
 
-    private static boolean renderExecutionBoundsRequestMatches(Object persisted, Map<String, Object> requested) {
+    private static boolean renderExecutionBoundsCurrentMatches(Object persisted, Map<String, Object> current) {
         if (!(persisted instanceof Map<?, ?> persistedBounds)) return false;
-        for (String field : List.of("maximumDurationMs", "maximumInputBytes", "maximumOutputBytes",
-                "maximumAttempts", "maximumCostUnits")) {
+        Set<String> fields = Set.of("maximumDurationMs", "maximumInputBytes", "maximumOutputBytes",
+                "maximumAttempts", "maximumCostUnits", "effectiveMaximumInputBytes",
+                "effectiveMaximumOutputBytes", "effectiveMaximumDurationFrames",
+                "effectiveMaximumSourceBytes", "effectiveMaximumClips");
+        if (!persistedBounds.keySet().equals(fields) || !current.keySet().equals(fields)) return false;
+        for (String field : fields) {
             try {
-                if (exactLong(persistedBounds.get(field), field) != exactLong(requested.get(field), field)) return false;
+                if (exactLong(persistedBounds.get(field), field) != exactLong(current.get(field), field)) return false;
             } catch (RuntimeException malformed) {
                 return false;
             }
@@ -1849,6 +1863,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private static final class CanonicalRenderBoundsException extends RuntimeException {
         private static final long serialVersionUID = 1L;
         CanonicalRenderBoundsException(String message) { super(message); }
+    }
+
+    private static final class CanonicalRenderReplayRightsDeniedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        CanonicalRenderReplayRightsDeniedException(String message) { super(message); }
+    }
+
+    private static final class CanonicalRenderReplayRightsUnavailableException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        CanonicalRenderReplayRightsUnavailableException(String message) { super(message); }
+        CanonicalRenderReplayRightsUnavailableException(String message, Throwable cause) { super(message, cause); }
     }
 
     private static boolean confirmationReceiptMatches(Map<String, Object> persisted, Map<String, Object> current) {
@@ -2124,7 +2149,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
 
         Set<String> decisionIdentities = new java.util.HashSet<>();
-        List<Evidence> evidence = new ArrayList<>(references.size());
+        List<MediaSourceAuthorizationContracts.Request> requests = new ArrayList<>(references.size());
         Instant checkedAt = clock.instant();
         for (int index = 0; index < references.size(); index++) {
             SourceRightsDecisionRef reference = references.get(index);
@@ -2150,23 +2175,40 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             artifact.version(), artifact.sha256(), RenderSubmissionSnapshot.OPERATION_REF,
                             purpose, MediaDevCompositeRenderRuntime.ENGINE, rendererProviderVersion,
                             ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, artifact.versionId());
+            requests.add(authorizationRequest);
+        }
+
+        List<Evidence> evidence = new ArrayList<>(references.size());
+        for (int index = 0; index < references.size(); index++) evidence.add(null);
+        boolean denied = false;
+        boolean unavailable = false;
+        for (int index = 0; index < references.size(); index++) {
+            SourceRightsDecisionRef reference = references.get(index);
             MediaSourceAuthorizationContracts.Decision decision;
             try {
                 decision = sourceAuthorizationAuthority.revalidatePersistedDecision(reference, authenticated);
-            } catch (RuntimeException unavailable) {
-                throw new CanonicalRenderReplayRightsUnavailableException(
-                        "source-rights revalidation failed", unavailable);
+            } catch (RuntimeException revalidationFailure) {
+                unavailable = true;
+                continue;
             }
             if (decision == null || decision.status() == MediaSourceAuthorizationContracts.Status.UNAVAILABLE) {
-                throw new CanonicalRenderReplayRightsUnavailableException(
-                        "source-rights authority returned no current decision");
+                unavailable = true;
+                continue;
             }
             if (decision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
-                    || decision.evidence() == null || !decision.evidence().matches(authorizationRequest)) {
-                throw new CanonicalRenderReplayRightsDeniedException(
-                        "source-rights decision no longer allows this exact render binding");
+                    || decision.evidence() == null || !decision.evidence().matches(requests.get(index))) {
+                denied = true;
+                continue;
             }
-            evidence.add(decision.evidence());
+            evidence.set(index, decision.evidence());
+        }
+        if (unavailable) {
+            throw new CanonicalRenderReplayRightsUnavailableException(
+                    "one or more source-rights decisions could not be revalidated");
+        }
+        if (denied) {
+            throw new CanonicalRenderReplayRightsDeniedException(
+                    "one or more source-rights decisions no longer allow this exact render binding");
         }
         Instant observedAt = clock.instant();
         for (int index = 0; index < references.size(); index++) {
