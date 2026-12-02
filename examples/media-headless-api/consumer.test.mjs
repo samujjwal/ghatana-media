@@ -67,7 +67,7 @@ function makeJourneyStub(fixture, {
   };
   const job = {
     jobId: "job-1", requestId: "request-1", tenantId: "tenant-1", principalId: "principal-1",
-    artifactId: "artifact-1", jobType: "TRANSCODE", providerId: "local-diagnostic", status: "ACCEPTED",
+    artifactId: "artifact-1", jobType: "TRANSCODE", providerId: "local-ffmpeg-transcode", status: "ACCEPTED",
     createdAt: timestamp, startedAt: null, completedAt: null, result: {}, failureCode: null, version: 1,
     expectedArtifactVersion: "", requestFingerprint: `sha256:${digest}`,
   };
@@ -151,7 +151,7 @@ test("public SDK consumer streams multiple bounded chunks then reads artifact an
   };
   const job = {
     jobId: "job-1", requestId: "request-1", tenantId: "tenant-1", principalId: "principal-1",
-    artifactId: "artifact-1", jobType: "TRANSCODE", providerId: "local-diagnostic", status: "ACCEPTED",
+    artifactId: "artifact-1", jobType: "TRANSCODE", providerId: "local-ffmpeg-transcode", status: "ACCEPTED",
     createdAt: timestamp, startedAt: null, completedAt: null, result: {}, failureCode: null, version: 1,
     expectedArtifactVersion: "", requestFingerprint: `sha256:${digest}`,
   };
@@ -200,7 +200,7 @@ test("public SDK consumer streams multiple bounded chunks then reads artifact an
     if (requestUrl.pathname === "/api/v1/jobs" && init.method === "POST") {
       const body = JSON.parse(init.body);
       assert.equal(body.jobType, "TRANSCODE");
-      assert.equal(body.providerHint, "local-diagnostic");
+      assert.equal(body.providerHint, "local-ffmpeg-transcode");
       job.requestId = body.requestId;
       return response(job, 202);
     }

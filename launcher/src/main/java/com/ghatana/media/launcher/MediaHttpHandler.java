@@ -6,6 +6,9 @@ import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
 import com.ghatana.media.runtime.MediaConsentAdministration;
 import com.ghatana.media.runtime.MediaMetadataSanitizer;
 import com.ghatana.audiovideo.observability.MediaWorkflowMetrics;
+import com.ghatana.media.runtime.MediaJobRequestFingerprint;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.RecorderRenderResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
@@ -34,6 +37,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Scene;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackSemanticRole;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
@@ -62,8 +66,12 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -88,6 +96,11 @@ public final class MediaHttpHandler implements HttpHandler {
     private static final Pattern ARTIFACT_PATH = Pattern.compile("^/api/v1/artifacts/([^/]+)$");
     private static final Pattern OPAQUE_ARTIFACT_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
     private static final Pattern CANONICAL_SHA256 = Pattern.compile("^sha256:[a-f0-9]{64}$");
+    private static final String INSPECT_JOB_OPERATION = "media.operation-slice.inspect-job";
+    private static final String INSPECT_JOB_READ_AUTHORITY_REF =
+            ".product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead";
+    private static final DateTimeFormatter CANONICAL_READ_OBSERVED_AT =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
     private static final Pattern JOB_PATH = Pattern.compile("^/api/v1/jobs/([^/]+)$");
     private static final Pattern CANONICAL_JOB_PATH = Pattern.compile("^/api/v2/jobs/([^/]+)$");
     private static final Pattern LIFECYCLE_JOB_REF_PATH = Pattern.compile("^/api/v1/jobs/by-lifecycle-ref/([^/]+)$");
@@ -392,7 +405,8 @@ public final class MediaHttpHandler implements HttpHandler {
             runtime.recordHttpRequest();
             boolean terminalLifecycleReadback = "GET".equals(method)
                     && LIFECYCLE_JOB_REF_PATH.matcher(path).matches();
-            if (!terminalLifecycleReadback && !runtime.ready()) {
+            boolean canonicalInspectRead = "GET".equals(method) && CANONICAL_JOB_PATH.matcher(path).matches();
+            if (!terminalLifecycleReadback && !canonicalInspectRead && !runtime.ready()) {
                 error(exchange, 503, "RUNTIME_NOT_READY", "Media Runtime is not ready");
                 return;
             }
@@ -526,7 +540,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 if (!OPAQUE_ARTIFACT_ID.matcher(jobId).matches()) {
                     throw new IllegalArgumentException("jobId must be a bounded opaque identifier");
                 }
-                canonicalJob(exchange, tenantId, principalId, jobId);
+                canonicalJob(exchange, authenticated, jobId);
                 return;
             }
             Matcher cancel = CANCEL_PATH.matcher(path);
@@ -1497,7 +1511,8 @@ public final class MediaHttpHandler implements HttpHandler {
             throw new IllegalArgumentException("Canonical job request body is invalid", invalidBody);
         }
         MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
-        Map<String, Object> response = runtime.submitCanonicalRenderJob(request, principal);
+        Map<String, Object> response = runtime.submitCanonicalRenderJob(
+                request, principal, devProjectTimeline, devCompositeRuntime);
         if (response == null || !(response.get("outcome") instanceof String outcome)) {
             throw new IllegalStateException("Canonical job submit returned no outcome");
         }
@@ -1672,15 +1687,266 @@ public final class MediaHttpHandler implements HttpHandler {
         json(exchange, 200, runtime.projectJobView(job));
     }
 
-    private void canonicalJob(HttpExchange exchange, String tenantId, String principalId, String jobId)
-            throws IOException {
+    private void canonicalJob(
+            HttpExchange exchange,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String jobId) throws IOException {
         rejectQuery(exchange);
-        ProcessingJob job = runtime.job(tenantId, principalId, jobId).orElse(null);
-        if (job == null) {
-            error(exchange, 404, "JOB_NOT_FOUND", "Media job not found");
+        final ProcessingJob job;
+        try {
+            job = runtime.job(authenticated.tenantId(), authenticated.principalId(), jobId).orElse(null);
+        } catch (RuntimeException unavailable) {
+            json(exchange, 200, inspectJobUnavailable(authenticated, Instant.now()));
             return;
         }
-        json(exchange, 200, runtime.projectJobView(job));
+        if (job == null || !authenticated.tenantId().equals(job.tenantId())
+                || !authenticated.principalId().equals(job.principalId())) {
+            json(exchange, 404, inspectJobNotFound(authenticated, Instant.now()));
+            return;
+        }
+
+        Optional<RecorderRenderResult> publishedRenderResult = Optional.empty();
+        Instant observedAt = Instant.now();
+        if (job.jobType() == JobType.RENDER && job.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED) {
+            MediaRuntime.RecorderRenderReadback readback = runtime.readRecorderRenderResult(jobId, authenticated);
+            observedAt = readback.observedAt();
+            if (readback.disposition() == MediaRuntime.RecorderRenderReadbackDisposition.UNKNOWN) {
+                json(exchange, 200, inspectJobUnavailable(authenticated, observedAt));
+                return;
+            }
+            if (!recorderReadbackMatchesProjectedJob(job, readback.currentJob())) {
+                json(exchange, 200, inspectJobUnavailable(authenticated, observedAt));
+                return;
+            }
+            if (readback.disposition() == MediaRuntime.RecorderRenderReadbackDisposition.PUBLISHED) {
+                publishedRenderResult = readback.result();
+                if (publishedRenderResult.isEmpty()
+                        || !publishedResultMatchesProjectedJob(job, publishedRenderResult.get())) {
+                    json(exchange, 200, inspectJobUnavailable(authenticated, readback.observedAt()));
+                    return;
+                }
+            }
+        }
+
+        final Map<String, Object> response;
+        try {
+            Map<String, Object> jobProjection = inspectJobProjection(job, publishedRenderResult);
+            Map<String, Object> statusMapping = inspectJobStatusMapping(job, publishedRenderResult.isPresent());
+            response = inspectJobObserved(authenticated, job, jobProjection, statusMapping, observedAt);
+        } catch (RuntimeException invalidOrUnavailableProjection) {
+            json(exchange, 200, inspectJobUnavailable(authenticated, Instant.now()));
+            return;
+        }
+        json(exchange, 200, response);
+    }
+
+    private Map<String, Object> inspectJobProjection(
+            ProcessingJob job, java.util.Optional<RecorderRenderResult> publishedRenderResult) throws IOException {
+        Map<String, Object> projection = new java.util.LinkedHashMap<>();
+        projection.put("jobId", job.jobId());
+        projection.put("requestId", job.requestId());
+        projection.put("tenantId", job.tenantId());
+        projection.put("principalId", job.principalId());
+        projection.put("artifactId", job.artifactId());
+        projection.put("jobType", job.jobType().name());
+        projection.put("providerId", job.providerId().isBlank() ? null : job.providerId());
+        projection.put("status", job.status().name());
+        projection.put("createdAt", canonicalReadDateTime(job.createdAt()));
+        projection.put("startedAt", job.startedAt() == null ? null : canonicalReadDateTime(job.startedAt()));
+        projection.put("completedAt", job.completedAt() == null ? null : canonicalReadDateTime(job.completedAt()));
+        projection.put("result", inspectJobResult(job, publishedRenderResult));
+        projection.put("failureCode", job.failureCode().isBlank() ? null : job.failureCode());
+        projection.put("version", job.version());
+        projection.put("requestFingerprint", canonicalRequestFingerprint(job.requestFingerprint()));
+        return projection;
+    }
+
+    private Map<String, Object> inspectJobResult(
+            ProcessingJob job, java.util.Optional<RecorderRenderResult> publishedRenderResult) throws IOException {
+        if (job.jobType() == JobType.RENDER) {
+            if (publishedRenderResult.isEmpty()) {
+                if (job.result().isEmpty()) return Map.of("disposition", "RESULT_NOT_PRESENT");
+                return Map.of(
+                        "disposition", "RENDER_RESULT_WITHHELD",
+                        "reason", "PUBLISHED_FINALITY_NOT_ESTABLISHED");
+            }
+            RecorderRenderResult result = publishedRenderResult.get();
+            Map<String, Object> resultProjection = result.toPdpV2JsonValue();
+            String outputRef = new MediaArtifactVersionReference(
+                    result.artifactVersionRef().artifactId(), result.artifactVersionRef().versionId()).canonicalRef();
+            return Map.of("outputVersionRefs", List.of(outputRef), "recorderRenderResult", resultProjection);
+        }
+
+        Object raw = job.result();
+        if (raw instanceof Map<?, ?> map
+                && ("UNVALIDATED_LEGACY_RESULT".equals(map.get("disposition"))
+                    || "TARGET_SCHEMA_VALIDATED".equals(map.get("disposition")))) {
+            return mapper.convertValue(raw, new TypeReference<>() { });
+        }
+        return Map.of("disposition", "UNVALIDATED_LEGACY_RESULT",
+                "rawJsonText", MediaJobRequestFingerprint.canonicalJson(raw));
+    }
+
+    private Map<String, Object> inspectJobStatusMapping(ProcessingJob job, boolean published) {
+        String status = job.status().name();
+        String finality;
+        String disposition;
+        String reason;
+        String canonicalStateRef = null;
+        switch (job.status()) {
+            case ACCEPTED -> {
+                finality = "NOT_TERMINAL";
+                disposition = "NOT_MAPPED_RUNTIME_ONLY";
+                reason = "OpenAPI and runtime contracts state ACCEPTED does not establish durable queueing; PDP-1 QUEUED requires durable registration and no executing attempt.";
+            }
+            case RUNNING -> {
+                finality = "EFFECT_MAY_BE_ACTIVE";
+                disposition = "NOT_MAPPED_RUNTIME_ONLY";
+                reason = "The stored status has no fenced current attempt or admitted-stage evidence; PDP-1 RUNNING requires a current fenced attempt executing an admitted stage.";
+            }
+            case OUTCOME_UNKNOWN -> {
+                finality = "OUTCOME_UNKNOWN";
+                disposition = "EXACT_CANONICAL_STATE";
+                canonicalStateRef = ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/OUTCOME_UNKNOWN";
+                reason = "Both source and PDP-1 explicitly preserve uncertainty that an external effect may have occurred without a known result; this does not establish completion, failure, replay safety, or provider reconciliation.";
+            }
+            case COMPLETED -> {
+                if (published) {
+                    finality = "PUBLISHED";
+                    disposition = "EXACT_CANONICAL_STATE";
+                    canonicalStateRef = ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED";
+                    reason = "RENDER completion is canonical only when the typed recorder result is joined to the exact request, job revision, successful attempt fence, immutable source and plan/profile versions, required output slot, registered artifact digest, decode/probe evidence, current per-source rights decisions, and result authority.";
+                } else {
+                    finality = "OUTPUT_REGISTRATION_UNVERIFIED";
+                    disposition = "NOT_MAPPED_RUNTIME_ONLY";
+                    reason = "The stored response does not establish verified outputs are registered and satisfy the accepted result contract required by PDP-1 COMPLETED.";
+                }
+            }
+            case FAILED -> {
+                finality = "CONTINUATION_FINALITY_UNVERIFIED";
+                disposition = "NOT_MAPPED_RUNTIME_ONLY";
+                reason = "The stored response does not establish that no eligible continuation remains or that failure truth is persisted as required by PDP-1 FAILED.";
+            }
+            case CANCELLED -> {
+                finality = "CANCELLATION_EFFECTS_UNFENCED";
+                disposition = "NOT_MAPPED_RUNTIME_ONLY";
+                reason = "The stored response does not establish cancellation finality for every effect that could still mutate the job, as required by PDP-1 CANCELLED.";
+            }
+            default -> throw new IllegalStateException("Unsupported inspect-job status " + job.status());
+        }
+        Map<String, Object> mapping = new java.util.LinkedHashMap<>();
+        mapping.put("sourceStatus", status);
+        mapping.put("disposition", disposition);
+        if (canonicalStateRef != null) mapping.put("canonicalStateRef", canonicalStateRef);
+        mapping.put("reason", reason);
+        return Map.of("effectFinality", finality, "canonicalStateMapping", Map.copyOf(mapping));
+    }
+
+    private Map<String, Object> inspectJobObserved(
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            ProcessingJob job,
+            Map<String, Object> jobProjection,
+            Map<String, Object> statusMapping,
+            Instant observedAt) {
+        Map<String, Object> readObservation = new java.util.LinkedHashMap<>();
+        readObservation.put("tenantId", authenticated.tenantId());
+        readObservation.put("principalId", authenticated.principalId());
+        readObservation.put("readVersion", job.version());
+        readObservation.put("observedAt", canonicalReadDateTime(observedAt));
+        readObservation.put("readAuthorityRef", INSPECT_JOB_READ_AUTHORITY_REF);
+        readObservation.putAll(statusMapping);
+
+        Map<String, Object> response = new java.util.LinkedHashMap<>();
+        response.put("outcome", "OBSERVED");
+        response.put("operationRef", INSPECT_JOB_OPERATION);
+        response.put("operationVersion", 1);
+        response.put("tenantId", authenticated.tenantId());
+        response.put("principalId", authenticated.principalId());
+        response.put("job", jobProjection);
+        response.put("readObservation", readObservation);
+        String resultDigest = "sha256:" + sha256Hex(
+                MediaJobRequestFingerprint.canonicalJson(response).getBytes(StandardCharsets.UTF_8));
+        readObservation.put("resultDigest", resultDigest);
+        return response;
+    }
+
+    private static Map<String, Object> inspectJobNotFound(
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated, Instant observedAt) {
+        return Map.of(
+                "outcome", "NOT_FOUND_IN_CALLER_SCOPE",
+                "operationRef", INSPECT_JOB_OPERATION,
+                "operationVersion", 1,
+                "tenantId", authenticated.tenantId(),
+                "principalId", authenticated.principalId(),
+                "observationDisposition", "ABSENT_OR_INACCESSIBLE_IN_CALLER_SCOPE",
+                "observedAt", canonicalReadDateTime(observedAt),
+                "effectFinality", "NOT_PROVEN_FROM_ABSENCE",
+                "errorCode", "JOB_NOT_FOUND");
+    }
+
+    private static Map<String, Object> inspectJobUnavailable(
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated, Instant observedAt) {
+        return Map.of(
+                "outcome", "OBSERVATION_UNAVAILABLE",
+                "operationRef", INSPECT_JOB_OPERATION,
+                "operationVersion", 1,
+                "tenantId", authenticated.tenantId(),
+                "principalId", authenticated.principalId(),
+                "observationDisposition", "READ_UNAVAILABLE",
+                "observedAt", canonicalReadDateTime(observedAt),
+                "effectFinality", "UNKNOWN",
+                "retryDisposition", "BOUNDED_REOBSERVATION_ONLY");
+    }
+
+    private static String canonicalReadDateTime(Instant value) {
+        return CANONICAL_READ_OBSERVED_AT.format(value.truncatedTo(ChronoUnit.MILLIS));
+    }
+
+    private static String canonicalRequestFingerprint(String fingerprint) {
+        if (fingerprint == null || fingerprint.isBlank()) {
+            throw new IllegalStateException("inspect-job cannot project a job without its request fingerprint");
+        }
+        if (fingerprint.matches("[a-f0-9]{64}")) return "sha256:" + fingerprint;
+        if (CANONICAL_SHA256.matcher(fingerprint).matches()) return fingerprint;
+        throw new IllegalStateException("inspect-job request fingerprint is not canonical SHA-256");
+    }
+
+    private static boolean publishedResultMatchesProjectedJob(ProcessingJob job, RecorderRenderResult result) {
+        try {
+            String fingerprint = canonicalRequestFingerprint(job.requestFingerprint());
+            return job.jobType() == JobType.RENDER
+                    && job.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED
+                    && job.tenantId().equals(result.jobRevisionRef().tenantId())
+                    && job.jobId().equals(result.jobRevisionRef().jobId())
+                    && job.jobId().equals(result.logicalJobId())
+                    && job.version() == result.jobRevisionRef().revision()
+                    && job.requestId().equals(result.requestId())
+                    && fingerprint.equals("sha256:" + result.requestFingerprint());
+        } catch (RuntimeException invalid) {
+            return false;
+        }
+    }
+
+    private static boolean recorderReadbackMatchesProjectedJob(
+            ProcessingJob projectedJob, Optional<ProcessingJob> currentJob) {
+        if (currentJob == null || currentJob.isEmpty()) return false;
+        ProcessingJob current = currentJob.get();
+        try {
+            return projectedJob.jobType() == JobType.RENDER
+                    && projectedJob.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED
+                    && current.jobType() == JobType.RENDER
+                    && current.status() == com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus.COMPLETED
+                    && current.completedAt() != null
+                    && projectedJob.tenantId().equals(current.tenantId())
+                    && projectedJob.principalId().equals(current.principalId())
+                    && projectedJob.jobId().equals(current.jobId())
+                    && projectedJob.version() == current.version()
+                    && projectedJob.requestId().equals(current.requestId())
+                    && canonicalRequestFingerprint(projectedJob.requestFingerprint())
+                            .equals(canonicalRequestFingerprint(current.requestFingerprint()));
+        } catch (RuntimeException invalid) {
+            return false;
+        }
     }
 
     private void cancel(HttpExchange exchange, String tenantId, String principalId, String jobId) throws IOException {
@@ -2667,13 +2933,23 @@ public final class MediaHttpHandler implements HttpHandler {
                 yield new RemoveScene(requiredString(edit.get("sceneId"), "sceneId"));
             }
             case "addTrack" -> {
-                requireExactKeys(edit, Set.of("type", "trackId", "sceneId", "trackKind", "order"), type);
+                Set<String> keys = new java.util.HashSet<>(Set.of("type", "trackId", "sceneId", "trackKind", "order"));
+                if (edit.containsKey("semanticRole")) keys.add("semanticRole");
+                requireExactKeys(edit, keys, type);
                 final TrackKind kind;
                 try { kind = TrackKind.valueOf(requiredString(edit.get("trackKind"), "trackKind")); }
                 catch (RuntimeException invalidKind) { throw new IllegalArgumentException("track kind is invalid", invalidKind); }
+                final TrackSemanticRole semanticRole;
+                try {
+                    semanticRole = edit.containsKey("semanticRole")
+                            ? TrackSemanticRole.valueOf(requiredString(edit.get("semanticRole"), "semanticRole"))
+                            : null;
+                } catch (RuntimeException invalidRole) {
+                    throw new IllegalArgumentException("track semanticRole is invalid", invalidRole);
+                }
                 yield new AddTrack(new Track(requiredString(edit.get("trackId"), "trackId"),
                         requiredString(edit.get("sceneId"), "sceneId"), kind,
-                        requiredInteger(edit.get("order"), "track order")));
+                        requiredInteger(edit.get("order"), "track order"), semanticRole));
             }
             case "removeTrack" -> {
                 requireExactKeys(edit, Set.of("type", "trackId"), type);

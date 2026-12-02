@@ -440,7 +440,8 @@ class MediaJobReconciliationReadTest {
         jobs.create(new ProcessingJob(
                 "vision-job", "vision-request", "tenant-a", "principal-a", "artifact-1", JobType.VISION,
                 "provider-1", JobStatus.COMPLETED, Instant.EPOCH, Instant.EPOCH, Instant.EPOCH,
-                Map.of("providerOutcome", "SUCCEEDED"), "", 4));
+                Map.of("providerOutcome", "SUCCEEDED"), "", 4, "",
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
@@ -454,12 +455,11 @@ class MediaJobReconciliationReadTest {
             ExchangeResult renderRead = request(handler, "/api/v2/jobs/render-job");
             assertThat(renderRead.status()).isEqualTo(200);
             var render = JSON.readTree(renderRead.body());
-            assertThat(render.path("jobId").asString()).isEqualTo("render-job");
-            assertThat(render.path("status").asString()).isEqualTo("COMPLETED");
-            assertThat(render.path("logicalStatus").asString()).isEqualTo("COMPLETED");
-            assertThat(render.path("result").isObject()).isTrue();
-            assertThat(render.path("result").isEmpty()).isTrue();
-            assertThat(renderRead.body()).doesNotContain("recorderRenderResult", "render-output-secret",
+            assertThat(render.path("outcome").asString()).isEqualTo("OBSERVATION_UNAVAILABLE");
+            assertThat(render.path("observationDisposition").asString()).isEqualTo("READ_UNAVAILABLE");
+            assertThat(render.path("effectFinality").asString()).isEqualTo("UNKNOWN");
+            assertThat(render.path("job").isMissingNode() || render.path("job").isNull()).isTrue();
+            assertThat(renderRead.body()).doesNotContain("render-job", "recorderRenderResult", "render-output-secret",
                     "not-authoritative-current-rights");
 
             ExchangeResult legacyRenderRead = request(handler, "/api/v1/jobs/render-job");
@@ -473,8 +473,12 @@ class MediaJobReconciliationReadTest {
             ExchangeResult visionRead = request(handler, "/api/v2/jobs/vision-job");
             assertThat(visionRead.status()).isEqualTo(200);
             var vision = JSON.readTree(visionRead.body());
-            assertThat(vision.path("status").asString()).isEqualTo("COMPLETED");
-            assertThat(vision.path("result").path("providerOutcome").asString()).isEqualTo("SUCCEEDED");
+            assertThat(vision.path("outcome").asString()).isEqualTo("OBSERVED");
+            assertThat(vision.path("job").path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(vision.path("job").path("result").path("disposition").asString())
+                    .isEqualTo("UNVALIDATED_LEGACY_RESULT");
+            assertThat(vision.path("job").path("result").path("rawJsonText").asString())
+                    .contains("providerOutcome", "SUCCEEDED");
 
             ExchangeResult listRead = request(handler, "/api/v1/jobs?limit=10");
             assertThat(listRead.status()).isEqualTo(200);

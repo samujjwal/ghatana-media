@@ -275,6 +275,7 @@ public final class ProjectTimelineEngine {
                 appendField(canonical, "add-track"); appendField(canonical, value.track().trackId());
                 appendField(canonical, value.track().sceneId()); appendField(canonical, value.track().kind().name());
                 appendField(canonical, Integer.toString(value.track().order()));
+                appendField(canonical, value.track().semanticRole() == null ? "" : value.track().semanticRole().name());
             } else if (edit instanceof RemoveTrack value) {
                 appendField(canonical, "remove-track"); appendField(canonical, value.trackId());
             } else if (edit instanceof PutClip value) {

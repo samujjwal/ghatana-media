@@ -113,6 +113,37 @@ class MediaDevRenderAdmissionTest {
     }
 
     @Test
+    void reservedCapacityCanBeHeldBeforeSchedulingAndReleasedIfNoWorkStarts() {
+        MediaDevRenderAdmission admission = new MediaDevRenderAdmission(new SimpleMeterRegistry(), 1, 1);
+        AtomicInteger executed = new AtomicInteger();
+
+        MediaDevRenderAdmission.Permit reserved = admission.acquire("render", "mp4", "tenant-a");
+        assertThat(admission.availableGlobalPermits()).isZero();
+        assertThatThrownBy(() -> admission.acquire("render", "mp4", "tenant-b"))
+                .isInstanceOfSatisfying(CapacityExhaustedException.class,
+                        failure -> assertThat(failure.scope()).isEqualTo("global"));
+        assertThat(executed).hasValue(0);
+
+        reserved.close();
+        assertThatThrownBy(() -> reserved.run(() -> {
+            executed.incrementAndGet();
+            return "must-not-run";
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(admission.availableGlobalPermits()).isEqualTo(1);
+        assertThat(admission.trackedTenants()).isZero();
+        assertThat(executed).hasValue(0);
+
+        MediaDevRenderAdmission.Permit scheduled = admission.acquire("render", "mp4", "tenant-a");
+        assertThat(scheduled.run(() -> {
+            executed.incrementAndGet();
+            return "done";
+        })).isEqualTo("done");
+        scheduled.close();
+        assertThat(executed).hasValue(1);
+        assertThat(admission.availableGlobalPermits()).isEqualTo(1);
+    }
+
+    @Test
     void configKeysAreValidatedWithSafeDefaults() {
         var defaults = MediaRuntimeConfig.fromEnvironment(java.util.Map.of(
                 "MEDIA_RUNTIME_ENABLED", "true", "MEDIA_RUNTIME_ENVIRONMENT", "local",

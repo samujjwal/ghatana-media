@@ -368,9 +368,9 @@ class MediaPostgresqlS3TenantIsolationTest {
         Map<String, String> environment = integrationEnvironment(bucket);
         String tenantId = "tenant-native-cancel";
         String cancellationRequestId = "cancel-native-1";
-        String eventId = "media:media.job.cancel_requested:native-cancel-event";
         ProcessingJob accepted = acceptedJob(tenantId, "principal-native-cancel", "job-native-cancel");
         ProcessingJob reserved = cancellationReservation(accepted, cancellationRequestId);
+        String eventId = cancellationRequestEventId(accepted, cancellationRequestId);
         MediaLifecycleEventIntent intent = cancellationIntent(reserved, cancellationRequestId, eventId);
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
@@ -418,14 +418,27 @@ class MediaPostgresqlS3TenantIsolationTest {
         String bucket = createBucketAndStoreName();
         Map<String, String> environment = integrationEnvironment(bucket);
         String tenantId = "tenant-native-cancel-conflict";
-        String eventId = "media:media.job.cancel_requested:cancel-conflict-event";
         ProcessingJob accepted = acceptedJob(tenantId, "principal-native-cancel-conflict", "job-native-cancel-conflict");
-        ProcessingJob reserved = cancellationReservation(accepted, "cancel-conflict-1");
-        MediaLifecycleEventIntent intent = cancellationIntent(reserved, "cancel-conflict-1", eventId);
+        String cancellationRequestId = "cancel-conflict-1";
+        ProcessingJob reserved = cancellationReservation(accepted, cancellationRequestId);
+        String eventId = cancellationRequestEventId(accepted, cancellationRequestId);
+        MediaLifecycleEventIntent intent = cancellationIntent(reserved, cancellationRequestId, eventId);
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
              PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
             store.create(accepted);
+            MediaLifecycleEventIntent wrongIdentity = cancellationIntent(
+                    reserved, cancellationRequestId, "media:media.job.cancel_requested:wrong-identity");
+            assertThatThrownBy(() -> store.updateWithCancellationRequestIntent(
+                    accepted, reserved, wrongIdentity))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("persisted P1 request transition");
+            assertThat(store.find(tenantId, accepted.jobId())).hasValueSatisfying(readback -> {
+                assertThat(readback.version()).isEqualTo(accepted.version());
+                assertThat(readback.result()).doesNotContainKey("cancellationRequest");
+            });
+            assertThat(countLifecycleEvents(tenantId, "media.job.cancel_requested")).isZero();
+
             insertConflictingLifecycleEvent(eventId, tenantId, accepted.jobId(), 2L);
 
             assertThatThrownBy(() -> store.updateWithCancellationRequestIntent(accepted, reserved, intent))
@@ -684,6 +697,13 @@ class MediaPostgresqlS3TenantIsolationTest {
                         "jobId", job.jobId(),
                         "cancellationRequestId", cancellationRequestId,
                         "cancellationDisposition", "REQUESTED_NOT_FINAL"));
+    }
+
+    private static String cancellationRequestEventId(ProcessingJob job, String cancellationRequestId) {
+        String identity = "media.job.cancel_requested:" + job.tenantId() + ":" + job.jobId() + ":"
+                + cancellationRequestId;
+        return "media:media.job.cancel_requested:"
+                + UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8));
     }
 
     private static void insertConflictingLifecycleEvent(

@@ -3,7 +3,7 @@
 Runnable Node.js example of the public `@audio-video/client` package. It reads
 one local input file, uploads bounded chunks, completes the upload, reads the
 artifact back, submits one `TRANSCODE` job explicitly hinted to the local
-diagnostic provider, and polls that job by its exact request ID for a bounded
+FFmpeg provider, and polls that job by its exact request ID for a bounded
 period.
 
 ## Run against a local Media development host
@@ -22,9 +22,12 @@ pnpm --filter @ghatana/media-headless-api-example start
 ```
 
 The host must already be running with an authenticated development identity and
-the `local-diagnostic` provider available. Supply a bearer token issued by the
-host's configured development identity flow; this example does not mint or
-install credentials. Remote endpoints must use HTTPS. Optional settings are
+the DEV_ONLY `local-ffmpeg-transcode` provider configured. Set the host's
+`MEDIA_DEV_RENDER_FFMPEG`, `MEDIA_DEV_RENDER_FFPROBE`, and
+`MEDIA_DEV_FFMPEG_JOB_SPOOL` to absolute paths for its local tools and durable
+attempt spool. Supply a bearer token issued by the host's configured
+development identity flow; this example does not mint or install credentials.
+Remote endpoints must use HTTPS. Optional settings are
 `GHATANA_MEDIA_CONTENT_TYPE` (defaults to `application/octet-stream`) and
 `GHATANA_MEDIA_CHUNK_BYTES` (defaults to 1 MiB; the host may impose a lower
 maximum and the Media launcher caps chunks at 32 MiB). Input must be non-empty
@@ -68,9 +71,9 @@ point-in-time status; it does not print input bytes or the bearer token.
 
 ## Limits
 
-- The job is a local diagnostic metadata operation. The local diagnostic
-  provider reports `rawMediaRead=false`; no media transformation, transcript,
-  playable output, or external provider effect is performed or claimed.
+- The job uses the local DEV_ONLY FFmpeg provider to read the source and create
+  a registered audio delivery package. This does not qualify a codec/profile,
+  establish source-use rights, or authorize production or external effects.
 - Job reads are request-bound and scope-verified. A bounded poll may return
   `ACCEPTED` or `RUNNING` at its wait limit; an observed `COMPLETED` status is
   still only the host's canonical status observation, not proof of an external
@@ -104,19 +107,22 @@ chunk was accepted, checks session readback recovery and verifies polling from
 
 The authenticated integration test also launches this exact Node example as a
 child process against the running launcher backed by Testcontainers PostgreSQL
-and S3. It supplies the same owner-issued, signed `DEV_ONLY` identity used by
+and S3. It supplies the same test-issued, signed `DEV_ONLY` identity used by
 the raw HTTP upload/restart case, writes a synthetic WAV input, verifies the
 uploaded object bytes and digest, restarts the launcher, then reads back the
-same SDK-created artifact and diagnostic job:
+same SDK-created source artifact and completed transcode job with its exact
+output version:
 
 ```sh
+GHATANA_MEDIA_FFMPEG=/absolute/path/to/ffmpeg \
+GHATANA_MEDIA_FFPROBE=/absolute/path/to/ffprobe \
 pnpm --filter @audio-video/client build \
   && ./gradlew :services:media:integration-tests:test \
-       --tests com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT
+       --tests com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT.ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart
 ```
 
 This is local development identity and Testcontainers evidence only. The
-diagnostic job reads metadata and reports `rawMediaRead=false`; it proves no
-media transformation, external provider finality, production identity, or
-release qualification. The integration test is skipped when Docker is
+FFmpeg output is a local delivery package; it does not prove codec/profile
+qualification, external provider finality, production identity, or release
+readiness. The selector is skipped when Docker or the configured tool paths are
 unavailable.

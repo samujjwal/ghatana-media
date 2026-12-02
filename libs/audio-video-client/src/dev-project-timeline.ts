@@ -115,7 +115,7 @@ export type DevProjectListResult = DevProjectListObserved | DevProjectListUnknow
 export interface DevTimelineGraph {
   readonly timelineId: string;
   readonly scenes: readonly Readonly<Record<string, unknown>>[];
-  readonly tracks: readonly Readonly<Record<string, unknown>>[];
+  readonly tracks: readonly DevTimelineTrack[];
   readonly clips: readonly DevTimelineClip[];
 }
 
@@ -187,12 +187,21 @@ export interface CreateDevTimelineRequest {
 }
 
 export type DevTimelineTrackKind = "VIDEO" | "AUDIO" | "CAPTION" | "OVERLAY";
+export type DevTimelineSemanticRole = "CREDIT";
+
+export interface DevTimelineTrack {
+  readonly trackId: string;
+  readonly sceneId: string;
+  readonly kind: DevTimelineTrackKind;
+  readonly order: number;
+  readonly semanticRole?: DevTimelineSemanticRole;
+}
 
 export type DevTimelineEdit =
   | { readonly type: "addScene"; readonly sceneId: string; readonly order: number }
   | { readonly type: "removeScene"; readonly sceneId: string }
   | { readonly type: "addTrack"; readonly trackId: string; readonly sceneId: string;
-      readonly trackKind: DevTimelineTrackKind; readonly order: number }
+      readonly trackKind: DevTimelineTrackKind; readonly order: number; readonly semanticRole?: DevTimelineSemanticRole }
   | { readonly type: "removeTrack"; readonly trackId: string }
   | { readonly type: "putClip"; readonly clip: DevTimelineClip }
   | { readonly type: "removeClip"; readonly clipId: string };
@@ -613,11 +622,22 @@ function validateTimelineEdits(edits: readonly DevTimelineEdit[]): void {
         validateOpaqueId(edit.sceneId, "sceneId");
         break;
       case "addTrack":
-        if (!exactKeys(edit, ["type", "trackId", "sceneId", "trackKind", "order"])) throw invalidEditFields();
+        if (!exactKeys(edit, ["type", "trackId", "sceneId", "trackKind", "order"])
+          && !exactKeys(edit, ["type", "trackId", "sceneId", "trackKind", "order", "semanticRole"])) {
+          throw invalidEditFields();
+        }
         validateOpaqueId(edit.trackId, "trackId");
         validateOpaqueId(edit.sceneId, "sceneId");
         if (!["VIDEO", "AUDIO", "CAPTION", "OVERLAY"].includes(edit.trackKind)) {
           throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Track kind must be VIDEO, AUDIO, CAPTION, or OVERLAY.");
+        }
+        if ("semanticRole" in edit) {
+          if (edit.semanticRole !== "CREDIT") {
+            throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Timeline semanticRole must be CREDIT when provided.");
+          }
+          if (edit.trackKind !== "OVERLAY") {
+            throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "CREDIT semanticRole is valid only on an OVERLAY track.");
+          }
         }
         validateOrder(edit.order, "track order");
         break;
@@ -768,9 +788,35 @@ function parseRevision(value: unknown): DevProjectRevision {
       || !Array.isArray(graph.scenes) || !Array.isArray(graph.tracks) || !Array.isArray(graph.clips)) {
       throw invalidResponse("Project timeline snapshot is incomplete.");
     }
+    for (const track of graph.tracks) parseTrack(track);
     for (const clip of graph.clips) parseClip(clip);
   }
   return revision as unknown as DevProjectRevision;
+}
+
+function parseTrack(value: unknown): DevTimelineTrack {
+  const track = record(value, "timeline track");
+  const hasSemanticRole = Object.prototype.hasOwnProperty.call(track, "semanticRole");
+  if (!exactKeys(track, hasSemanticRole
+    ? ["trackId", "sceneId", "kind", "order", "semanticRole"]
+    : ["trackId", "sceneId", "kind", "order"])) {
+    throw invalidResponse("Timeline track response contains unexpected or missing fields.");
+  }
+  if (!isNonEmpty(track.trackId) || !isNonEmpty(track.sceneId)
+    || !["VIDEO", "AUDIO", "CAPTION", "OVERLAY"].includes(String(track.kind))
+    || !Number.isSafeInteger(track.order) || Number(track.order) < 0 || Number(track.order) > 2_147_483_647) {
+    throw invalidResponse("Timeline track response is malformed.");
+  }
+  if (hasSemanticRole && (track.semanticRole !== "CREDIT" || track.kind !== "OVERLAY")) {
+    throw invalidResponse("Timeline track semanticRole must be CREDIT on an OVERLAY track.");
+  }
+  return {
+    trackId: track.trackId,
+    sceneId: track.sceneId,
+    kind: track.kind as DevTimelineTrackKind,
+    order: track.order as number,
+    ...(hasSemanticRole ? { semanticRole: "CREDIT" as const } : {}),
+  };
 }
 
 function validateClip(clip: DevTimelineClip): void {

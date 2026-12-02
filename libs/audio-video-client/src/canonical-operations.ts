@@ -44,6 +44,140 @@ export type CanonicalJobType =
 export type CanonicalJobStatus =
   | "ACCEPTED" | "RUNNING" | "OUTCOME_UNKNOWN" | "COMPLETED" | "FAILED" | "CANCELLED";
 
+export type CanonicalReadEffectFinality =
+  | "NOT_TERMINAL" | "EFFECT_MAY_BE_ACTIVE" | "OUTCOME_UNKNOWN"
+  | "OUTPUT_REGISTRATION_UNVERIFIED" | "PUBLISHED"
+  | "CONTINUATION_FINALITY_UNVERIFIED" | "CANCELLATION_EFFECTS_UNFENCED";
+
+export interface CanonicalRecorderRenderResult {
+  readonly schemaVersion: "media.recorder.render-result.v2";
+  readonly requestId: string;
+  /** PDP-1 stores this as the raw lower-case SHA-256 hex value. */
+  readonly requestFingerprint: string;
+  readonly logicalJobId: string;
+  readonly jobRevisionRef: { readonly tenantId: string; readonly jobId: string; readonly revision: number };
+  readonly sourceSnapshotId: string;
+  readonly sourceSnapshotDigest: string;
+  readonly exactSourceVersionRefs: readonly { readonly tenantId: string; readonly artifactId: string; readonly versionId: string }[];
+  readonly resolvedPlanRef: { readonly tenantId: string; readonly planId: string };
+  readonly resolvedPlanVersionRef: { readonly tenantId: string; readonly planId: string; readonly fingerprint: string };
+  readonly renderProfileRef: string;
+  readonly renderProfileVersionRef: {
+    readonly profileRef: string;
+    readonly profileVersion: string;
+    readonly profileVersionRef: string;
+    readonly configurationDigest: string;
+  };
+  readonly expectedOutputSlotRef: string;
+  readonly artifactVersionRef: { readonly artifactId: string; readonly versionId: string };
+  readonly contentDigest: string;
+  readonly registrationReceiptRef: {
+    readonly owner: "media_processing_attempt_outputs";
+    readonly tenantId: string;
+    readonly jobId: string;
+    readonly attemptNumber: number;
+    readonly artifactVersionRef: { readonly artifactId: string; readonly versionId: string };
+  };
+  readonly decoderProbeEvidenceRef: string;
+  readonly purposeBinding: { readonly purpose: string; readonly purposeRef: string };
+  readonly sourceRightsDecisionRefs: readonly {
+    readonly authorityId: string;
+    readonly decisionId: string;
+    readonly exactSourceArtifactVersionRef: { readonly tenantId: string; readonly artifactId: string; readonly versionId: string };
+    readonly purpose: string;
+    readonly verifiedAt: string;
+    readonly expiresAt: string;
+    readonly revocationEpoch: number;
+  }[];
+  readonly resultAuthorityRef: {
+    readonly owner: "media_processing_jobs";
+    readonly tenantId: string;
+    readonly jobId: string;
+    readonly revision: number;
+    readonly attemptNumber: number;
+    readonly fencingToken: number;
+  };
+}
+
+export interface CanonicalFinalRenderReadObservation {
+  readonly tenantId: string;
+  readonly principalId: string;
+  readonly readVersion: number;
+  readonly resultDigest: string;
+  readonly observedAt: string;
+  /** Opaque reference supplied by the host read authority; the SDK never mints it. */
+  readonly readAuthorityRef: string;
+  readonly effectFinality: CanonicalReadEffectFinality;
+  readonly canonicalStateMapping: {
+    readonly sourceStatus: CanonicalJobStatus;
+    readonly disposition: "EXACT_CANONICAL_STATE" | "NOT_MAPPED_RUNTIME_ONLY";
+    readonly canonicalStateRef?: string | null;
+    readonly reason: string;
+  };
+}
+
+interface CanonicalFinalRenderReadbackJob {
+  readonly jobId: string;
+  readonly requestId: string;
+  readonly tenantId: string;
+  readonly principalId: string;
+  /** A RENDER job has no single job-level artifact; the typed result owns the exact output version. */
+  readonly artifactId: string;
+  readonly jobType: "RENDER";
+  readonly providerId: string | null;
+  readonly status: CanonicalJobStatus;
+  readonly createdAt: string;
+  readonly startedAt: string | null;
+  readonly completedAt: string | null;
+  readonly failureCode: string | null;
+  readonly version: number;
+  readonly requestFingerprint: string;
+}
+
+/** Strict PDP-1 inspect-job projection. Result bytes are exposed only on PUBLISHED. */
+export type CanonicalFinalRenderJobReadback =
+  | {
+    readonly outcome: "OBSERVED";
+    readonly operationRef: "media.operation-slice.inspect-job";
+    readonly operationVersion: 1;
+    readonly tenantId: string;
+    readonly principalId: string;
+    readonly job: CanonicalFinalRenderReadbackJob;
+    readonly readObservation: CanonicalFinalRenderReadObservation & { readonly effectFinality: "PUBLISHED" };
+    readonly recorderRenderResult: CanonicalRecorderRenderResult;
+  }
+  | {
+    readonly outcome: "OBSERVED";
+    readonly operationRef: "media.operation-slice.inspect-job";
+    readonly operationVersion: 1;
+    readonly tenantId: string;
+    readonly principalId: string;
+    readonly job: CanonicalFinalRenderReadbackJob;
+    readonly readObservation: CanonicalFinalRenderReadObservation & { readonly effectFinality: Exclude<CanonicalReadEffectFinality, "PUBLISHED"> };
+    readonly recorderRenderResult?: never;
+  }
+  | {
+    readonly outcome: "NOT_FOUND_IN_CALLER_SCOPE";
+    readonly operationRef: "media.operation-slice.inspect-job";
+    readonly operationVersion: 1;
+    readonly tenantId: string;
+    readonly principalId: string;
+    readonly observationDisposition: "ABSENT_OR_INACCESSIBLE_IN_CALLER_SCOPE";
+    readonly observedAt: string;
+    readonly effectFinality: "NOT_PROVEN_FROM_ABSENCE";
+  }
+  | {
+    readonly outcome: "OBSERVATION_UNAVAILABLE";
+    readonly operationRef: "media.operation-slice.inspect-job";
+    readonly operationVersion: 1;
+    readonly tenantId: string;
+    readonly principalId: string;
+    readonly observationDisposition: "READ_UNAVAILABLE";
+    readonly observedAt: string;
+    readonly effectFinality: "UNKNOWN";
+    readonly retryDisposition: "BOUNDED_REOBSERVATION_ONLY";
+  };
+
 export type CanonicalStreamKind = "AUDIO" | "VIDEO" | "MULTIMODAL";
 
 const MAX_CANONICAL_ARTIFACT_SIZE_BYTES = 1_099_511_627_776;
@@ -680,6 +814,498 @@ export function parseCanonicalProcessingJob(input: unknown): CanonicalProcessing
   };
 }
 
+const INSPECT_JOB_OPERATION = "media.operation-slice.inspect-job" as const;
+const INSPECT_JOB_READ_AUTHORITY_REF = ".product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead";
+const INSPECT_EFFECT_FINALITIES = new Set([
+  "NOT_TERMINAL", "EFFECT_MAY_BE_ACTIVE", "OUTCOME_UNKNOWN", "OUTPUT_REGISTRATION_UNVERIFIED",
+  "PUBLISHED", "CONTINUATION_FINALITY_UNVERIFIED", "CANCELLATION_EFFECTS_UNFENCED",
+]);
+const INSPECT_EXACT_CANONICAL_STATE = ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED";
+const INSPECT_UNKNOWN_CANONICAL_STATE = ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/OUTCOME_UNKNOWN";
+type InspectExpectedObservation = {
+  readonly effectFinality: CanonicalReadEffectFinality;
+  readonly disposition: "EXACT_CANONICAL_STATE" | "NOT_MAPPED_RUNTIME_ONLY";
+  readonly reason: string;
+  readonly canonicalStateRef?: string;
+};
+const INSPECT_STATUS_OBSERVATIONS: Record<Exclude<CanonicalJobStatus, "COMPLETED">, InspectExpectedObservation> = {
+  ACCEPTED: {
+    effectFinality: "NOT_TERMINAL", disposition: "NOT_MAPPED_RUNTIME_ONLY",
+    reason: "OpenAPI and runtime contracts state ACCEPTED does not establish durable queueing; PDP-1 QUEUED requires durable registration and no executing attempt.",
+  },
+  RUNNING: {
+    effectFinality: "EFFECT_MAY_BE_ACTIVE", disposition: "NOT_MAPPED_RUNTIME_ONLY",
+    reason: "The stored status has no fenced current attempt or admitted-stage evidence; PDP-1 RUNNING requires a current fenced attempt executing an admitted stage.",
+  },
+  OUTCOME_UNKNOWN: {
+    effectFinality: "OUTCOME_UNKNOWN", disposition: "EXACT_CANONICAL_STATE",
+    canonicalStateRef: INSPECT_UNKNOWN_CANONICAL_STATE,
+    reason: "Both source and PDP-1 explicitly preserve uncertainty that an external effect may have occurred without a known result; this does not establish completion, failure, replay safety, or provider reconciliation.",
+  },
+  FAILED: {
+    effectFinality: "CONTINUATION_FINALITY_UNVERIFIED", disposition: "NOT_MAPPED_RUNTIME_ONLY",
+    reason: "The stored response does not establish that no eligible continuation remains or that failure truth is persisted as required by PDP-1 FAILED.",
+  },
+  CANCELLED: {
+    effectFinality: "CANCELLATION_EFFECTS_UNFENCED", disposition: "NOT_MAPPED_RUNTIME_ONLY",
+    reason: "The stored response does not establish cancellation finality for every effect that could still mutate the job, as required by PDP-1 CANCELLED.",
+  },
+};
+const INSPECT_COMPLETED_UNVERIFIED: InspectExpectedObservation = {
+  effectFinality: "OUTPUT_REGISTRATION_UNVERIFIED" as const,
+  disposition: "NOT_MAPPED_RUNTIME_ONLY" as const,
+  reason: "The stored response does not establish verified outputs are registered and satisfy the accepted result contract required by PDP-1 COMPLETED.",
+};
+const INSPECT_COMPLETED_PUBLISHED: InspectExpectedObservation = {
+  effectFinality: "PUBLISHED" as const,
+  disposition: "EXACT_CANONICAL_STATE" as const,
+  canonicalStateRef: INSPECT_EXACT_CANONICAL_STATE,
+  reason: "RENDER completion is canonical only when the typed recorder result is joined to the exact request, job revision, successful attempt fence, immutable source and plan/profile versions, required output slot, registered artifact digest, decode/probe evidence, current per-source rights decisions, and result authority.",
+};
+
+function boundedText(value: Record<string, unknown>, key: string, dto: string, min: number, max: number): string {
+  const text = requiredText(value, key, dto);
+  if (text.length < min || text.length > max) throw new TypeError(`${dto} ${key} is outside its length bounds.`);
+  return text;
+}
+
+function inspectEqual(actual: unknown, expected: unknown, label: string): void {
+  if (actual !== expected) throw new TypeError(`Canonical final-render readback ${label} does not match.`);
+}
+
+function canonicalArtifactVersionRef(artifactId: string, versionId: string): string {
+  const encodePart = (part: string): string => btoa(String.fromCharCode(...new TextEncoder().encode(part)))
+    .replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/gu, "");
+  return `media-artifact-version:v1:${encodePart(artifactId)}:${encodePart(versionId)}`;
+}
+
+function parseRecorderRenderResult(input: unknown): CanonicalRecorderRenderResult {
+  const value = asRecord(input, "PDP-1 recorder render result");
+  const resultFields = ["schemaVersion", "requestId", "requestFingerprint", "logicalJobId", "jobRevisionRef",
+    "sourceSnapshotId", "sourceSnapshotDigest", "exactSourceVersionRefs", "resolvedPlanRef",
+    "resolvedPlanVersionRef", "renderProfileRef", "renderProfileVersionRef", "expectedOutputSlotRef",
+    "artifactVersionRef", "contentDigest", "registrationReceiptRef", "decoderProbeEvidenceRef",
+    "purposeBinding", "sourceRightsDecisionRefs", "resultAuthorityRef"];
+  exactFields(value, resultFields, [], "PDP-1 recorder render result");
+  if (value.schemaVersion !== "media.recorder.render-result.v2") {
+    throw new TypeError("PDP-1 recorder render result schemaVersion is unsupported.");
+  }
+  const jobRevision = asRecord(value.jobRevisionRef, "PDP-1 jobRevisionRef");
+  exactFields(jobRevision, ["tenantId", "jobId", "revision"], [], "PDP-1 jobRevisionRef");
+  const sourceSnapshotDigest = boundedText(value, "sourceSnapshotDigest", "PDP-1 recorder render result", 71, 71);
+  const requestFingerprint = boundedText(value, "requestFingerprint", "PDP-1 recorder render result", 64, 64);
+  const contentDigest = boundedText(value, "contentDigest", "PDP-1 recorder render result", 64, 64);
+  if (!/^sha256:[a-f0-9]{64}$/u.test(sourceSnapshotDigest)
+    || !/^[a-f0-9]{64}$/u.test(requestFingerprint)
+    || !/^[a-f0-9]{64}$/u.test(contentDigest)) {
+    throw new TypeError("PDP-1 recorder render result digest fields are invalid.");
+  }
+  const rawSources = value.exactSourceVersionRefs;
+  if (!Array.isArray(rawSources) || rawSources.length < 1) {
+    throw new TypeError("PDP-1 exactSourceVersionRefs must contain at least one source.");
+  }
+  const exactSourceVersionRefs = rawSources.map((rawSource) => {
+    const source = asRecord(rawSource, "PDP-1 exact source version reference");
+    exactFields(source, ["tenantId", "artifactId", "versionId"], [], "PDP-1 exact source version reference");
+    return {
+      tenantId: boundedText(source, "tenantId", "PDP-1 exact source version reference", 1, 256),
+      artifactId: boundedText(source, "artifactId", "PDP-1 exact source version reference", 1, 256),
+      versionId: boundedText(source, "versionId", "PDP-1 exact source version reference", 1, 128),
+    };
+  });
+  const resolvedPlan = asRecord(value.resolvedPlanRef, "PDP-1 resolvedPlanRef");
+  exactFields(resolvedPlan, ["tenantId", "planId"], [], "PDP-1 resolvedPlanRef");
+  const resolvedPlanVersion = asRecord(value.resolvedPlanVersionRef, "PDP-1 resolvedPlanVersionRef");
+  exactFields(resolvedPlanVersion, ["tenantId", "planId", "fingerprint"], [], "PDP-1 resolvedPlanVersionRef");
+  const planFingerprint = boundedText(resolvedPlanVersion, "fingerprint", "PDP-1 resolvedPlanVersionRef", 71, 71);
+  if (!/^sha256:[a-f0-9]{64}$/u.test(planFingerprint)) throw new TypeError("PDP-1 resolved plan fingerprint is invalid.");
+  const profileVersion = asRecord(value.renderProfileVersionRef, "PDP-1 renderProfileVersionRef");
+  exactFields(profileVersion, ["profileRef", "profileVersion", "profileVersionRef", "configurationDigest"], [], "PDP-1 renderProfileVersionRef");
+  const configurationDigest = boundedText(profileVersion, "configurationDigest", "PDP-1 renderProfileVersionRef", 71, 71);
+  if (!/^sha256:[a-f0-9]{64}$/u.test(configurationDigest)) throw new TypeError("PDP-1 render profile digest is invalid.");
+  const artifactVersion = asRecord(value.artifactVersionRef, "PDP-1 artifactVersionRef");
+  exactFields(artifactVersion, ["artifactId", "versionId"], [], "PDP-1 artifactVersionRef");
+  const receipt = asRecord(value.registrationReceiptRef, "PDP-1 registrationReceiptRef");
+  exactFields(receipt, ["owner", "tenantId", "jobId", "attemptNumber", "artifactVersionRef"], [], "PDP-1 registrationReceiptRef");
+  if (receipt.owner !== "media_processing_attempt_outputs") throw new TypeError("PDP-1 registration receipt owner is invalid.");
+  const receiptArtifact = asRecord(receipt.artifactVersionRef, "PDP-1 receipt artifactVersionRef");
+  exactFields(receiptArtifact, ["artifactId", "versionId"], [], "PDP-1 receipt artifactVersionRef");
+  const purpose = asRecord(value.purposeBinding, "PDP-1 purposeBinding");
+  exactFields(purpose, ["purpose", "purposeRef"], [], "PDP-1 purposeBinding");
+  const rawRights = value.sourceRightsDecisionRefs;
+  if (!Array.isArray(rawRights) || rawRights.length < 1) {
+    throw new TypeError("PDP-1 sourceRightsDecisionRefs must contain at least one decision.");
+  }
+  const sourceRightsDecisionRefs = rawRights.map((rawRight) => {
+    const right = asRecord(rawRight, "PDP-1 source rights decision reference");
+    exactFields(right, ["authorityId", "decisionId", "exactSourceArtifactVersionRef", "purpose", "verifiedAt", "expiresAt", "revocationEpoch"], [], "PDP-1 source rights decision reference");
+    const exactSource = asRecord(right.exactSourceArtifactVersionRef, "PDP-1 rights source reference");
+    exactFields(exactSource, ["tenantId", "artifactId", "versionId"], [], "PDP-1 rights source reference");
+    return {
+      authorityId: boundedText(right, "authorityId", "PDP-1 source rights decision reference", 1, 256),
+      decisionId: boundedText(right, "decisionId", "PDP-1 source rights decision reference", 1, 256),
+      exactSourceArtifactVersionRef: {
+        tenantId: boundedText(exactSource, "tenantId", "PDP-1 rights source reference", 1, 256),
+        artifactId: boundedText(exactSource, "artifactId", "PDP-1 rights source reference", 1, 256),
+        versionId: boundedText(exactSource, "versionId", "PDP-1 rights source reference", 1, 128),
+      },
+      purpose: boundedText(right, "purpose", "PDP-1 source rights decision reference", 1, 240),
+      verifiedAt: requiredDateTime(right.verifiedAt, "source rights verifiedAt"),
+      expiresAt: requiredDateTime(right.expiresAt, "source rights expiresAt"),
+      revocationEpoch: requiredInt(right, "revocationEpoch", 0, "PDP-1 source rights decision reference"),
+    };
+  });
+  const authority = asRecord(value.resultAuthorityRef, "PDP-1 resultAuthorityRef");
+  exactFields(authority, ["owner", "tenantId", "jobId", "revision", "attemptNumber", "fencingToken"], [], "PDP-1 resultAuthorityRef");
+  if (authority.owner !== "media_processing_jobs") throw new TypeError("PDP-1 result authority owner is invalid.");
+
+  const revision = requiredInt(jobRevision, "revision", 1, "PDP-1 jobRevisionRef");
+  const attemptNumber = requiredInt(receipt, "attemptNumber", 1, "PDP-1 registrationReceiptRef");
+  const result = {
+    schemaVersion: "media.recorder.render-result.v2" as const,
+    requestId: boundedText(value, "requestId", "PDP-1 recorder render result", 1, 256),
+    requestFingerprint,
+    logicalJobId: boundedText(value, "logicalJobId", "PDP-1 recorder render result", 1, 256),
+    jobRevisionRef: {
+      tenantId: boundedText(jobRevision, "tenantId", "PDP-1 jobRevisionRef", 1, 256),
+      jobId: boundedText(jobRevision, "jobId", "PDP-1 jobRevisionRef", 1, 256),
+      revision,
+    },
+    sourceSnapshotId: boundedText(value, "sourceSnapshotId", "PDP-1 recorder render result", 1, 256),
+    sourceSnapshotDigest,
+    exactSourceVersionRefs,
+    resolvedPlanRef: {
+      tenantId: boundedText(resolvedPlan, "tenantId", "PDP-1 resolvedPlanRef", 1, 256),
+      planId: boundedText(resolvedPlan, "planId", "PDP-1 resolvedPlanRef", 1, 256),
+    },
+    resolvedPlanVersionRef: {
+      tenantId: boundedText(resolvedPlanVersion, "tenantId", "PDP-1 resolvedPlanVersionRef", 1, 256),
+      planId: boundedText(resolvedPlanVersion, "planId", "PDP-1 resolvedPlanVersionRef", 1, 256),
+      fingerprint: planFingerprint,
+    },
+    renderProfileRef: boundedText(value, "renderProfileRef", "PDP-1 recorder render result", 1, 384),
+    renderProfileVersionRef: {
+      profileRef: boundedText(profileVersion, "profileRef", "PDP-1 renderProfileVersionRef", 1, 384),
+      profileVersion: boundedText(profileVersion, "profileVersion", "PDP-1 renderProfileVersionRef", 1, 128),
+      profileVersionRef: boundedText(profileVersion, "profileVersionRef", "PDP-1 renderProfileVersionRef", 1, 512),
+      configurationDigest,
+    },
+    expectedOutputSlotRef: boundedText(value, "expectedOutputSlotRef", "PDP-1 recorder render result", 1, 384),
+    artifactVersionRef: {
+      artifactId: boundedText(artifactVersion, "artifactId", "PDP-1 artifactVersionRef", 1, 256),
+      versionId: boundedText(artifactVersion, "versionId", "PDP-1 artifactVersionRef", 1, 128),
+    },
+    contentDigest,
+    registrationReceiptRef: {
+      owner: "media_processing_attempt_outputs" as const,
+      tenantId: boundedText(receipt, "tenantId", "PDP-1 registrationReceiptRef", 1, 256),
+      jobId: boundedText(receipt, "jobId", "PDP-1 registrationReceiptRef", 1, 256),
+      attemptNumber,
+      artifactVersionRef: {
+        artifactId: boundedText(receiptArtifact, "artifactId", "PDP-1 receipt artifactVersionRef", 1, 256),
+        versionId: boundedText(receiptArtifact, "versionId", "PDP-1 receipt artifactVersionRef", 1, 128),
+      },
+    },
+    decoderProbeEvidenceRef: boundedText(value, "decoderProbeEvidenceRef", "PDP-1 recorder render result", 1, 384),
+    purposeBinding: {
+      purpose: boundedText(purpose, "purpose", "PDP-1 purposeBinding", 1, 240),
+      purposeRef: boundedText(purpose, "purposeRef", "PDP-1 purposeBinding", 1, 256),
+    },
+    sourceRightsDecisionRefs,
+    resultAuthorityRef: {
+      owner: "media_processing_jobs" as const,
+      tenantId: boundedText(authority, "tenantId", "PDP-1 resultAuthorityRef", 1, 256),
+      jobId: boundedText(authority, "jobId", "PDP-1 resultAuthorityRef", 1, 256),
+      revision: requiredInt(authority, "revision", 1, "PDP-1 resultAuthorityRef"),
+      attemptNumber: requiredInt(authority, "attemptNumber", 1, "PDP-1 resultAuthorityRef"),
+      fencingToken: requiredInt(authority, "fencingToken", 1, "PDP-1 resultAuthorityRef"),
+    },
+  };
+  inspectEqual(result.resolvedPlanVersionRef.tenantId, result.resolvedPlanRef.tenantId, "resolved plan tenant join");
+  inspectEqual(result.resolvedPlanVersionRef.planId, result.resolvedPlanRef.planId, "resolved plan identity join");
+  inspectEqual(result.renderProfileVersionRef.profileRef, result.renderProfileRef, "render profile identity join");
+  inspectEqual(result.registrationReceiptRef.artifactVersionRef.artifactId, result.artifactVersionRef.artifactId, "receipt artifact join");
+  inspectEqual(result.registrationReceiptRef.artifactVersionRef.versionId, result.artifactVersionRef.versionId, "receipt version join");
+  inspectEqual(result.resultAuthorityRef.attemptNumber, result.registrationReceiptRef.attemptNumber, "attempt fence join");
+  inspectEqual(result.resultAuthorityRef.revision, result.jobRevisionRef.revision, "job revision join");
+  inspectEqual(result.resultAuthorityRef.tenantId, result.jobRevisionRef.tenantId, "result authority tenant join");
+  inspectEqual(result.resultAuthorityRef.jobId, result.jobRevisionRef.jobId, "result authority job join");
+  inspectEqual(result.registrationReceiptRef.tenantId, result.jobRevisionRef.tenantId, "receipt tenant join");
+  inspectEqual(result.registrationReceiptRef.jobId, result.jobRevisionRef.jobId, "receipt job join");
+  for (const [index, source] of exactSourceVersionRefs.entries()) {
+    const right = sourceRightsDecisionRefs[index];
+    if (!right) throw new TypeError("PDP-1 source rights do not cover every exact source.");
+    inspectEqual(right.exactSourceArtifactVersionRef.tenantId, source.tenantId, "rights source tenant/order join");
+    inspectEqual(right.exactSourceArtifactVersionRef.artifactId, source.artifactId, "rights source artifact/order join");
+    inspectEqual(right.exactSourceArtifactVersionRef.versionId, source.versionId, "rights source version/order join");
+    inspectEqual(right.purpose, result.purposeBinding.purpose, "rights purpose join");
+  }
+  if (sourceRightsDecisionRefs.length !== exactSourceVersionRefs.length) {
+    throw new TypeError("PDP-1 source rights decision count does not match exact sources.");
+  }
+  return result;
+}
+
+type ParsedInspectJobResult =
+  | { readonly kind: "RECORDER_RENDER"; readonly outputVersionRef: string; readonly result: CanonicalRecorderRenderResult }
+  | { readonly kind: "RESULT_NOT_PRESENT" }
+  | { readonly kind: "RENDER_RESULT_WITHHELD" }
+  | { readonly kind: "OTHER" };
+
+function parseInspectJobResult(input: unknown): ParsedInspectJobResult {
+  const value = asRecord(input, "PDP-1 inspect-job result");
+  if (Object.hasOwn(value, "recorderRenderResult") || Object.hasOwn(value, "outputVersionRefs")) {
+    exactFields(value, ["outputVersionRefs", "recorderRenderResult"], [], "PDP-1 recorder result projection");
+    if (!Array.isArray(value.outputVersionRefs) || value.outputVersionRefs.length !== 1) {
+      throw new TypeError("PDP-1 recorder outputVersionRefs must contain exactly one output.");
+    }
+    const outputVersionRef = value.outputVersionRefs[0];
+    if (typeof outputVersionRef !== "string" || outputVersionRef.length < 1 || outputVersionRef.length > 384
+      || !MEDIA_ARTIFACT_VERSION_REF.test(outputVersionRef)) {
+      throw new TypeError("PDP-1 recorder outputVersionRefs contains an invalid artifact version reference.");
+    }
+    return { kind: "RECORDER_RENDER", outputVersionRef, result: parseRecorderRenderResult(value.recorderRenderResult) };
+  }
+  if (value.disposition === "RESULT_NOT_PRESENT") {
+    exactFields(value, ["disposition"], [], "PDP-1 result-not-present projection");
+    return { kind: "RESULT_NOT_PRESENT" };
+  }
+  if (value.disposition === "RENDER_RESULT_WITHHELD") {
+    exactFields(value, ["disposition", "reason"], [], "PDP-1 withheld-render-result projection");
+    if (value.reason !== "PUBLISHED_FINALITY_NOT_ESTABLISHED") {
+      throw new TypeError("PDP-1 withheld-render-result reason is unsupported.");
+    }
+    return { kind: "RENDER_RESULT_WITHHELD" };
+  }
+  if (value.disposition === "UNVALIDATED_LEGACY_RESULT") {
+    exactFields(value, ["disposition", "rawJsonText"], [], "PDP-1 legacy result projection");
+    boundedText(value, "rawJsonText", "PDP-1 legacy result projection", 1, 1_048_576);
+    return { kind: "OTHER" };
+  }
+  if (value.disposition === "TARGET_SCHEMA_VALIDATED") {
+    exactFields(value, ["disposition", "targetOperationRef", "targetOperationVersion", "targetSchemaDigest", "targetResultSchemaDigest", "resultJsonText"], [], "PDP-1 validated result projection");
+    boundedText(value, "targetOperationRef", "PDP-1 validated result projection", 1, 256);
+    requiredInt(value, "targetOperationVersion", 1, "PDP-1 validated result projection");
+    for (const key of ["targetSchemaDigest", "targetResultSchemaDigest"]) {
+      if (!/^sha256:[a-f0-9]{64}$/u.test(boundedText(value, key, "PDP-1 validated result projection", 71, 71))) {
+        throw new TypeError(`PDP-1 validated result ${key} is invalid.`);
+      }
+    }
+    boundedText(value, "resultJsonText", "PDP-1 validated result projection", 1, 1_048_576);
+    return { kind: "OTHER" };
+  }
+  throw new TypeError("PDP-1 inspect-job result disposition is unsupported.");
+}
+
+function inspectJobArtifactId(jobType: string, artifactId: unknown): string {
+  if (jobType === "RENDER") {
+    if (artifactId !== "") {
+      throw new TypeError("PDP-1 RENDER job artifactId must be empty; its output is joined through recorderRenderResult.");
+    }
+    return "";
+  }
+  return boundedText({ artifactId }, "artifactId", "PDP-1 inspect-job job", 1, 256);
+}
+
+function canonicalInspectJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new TypeError("PDP-1 inspect-job digest input contains a non-finite number.");
+    }
+    const encoded = JSON.stringify(value);
+    if (encoded === undefined) throw new TypeError("PDP-1 inspect-job digest input is not canonical JSON.");
+    return encoded;
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalInspectJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+  return `{${entries.map(([key, nested]) => `${JSON.stringify(key)}:${canonicalInspectJson(nested)}`).join(",")}}`;
+}
+
+async function canonicalInspectSha256(value: unknown): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalInspectJson(value)));
+  return `sha256:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+async function parseCanonicalFinalRenderJobReadback(
+  input: unknown,
+  expected: { readonly tenantId: string; readonly principalId: string; readonly jobId: string; readonly requestId: string; readonly requestFingerprint: string },
+): Promise<CanonicalFinalRenderJobReadback> {
+  const envelope = asRecord(input, "PDP-1 inspect-job response");
+  const common = ["outcome", "operationRef", "operationVersion", "tenantId", "principalId"];
+  if (envelope.operationRef !== INSPECT_JOB_OPERATION || envelope.operationVersion !== 1) {
+    throw new TypeError("PDP-1 inspect-job operation identity is unsupported.");
+  }
+  inspectEqual(envelope.tenantId, expected.tenantId, "envelope tenant scope");
+  inspectEqual(envelope.principalId, expected.principalId, "envelope principal scope");
+  if (envelope.outcome === "NOT_FOUND_IN_CALLER_SCOPE") {
+    exactFields(envelope, [...common, "observationDisposition", "observedAt", "effectFinality"], ["errorCode"], "PDP-1 not-found inspect-job response");
+    if (envelope.observationDisposition !== "ABSENT_OR_INACCESSIBLE_IN_CALLER_SCOPE"
+      || envelope.effectFinality !== "NOT_PROVEN_FROM_ABSENCE"
+      || envelope.errorCode !== undefined && envelope.errorCode !== "JOB_NOT_FOUND") {
+      throw new TypeError("PDP-1 not-found inspect-job response semantics are invalid.");
+    }
+    return {
+      outcome: "NOT_FOUND_IN_CALLER_SCOPE", operationRef: INSPECT_JOB_OPERATION, operationVersion: 1,
+      tenantId: expected.tenantId, principalId: expected.principalId,
+      observationDisposition: "ABSENT_OR_INACCESSIBLE_IN_CALLER_SCOPE",
+      observedAt: requiredDateTime(envelope.observedAt, "inspect-job observedAt"),
+      effectFinality: "NOT_PROVEN_FROM_ABSENCE",
+    };
+  }
+  if (envelope.outcome === "OBSERVATION_UNAVAILABLE") {
+    exactFields(envelope, [...common, "observationDisposition", "observedAt", "effectFinality", "retryDisposition"], [], "PDP-1 unavailable inspect-job response");
+    if (envelope.observationDisposition !== "READ_UNAVAILABLE" || envelope.effectFinality !== "UNKNOWN"
+      || envelope.retryDisposition !== "BOUNDED_REOBSERVATION_ONLY") {
+      throw new TypeError("PDP-1 unavailable inspect-job response semantics are invalid.");
+    }
+    return {
+      outcome: "OBSERVATION_UNAVAILABLE", operationRef: INSPECT_JOB_OPERATION, operationVersion: 1,
+      tenantId: expected.tenantId, principalId: expected.principalId,
+      observationDisposition: "READ_UNAVAILABLE",
+      observedAt: requiredDateTime(envelope.observedAt, "inspect-job observedAt"),
+      effectFinality: "UNKNOWN", retryDisposition: "BOUNDED_REOBSERVATION_ONLY",
+    };
+  }
+  exactFields(envelope, [...common, "job", "readObservation"], [], "PDP-1 observed inspect-job response");
+  if (envelope.outcome !== "OBSERVED") throw new TypeError("PDP-1 inspect-job outcome is unsupported.");
+  const rawJob = asRecord(envelope.job, "PDP-1 inspect-job job");
+  exactFields(rawJob, ["jobId", "requestId", "tenantId", "principalId", "artifactId", "jobType", "providerId",
+    "status", "createdAt", "startedAt", "completedAt", "result", "failureCode", "version", "requestFingerprint"], [], "PDP-1 inspect-job job");
+  inspectEqual(rawJob.tenantId, expected.tenantId, "job tenant scope");
+  inspectEqual(rawJob.principalId, expected.principalId, "job principal scope");
+  inspectEqual(rawJob.jobId, expected.jobId, "job identity");
+  inspectEqual(rawJob.requestId, expected.requestId, "request identity");
+  inspectEqual(rawJob.requestFingerprint, expected.requestFingerprint, "request fingerprint");
+  const jobType = requiredText(rawJob, "jobType", "PDP-1 inspect-job job");
+  const artifactId = inspectJobArtifactId(jobType, rawJob.artifactId);
+  if (jobType !== "RENDER") throw new TypeError("PDP-1 final-render readback must identify a RENDER job.");
+  const status = requiredText(rawJob, "status", "PDP-1 inspect-job job") as CanonicalJobStatus;
+  if (!JOB_STATUSES.has(status)) throw new TypeError("PDP-1 inspect-job status is unsupported.");
+  const job: CanonicalFinalRenderReadbackJob = {
+    jobId: boundedText(rawJob, "jobId", "PDP-1 inspect-job job", 1, 256),
+    requestId: boundedText(rawJob, "requestId", "PDP-1 inspect-job job", 1, 256),
+    tenantId: boundedText(rawJob, "tenantId", "PDP-1 inspect-job job", 1, 256),
+    principalId: boundedText(rawJob, "principalId", "PDP-1 inspect-job job", 1, 256),
+    artifactId,
+    jobType: "RENDER",
+    providerId: nullableText(rawJob, "providerId", "PDP-1 inspect-job job"),
+    status: status as CanonicalJobStatus,
+    createdAt: requiredDateTime(rawJob.createdAt, "inspect-job createdAt"),
+    startedAt: nullableDateTime(rawJob, "startedAt"),
+    completedAt: nullableDateTime(rawJob, "completedAt"),
+    failureCode: nullableText(rawJob, "failureCode", "PDP-1 inspect-job job"),
+    version: requiredInt(rawJob, "version", 1, "PDP-1 inspect-job job"),
+    requestFingerprint: boundedText(rawJob, "requestFingerprint", "PDP-1 inspect-job job", 71, 71),
+  };
+  if (!/^sha256:[a-f0-9]{64}$/u.test(job.requestFingerprint)) throw new TypeError("PDP-1 job requestFingerprint is invalid.");
+  const parsedResult = parseInspectJobResult(rawJob.result);
+  const observation = asRecord(envelope.readObservation, "PDP-1 readObservation");
+  exactFields(observation, ["tenantId", "principalId", "readVersion", "resultDigest", "observedAt", "readAuthorityRef", "effectFinality", "canonicalStateMapping"], [], "PDP-1 readObservation");
+  inspectEqual(observation.tenantId, expected.tenantId, "read observation tenant scope");
+  inspectEqual(observation.principalId, expected.principalId, "read observation principal scope");
+  const readVersion = requiredInt(observation, "readVersion", 1, "PDP-1 readObservation");
+  inspectEqual(readVersion, job.version, "read version/job version join");
+  const resultDigest = boundedText(observation, "resultDigest", "PDP-1 readObservation", 71, 71);
+  if (!/^sha256:[a-f0-9]{64}$/u.test(resultDigest)) throw new TypeError("PDP-1 readObservation resultDigest is invalid.");
+  const readAuthorityRef = boundedText(observation, "readAuthorityRef", "PDP-1 readObservation", 1, 384);
+  inspectEqual(readAuthorityRef, INSPECT_JOB_READ_AUTHORITY_REF, "PDP-1 inspect-job read authority");
+  const observedAt = requiredDateTime(observation.observedAt, "inspect-job read observedAt");
+  const effectFinality = requiredText(observation, "effectFinality", "PDP-1 readObservation");
+  if (!INSPECT_EFFECT_FINALITIES.has(effectFinality)) throw new TypeError("PDP-1 readObservation effectFinality is unsupported.");
+  if (effectFinality === "PUBLISHED" && parsedResult.kind !== "RECORDER_RENDER") {
+    throw new TypeError("PDP-1 PUBLISHED readback requires the exact typed recorder result.");
+  }
+  const mapping = asRecord(observation.canonicalStateMapping, "PDP-1 canonicalStateMapping");
+  exactFields(mapping, ["sourceStatus", "disposition", "reason"], ["canonicalStateRef"], "PDP-1 canonicalStateMapping");
+  inspectEqual(mapping.sourceStatus, job.status, "canonical source status/job status join");
+  if (mapping.disposition !== "EXACT_CANONICAL_STATE" && mapping.disposition !== "NOT_MAPPED_RUNTIME_ONLY") {
+    throw new TypeError("PDP-1 canonical state mapping disposition is unsupported.");
+  }
+  const reason = boundedText(mapping, "reason", "PDP-1 canonicalStateMapping", 1, Number.MAX_SAFE_INTEGER);
+  const canonicalStateRef = mapping.canonicalStateRef === undefined || mapping.canonicalStateRef === null
+    ? mapping.canonicalStateRef as null | undefined
+    : boundedText(mapping, "canonicalStateRef", "PDP-1 canonicalStateMapping", 1, 384);
+  if (mapping.disposition === "EXACT_CANONICAL_STATE" && !canonicalStateRef
+    || mapping.disposition === "NOT_MAPPED_RUNTIME_ONLY" && canonicalStateRef) {
+    throw new TypeError("PDP-1 canonical state mapping reference does not match its disposition.");
+  }
+  const observationWithoutDigest = { ...observation };
+  delete observationWithoutDigest.resultDigest;
+  const digestInput = { ...envelope, readObservation: observationWithoutDigest };
+  inspectEqual(resultDigest, await canonicalInspectSha256(digestInput), "PDP-1 inspect-job result digest");
+  const expectedObservation = status === "COMPLETED"
+    ? parsedResult.kind === "RECORDER_RENDER" ? INSPECT_COMPLETED_PUBLISHED : INSPECT_COMPLETED_UNVERIFIED
+    : INSPECT_STATUS_OBSERVATIONS[status];
+  inspectEqual(effectFinality, expectedObservation.effectFinality, "status/finality mapping");
+  inspectEqual(mapping.disposition, expectedObservation.disposition, "canonical status disposition");
+  inspectEqual(reason, expectedObservation.reason, "canonical status reason");
+  if (expectedObservation.canonicalStateRef === undefined) {
+    if (canonicalStateRef !== undefined) throw new TypeError("PDP-1 canonical status mapping must not name a state.");
+  } else {
+    inspectEqual(canonicalStateRef, expectedObservation.canonicalStateRef, "canonical status state reference");
+  }
+  if (effectFinality === "PUBLISHED") {
+    if (job.status !== "COMPLETED" || mapping.disposition !== "EXACT_CANONICAL_STATE"
+      || canonicalStateRef !== INSPECT_EXACT_CANONICAL_STATE || parsedResult.kind !== "RECORDER_RENDER") {
+      throw new TypeError("PDP-1 PUBLISHED readback requires the exact completed typed recorder result joins.");
+    }
+    const result = parsedResult.result;
+    inspectEqual(result.requestId, expected.requestId, "result request identity");
+    inspectEqual(result.requestFingerprint, expected.requestFingerprint.slice("sha256:".length), "result request fingerprint join");
+    inspectEqual(result.logicalJobId, job.jobId, "result logical job identity");
+    inspectEqual(result.jobRevisionRef.tenantId, job.tenantId, "result job revision tenant join");
+    inspectEqual(result.jobRevisionRef.jobId, job.jobId, "result job revision identity");
+    inspectEqual(result.jobRevisionRef.revision, job.version, "result job revision/version join");
+    if (result.exactSourceVersionRefs.some((source) => source.tenantId !== job.tenantId)) {
+      throw new TypeError("PDP-1 exact source references cross the observed tenant scope.");
+    }
+    inspectEqual(parsedResult.outputVersionRef,
+      canonicalArtifactVersionRef(result.artifactVersionRef.artifactId, result.artifactVersionRef.versionId),
+      "registered output version join");
+    inspectEqual(observation.readVersion, result.resultAuthorityRef.revision, "read authority/job revision join");
+    for (const right of result.sourceRightsDecisionRefs) {
+      const verifiedAt = Date.parse(right.verifiedAt);
+      const expiresAt = Date.parse(right.expiresAt);
+      const readAt = Date.parse(observedAt);
+      if (!Number.isFinite(verifiedAt) || !Number.isFinite(expiresAt) || !Number.isFinite(readAt)
+        || verifiedAt > readAt || expiresAt <= readAt) {
+        throw new TypeError("PDP-1 source rights evidence is not valid at the host observation time.");
+      }
+    }
+    return {
+      outcome: "OBSERVED", operationRef: INSPECT_JOB_OPERATION, operationVersion: 1,
+      tenantId: expected.tenantId, principalId: expected.principalId, job,
+      readObservation: {
+        tenantId: expected.tenantId, principalId: expected.principalId, readVersion, resultDigest,
+        observedAt, readAuthorityRef, effectFinality: "PUBLISHED",
+        canonicalStateMapping: {
+          sourceStatus: job.status, disposition: "EXACT_CANONICAL_STATE",
+          canonicalStateRef: INSPECT_EXACT_CANONICAL_STATE, reason,
+        },
+      },
+      recorderRenderResult: result,
+    };
+  }
+  if (parsedResult.kind === "RECORDER_RENDER") {
+    throw new TypeError("PDP-1 recorder render result cannot be exposed without PUBLISHED finality.");
+  }
+  return {
+    outcome: "OBSERVED", operationRef: INSPECT_JOB_OPERATION, operationVersion: 1,
+    tenantId: expected.tenantId, principalId: expected.principalId, job,
+    readObservation: {
+      tenantId: expected.tenantId, principalId: expected.principalId, readVersion, resultDigest,
+      observedAt, readAuthorityRef, effectFinality: effectFinality as Exclude<CanonicalReadEffectFinality, "PUBLISHED">,
+      canonicalStateMapping: {
+        sourceStatus: job.status,
+        disposition: mapping.disposition,
+        ...(canonicalStateRef === undefined ? {} : { canonicalStateRef }),
+        reason,
+      },
+    },
+  };
+}
+
 function parseCanonicalFinalRenderJobStatus(
   input: unknown,
   expected: {
@@ -1080,6 +1706,51 @@ export class MediaCanonicalClient {
       },
       signal,
     );
+  }
+
+  /**
+   * GET /api/v2/jobs/{jobId} — parse the source-defined PDP-1 inspect-job
+   * envelope and expose recorderRenderResult only when the host readback
+   * declares PUBLISHED and all result/job/scope joins agree. The SDK validates
+   * the host's projection; it does not mint or independently establish the
+   * read authority, registration receipt, source-rights authority, or fencing.
+   */
+  public async getFinalRenderJobReadback(
+    jobId: string,
+    expectedRequestId: string,
+    expectedRequestFingerprint: string,
+    signal?: AbortSignal,
+  ): Promise<CanonicalFinalRenderJobReadback> {
+    const principalId = this.requirePrincipalId("final-render job readbacks");
+    const requestedJobId = safePathSegment("jobId", jobId);
+    const requestId = safeIdentityHeader("requestId", expectedRequestId);
+    if (!requestId || !/^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$/u.test(requestId)) {
+      throw new Error("Canonical final-render requestId is invalid.");
+    }
+    if (!/^sha256:[a-f0-9]{64}$/u.test(expectedRequestFingerprint)) {
+      throw new Error("Canonical final-render requestFingerprint must be sha256:<hex>.");
+    }
+    const response = await this.transport.fetchRaw(
+      canonicalMediaHttpRoutes.getFinalRenderJob.replace("{jobId}", encodeURIComponent(requestedJobId)),
+      { method: "GET", headers: { Accept: "application/json" } },
+      signal,
+    );
+    if (response.status !== 200 && response.status !== 404) {
+      throw await this.transport.errorFromResponse(response);
+    }
+    const input: unknown = await response.json();
+    const readback = await parseCanonicalFinalRenderJobReadback(input, {
+      tenantId: this.tenantId,
+      principalId,
+      jobId: requestedJobId,
+      requestId,
+      requestFingerprint: expectedRequestFingerprint,
+    });
+    if (response.status === 404 && readback.outcome !== "NOT_FOUND_IN_CALLER_SCOPE"
+      || response.status === 200 && readback.outcome === "NOT_FOUND_IN_CALLER_SCOPE") {
+      throw new TypeError("PDP-1 inspect-job HTTP status does not match its typed observation outcome.");
+    }
+    return readback;
   }
 
   private async readJob(

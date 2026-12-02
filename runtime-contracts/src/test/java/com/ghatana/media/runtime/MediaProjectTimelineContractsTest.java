@@ -118,6 +118,18 @@ class MediaProjectTimelineContractsTest {
     }
 
     @Test
+    void creditSemanticRoleIsOnlyValidForOverlayTracks() {
+        Track credit = new Track("credit-track", "scene", TrackKind.OVERLAY, 0, TrackSemanticRole.CREDIT);
+        Track genericOverlay = new Track("generic-overlay", "scene", TrackKind.OVERLAY, 1);
+
+        assertThat(credit.semanticRole()).isEqualTo(TrackSemanticRole.CREDIT);
+        assertThat(genericOverlay.semanticRole()).isNull();
+        assertThatThrownBy(() -> new Track("audio-track", "scene", TrackKind.AUDIO, 0, TrackSemanticRole.CREDIT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("track semanticRole is supported only on OVERLAY tracks");
+    }
+
+    @Test
     void graphEnforcesUniqueNodeIdsAndDeclaredOrderScopes() {
         Scene first = new Scene("scene-1", 0);
         Scene second = new Scene("scene-2", 1);

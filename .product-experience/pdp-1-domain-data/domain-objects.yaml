@@ -278,8 +278,110 @@ objects:
     identity: plan-id-and-fingerprint
     lifecycle: immutable-per-run; replanning-creates-successor
     scopeStatus: proposed; pending-owner-review
+    recorderFinalRenderBinding:
+      decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+      operationRef: media.operation.action.submit-render
+      applicability: project-backed-recorder-final-render-only; project-free-resolution-is-outside-this-binding
+      exactPlanIdentity:
+        ownerIdentityRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.resolved-plan
+        identityTuple: [trustedContext.tenantId, planId]
+        exactVersionTuple: [planId, fingerprint]
+        issuance: canonical-resolved-plan-owner-issues-planId-and-recomputes-the-canonical-fingerprint-over-the-exact-immutable-plan-including-its-source-snapshot-and-profile-version; caller-values-are-untrusted
+        issuer: existing-exact-media.domain.project-revision-owner-acts-as-the-resolved-plan-owner-for-this-project-backed-recorder-binding
+        canonicalPlanMaterial: [schemaVersion, trustedContext.tenantId, exactProjectRevisionRef, exactTimelineSnapshotIdentity, canonicalTimelineGraphWithRoleMappingAndExactRationalTimes, orderedFullArtifactVersionRefs, persistedMediaRunRefs, renderProfileIdentityAndConfigurationDigest, outputSlotAndPolicy]
+        excludedFromPlanMaterial: [requestId, callerPlanId, callerFingerprint, explicitConfirmation, currentRightsDecisionRefs, transportFields]
+        canonicalization: canonical-json-v1; recursively-sort-object-keys; preserve-all-declared-array-order; compact-JSON; UTF-8; integer-only-numeric-fields
+        planIdAlgorithm: '"rp-" + unpadded-base64url(first-24-bytes-of-SHA-256(canonicalPlanMaterialCanonicalBytes)); stable-and-opaque-for-identical-immutable-material'
+        fingerprintAlgorithm: '"sha256:" + lowercase-hex(SHA-256(canonicalPlanMaterialCanonicalBytes)); retain-the-full-256-bit-fingerprint-separately-from-planId'
+        callerSelectorRule: caller-exactTargetRefs.planId-and-fingerprint-are-untrusted-selectors-only; host-recomputes-both-from-the-resolved-exact-revision-and-profile-and-requires-exact-match-before-confirmation-or-admission
+        collisionRule: same-planId-with-different-full-fingerprint-is-a-conflict-and-is-never-accepted
+        storageRule: derive-from-the-existing-immutable-ProjectRevision-and-TimelineSnapshot; no-separate-plan-store-or-resolver-API
+        equality: version.planId-must-equal-identity.planId
+      projectSource:
+        ownerRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.project-revision
+        exactRevisionRef:
+          identityTuple: [trustedContext.tenantId, projectId, revisionId]
+          referenceShape: {objectType: media.domain.project-revision, identity: [tenantId, projectId, revisionId]}
+          resolution: host-resolves-the-exact-immutable-project-revision-and-its-selected-immutable-timeline-snapshots
+          revisionIdMeaning: opaque-revision-identity; it-is-not-a-content-digest
+        timelineSnapshotRef:
+          sourceRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.project-revision/timelineSnapshotBinding
+          identityTuple: [timelineId, semanticVersionId]
+          membership: selected-snapshot-must-belong-to-the-exact-projectRevisionRef
+        orderedArtifactVersionRefs:
+          source: exact-media.domain.artifact-version-references-in-the-resolved-project-revision-timeline-snapshots
+          identityRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version
+          order: preserve-the-owner-resolved-source-order-without-substitution
+          tenantRule: every-artifact-version.tenantId-equals-trustedContext.tenantId
+      projectBackedTimelinePlan:
+        decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+        sourceRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.project-revision/timelineSnapshotBinding
+        snapshot: one-exact-immutable-TimelineSnapshot-contained-in-the-exact-ProjectRevision; never-latest-or-an-independent-timeline-head
+        identityTuple: [trustedContext.tenantId, projectId, revisionId, timelineId, semanticVersionId]
+        graphRef: exact-TimelineSnapshot.graph
+        graphOrderingRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.timeline/graphSchema/ordering
+        ordering: preserve-scenes-by-order-then-sceneId-tracks-by-scene-order-then-track-order-then-trackId-and-clips-by-scene-order-track-order-storyStart-then-clipId
+        rationalTime: preserve-exact-sourceIn-sourceOut-storyStart-and-storyDuration-tuples-and-their-declared-clock; no-float-rounding-rescaling-or-clock-conversion
+        sourceIdentityRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version
+        clipSource: exact-clip.source-(artifactId,artifactVersionId)-resolves-to-one-same-tenant-media.domain.artifact-version; preserve-occurrence-order-including-repeated-refs
+        clipRoleMapping:
+          VIDEO: capture-source-version
+          AUDIO: narration-source-version
+          CAPTION: caption-source-version
+          OVERLAY: require-track.semanticRole=CREDIT-for-this-profile; all-other-overlay-role-semantics-remain-undefined
+        sceneRunRefs:
+          identityRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.media-run
+          timelineOnly: []
+          persistedRuns: exact-existing-media.domain.media-run-owner-refs-only; never-synthesize-a-run-or-scene-run-ref; include-only-when-the-persisted-run-owner-binds-the-exact-tenant-and-projectRevisionRef
+        creditSlate:
+          track: exactly-one-OVERLAY-track-with-semanticRole-CREDIT
+          clip: exactly-one-clip-on-that-track-with-one-exact-same-tenant-artifactVersionRef
+          finalPlanDuration: exact-STORY-end-of-the-VIDEO-sequence; CREDIT-does-not-extend-the-VIDEO-sequence-or-finalPlanDuration
+          minimumDuration: VIDEO-sequence-must-be-at-least-exactly-five-STORY-seconds; shorter-or-missing-VIDEO-sequence-is-UNSUPPORTED
+          interval: exact-STORY-interval-[finalPlanDuration-minus-5-seconds,finalPlanDuration); exact-rational-five-seconds; final-endpoint-equals-the-VIDEO-sequence-end
+          presentation: one-full-frame-final-credit-slate-for-the-entire-interval; do-not-treat-as-a-transparent-or-positioned-overlay
+          required: true
+          unsupported: credit-clip-interval-must-equal-the-exact-final-five-seconds-of-the-VIDEO-sequence-and-may-not-extend-it
+        frameMapping: CFR-30-eligibility-requires-every-render-affecting-STORY-boundary-to-map-to-an-exact-integer-frame; otherwise-return-UNSUPPORTED-without-rounding
+        unsupported: any-unknown-track-role-clip-overlap-or-clock-mapping-not-defined-by-this-binding-remains-UNSUPPORTED; do-not-infer-transition-or-mix-policy
+      sourceSnapshot:
+        ownerRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/sourceSnapshot
+        fields: [snapshotId, orderedArtifactVersionRefs, snapshotDigest, projectBacked, projectRevisionRef]
+        projectBacked: true
+        projectRevisionRef: exact-projectSource.exactRevisionRef
+        orderedArtifactVersionRefs: complete-host-resolved-plan-source-manifest; for-project-backed-recorder-renders-flatten-exact-VIDEO-AUDIO-CAPTION-and-CREDIT-clip-source-identities-in-projectBackedTimelinePlan.order; projectSource.orderedArtifactVersionRefs-are-only-the-timeline-derived-subset
+        digest: host-recomputes-sha256-of-canonical-json-v1-over-snapshotId-orderedArtifactVersionRefs-projectBacked-and-projectRevisionRef
+        canonicalizationRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/sourceSnapshot/canonicalization
+      renderProfileVersion:
+        ownerRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1
+        identityTuple: [trustedContext.tenantId, projectId, revisionId, profileId, profileVersion]
+        profileVersionRef: exact-owner-reference-to-that-complete-identity-tuple
+        configurationDigest: profile-owner-computed-sha256-of-canonical-json-v1-over-the-immutable-profile-identity-and-declared-profile-fields
+        bindingRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/renderProfileVersion
+      explicitConfirmation:
+        source: authorized-host-action
+        binds: [trustedContext.principalId, exactPlanIdentity, exactVersionTuple, media.operation.action.submit-render, immutableInputFingerprint]
+        callerConfirmation: never-establishes-actor-authority-or-explicit-confirmation
+      nonClaims:
+        - timeline-derived-project-source-refs-alone-do-not-establish-a-complete-plan-source-manifest
+        - this-binding-does-not-create-scene-runs; timeline-only-final-renders-carry-an-empty-sceneRunRefs-list
+      failClosedNegatives:
+        - reject-caller-asserted-planId-fingerprint-snapshotDigest-or-profile-configurationDigest
+        - reject-caller-asserted-projectBacked-or-projectRevisionRef
+        - reject-latest-or-otherwise-unpinned-project-revision-or-timeline-snapshot
+        - reject-missing-exact-project-revision-timeline-snapshot-nonempty-ordered-artifact-version-refs-source-snapshot-profile-version-or-explicit-confirmation
+        - reject-missing-or-duplicate-CREDIT-overlay-or-nonfinal-nonfive-second-credit-interval
+        - reject-CREDIT-role-on-a-non-OVERLAY-track-or-OVERLAY-role-not-defined-by-this-profile
+        - reject-cross-tenant-or-source-artifact-version-mismatch-for-any-timeline-clip-role
+        - reject-stale-project-revision-timeline-semanticVersionId-or-render-profile-version
+        - reject-caller-asserted-plan-fingerprint-source-snapshot-digest-or-profile-configuration-digest
+        - reject-story-boundaries-not-exactly-representable-at-CFR-30-without-rounding
+        - reject-cross-tenant-or-mismatched-plan-identity-version-project-revision-source-artifact-or-profile-reference
+      persistenceRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/durableJobSnapshot
     sourceRefs:
       - .product-experience/pdp-0-product-truth/domain-model.yaml#ResolvedMediaPlan
+      - .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+      - .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding
   - id: media.domain.processing-job
     name: ProcessingJob
     kind: mutable-execution-aggregate
@@ -527,8 +629,17 @@ objects:
       rationale: Bind the existing empty-project/explicit-timeline revision choice to the concrete immutable graph fields already implemented, while retaining distinct project and timeline version identities and avoiding unowned timing or editing policy.
       shape: Graph(timelineId, scenes[], tracks[], clips[])
       sceneFields: [sceneId, order]
-      trackFields: [trackId, sceneId, kind, order]
+      trackFields: [trackId, sceneId, kind, order, semanticRole]
+      optionalTrackFields: [semanticRole]
       trackKinds: [VIDEO, AUDIO, CAPTION, OVERLAY]
+      semanticRoleField:
+        name: semanticRole
+        type: string
+        optional: true
+        recorderFinalRenderAllowedValues: [CREDIT]
+        recorderFinalRenderValue: CREDIT
+        recorderFinalRenderTrackKind: OVERLAY
+        otherOverlayRoles: undefined-by-this-binding
       clipFields: [clipId, sceneId, trackId, source(artifactId, artifactVersionId), sourceIn, sourceOut, storyStart, storyDuration]
       rationalTimeFields: [ticks, rateNumerator, rateDenominator, clock]
       rationalTimeFingerprintIdentity: Canonical command-payload identity is the typed tuple (ticks, reduced rateNumerator, reduced rateDenominator, clock); do not rescale ticks to reduce the exact-seconds fraction. RationalTime value equality may still compare exact same-clock instants.
@@ -537,7 +648,7 @@ objects:
       invariants: [nonnegative-ticks-and-positive-rates, sourceIn-before-sourceOut-in-SOURCE_PRESENTATION, positive-storyDuration-in-STORY, representable-story-end, unique-node-ids-and-orders, tracks-reference-existing-scenes, clips-reference-existing-track-and-same-scene]
       emptyTimeline: explicit-creation-produces-zero-scenes-tracks-and-clips; distinct-from-project-revision-with-zero-timelines
       excludedSemantics: [source-to-story-clock-conversion, overlap-policy, transition-policy, playback-rate-mapping, renderability, rights-clearance]
-      negativeAcceptanceCases: [implicit-timeline-on-project-create, snapshot-version-equals-project-revision-id, duplicate-node-id-or-order, detached-track-or-clip, cross-scene-clip-track-reference, source-times-in-STORY-clock, story-times-in-SOURCE_PRESENTATION-clock, nonpositive-source-interval, zero-story-duration, unrepresentable-story-end, implied-overlap-or-transition-policy]
+      negativeAcceptanceCases: [implicit-timeline-on-project-create, snapshot-version-equals-project-revision-id, duplicate-node-id-or-order, detached-track-or-clip, cross-scene-clip-track-reference, source-times-in-STORY-clock, story-times-in-SOURCE_PRESENTATION-clock, nonpositive-source-interval, zero-story-duration, unrepresentable-story-end, implied-overlap-or-transition-policy, CREDIT-role-on-non-OVERLAY-track, recorder-credit-without-explicit-semanticRole, undefined-non-CREDIT-overlay-role]
       sourceRef: runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaProjectTimelineContracts.java
       decisionRef: docs/development/PROJECT-TIMELINE-MAPPING-DISPOSITION-2026-11-09.md#addendum-exact-timeline-graph-field-mapping-2026-11-22
     scopeStatus: OWNER_DEFINED_LOGICAL_GRAPH_MAPPING; independent-PDP1-review-open; runtime-NOT_ADMITTED

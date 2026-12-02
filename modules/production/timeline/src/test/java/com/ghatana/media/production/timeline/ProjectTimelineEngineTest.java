@@ -822,6 +822,31 @@ class ProjectTimelineEngineTest {
     }
 
     @Test
+    void addTrackReplayFingerprintBindsSemanticRole() {
+        ProjectTimelineEngine engine = engine();
+        Created created = engine.createProject(OWNER, "workspace-track-role-replay", "Cut", "create-track-role-replay");
+        String projectId = created.project().projectId();
+        Revision timeline = engine.createTimeline(OWNER, projectId, created.initialRevision().revisionId(),
+                "timeline-track-role");
+        List<ProjectTimelineEngine.Edit> creditEdits = List.of(
+                new ProjectTimelineEngine.AddScene(new Scene("scene-role", 0)),
+                new ProjectTimelineEngine.AddTrack(new Track("overlay-role", "scene-role", TrackKind.OVERLAY, 0,
+                        TrackSemanticRole.CREDIT));
+        Revision credited = engine.edit(OWNER, projectId, "timeline-track-role", timeline.revisionId(),
+                creditEdits, "timeline-edit-role-replay");
+
+        assertThat(engine.edit(OWNER, projectId, "timeline-track-role", timeline.revisionId(),
+                creditEdits, "timeline-edit-role-replay")).isEqualTo(credited);
+        List<ProjectTimelineEngine.Edit> genericEdits = List.of(
+                new ProjectTimelineEngine.AddScene(new Scene("scene-role", 0)),
+                new ProjectTimelineEngine.AddTrack(new Track("overlay-role", "scene-role", TrackKind.OVERLAY, 0)));
+        assertThatThrownBy(() -> engine.edit(OWNER, projectId, "timeline-track-role", timeline.revisionId(),
+                genericEdits, "timeline-edit-role-replay"))
+                .isInstanceOf(IdempotencyConflictException.class);
+        assertThat(engine.project(OWNER, projectId).headRevisionId()).isEqualTo(credited.revisionId());
+    }
+
+    @Test
     void emptyEditDoesNotCreateARevision() {
         ProjectTimelineEngine engine = engine();
         Created created = engine.createProject(OWNER, "workspace-a", "Cut", "create-6");

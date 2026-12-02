@@ -729,23 +729,30 @@ paths:
     get:
       tags: [Jobs]
       operationId: inspectCanonicalMediaJob
-      summary: Read a job in the authenticated principal scope
+      summary: Read the source-defined inspect-job envelope in authenticated principal scope
       description: >-
-        Returns the existing runtime job projection. Recovery callers must compare
-        both requestId and requestFingerprint with the original submit before
-        treating the observation as proof for that request.
+        Returns the closed media.operation-slice.inspect-job v1 envelope. OBSERVED carries the exact owner-scoped stored
+        job projection and read observation; RENDER results are included only as a typed recorder result when their
+        persisted joins and current source rights revalidate. OBSERVATION_UNAVAILABLE is a typed HTTP 200 unknown
+        observation. A typed 404 is scoped absence only and never proves no prior effect. RENDER job artifactId remains
+        empty; the immutable output is named by recorderRenderResult.artifactVersionRef.
       parameters:
         - $ref: "#/components/parameters/JobId"
       responses:
         "200":
-          description: Exact job observation scoped by authenticated tenant and principal.
+          description: Closed owner observation or typed unavailable observation; unavailable never means no effect.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/ProcessingJob" }
+              schema: { $ref: "#/components/schemas/MediaCanonicalInspectJobResponse" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
+        "404":
+          description: Absent or inaccessible in the authenticated tenant/principal scope; never proof of no prior effect.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaCanonicalInspectJobNotFound" }
         "503": { $ref: "#/components/responses/Error" }
+      x-ghatana-source-schema-ref: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
       x-ghatana-routeId: GET /api/v2/jobs/{jobId}
       x-ghatana-operationId: inspectCanonicalMediaJob
       x-ghatana-source-operationRef: media.operation-slice.inspect-job
@@ -2295,6 +2302,365 @@ components:
             SHA-256 semantic request digest (schema media.job-request-fingerprint.v1, digestVersion 1).
             Empty for legacy jobs created before fingerprint admission; such jobs are not safe to replay.
           pattern: "^(|sha256:[0-9a-f]{64})$"
+    MediaCanonicalInspectJobResponse:
+      oneOf:
+        - $ref: "#/components/schemas/MediaCanonicalInspectJobObserved"
+        - $ref: "#/components/schemas/MediaCanonicalInspectJobUnavailable"
+    MediaCanonicalInspectJobObserved:
+      type: object
+      additionalProperties: false
+      required: [outcome, operationRef, operationVersion, tenantId, principalId, job, readObservation]
+      properties:
+        outcome: { const: OBSERVED }
+        operationRef: { const: media.operation-slice.inspect-job }
+        operationVersion: { const: 1 }
+        tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        principalId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        job: { $ref: "#/components/schemas/MediaCanonicalInspectJobRecord" }
+        readObservation: { $ref: "#/components/schemas/MediaCanonicalInspectJobReadObservation" }
+      allOf:
+        - if:
+            properties:
+              job:
+                properties:
+                  jobType: { const: RENDER }
+                  status: { const: COMPLETED }
+                required: [jobType, status]
+              readObservation:
+                properties: { effectFinality: { const: PUBLISHED } }
+                required: [effectFinality]
+            required: [job, readObservation]
+          then:
+            properties:
+              job:
+                properties:
+                  result: { $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection" }
+          else:
+            properties:
+              job:
+                properties:
+                  result:
+                    not: { $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection" }
+      x-ghatana-source-schema-ref: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/oneOf/OBSERVED
+    MediaCanonicalInspectJobUnavailable:
+      type: object
+      additionalProperties: false
+      required: [outcome, operationRef, operationVersion, tenantId, principalId, observationDisposition, observedAt, effectFinality, retryDisposition]
+      properties:
+        outcome: { const: OBSERVATION_UNAVAILABLE }
+        operationRef: { const: media.operation-slice.inspect-job }
+        operationVersion: { const: 1 }
+        tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        principalId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        observationDisposition: { const: READ_UNAVAILABLE }
+        observedAt: { type: string, format: date-time, pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$' }
+        effectFinality: { const: UNKNOWN }
+        retryDisposition: { const: BOUNDED_REOBSERVATION_ONLY }
+    MediaCanonicalInspectJobNotFound:
+      type: object
+      additionalProperties: false
+      required: [outcome, operationRef, operationVersion, tenantId, principalId, observationDisposition, observedAt, effectFinality]
+      properties:
+        outcome: { const: NOT_FOUND_IN_CALLER_SCOPE }
+        operationRef: { const: media.operation-slice.inspect-job }
+        operationVersion: { const: 1 }
+        tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        principalId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        observationDisposition: { const: ABSENT_OR_INACCESSIBLE_IN_CALLER_SCOPE }
+        observedAt: { type: string, format: date-time }
+        effectFinality: { const: NOT_PROVEN_FROM_ABSENCE }
+        errorCode: { const: JOB_NOT_FOUND }
+    MediaCanonicalInspectJobRecord:
+      type: object
+      additionalProperties: false
+      required: [jobId, requestId, tenantId, principalId, artifactId, jobType, providerId, status, createdAt, startedAt, completedAt, result, failureCode, version, requestFingerprint]
+      properties:
+        jobId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        requestId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        principalId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        artifactId:
+          oneOf:
+            - const: ""
+            - type: string
+              pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$'
+              minLength: 1
+              maxLength: 128
+        jobType: { type: string, enum: [TRANSCODE, SPEECH_TO_TEXT, TEXT_TO_SPEECH, VISION, MULTIMODAL, RENDER] }
+        providerId: { type: [string, "null"], pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        status: { type: string, enum: [ACCEPTED, RUNNING, OUTCOME_UNKNOWN, COMPLETED, FAILED, CANCELLED] }
+        createdAt: { type: string, format: date-time }
+        startedAt: { type: [string, "null"], format: date-time }
+        completedAt: { type: [string, "null"], format: date-time }
+        result: { $ref: "#/components/schemas/MediaCanonicalInspectJobResult" }
+        failureCode: { type: [string, "null"] }
+        version: { type: integer, minimum: 1 }
+        requestFingerprint: { type: string, pattern: '^(|sha256:[a-f0-9]{64})$' }
+      allOf:
+        - if:
+            properties: { jobType: { const: RENDER } }
+            required: [jobType]
+          then:
+            properties:
+              artifactId: { const: "" }
+              result:
+                oneOf:
+                  - $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection"
+                  - $ref: "#/components/schemas/MediaCanonicalInspectJobRenderResultWithheld"
+                  - $ref: "#/components/schemas/MediaCanonicalInspectJobResultNotPresent"
+        - if:
+            properties: { jobType: { not: { const: RENDER } } }
+            required: [jobType]
+          then:
+            properties:
+              artifactId:
+                type: string
+                pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$'
+                minLength: 1
+                maxLength: 128
+              result:
+                not:
+                  anyOf:
+                    - $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection"
+                    - $ref: "#/components/schemas/MediaCanonicalInspectJobRenderResultWithheld"
+    MediaCanonicalInspectJobResult:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [disposition, rawJsonText]
+          properties:
+            disposition: { const: UNVALIDATED_LEGACY_RESULT }
+            rawJsonText: { type: string, minLength: 1, maxLength: 1048576 }
+        - type: object
+          additionalProperties: false
+          required: [disposition, targetOperationRef, targetOperationVersion, targetSchemaDigest, targetResultSchemaDigest, resultJsonText]
+          properties:
+            disposition: { const: TARGET_SCHEMA_VALIDATED }
+            targetOperationRef: { type: string, minLength: 1, maxLength: 256 }
+            targetOperationVersion: { type: integer, minimum: 1 }
+            targetSchemaDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+            targetResultSchemaDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+            resultJsonText: { type: string, minLength: 1, maxLength: 1048576 }
+        - $ref: "#/components/schemas/MediaCanonicalInspectJobRenderResultWithheld"
+        - $ref: "#/components/schemas/MediaCanonicalInspectJobResultNotPresent"
+        - $ref: "#/components/schemas/MediaCanonicalInspectJobRecorderResultProjection"
+      x-ghatana-source-schema-ref: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/OBSERVED/job/result
+    MediaCanonicalInspectJobRenderResultWithheld:
+      type: object
+      additionalProperties: false
+      required: [disposition, reason]
+      properties:
+        disposition: { const: RENDER_RESULT_WITHHELD }
+        reason: { const: PUBLISHED_FINALITY_NOT_ESTABLISHED }
+    MediaCanonicalInspectJobResultNotPresent:
+      type: object
+      additionalProperties: false
+      required: [disposition]
+      properties:
+        disposition: { const: RESULT_NOT_PRESENT }
+    MediaCanonicalInspectJobRecorderResultProjection:
+      type: object
+      additionalProperties: false
+      required: [outputVersionRefs, recorderRenderResult]
+      properties:
+        outputVersionRefs:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: { type: string, minLength: 1, maxLength: 384 }
+        recorderRenderResult:
+          type: object
+          additionalProperties: false
+          required: [schemaVersion, requestId, requestFingerprint, logicalJobId, jobRevisionRef, sourceSnapshotId, sourceSnapshotDigest, exactSourceVersionRefs, resolvedPlanRef, resolvedPlanVersionRef, renderProfileRef, renderProfileVersionRef, expectedOutputSlotRef, artifactVersionRef, contentDigest, registrationReceiptRef, decoderProbeEvidenceRef, purposeBinding, sourceRightsDecisionRefs, resultAuthorityRef, companionArtifacts]
+          properties:
+            schemaVersion: { const: media.recorder.render-result.v2 }
+            requestId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', minLength: 1, maxLength: 128 }
+            requestFingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
+            logicalJobId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', minLength: 1, maxLength: 128 }
+            jobRevisionRef:
+              type: object
+              additionalProperties: false
+              required: [tenantId, jobId, revision]
+              properties:
+                tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                jobId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                revision: { type: integer, minimum: 1 }
+            sourceSnapshotId: { type: string, minLength: 1, maxLength: 256 }
+            sourceSnapshotDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+            exactSourceVersionRefs:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                additionalProperties: false
+                required: [tenantId, artifactId, versionId]
+                properties:
+                  tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                  artifactId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                  versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+            resolvedPlanRef:
+              type: object
+              additionalProperties: false
+              required: [tenantId, planId]
+              properties:
+                tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                planId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+            resolvedPlanVersionRef:
+              type: object
+              additionalProperties: false
+              required: [tenantId, planId, fingerprint]
+              properties:
+                tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                planId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                fingerprint: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+            renderProfileRef: { type: string, format: versioned-profile-reference, minLength: 1, maxLength: 384 }
+            renderProfileVersionRef:
+              type: object
+              additionalProperties: false
+              required: [profileRef, profileVersion, profileVersionRef, configurationDigest]
+              properties:
+                profileRef: { type: string, format: versioned-profile-reference, minLength: 1, maxLength: 384 }
+                profileVersion: { type: string, minLength: 1, maxLength: 128 }
+                profileVersionRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 512 }
+                configurationDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+            expectedOutputSlotRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 384 }
+            artifactVersionRef:
+              type: object
+              additionalProperties: false
+              required: [artifactId, versionId]
+              properties:
+                artifactId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+            contentDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+            registrationReceiptRef:
+              type: object
+              additionalProperties: false
+              required: [owner, tenantId, jobId, attemptNumber, artifactVersionRef]
+              properties:
+                owner: { const: media_processing_attempt_outputs }
+                tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                jobId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                attemptNumber: { type: integer, minimum: 1 }
+                artifactVersionRef:
+                  type: object
+                  additionalProperties: false
+                  required: [artifactId, versionId]
+                  properties:
+                    artifactId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                    versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+            decoderProbeEvidenceRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 384 }
+            purposeBinding:
+              type: object
+              additionalProperties: false
+              required: [purpose, purposeRef]
+              properties:
+                purpose: { type: string, minLength: 1, maxLength: 240 }
+                purposeRef: { type: string, minLength: 1, maxLength: 256 }
+            sourceRightsDecisionRefs:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                additionalProperties: false
+                required: [authorityId, decisionId, exactSourceArtifactVersionRef, purpose, verifiedAt, expiresAt, revocationEpoch]
+                properties:
+                  authorityId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                  decisionId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                  exactSourceArtifactVersionRef:
+                    type: object
+                    additionalProperties: false
+                    required: [tenantId, artifactId, versionId]
+                    properties:
+                      tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                      artifactId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                      versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+                  purpose: { type: string, minLength: 1, maxLength: 240 }
+                  verifiedAt: { type: string, format: date-time }
+                  expiresAt: { type: string, format: date-time }
+                  revocationEpoch: { type: integer, minimum: 0 }
+            resultAuthorityRef:
+              type: object
+              additionalProperties: false
+              required: [owner, tenantId, jobId, revision, attemptNumber, fencingToken]
+              properties:
+                owner: { const: media_processing_jobs }
+                tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                jobId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                revision: { type: integer, minimum: 1 }
+                attemptNumber: { type: integer, minimum: 1 }
+                fencingToken: { type: integer, minimum: 1 }
+            companionArtifacts:
+              type: array
+              maxItems: 1
+              items:
+                type: object
+                additionalProperties: false
+                required: [kind, expectedOutputSlotRef, tenantId, artifactVersionRef, contentDigest, exactCaptionSourceVersionRefs, captionCueTimingDigest, registrationReceiptRef]
+                properties:
+                  kind: { const: CAPTION_WEBVTT_SIDECAR }
+                  expectedOutputSlotRef: { type: string, format: opaque-versioned-reference, minLength: 1, maxLength: 384 }
+                  tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                  artifactVersionRef:
+                    type: object
+                    additionalProperties: false
+                    required: [tenantId, artifactId, versionId]
+                    properties:
+                      tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                      artifactId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                      versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+                  contentDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  exactCaptionSourceVersionRefs:
+                    type: array
+                    minItems: 1
+                    maxItems: 256
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [tenantId, artifactId, versionId]
+                      properties:
+                        tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                        artifactId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                        versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+                  captionCueTimingDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+                  registrationReceiptRef:
+                    type: object
+                    additionalProperties: false
+                    required: [owner, tenantId, jobId, attemptNumber, artifactVersionRef]
+                    properties:
+                      owner: { const: media_processing_attempt_outputs }
+                      tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                      jobId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                      attemptNumber: { type: integer, minimum: 1 }
+                      artifactVersionRef:
+                        type: object
+                        additionalProperties: false
+                        required: [tenantId, artifactId, versionId]
+                        properties:
+                          tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                          artifactId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', maxLength: 128 }
+                          versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+          x-ghatana-source-schema-ref: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema/OBSERVED/job/result/recorderRenderResult
+    MediaCanonicalInspectJobReadObservation:
+      type: object
+      additionalProperties: false
+      required: [tenantId, principalId, readVersion, resultDigest, observedAt, readAuthorityRef, effectFinality, canonicalStateMapping]
+      properties:
+        tenantId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        principalId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$', minLength: 1, maxLength: 128 }
+        readVersion: { type: integer, minimum: 1 }
+        resultDigest: { type: string, pattern: '^sha256:[a-f0-9]{64}$', description: SHA-256 checksum over the complete OBSERVED envelope excluding only this field. }
+        observedAt: { type: string, format: date-time, pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$' }
+        readAuthorityRef: { const: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead }
+        effectFinality: { type: string, enum: [NOT_TERMINAL, EFFECT_MAY_BE_ACTIVE, OUTCOME_UNKNOWN, OUTPUT_REGISTRATION_UNVERIFIED, PUBLISHED, CONTINUATION_FINALITY_UNVERIFIED, CANCELLATION_EFFECTS_UNFENCED] }
+        canonicalStateMapping:
+          type: object
+          additionalProperties: false
+          required: [sourceStatus, disposition, reason]
+          properties:
+            sourceStatus: { type: string, enum: [ACCEPTED, RUNNING, OUTCOME_UNKNOWN, COMPLETED, FAILED, CANCELLED] }
+            disposition: { type: string, enum: [EXACT_CANONICAL_STATE, NOT_MAPPED_RUNTIME_ONLY] }
+            canonicalStateRef: { type: [string, "null"], minLength: 1, maxLength: 384 }
+            reason: { type: string, minLength: 1 }
     JobCancellationRequest:
       type: object
       additionalProperties: false

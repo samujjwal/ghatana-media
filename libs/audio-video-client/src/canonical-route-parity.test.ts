@@ -157,7 +157,7 @@ describe("SK-01 canonical Media route parity", () => {
         local: [],
       },
       MediaCanonicalClient: {
-        canonicalHttp: ["submitJob", "submitFinalRenderJob", "getJob", "getJobByRequest", "getFinalRenderJobStatus", "cancelJob", "getArtifact", "listJobs", "listLifecycleEvents", "getLifecycleCheckpoint", "acknowledgeLifecycleEvents", "getJobByLifecycleRef", "openStream", "getStream", "connectStream", "submitStreamFrame", "closeStream"],
+        canonicalHttp: ["submitJob", "submitFinalRenderJob", "getJob", "getJobByRequest", "getFinalRenderJobStatus", "getFinalRenderJobReadback", "cancelJob", "getArtifact", "listJobs", "listLifecycleEvents", "getLifecycleCheckpoint", "acknowledgeLifecycleEvents", "getJobByLifecycleRef", "openStream", "getStream", "connectStream", "submitStreamFrame", "closeStream"],
         legacyUnboundHttp: [],
         unboundNotAdmitted: [],
         noRoute: ["watchStream", "checkOutcome", "listJobsPage", "readJobStatusDimensions"],
@@ -191,6 +191,7 @@ describe("SK-01 canonical Media route parity", () => {
         getJob: "this.readJob(jobId, undefined, signal)",
         getJobByRequest: "this.readJob(jobId, requestedRequestId, signal)",
         getFinalRenderJobStatus: "canonicalMediaHttpRoutes.getFinalRenderJob.replace",
+        getFinalRenderJobReadback: "canonicalMediaHttpRoutes.getFinalRenderJob.replace",
         cancelJob: "canonicalMediaHttpRoutes.cancelJob.replace",
         getArtifact: "canonicalMediaHttpRoutes.getArtifact.replace",
         listJobs: "canonicalMediaHttpRoutes.listJobs",
@@ -276,15 +277,15 @@ describe("SK-01 canonical Media route parity", () => {
     for (const method of methodDisposition.MediaCanonicalClient.noRoute) {
       expect(publicSdkMethods.MediaCanonicalClient.get(method)).toContain("MediaOperationNotAdmittedError");
     }
-    expect(methodDisposition.MediaCanonicalClient.canonicalHttp).toHaveLength(17);
+    expect(methodDisposition.MediaCanonicalClient.canonicalHttp).toHaveLength(18);
     expect(methodDisposition.MediaOperationClient.canonicalHttp).toHaveLength(5);
     expect(methodDisposition.AudioVideoClient.legacyUnboundHttp).toHaveLength(1);
     expect(methodDisposition.AudioVideoClient.unboundNotAdmitted).toHaveLength(5);
     expect(methodDisposition.MediaOperationClient.legacyUnboundHttp).toHaveLength(0);
     expect(methodDisposition.MediaOperationClient.unboundNotAdmitted).toHaveLength(8);
-    expect(Object.values(publicSdkMethods).reduce((total, methods) => total + methods.size, 0)).toBe(46);
+    expect(Object.values(publicSdkMethods).reduce((total, methods) => total + methods.size, 0)).toBe(47);
     expect(methodDisposition.MediaCanonicalClient.canonicalHttp.length
-      + methodDisposition.MediaOperationClient.canonicalHttp.length).toBe(22);
+      + methodDisposition.MediaOperationClient.canonicalHttp.length).toBe(23);
     expect(methodDisposition.AudioVideoClient.legacyUnboundHttp.length
       + methodDisposition.AudioVideoClient.unboundNotAdmitted.length
       + methodDisposition.MediaOperationClient.unboundNotAdmitted.length).toBe(14);
@@ -392,13 +393,17 @@ describe("SK-01 canonical Media route parity", () => {
     const familyFor = (route: Route): keyof typeof pdpOperationsByFamily => {
       if (route.path.startsWith("/api/v1/consents")) return "consent";
       if (route.path.startsWith("/api/v1/artifacts")) return "artifact";
-      if (route.path.startsWith("/api/v1/jobs") || route.path.startsWith("/api/v1/lifecycle-events")) return "job";
+      if (route.path.startsWith("/api/v1/jobs") || route.path.startsWith("/api/v2/jobs")
+        || route.path.startsWith("/api/v1/lifecycle-events")) return "job";
       if (route.path.startsWith("/api/v1/streams")) return "stream";
       if (route.path.startsWith("/api/v1/caption-versions")) {
         return route.method === "GET" ? "captionRead" : "captionWrite";
       }
       return "health";
     };
+    expect(familyFor({
+      method: "GET", path: "/api/v2/jobs/{jobId}", operationId: "inspectCanonicalMediaJob",
+    })).toBe("job");
     for (const route of manifestRoutes) {
       const family = familyFor(route);
       const operationId = pdpOperationsByFamily[family];

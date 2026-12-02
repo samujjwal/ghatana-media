@@ -972,8 +972,8 @@ class PostgresqlMediaTerminalOutputManifestTest {
              PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
             Fixture accepted = accepted(store, suffix + "-cancel-no-attempt", true);
             String cancellationRequestId = "cancel-request-" + suffix;
-            String cancellationEventId = "media:media.job.cancel_requested:" + accepted.jobId() + ":2";
             ProcessingJob requested = cancellationReservation(accepted.accepted(), cancellationRequestId);
+            String cancellationEventId = cancellationRequestEventId(requested, cancellationRequestId);
             assertThat(((Map<?, ?>) requested.result().get("cancellationRequest")).get("providerOutcome"))
                     .isEqualTo("NO_DISPATCH");
             MediaLifecycleEventIntent cancellationIntent = cancellationIntent(
@@ -1030,8 +1030,7 @@ class PostgresqlMediaTerminalOutputManifestTest {
             ProcessingJob requested = cancellationReservation(running.running(), cancellationRequestId);
             assertThat(((Map<?, ?>) requested.result().get("cancellationRequest")).get("providerOutcome"))
                     .isEqualTo("DISPATCH_STARTED");
-            String cancellationEventId = "media:media.job.cancel_requested:" + running.jobId() + ":"
-                    + requested.version();
+            String cancellationEventId = cancellationRequestEventId(requested, cancellationRequestId);
             MediaLifecycleEventIntent cancellationIntent = cancellationIntent(
                     requested, cancellationRequestId, cancellationEventId);
 
@@ -1285,6 +1284,13 @@ class PostgresqlMediaTerminalOutputManifestTest {
                         "jobId", job.jobId(),
                         "cancellationRequestId", cancellationRequestId,
                         "cancellationDisposition", "REQUESTED_NOT_FINAL"));
+    }
+
+    private static String cancellationRequestEventId(ProcessingJob job, String cancellationRequestId) {
+        String identity = "media.job.cancel_requested:" + job.tenantId() + ":" + job.jobId() + ":"
+                + cancellationRequestId;
+        return "media:media.job.cancel_requested:"
+                + UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8));
     }
 
     private static Map<String, Object> confirmedCancellation(ProcessingJob requested, String providerOutcome) {

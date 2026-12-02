@@ -1,5 +1,10 @@
 package com.ghatana.media.integration;
 
+import com.ghatana.media.provider.aws.PostgresqlMediaSourceRightsAdministration;
+import com.ghatana.media.provider.aws.TestAwsStateInstall;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Assumptions;
@@ -18,6 +23,9 @@ import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -28,13 +36,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.DriverManager;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -125,7 +137,17 @@ class MediaDevIssuerHeadlessRestartIT {
     }
 
     @Test
-    void ownerIssuedDevIdentityCompletesAndReadsBackUploadAndDiagnosticJobAcrossRestart() throws Exception {
+    void ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart() throws Exception {
+        String ffmpegValue = System.getenv("GHATANA_MEDIA_FFMPEG");
+        String ffprobeValue = System.getenv("GHATANA_MEDIA_FFPROBE");
+        Assumptions.assumeTrue(ffmpegValue != null && !ffmpegValue.isBlank()
+                        && ffprobeValue != null && !ffprobeValue.isBlank(),
+                "Set GHATANA_MEDIA_FFMPEG and GHATANA_MEDIA_FFPROBE for the real DEV_ONLY transcode provider");
+        Path ffmpeg = Path.of(ffmpegValue).toRealPath();
+        Path ffprobe = Path.of(ffprobeValue).toRealPath();
+        assertThat(ffmpeg).isAbsolute();
+        assertThat(ffprobe).isAbsolute();
+
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-headless-" + run;
         String principal = "media-dev-owner-" + run;
@@ -146,6 +168,9 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = environment(bucket, port);
+            environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg.toString());
+            environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe.toString());
+            environment.put("MEDIA_DEV_FFMPEG_JOB_SPOOL", services.resolve("ffmpeg-job-spool").toString());
             String devTimelineSchema = "media_dev_headless_" + run;
             environment.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
             environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
@@ -156,7 +181,7 @@ class MediaDevIssuerHeadlessRestartIT {
             environment.put("MEDIA_PROJECT_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
             String token = issueDevToken(tenant, principal);
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
 
             byte[] bytes = syntheticWav();
             List<byte[]> chunks = List.of(Arrays.copyOfRange(bytes, 0, 128),
@@ -187,7 +212,7 @@ class MediaDevIssuerHeadlessRestartIT {
             stopLauncher(launcher);
             launcher = null;
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             HttpResponse<String> resumed = send(port, tenant, token, "GET",
                     "/api/v1/artifacts/uploads/" + uploadId, "", "application/json", null);
             assertThat(resumed.statusCode()).as(resumed.body()).isEqualTo(200);
@@ -226,14 +251,14 @@ class MediaDevIssuerHeadlessRestartIT {
                     {"requestId":"%s","tenantId":"%s","principalId":"%s",
                      "correlationId":"dev-headless-correlation-%s","artifactId":"%s",
                      "expectedArtifactVersion":"sha256:%s","jobType":"TRANSCODE",
-                     "providerHint":"local-diagnostic","parameters":{}}
+                     "providerHint":"local-ffmpeg-transcode","parameters":{}}
                     """.formatted(requestId, tenant, principal, run, artifactId, digest);
             HttpResponse<String> submitted = send(port, tenant, token, "POST", "/api/v1/jobs",
                     jobRequest, "application/json", null);
             assertThat(submitted.statusCode()).as(submitted.body()).isEqualTo(202);
             String jobId = JSON.readTree(submitted.body()).path("jobId").asString();
-            JsonNode beforeRestart = awaitDiagnosticJob(port, tenant, token, jobId, requestId);
-            assertObservedDiagnosticJob(beforeRestart, tenant, principal, artifactId, jobId, requestId);
+            JsonNode beforeRestart = awaitCompletedJob(port, tenant, token, jobId, requestId);
+            assertObservedTranscodeJob(beforeRestart, tenant, principal, artifactId, jobId, requestId);
             String jobReadToken = issueJobReadOnlyDevToken(tenant, principal);
             assertJobReadOnlyToken(jobReadToken, tenant, principal);
             assertRealHostCliJobGet(tenant, principal, jobId, requestId, port, jobReadToken, beforeRestart);
@@ -245,13 +270,13 @@ class MediaDevIssuerHeadlessRestartIT {
             HttpResponse<String> recoveredArtifact = send(port, tenant, token, "GET",
                     "/api/v1/artifacts/" + artifactId, "", "application/json", null);
             assertThat(recoveredArtifact.statusCode()).as(recoveredArtifact.body()).isEqualTo(200);
-            JsonNode recoveredJob = awaitDiagnosticJob(port, tenant, token, jobId, requestId);
-            assertObservedDiagnosticJob(recoveredJob, tenant, principal, artifactId, jobId, requestId);
+            JsonNode recoveredJob = awaitCompletedJob(port, tenant, token, jobId, requestId);
+            assertObservedTranscodeJob(recoveredJob, tenant, principal, artifactId, jobId, requestId);
             assertThat(recoveredJob.path("status").asString()).isEqualTo("COMPLETED");
             assertThat(recoveredJob.path("version")).isEqualTo(beforeRestart.path("version"));
             assertThat(recoveredJob.path("result")).isEqualTo(beforeRestart.path("result"));
-            assertThat(recoveredJob.path("result").path("diagnostic").asBoolean()).isTrue();
-            assertThat(recoveredJob.path("result").path("rawMediaRead").asBoolean()).isFalse();
+            assertThat(recoveredJob.path("result").path("transcodeResult").path("artifactType").asString())
+                    .isEqualTo("DELIVERY_PACKAGE");
             assertRealHostCliJobGet(tenant, principal, jobId, requestId, port, jobReadToken, recoveredJob);
 
             // Run the public package consumer against the same authenticated host and
@@ -326,9 +351,12 @@ class MediaDevIssuerHeadlessRestartIT {
                     sdkChunks.size(), sha256(sdkBytes), sdkChunks);
             assertS3ArtifactBytes(bucket, sdkArtifactSummary.path("artifactId").asString(), sdkBytes,
                     port, tenant, principal, token);
-            JsonNode sdkJobBeforeRestart = awaitDiagnosticJob(port, tenant, token, sdkJobId, sdkRequestId);
-            assertThat(sdkJobBeforeRestart.path("result").path("diagnostic").asBoolean()).isTrue();
-            assertThat(sdkJobBeforeRestart.path("result").path("rawMediaRead").asBoolean()).isFalse();
+            JsonNode sdkJobBeforeRestart = awaitCompletedJob(port, tenant, token, sdkJobId, sdkRequestId);
+            assertThat(sdkJobBeforeRestart.path("providerId").asString()).isEqualTo("local-ffmpeg-transcode");
+            assertThat(sdkJobBeforeRestart.path("result").path("transcodeResult").path("artifactType").asString())
+                    .isEqualTo("DELIVERY_PACKAGE");
+            assertThat(sdkJobBeforeRestart.path("result").path("outputVersionRefs").isArray()).isTrue();
+            assertThat(sdkJobBeforeRestart.path("result").path("outputVersionRefs").size()).isEqualTo(1);
 
             stopLauncher(launcher);
             launcher = null;
@@ -343,15 +371,16 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(sdkArtifactReadback.path("sizeBytes").asLong()).isEqualTo(sdkBytes.length);
             assertThat(sdkArtifactReadback.path("sha256").asString()).isEqualTo(sha256(sdkBytes));
             assertS3ArtifactBytes(bucket, sdkArtifactId, sdkBytes, port, tenant, principal, token);
-            JsonNode sdkJobAfterRestart = awaitDiagnosticJob(port, tenant, token, sdkJobId, sdkRequestId);
+            JsonNode sdkJobAfterRestart = awaitCompletedJob(port, tenant, token, sdkJobId, sdkRequestId);
             assertThat(sdkJobAfterRestart.path("tenantId").asString()).isEqualTo(tenant);
             assertThat(sdkJobAfterRestart.path("principalId").asString()).isEqualTo(principal);
             assertThat(sdkJobAfterRestart.path("artifactId").asString()).isEqualTo(sdkArtifactId);
             assertThat(sdkJobAfterRestart.path("requestId").asString()).isEqualTo(sdkRequestId);
             assertThat(sdkJobAfterRestart.path("status").asString()).isEqualTo("COMPLETED");
             assertThat(sdkJobAfterRestart.path("result")).isEqualTo(sdkJobBeforeRestart.path("result"));
-            assertThat(sdkJobAfterRestart.path("result").path("diagnostic").asBoolean()).isTrue();
-            assertThat(sdkJobAfterRestart.path("result").path("rawMediaRead").asBoolean()).isFalse();
+            assertThat(sdkJobAfterRestart.path("result").path("transcodeResult").path("artifactType").asString())
+                    .isEqualTo("DELIVERY_PACKAGE");
+            assertThat(sdkJobAfterRestart.path("result").path("outputVersionRefs").size()).isEqualTo(1);
 
             // Exercise the installed DEV_ONLY CLI binary itself against the real
             // signed local host. This complements, rather than replaces, the SDK
@@ -421,6 +450,309 @@ class MediaDevIssuerHeadlessRestartIT {
                                     });
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void ownerResolvedCanonicalRenderPublishesReplaysAndRevalidatesRightsAcrossLauncherRestart() throws Exception {
+        String ffmpegValue = System.getenv("GHATANA_MEDIA_FFMPEG");
+        String ffprobeValue = System.getenv("GHATANA_MEDIA_FFPROBE");
+        Assumptions.assumeTrue(ffmpegValue != null && !ffmpegValue.isBlank()
+                        && ffprobeValue != null && !ffprobeValue.isBlank(),
+                "Set GHATANA_MEDIA_FFMPEG and GHATANA_MEDIA_FFPROBE for the real DEV_ONLY recorder provider");
+        Path ffmpeg = Path.of(ffmpegValue).toRealPath();
+        Path ffprobe = Path.of(ffprobeValue).toRealPath();
+        String run = UUID.randomUUID().toString().replace("-", "");
+        String tenant = "tenant-dev-recorder-" + run;
+        String principal = "media-dev-recorder-owner-" + run;
+        String bucket = "media-dev-recorder-" + run;
+        String schema = "media_dev_recorder_" + run;
+        int port;
+        try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
+        Path services = Files.createTempDirectory("media-dev-recorder-services-");
+        Path work = Files.createTempDirectory("media-dev-recorder-sources-");
+        Path log = Files.createTempFile("media-dev-recorder-process-", ".log");
+        Process launcher = null;
+        try {
+            try (S3Client s3 = s3()) {
+                s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+            }
+            installDescriptors(services);
+            String childClasspath = System.getProperty("media.child.classpath", "");
+            assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
+            String classpath = services + java.io.File.pathSeparator + childClasspath;
+            Map<String, String> environment = environment(bucket, port);
+            environment.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
+            environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
+            environment.put("MEDIA_PROJECT_TIMELINE_SCHEMA", schema);
+            environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername());
+            environment.put("MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE",
+                    "secret:env:MEDIA_PROJECT_TIMELINE_DB_PASSWORD");
+            environment.put("MEDIA_PROJECT_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
+            environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg.toString());
+            environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe.toString());
+            environment.put("MEDIA_DEV_FFMPEG_JOB_SPOOL", services.resolve("ffmpeg-job-spool").toString());
+            environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            environment.put("MEDIA_RIGHTS_AUTHORITY", "postgresql");
+            environment.put("MEDIA_SOURCE_AUTHORIZATION_AUTHORITY_ID",
+                    "postgresql-media-source-authorization");
+            String token = issueRecorderRenderDevToken(tenant, principal);
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+
+            Path captureFile = work.resolve("capture.mp4");
+            runCommand(ffmpeg.toString(), "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=0x365b74:s=640x360:r=30:d=6",
+                    "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart", captureFile.toString());
+            Path narrationFile = work.resolve("narration.wav");
+            runCommand(ffmpeg.toString(), "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+                    "-ac", "1", "-c:a", "pcm_s16le", narrationFile.toString());
+            Path deniedNarrationFile = work.resolve("unattested-narration.wav");
+            runCommand(ffmpeg.toString(), "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=6",
+                    "-ac", "1", "-c:a", "pcm_s16le", deniedNarrationFile.toString());
+            byte[] creditBytes = opaqueCreditPng();
+            byte[] captionBytes = ("WEBVTT\n\n00:00:00.500 --> 00:00:01.500\n"
+                    + "Synthetic opening caption\n\n00:00:03.000 --> 00:00:04.000\nSynthetic closing caption\n")
+                    .getBytes(StandardCharsets.UTF_8);
+
+            Map<String, RecorderSource> sources = new java.util.LinkedHashMap<>();
+            sources.put("capture", uploadRecorderSource(port, tenant, principal, token, run,
+                    "capture.mp4", "video/mp4", Files.readAllBytes(captureFile), 6_000));
+            sources.put("narration", uploadRecorderSource(port, tenant, principal, token, run,
+                    "narration.wav", "audio/wav", Files.readAllBytes(narrationFile), 6_000));
+            sources.put("caption", uploadRecorderSource(port, tenant, principal, token, run,
+                    "captions.vtt", "text/vtt", captionBytes, 6_000));
+            sources.put("credit", uploadRecorderSource(port, tenant, principal, token, run,
+                    "credit.png", "image/png", creditBytes, 5_000));
+            RecorderSource deniedNarration = uploadRecorderSource(port, tenant, principal, token, run,
+                    "unattested-narration.wav", "audio/wav", Files.readAllBytes(deniedNarrationFile), 6_000);
+
+            String validProject = createRecorderProject(port, tenant, token, run, "approved", sources);
+            String deniedProject = createRecorderProject(port, tenant, token, run, "unattested",
+                    withNarration(sources, deniedNarration));
+            for (RecorderSource source : sources.values()) {
+                HttpResponse<String> attested = send(port, tenant, token, "POST", "/dev/v1/rights/attestations",
+                        JSON.writeValueAsString(Map.of(
+                                "artifactId", source.artifactId(),
+                                "artifactVersionId", source.versionId(),
+                                "statementKind", "MEDIA_RIGHTS",
+                                "scopes", List.of("PROCESSING"),
+                                "basis", "TEST: exact repository-generated synthetic recorder fixture; "
+                                        + "no recording, identifiable person, or third-party source")),
+                        "application/json", null);
+                assertThat(attested.statusCode()).as(attested.body()).isEqualTo(201);
+                assertThat(JSON.readTree(attested.body()).path("contentSha256").asString())
+                        .isEqualTo(source.sha256());
+            }
+
+            stopLauncher(launcher);
+            launcher = null;
+            try (AutoCloseable installed = TestAwsStateInstall.install(environment);
+                 PostgresqlMediaSourceRightsAdministration rights = new PostgresqlMediaSourceRightsAdministration()) {
+                for (Map.Entry<String, RecorderSource> entry : sources.entrySet()) {
+                    RecorderSource source = entry.getValue();
+                    rights.register(new MediaSourceRightsAdministration.RegisterRequest(
+                            tenant, principal, source.artifactId(), source.versionId(), source.sha256(), principal,
+                            MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
+                            MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                            "", Set.of("media.operation.action.submit-render"), Set.of("media.recording.render"),
+                            Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                            "fixture-clock-evidence-" + run, "fixture:canonical-render-r8",
+                            Instant.now().plusSeconds(7_200), "canonical-render-rights-" + run));
+                }
+            }
+            Map<String, Object> policyBinding = Map.of(
+                    "schemaId", "media.test.canonical-render-policy-binding.v1",
+                    "tenantId", tenant,
+                    "principalId", principal,
+                    "operation", "media.operation.action.submit-render",
+                    "purpose", "media.recording.render",
+                    "provenanceRef", "fixture:canonical-render-r8",
+                    "consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT",
+                    "sourceVersions", sources.values().stream().map(source -> Map.of(
+                            "artifactId", source.artifactId(),
+                            "versionId", source.versionId(),
+                            "sha256", source.sha256())).toList());
+            environment.put("MEDIA_FIXTURE_CANONICAL_RENDER_BINDING_JSON",
+                    JSON.writeValueAsString(policyBinding));
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+
+            Map<String, Object> deniedRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
+                    environment, tenant, principal, deniedProject, projectRevision(port, tenant, token, deniedProject),
+                    "render-denied-" + run);
+            HttpResponse<String> denied = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    JSON.writeValueAsString(deniedRequest), "application/json", null);
+            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(422);
+            JsonNode deniedBody = JSON.readTree(denied.body());
+            assertThat(deniedBody.path("outcome").asString()).isEqualTo("REJECTED");
+            assertThat(deniedBody.path("error").path("code").asString())
+                    .isEqualTo("SOURCE_RIGHTS_NOT_ADMITTED");
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                    tenant, "render-denied-" + run)).isZero();
+
+            String revisionId = projectRevision(port, tenant, token, validProject);
+            String renderRequestId = "render-approved-" + run;
+            Map<String, Object> requestBody = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
+                    environment, tenant, principal, validProject, revisionId, renderRequestId);
+            String requestJson = JSON.writeValueAsString(requestBody);
+            HttpClient client = HttpClient.newHttpClient();
+            HttpRequest concurrentRequest = HttpRequest.newBuilder(URI.create(
+                            "http://127.0.0.1:" + port + "/api/v2/jobs"))
+                    .header("X-Tenant-Id", tenant)
+                    .header("Authorization", "Bearer " + token)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(requestJson))
+                    .build();
+            CompletableFuture<HttpResponse<String>> concurrentA = client.sendAsync(
+                    concurrentRequest, HttpResponse.BodyHandlers.ofString());
+            CompletableFuture<HttpResponse<String>> concurrentB = client.sendAsync(
+                    concurrentRequest, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> acceptedA = concurrentA.get(30, TimeUnit.SECONDS);
+            HttpResponse<String> acceptedB = concurrentB.get(30, TimeUnit.SECONDS);
+            assertThat(acceptedA.statusCode()).as(acceptedA.body()).isEqualTo(202);
+            assertThat(acceptedB.statusCode()).as(acceptedB.body()).isEqualTo(202);
+            JsonNode acknowledgmentA = JSON.readTree(acceptedA.body());
+            JsonNode acknowledgmentB = JSON.readTree(acceptedB.body());
+            String jobId = acknowledgmentA.path("durableAdmissionReceipt").path("jobId").asString();
+            assertThat(jobId).isNotBlank();
+            assertThat(acknowledgmentB.path("durableAdmissionReceipt").path("jobId").asString())
+                    .isEqualTo(jobId);
+            assertThat(acknowledgmentA.path("requestFingerprint").asString())
+                    .isEqualTo(acknowledgmentB.path("requestFingerprint").asString());
+            assertThat(List.of(
+                    acknowledgmentA.path("durableAdmissionReceipt").path("replayDisposition").asString(),
+                    acknowledgmentB.path("durableAdmissionReceipt").path("replayDisposition").asString()))
+                    .contains("NEW_LOGICAL_REQUEST", "SAME_REQUEST_REPLAY");
+
+            JsonNode publishedBeforeRestart = awaitCanonicalPublished(port, tenant, token, jobId);
+            assertCanonicalRenderOutput(bucket, port, tenant, principal, token, ffprobe, work,
+                    publishedBeforeRestart, sources);
+
+            stopLauncher(launcher);
+            launcher = null;
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port, log);
+            JsonNode publishedAfterRestart = awaitCanonicalPublished(port, tenant, token, jobId);
+            assertThat(publishedAfterRestart.path("job").path("result"))
+                    .isEqualTo(publishedBeforeRestart.path("job").path("result"));
+            HttpResponse<String> replay = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    requestJson, "application/json", null);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(202);
+            JsonNode replayBody = JSON.readTree(replay.body());
+            assertThat(replayBody.path("durableAdmissionReceipt").path("jobId").asString()).isEqualTo(jobId);
+            assertThat(replayBody.path("durableAdmissionReceipt").path("replayDisposition").asString())
+                    .isEqualTo("SAME_REQUEST_REPLAY");
+
+            // Lose a successful submit response after the durable row is visible, then recover by exact replay.
+            String lostAckRequestId = "render-lost-ack-" + run;
+            Map<String, Object> lostAckRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
+                    environment, tenant, principal, validProject, revisionId, lostAckRequestId);
+            String lostAckRequestJson = JSON.writeValueAsString(lostAckRequest);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                    tenant, lostAckRequestId)).isZero();
+            postCanonicalRenderAndDropAcknowledgment(
+                    port, tenant, token, lostAckRequestId, lostAckRequestJson);
+
+            HttpResponse<String> lostAckReplay = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    lostAckRequestJson, "application/json", null);
+            assertThat(lostAckReplay.statusCode()).as(lostAckReplay.body()).isEqualTo(202);
+            JsonNode lostAckReplayBody = JSON.readTree(lostAckReplay.body());
+            JsonNode lostAckReceipt = lostAckReplayBody.path("durableAdmissionReceipt");
+            String lostAckJobId = lostAckReceipt.path("jobId").asString();
+            assertThat(lostAckJobId).isNotBlank();
+            assertThat(lostAckReplayBody.path("outcome").asString()).isEqualTo("REQUEST_ACKNOWLEDGED");
+            assertThat(lostAckReplayBody.path("logicalJobId").asString()).isEqualTo(lostAckJobId);
+            assertThat(lostAckReceipt.path("requestId").asString()).isEqualTo(lostAckRequestId);
+            assertThat(lostAckReceipt.path("requestFingerprint").asString())
+                    .isEqualTo(lostAckReplayBody.path("requestFingerprint").asString());
+            assertThat(lostAckReceipt.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
+            JsonNode lostAckPublished = awaitCanonicalPublished(port, tenant, token, lostAckJobId);
+            JsonNode lostAckJob = lostAckPublished.path("job");
+            JsonNode lostAckResult = lostAckJob.path("result").path("recorderRenderResult");
+            assertThat(lostAckJob.path("requestId").asString()).isEqualTo(lostAckRequestId);
+            assertThat(lostAckJob.path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(lostAckJob.path("result").path("outputVersionRefs").size()).isEqualTo(1);
+            assertThat(lostAckResult.path("companionArtifacts").size()).isEqualTo(1);
+            assertThat(lostAckJob.path("requestFingerprint").asString())
+                    .isEqualTo(lostAckReplayBody.path("requestFingerprint").asString());
+            assertThat(Instant.parse(lostAckReceipt.path("acceptedAt").asString()))
+                    .isEqualTo(Instant.parse(lostAckJob.path("createdAt").asString()));
+            assertThat(Instant.parse(lostAckReceipt.path("observationLocation").path("observedAt").asString()))
+                    .isEqualTo(Instant.parse(lostAckJob.path("createdAt").asString()));
+            assertThat(lostAckReceipt.path("observationLocation").path("jobId").asString())
+                    .isEqualTo(lostAckJobId);
+            assertThat(lostAckReplayBody.path("sourceSnapshotDigest").asString())
+                    .isEqualTo(lostAckResult.path("sourceSnapshotDigest").asString());
+            assertThat(lostAckReplayBody.path("renderProfileRef").asString())
+                    .isEqualTo(lostAckResult.path("renderProfileRef").asString());
+            assertThat(lostAckReplayBody.path("renderProfileVersionRef").asString())
+                    .isEqualTo(lostAckResult.path("renderProfileVersionRef").asString());
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                    tenant, lostAckRequestId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_job_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, lostAckJobId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs WHERE tenant_id=? AND job_id=?",
+                    tenant, lostAckJobId)).isEqualTo(2L);
+
+            Map<String, Object> conflictingBody = new LinkedHashMap<>(requestBody);
+            conflictingBody.put("purposeRef", "purpose-render-conflict-" + run);
+            HttpResponse<String> conflict = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    JSON.writeValueAsString(conflictingBody), "application/json", null);
+            assertThat(conflict.statusCode()).as(conflict.body()).isEqualTo(422);
+            assertThat(JSON.readTree(conflict.body()).path("error").path("code").asString())
+                    .isEqualTo("IDEMPOTENCY_CONFLICT");
+
+            try (AutoCloseable installed = TestAwsStateInstall.install(environment);
+                 PostgresqlMediaSourceRightsAdministration rights = new PostgresqlMediaSourceRightsAdministration()) {
+                RecorderSource revoked = sources.get("narration");
+                assertThat(rights.revoke(tenant, revoked.artifactId(), revoked.versionId(),
+                        new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(tenant, principal, Instant.now()),
+                        "canonical-render-revoke-" + run)).isPresent();
+            }
+            HttpResponse<String> withheldResponse = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + jobId, "", "application/json", null);
+            assertThat(withheldResponse.statusCode()).as(withheldResponse.body()).isEqualTo(200);
+            JsonNode withheld = JSON.readTree(withheldResponse.body());
+            assertThat(withheld.path("job").path("result").path("disposition").asString())
+                    .isEqualTo("RENDER_RESULT_WITHHELD");
+            assertThat(withheld.path("job").path("result").has("recorderRenderResult")).isFalse();
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_job_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, jobId)).isEqualTo(1L);
+
+            HttpResponse<String> revokedReplay = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    requestJson, "application/json", null);
+            assertThat(revokedReplay.statusCode()).as(revokedReplay.body()).isEqualTo(422);
+            assertThat(JSON.readTree(revokedReplay.body()).path("error").path("code").asString())
+                    .isEqualTo("SOURCE_RIGHTS_NOT_ADMITTED");
+            HttpResponse<String> lostAckRevokedReplay = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    lostAckRequestJson, "application/json", null);
+            assertThat(lostAckRevokedReplay.statusCode()).as(lostAckRevokedReplay.body()).isEqualTo(422);
+            assertThat(JSON.readTree(lostAckRevokedReplay.body()).path("error").path("code").asString())
+                    .isEqualTo("SOURCE_RIGHTS_NOT_ADMITTED");
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_job_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, jobId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_job_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, lostAckJobId)).isEqualTo(1L);
+        } finally {
+            try {
+                if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            } finally {
+                try { dropSchema(schema); }
+                finally {
+                    try { deleteBucket(bucket); }
+                    finally {
+                        try { Files.deleteIfExists(log); }
+                        finally {
+                            try { deleteTree(work); }
+                            finally { deleteTree(services); }
                         }
                     }
                 }
@@ -619,6 +951,9 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = environment(bucket, port);
+            environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg.toString());
+            environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe.toString());
+            environment.put("MEDIA_DEV_FFMPEG_JOB_SPOOL", services.resolve("ffmpeg-job-spool").toString());
             String token = issueDevToken(tenant, principal);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
@@ -639,11 +974,12 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(artifactSummary.path("sha256").asString()).isEqualTo(sha256(previewBytes));
             assertS3ArtifactBytes(bucket, artifactId, previewBytes, port, tenant, principal, token);
 
-            JsonNode jobBeforeRestart = awaitDiagnosticJob(port, tenant, token, jobId, requestId);
+            JsonNode jobBeforeRestart = awaitCompletedJob(port, tenant, token, jobId, requestId);
             assertThat(jobBeforeRestart.path("artifactId").asString()).isEqualTo(artifactId);
             assertThat(jobBeforeRestart.path("requestId").asString()).isEqualTo(requestId);
-            assertThat(jobBeforeRestart.path("result").path("diagnostic").asBoolean()).isTrue();
-            assertThat(jobBeforeRestart.path("result").path("rawMediaRead").asBoolean()).isFalse();
+            assertThat(jobBeforeRestart.path("providerId").asString()).isEqualTo("local-ffmpeg-transcode");
+            assertThat(jobBeforeRestart.path("result").path("transcodeResult").path("artifactType").asString())
+                    .isEqualTo("DELIVERY_PACKAGE");
 
             stopLauncher(launcher);
             launcher = null;
@@ -660,14 +996,15 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(artifactReadback.path("sha256").asString()).isEqualTo(sha256(previewBytes));
             assertS3ArtifactBytes(bucket, artifactId, previewBytes, port, tenant, principal, token);
 
-            JsonNode jobAfterRestart = awaitDiagnosticJob(port, tenant, token, jobId, requestId);
+            JsonNode jobAfterRestart = awaitCompletedJob(port, tenant, token, jobId, requestId);
             assertThat(jobAfterRestart.path("tenantId").asString()).isEqualTo(tenant);
             assertThat(jobAfterRestart.path("principalId").asString()).isEqualTo(principal);
             assertThat(jobAfterRestart.path("artifactId").asString()).isEqualTo(artifactId);
             assertThat(jobAfterRestart.path("requestId").asString()).isEqualTo(requestId);
             assertThat(jobAfterRestart.path("status").asString()).isEqualTo("COMPLETED");
             assertThat(jobAfterRestart.path("result")).isEqualTo(jobBeforeRestart.path("result"));
-            assertThat(jobAfterRestart.path("result").path("rawMediaRead").asBoolean()).isFalse();
+            assertThat(jobAfterRestart.path("result").path("transcodeResult").path("artifactType").asString())
+                    .isEqualTo("DELIVERY_PACKAGE");
         } finally {
             try {
                 if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
@@ -712,6 +1049,320 @@ class MediaDevIssuerHeadlessRestartIT {
         return mintDevToken(mediaRepoRoot(), tenant, principal, List.of("media:job:read"), 300);
     }
 
+    private static String issueRecorderRenderDevToken(String tenant, String principal) throws Exception {
+        return mintDevToken(mediaRepoRoot(), tenant, principal, List.of(
+                "media:artifact:create", "media:artifact:write", "media:artifact:read",
+                "media:job:create", "media:job:read", "media:project:dev:create",
+                "media:project:dev:read", "media:project:dev:write"), 300);
+    }
+
+    private static RecorderSource uploadRecorderSource(
+            int port, String tenant, String principal, String token, String run,
+            String fileName, String contentType, byte[] bytes, long durationTicks) throws Exception {
+        String digest = sha256(bytes);
+        String clockEvidence = "fixture-clock-evidence-" + run + "-" + fileName.replaceAll("[^A-Za-z0-9._-]", "_");
+        Map<String, Object> metadata = Map.of(
+                "sourceClockId", "fixture-clock-" + run + "-" + fileName.replaceAll("[^A-Za-z0-9._-]", "_"),
+                "sourceClockMappingEvidenceRef", clockEvidence,
+                "sourceClockTicksPerSecond", 1_000,
+                "sourceDurationTicks", durationTicks);
+        String beginBody = JSON.writeValueAsString(Map.of(
+                "tenantId", tenant,
+                "principalId", principal,
+                "fileName", fileName,
+                "contentType", contentType,
+                "expectedSizeBytes", bytes.length,
+                "expectedSha256", digest,
+                "classification", "INTERNAL",
+                "retention", "P30D",
+                "metadata", metadata));
+        HttpResponse<String> begun = send(port, tenant, token, "POST", "/api/v1/artifacts/uploads",
+                beginBody, "application/json", "canonical-render-upload-" + run + "-" + fileName);
+        assertThat(begun.statusCode()).as(begun.body()).isEqualTo(201);
+        String uploadId = JSON.readTree(begun.body()).path("uploadId").asString();
+        HttpResponse<String> chunk = sendBytes(port, tenant, token, "PUT",
+                "/api/v1/artifacts/uploads/" + uploadId + "/chunks/0", bytes);
+        assertThat(chunk.statusCode()).as(chunk.body()).isEqualTo(200);
+        HttpResponse<String> completed = send(port, tenant, token, "POST",
+                "/api/v1/artifacts/uploads/" + uploadId + "/complete", "", "application/json", null);
+        assertThat(completed.statusCode()).as(completed.body()).isEqualTo(201);
+        String artifactId = JSON.readTree(completed.body()).path("artifactId").asString();
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("""
+                     SELECT version_id,sha256,content_type FROM media_artifacts
+                      WHERE tenant_id=? AND artifact_id=? AND principal_id=?
+                     """)) {
+            statement.setString(1, tenant);
+            statement.setString(2, artifactId);
+            statement.setString(3, principal);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("durable source artifact row for " + fileName).isTrue();
+                assertThat(row.getString("sha256")).isEqualTo(digest);
+                assertThat(row.getString("content_type")).isEqualTo(contentType);
+                RecorderSource stored = new RecorderSource(
+                        artifactId, row.getString("version_id"), digest, contentType, clockEvidence);
+                assertThat(row.next()).isFalse();
+                return stored;
+            }
+        }
+    }
+
+    private static String createRecorderProject(
+            int port, String tenant, String token, String run, String suffix,
+            Map<String, RecorderSource> sources) throws Exception {
+        HttpResponse<String> context = send(port, tenant, token, "GET", "/dev/v1/context",
+                "", "application/json", null);
+        assertThat(context.statusCode()).as(context.body()).isEqualTo(200);
+        String workspaceId = JSON.readTree(context.body()).path("selectedAuthorizedWorkspaceId").asString();
+        HttpResponse<String> project = send(port, tenant, token, "POST", "/dev/v1/projects",
+                JSON.writeValueAsString(Map.of("selectedAuthorizedWorkspaceId", workspaceId,
+                        "title", "Canonical recorder " + suffix,
+                        "requestId", "recorder-project-" + suffix + "-" + run)),
+                "application/json", null);
+        assertThat(project.statusCode()).as(project.body()).isEqualTo(201);
+        JsonNode created = JSON.readTree(project.body());
+        String projectId = created.path("project").path("projectId").asString();
+        String head = created.path("initialRevision").path("revisionId").asString();
+
+        HttpResponse<String> timeline = send(port, tenant, token, "POST",
+                "/dev/v1/projects/" + projectId + "/timelines",
+                JSON.writeValueAsString(Map.of("expectedHeadRevisionId", head,
+                        "timelineId", "timeline-main", "requestId", "recorder-timeline-" + suffix + "-" + run)),
+                "application/json", null);
+        assertThat(timeline.statusCode()).as(timeline.body()).isEqualTo(201);
+        head = JSON.readTree(timeline.body()).path("revision").path("revisionId").asString();
+
+        List<Map<String, Object>> structure = List.of(
+                Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
+                recorderTrack("video-main", "VIDEO", 0),
+                recorderTrack("narration-main", "AUDIO", 1),
+                recorderTrack("caption-main", "CAPTION", 2),
+                Map.of("type", "addTrack", "trackId", "credit-main", "sceneId", "scene-main",
+                        "trackKind", "OVERLAY", "order", 3, "semanticRole", "CREDIT"));
+        head = editRecorderTimeline(port, tenant, token, projectId, head,
+                "recorder-structure-" + suffix + "-" + run, structure);
+        List<Map<String, Object>> clips = List.of(
+                recorderClip("capture-main", "video-main", sources.get("capture"), 0, 6_000, 0, 6_000),
+                recorderClip("narration-main-clip", "narration-main", sources.get("narration"), 0, 6_000, 0, 6_000),
+                recorderClip("caption-main-clip", "caption-main", sources.get("caption"), 0, 6_000, 0, 6_000),
+                recorderClip("credit-slate", "credit-main", sources.get("credit"), 0, 5_000, 1_000, 5_000));
+        head = editRecorderTimeline(port, tenant, token, projectId, head,
+                "recorder-sources-" + suffix + "-" + run, clips);
+        assertThat(head).isNotBlank();
+        return projectId;
+    }
+
+    private static String editRecorderTimeline(int port, String tenant, String token, String projectId,
+            String expectedHead, String requestId, List<Map<String, Object>> edits) throws Exception {
+        HttpResponse<String> response = send(port, tenant, token, "POST",
+                "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits",
+                JSON.writeValueAsString(Map.of("expectedHeadRevisionId", expectedHead,
+                        "requestId", requestId, "edits", edits)), "application/json", null);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+        return JSON.readTree(response.body()).path("revision").path("revisionId").asString();
+    }
+
+    private static Map<String, Object> recorderTrack(String trackId, String kind, int order) {
+        return Map.of("type", "addTrack", "trackId", trackId, "sceneId", "scene-main",
+                "trackKind", kind, "order", order);
+    }
+
+    private static Map<String, Object> recorderClip(String clipId, String trackId, RecorderSource source,
+            long sourceInMs, long sourceOutMs, long storyStartMs, long storyDurationMs) {
+        return Map.of("type", "putClip", "clip", Map.of(
+                "clipId", clipId,
+                "sceneId", "scene-main",
+                "trackId", trackId,
+                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId()),
+                "sourceIn", recorderTime(sourceInMs, "SOURCE_PRESENTATION"),
+                "sourceOut", recorderTime(sourceOutMs, "SOURCE_PRESENTATION"),
+                "storyStart", recorderTime(storyStartMs, "STORY"),
+                "storyDuration", recorderTime(storyDurationMs, "STORY")));
+    }
+
+    private static Map<String, Object> recorderTime(long ticks, String clock) {
+        return Map.of("ticks", Long.toString(ticks), "rateNumerator", "1000",
+                "rateDenominator", "1", "clock", clock);
+    }
+
+    private static Map<String, RecorderSource> withNarration(
+            Map<String, RecorderSource> sources, RecorderSource narration) {
+        Map<String, RecorderSource> changed = new LinkedHashMap<>(sources);
+        changed.put("narration", narration);
+        return changed;
+    }
+
+    private static String projectRevision(int port, String tenant, String token, String projectId) throws Exception {
+        HttpResponse<String> response = send(port, tenant, token, "GET",
+                "/dev/v1/projects/" + projectId, "", "application/json", null);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        String revisionId = JSON.readTree(response.body()).path("currentRevision").path("revisionId").asString();
+        assertThat(revisionId).isNotBlank();
+        return revisionId;
+    }
+
+    private static JsonNode awaitCanonicalPublished(int port, String tenant, String token, String jobId)
+            throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        JsonNode latest = null;
+        while (System.nanoTime() < deadline) {
+            HttpResponse<String> response = send(port, tenant, token, "GET",
+                    "/api/v2/jobs/" + jobId, "", "application/json", null);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            latest = JSON.readTree(response.body());
+            if ("PUBLISHED".equals(latest.path("readObservation").path("effectFinality").asString())) {
+                return latest;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("Timed out waiting for canonical recorder publication: "
+                + (latest == null ? "no inspect response" : latest.toString()));
+    }
+
+    private static void assertCanonicalRenderOutput(
+            String bucket, int port, String tenant, String principal, String token, Path ffprobe, Path work,
+            JsonNode observed, Map<String, RecorderSource> sources) throws Exception {
+        assertThat(observed.path("outcome").asString()).isEqualTo("OBSERVED");
+        assertThat(observed.path("readObservation").path("effectFinality").asString()).isEqualTo("PUBLISHED");
+        JsonNode job = observed.path("job");
+        assertThat(job.path("jobType").asString()).isEqualTo("RENDER");
+        assertThat(job.path("status").asString()).isEqualTo("COMPLETED");
+        JsonNode projected = job.path("result");
+        assertThat(projected.path("outputVersionRefs").size()).isEqualTo(1);
+        JsonNode result = projected.path("recorderRenderResult");
+        assertThat(result.path("schemaVersion").asString()).isEqualTo("media.recorder.render-result.v2");
+        assertThat(result.path("requestId").asString()).isEqualTo(job.path("requestId").asString());
+        assertThat(result.path("exactSourceVersionRefs").size()).isEqualTo(4);
+        assertThat(result.path("sourceRightsDecisionRefs").size()).isEqualTo(4);
+        List<String> exactSourceIds = new ArrayList<>();
+        for (JsonNode source : result.path("exactSourceVersionRefs")) {
+            exactSourceIds.add(source.path("artifactId").asString());
+        }
+        assertThat(exactSourceIds).containsExactlyInAnyOrderElementsOf(sources.values().stream()
+                .map(RecorderSource::artifactId).toList());
+        assertThat(result.path("companionArtifacts").size()).isEqualTo(1);
+        assertThat(result.path("companionArtifacts").get(0).path("kind").asString())
+                .isEqualTo("CAPTION_WEBVTT_SIDECAR");
+
+        JsonNode outputRef = result.path("artifactVersionRef");
+        String outputId = outputRef.path("artifactId").asString();
+        String outputVersion = outputRef.path("versionId").asString();
+        RecorderSource output = readRecorderArtifact(tenant, principal, outputId, -1, "");
+        assertThat(output.versionId()).isEqualTo(outputVersion);
+        assertThat(output.sha256()).isEqualTo(result.path("contentDigest").asString());
+        HttpResponse<String> outputReadback = send(port, tenant, token, "GET",
+                "/api/v1/artifacts/" + outputId, "", "application/json", null);
+        assertThat(outputReadback.statusCode()).as(outputReadback.body()).isEqualTo(200);
+        assertThat(JSON.readTree(outputReadback.body()).path("sha256").asString()).isEqualTo(output.sha256());
+        byte[] outputBytes = readS3Object(bucket, output.objectReference());
+        assertThat(sha256(outputBytes)).isEqualTo(result.path("contentDigest").asString());
+        Path playable = work.resolve("published-render.mp4");
+        Files.write(playable, outputBytes);
+        JsonNode probe = JSON.readTree(runCommand(ffprobe.toString(), "-v", "error", "-show_entries",
+                "format=duration:stream=codec_name,codec_type,width,height,r_frame_rate", "-of", "json",
+                playable.toString()));
+        List<String> codecs = new ArrayList<>();
+        JsonNode video = null;
+        boolean audioPresent = false;
+        for (JsonNode stream : probe.path("streams")) {
+            codecs.add(stream.path("codec_name").asString());
+            if ("video".equals(stream.path("codec_type").asString())) video = stream;
+            if ("audio".equals(stream.path("codec_type").asString())) audioPresent = true;
+        }
+        assertThat(codecs).contains("h264", "aac");
+        assertThat(audioPresent).isTrue();
+        assertThat(video).isNotNull();
+        assertThat(video.path("width").asInt()).isEqualTo(640);
+        assertThat(video.path("height").asInt()).isEqualTo(360);
+        assertThat(video.path("r_frame_rate").asString()).isEqualTo("30/1");
+        assertThat(Double.parseDouble(probe.path("format").path("duration").asString()))
+                .isBetween(5.9, 6.1);
+        assertThat(result.path("decoderProbeEvidenceRef").asString()).isNotBlank();
+
+        JsonNode companionRef = result.path("companionArtifacts").get(0).path("artifactVersionRef");
+        String companionId = companionRef.path("artifactId").asString();
+        RecorderSource companion = readRecorderArtifact(tenant, principal, companionId, -1, "");
+        assertThat(companion.versionId()).isEqualTo(companionRef.path("versionId").asString());
+        JsonNode companionMetadata = result.path("companionArtifacts").get(0);
+        assertThat(companion.sha256()).isEqualTo(companionMetadata.path("contentDigest").asString());
+        byte[] companionBytes = readS3Object(bucket, companion.objectReference());
+        assertThat(sha256(companionBytes)).isEqualTo(companionMetadata.path("contentDigest").asString());
+        String companionText = new String(companionBytes, StandardCharsets.UTF_8);
+        assertThat(companionText).startsWith("WEBVTT").contains("Synthetic opening caption", "Synthetic closing caption");
+        assertThat(companionMetadata.path("exactCaptionSourceVersionRefs").get(0).path("artifactId").asString())
+                .isEqualTo(sources.get("caption").artifactId());
+    }
+
+    private static RecorderSource readRecorderArtifact(
+            String tenant, String principal, String artifactId, long durationTicks, String clockEvidence) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("""
+                     SELECT version_id,sha256,content_type,object_reference FROM media_artifacts
+                      WHERE tenant_id=? AND artifact_id=? AND principal_id=?
+                     """)) {
+            statement.setString(1, tenant);
+            statement.setString(2, artifactId);
+            statement.setString(3, principal);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("durable artifact row for " + artifactId).isTrue();
+                RecorderSource stored = new RecorderSource(artifactId, row.getString("version_id"),
+                        row.getString("sha256"), row.getString("content_type"), clockEvidence,
+                        row.getString("object_reference"), durationTicks);
+                assertThat(row.next()).isFalse();
+                return stored;
+            }
+        }
+    }
+
+    private static byte[] readS3Object(String bucket, String objectReference) throws Exception {
+        String objectKey = URI.create(objectReference).getPath().substring(1);
+        try (S3Client s3 = s3()) {
+            return s3.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(objectKey).build())
+                    .asByteArray();
+        }
+    }
+
+    private static byte[] opaqueCreditPng() throws Exception {
+        BufferedImage image = new BufferedImage(640, 360, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) image.setRGB(x, y, 0xff2a4863);
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        assertThat(ImageIO.write(image, "png", bytes)).isTrue();
+        return bytes.toByteArray();
+    }
+
+    private static String runCommand(String... command) throws Exception {
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        if (!process.waitFor(60, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            assertThat(process.waitFor(10, TimeUnit.SECONDS)).isTrue();
+            throw new AssertionError("Command timed out: " + String.join(" ", command));
+        }
+        String text = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertThat(process.exitValue()).as("Command output: " + text).isZero();
+        return text;
+    }
+
+    private static void dropSchema(String schema) {
+        if (schema == null || !schema.matches("media_dev_recorder_[a-z0-9]{1,40}")) return;
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE");
+        } catch (Exception ignored) { }
+    }
+
+    private record RecorderSource(String artifactId, String versionId, String sha256, String contentType,
+            String clockEvidence, String objectReference, long durationTicks) {
+        private RecorderSource(String artifactId, String versionId, String sha256, String contentType,
+                String clockEvidence) {
+            this(artifactId, versionId, sha256, contentType, clockEvidence, "", -1);
+        }
+    }
+
     private static void assertJobReadOnlyToken(String token, String tenant, String principal) throws Exception {
         String[] jwtParts = token.split("\\.");
         assertThat(jwtParts).hasSize(3);
@@ -723,7 +1374,7 @@ class MediaDevIssuerHeadlessRestartIT {
         assertThat(claims.path("exp").asLong() - claims.path("iat").asLong()).isEqualTo(300L);
     }
 
-    private static void assertObservedDiagnosticJob(JsonNode job, String tenant, String principal,
+    private static void assertObservedTranscodeJob(JsonNode job, String tenant, String principal,
             String artifactId, String jobId, String requestId) {
         assertThat(job.path("jobId").asString()).isEqualTo(jobId);
         assertThat(job.path("requestId").asString()).isEqualTo(requestId);
@@ -731,12 +1382,14 @@ class MediaDevIssuerHeadlessRestartIT {
         assertThat(job.path("principalId").asString()).isEqualTo(principal);
         assertThat(job.path("artifactId").asString()).isEqualTo(artifactId);
         assertThat(job.path("jobType").asString()).isEqualTo("TRANSCODE");
-        assertThat(job.path("providerId").asString()).isEqualTo("local-diagnostic");
+        assertThat(job.path("providerId").asString()).isEqualTo("local-ffmpeg-transcode");
         assertThat(job.path("status").asString()).isEqualTo("COMPLETED");
         assertThat(job.path("version").isNumber()).isTrue();
         assertThat(job.path("version").asLong()).isPositive();
-        assertThat(job.path("result").path("diagnostic").asBoolean()).isTrue();
-        assertThat(job.path("result").path("rawMediaRead").asBoolean()).isFalse();
+        assertThat(job.path("result").path("transcodeResult").path("artifactType").asString())
+                .isEqualTo("DELIVERY_PACKAGE");
+        assertThat(job.path("result").path("outputVersionRefs").isArray()).isTrue();
+        assertThat(job.path("result").path("outputVersionRefs").size()).isEqualTo(1);
     }
 
     private static void assertRealHostCliJobGet(String tenant, String principal, String jobId,
@@ -793,14 +1446,16 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(job.path("tenantId").asString()).isEqualTo(tenant);
             assertThat(job.path("principalId").asString()).isEqualTo(principal);
             assertThat(job.path("artifactId").asString()).isEqualTo(rawObservation.path("artifactId").asString());
-            assertThat(job.path("jobType").asString()).isEqualTo("TRANSCODE");
-            assertThat(job.path("providerId").asString()).isEqualTo("local-diagnostic");
+            assertThat(job.path("jobType").asString())
+                    .isEqualTo(rawObservation.path("jobType").asString());
+            assertThat(job.path("providerId").asString())
+                    .isEqualTo(rawObservation.path("providerId").asString());
             assertThat(job.path("status").asString()).isEqualTo("COMPLETED");
             assertThat(job.path("version").isNumber()).isTrue();
             assertThat(job.path("version")).isEqualTo(rawObservation.path("version"));
             assertThat(job.path("result")).isEqualTo(rawObservation.path("result"));
-            assertThat(job.path("result").path("diagnostic").asBoolean()).isTrue();
-            assertThat(job.path("result").path("rawMediaRead").asBoolean()).isFalse();
+            assertThat(job.path("result").path("transcodeResult").path("artifactType").asString())
+                    .isEqualTo("DELIVERY_PACKAGE");
         } finally {
             Files.deleteIfExists(stdoutCapture);
             Files.deleteIfExists(stderrCapture);
@@ -1241,6 +1896,12 @@ class MediaDevIssuerHeadlessRestartIT {
         env.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_SECRET");
         env.put("MEDIA_LAUNCHER_ACCESS", LOCALSTACK.getAccessKey());
         env.put("MEDIA_LAUNCHER_SECRET", LOCALSTACK.getSecretKey());
+        env.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE",
+                "secret:env:MEDIA_DEV_HEADLESS_FEED_TOKEN_KEY");
+        env.put("MEDIA_DEV_HEADLESS_FEED_TOKEN_KEY", DEV_SECRET + "-native-feed-token");
+        env.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE",
+                "secret:env:MEDIA_DEV_HEADLESS_REDACTION_KEY");
+        env.put("MEDIA_DEV_HEADLESS_REDACTION_KEY", DEV_SECRET + "-native-feed-redaction");
         return env;
     }
 
@@ -1265,9 +1926,18 @@ class MediaDevIssuerHeadlessRestartIT {
     }
 
     private static void awaitReady(Process process, int port) throws Exception {
+        awaitReady(process, port, null);
+    }
+
+    private static void awaitReady(Process process, int port, Path processLog) throws Exception {
         long deadline = System.nanoTime() + java.time.Duration.ofMinutes(2).toNanos();
         while (System.nanoTime() < deadline) {
-            if (!process.isAlive()) throw new AssertionError("MediaLauncher exited: " + process.exitValue());
+            if (!process.isAlive()) {
+                String output = processLog != null && Files.exists(processLog)
+                        ? "\nLauncher output:\n" + Files.readString(processLog)
+                        : "";
+                throw new AssertionError("MediaLauncher exited: " + process.exitValue() + output);
+            }
             try {
                 HttpResponse<String> response = HttpClient.newHttpClient().send(
                         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/health/ready"))
@@ -1291,6 +1961,36 @@ class MediaDevIssuerHeadlessRestartIT {
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
+    /** Sends one canonical submit request but deliberately never reads its HTTP acknowledgment. */
+    private static void postCanonicalRenderAndDropAcknowledgment(
+            int port, String tenant, String token, String requestId, String body) throws Exception {
+        byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
+        try (java.net.Socket socket = new java.net.Socket("127.0.0.1", port)) {
+            String headers = "POST /api/v2/jobs HTTP/1.1\r\n"
+                    + "Host: 127.0.0.1:" + port + "\r\n"
+                    + "X-Tenant-Id: " + tenant + "\r\n"
+                    + "Authorization: Bearer " + token + "\r\n"
+                    + "Content-Type: application/json\r\n"
+                    + "Content-Length: " + bodyBytes.length + "\r\n"
+                    + "Connection: close\r\n\r\n";
+            socket.getOutputStream().write(headers.getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().write(bodyBytes);
+            socket.getOutputStream().flush();
+            socket.shutdownOutput();
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (System.nanoTime() < deadline) {
+                if (countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                        tenant, requestId) == 1) {
+                    // Closing without reading discards the response from this caller's point of view.
+                    return;
+                }
+                Thread.sleep(25);
+            }
+            throw new AssertionError("Timed out waiting for the lost-ack render request to persist");
+        }
+    }
+
     private static HttpResponse<String> sendBytes(int port, String tenant, String token, String method,
             String path, byte[] bytes) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
@@ -1300,7 +2000,7 @@ class MediaDevIssuerHeadlessRestartIT {
         return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
     }
 
-    private static JsonNode awaitDiagnosticJob(int port, String tenant, String token,
+    private static JsonNode awaitCompletedJob(int port, String tenant, String token,
             String jobId, String requestId) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         while (System.nanoTime() < deadline) {
@@ -1309,7 +2009,7 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
             JsonNode job = JSON.readTree(response.body());
             if ("COMPLETED".equals(job.path("status").asString())) return job;
-            assertThat(job.path("status").asString()).isIn("ACCEPTED", "RUNNING");
+            assertThat(job.path("status").asString()).as(job.toString()).isIn("ACCEPTED", "RUNNING");
             Thread.sleep(100);
         }
         throw new AssertionError("Timed out waiting for diagnostic job readback");

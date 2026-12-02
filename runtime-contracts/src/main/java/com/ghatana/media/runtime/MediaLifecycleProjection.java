@@ -144,6 +144,7 @@ public final class MediaLifecycleProjection {
         return switch (attempt.status()) {
             case DISPATCH_INTENT -> evidence.dispatchMayHaveCrossedBoundary()
                     ? LogicalAttemptStatus.DISPATCHED : LogicalAttemptStatus.DISPATCH_INTENT_RECORDED;
+            case DISPATCHED -> LogicalAttemptStatus.DISPATCHED;
             case RUNNING -> evidence.cancellationRequested()
                     ? LogicalAttemptStatus.CANCEL_REQUESTED : LogicalAttemptStatus.RUNNING;
             case COMPLETED -> LogicalAttemptStatus.SUCCEEDED;

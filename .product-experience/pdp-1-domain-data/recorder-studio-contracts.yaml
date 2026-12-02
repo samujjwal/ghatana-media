@@ -40,11 +40,16 @@ objects:
         identityTuple: [trustedContext.tenantId, planId]
         exactVersionTuple: [planId, fingerprint]
         equality: exactVersionTuple.planId-must-equal-identityTuple.planId
+      projectBackedTimelinePlanRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan
       binds: [ordered-scene-run-refs, exact-capture-narration-caption-and-credit-version-refs, rational-clock-and-timebase, duration, output-policy, render-profile-ref-and-version]
       sourceSnapshot:
         owner: existing-immutable-media.domain.resolved-plan-and-media.domain.artifact-version-owners
         fields: [snapshotId, orderedArtifactVersionRefs, snapshotDigest, projectBacked, projectRevisionRef-when-project-backed]
         artifactVersionIdentityRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version
+        projectBackedRecorderManifestRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan
+        projectBackedManifestOrder: flatten-exact-VIDEO-AUDIO-CAPTION-and-CREDIT-clip-source-identities-in-the-projectBackedTimelinePlan-order; preserve-repeated-occurrences-and-full-version-identities
+        projectRevisionRefShape: {objectType: media.domain.project-revision, identity: [tenantId, projectId, revisionId]}
+        projectRevisionRefResolution: resolve-exact-tenant-project-revision-through-the-existing-project-owner; never-accept-caller-assertion-as-project-state
         tenantRule: every-artifact-version.tenantId-equals-authenticated-trustedContext.tenantId
         digest: sha256-of-canonical-json-v1-over-snapshotId-orderedArtifactVersionRefs-projectBacked-and-projectRevisionRef-when-present
         canonicalization: UTF-8 JSON with lexicographically sorted object keys, no insignificant whitespace, exact array order preserved, UTF-8 strings, and integer-only numeric fields; digest covers canonical bytes and is recomputed by the host
@@ -52,22 +57,73 @@ objects:
       renderProfileVersion:
         owner: media.recorder.value.render-profile.v1
         identityTuple: [trustedContext.tenantId, projectId, revisionId, profileId, profileVersion]
+        devOnlyCandidateProfileId: media.recorder.profile.dev-final-mp4-h264-aac-cfr30
+        devOnlyCandidateProfileVersion: "1"
+        issuance: existing-render-profile-owner-resolves-the-exact-source-defined-candidate-for-the-exact-tenant-project-and-projectRevision; profileVersionRef-is-the-owner-reference-to-the-complete-identityTuple; no-separate-profile-store-or-mutable-latest-pointer
         profileVersionRef: exact-owner-reference-to-that-complete-identity-tuple
         configurationDigest: sha256-of-canonical-json-v1-over-the-immutable-profile-identity-and-all-declared-profile-fields
+        configurationDigestCanonicalizationRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/devOnlyCandidate/canonicalVersionAndConfigurationDigest
         callerDigest: untrusted-until-recomputed-by-the-profile-owner
+        devOnlyCandidateRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/devOnlyCandidate
       durableJobSnapshot:
         id: media.processing-job.recorder-render-submission-snapshot.v1
         storageOwner: media.domain.processing-job
         relationshipRef: .product-experience/pdp-1-domain-data/relationships.yaml#relationships/@id=media.rel.job-plan
         persistence: immutable-extension-of-the-existing-media.operation.job.submit.v1-acceptedRequestSnapshot-bound-to-the-canonical-tenantId-jobId
-        fields: [requestId, requestFingerprint, targetOperationRef, targetOperationVersion, resolvedPlanRef, resolvedPlanVersion, sourceSnapshot, explicitConfirmation, renderProfileRef, renderProfileVersion, typedInputs, resolvedPurposeAndRightsDecisionRefs]
+        fields: [requestId, requestFingerprint, targetOperationRef, targetOperationVersion, resolvedPlanRef, resolvedPlanVersion, sourceSnapshot, requiredCompanionArtifacts, explicitConfirmation, hostObservedConfirmationReceipt, renderProfileRef, renderProfileVersion, typedInputs, resolvedPurposeAndRightsDecisionRefs]
         targetOperation: [media.operation.action.submit-render, 1]
         targetPlanIdentity: [tenantId, planId]
         targetPlanVersion: [planId, fingerprint]
-        inputEquality: typedInputs-artifact-version-tuples-equal-sourceSnapshot.artifactVersionRefs-in-identical-order
+        inputEquality: outer-media.operation.job.submit.v1.typedInputs-equals-the-exact-ordered-media.domain.artifact-version-identities-in-exact-target-request.sourceSnapshot.artifactVersionRefs; the-six-existing-directRequestFields-reconstruct-that-sourceSnapshot; acceptedRequestSnapshot.typedInputs-and-sourceSnapshot.artifactVersionRefs-must-remain-identical-in-length-identity-and-order
+        sourceVersionLocation: acceptedRequestSnapshot.typedInputs-is-the-exact-ordered-projection-of-sourceSnapshot.artifactVersionRefs; retain-each-full-media.domain.artifact-version-identity-and-repeated-occurrence-in-manifest-order
+        requiredCompanionArtifacts:
+          persistence: immutable-host-derived-field-inside-the-existing-acceptedRequestSnapshot; never-a-caller-request-field-or-worker-assertion
+          derivation: derive-from-the-exact-owner-resolved-plan-role-mapping-and-sourceSnapshot; include-one-CAPTION_WEBVTT_SIDECAR-entry-iff-one-or-more-CAPTION-source-clip-occurrences-exist; otherwise-empty
+          entryFields: [kind, expectedOutputSlotRef, exactOrderedCaptionSourceVersionRefs, timingBinding]
+          expectedOutputSlotRef: exact-reference-to-the-single-profile-required-final-playable-recording-slot
+          exactOrderedCaptionSourceVersionRefs: exact-CAPTION-source-occurrences-from-the-resolved-plan-and-sourceSnapshot-in-manifest-order-including-repeats
+          timingBinding: ordered-caption-cue-text-and-exact-rational-STORY-start-end-digest-must-match-the-muxed-MP4-mov_text-track-and-WebVTT-companion
+          fingerprintBinding: included-in-the-host-computed-immutableInputFingerprint-and-confirmation-receipt; any-caller-provided-or-worker-reported-requirement-is-ignored
+          commitRule: existing-job-result-owner-uses-this-immutable-requirement-to-reject-missing-or-mismatched-attempt-registered-companion-without-project-re-resolution
+        hostObservedConfirmationReceipt:
+          schemaId: media.operation.action.submit-render.confirmation-receipt.v1
+          confirmationAction: the-authorized-submit-render-request-itself-when-explicitConfirmation.confirmed-is-true; no-separate-confirmation-route-or-operation
+          intentOnly: explicitConfirmation.confirmed-is-caller-intent-and-does-not-establish-actor-authority-or-proof-of-observation
+          generation: after-host-authentication-and-exact-owner-resolution-of-plan-source-snapshot-and-render-profile
+          mutability: immutable-after-persistence-in-the-acceptedRequestSnapshot
+          untrustedCallerFields: [timestamp, principalId, explicitConfirmation.effectDigest]
+          fields: [actorPrincipalId, requestId, operationRef, operationVersion, planIdentity, planVersion, immutableInputFingerprint, effectDigest, observedAt]
+          actorPrincipalId: authenticated-trustedContext.principalId; caller-supplied-principal-is-ignored
+          operationIdentity: [media.operation.action.submit-render, 1]
+          planIdentity: exact-resolved-plan-identity-[tenantId, planId]
+          planVersion: exact-resolved-plan-version-[planId, fingerprint]; version.planId-must-equal-identity.planId
+          immutableInputFingerprint:
+            algorithm: sha256-over-UTF-8-MediaJobRequestFingerprint.canonicalJson
+            canonicalization: same-canonical-json-v1-rules-as-sourceSnapshot.canonicalization
+            material: validated-owner-resolved-submit-render-inputs-including-trusted-tenant-requestId-exact-plan-sourceSnapshot-host-derived-requiredCompanionArtifacts-and-complete-render-profile-version; exclude-the-entire-explicitConfirmation-object-to-avoid-circularity
+            callerValue: never-trusted; host-recomputes-after-owner-resolution
+          effectDigest:
+            algorithm: sha256-over-UTF-8-MediaJobRequestFingerprint.canonicalJson
+            canonicalization: same-canonical-json-v1-rules-as-sourceSnapshot.canonicalization
+            material: [trustedContext.tenantId, authenticated-trustedContext.principalId, requestId, operationRef, operationVersion, planIdentity, planVersion, immutableInputFingerprint]
+            callerValue: never-establishes-authority; host-recomputes-after-owner-resolution; any-supplied-value-must-match-or-be-denied; receipt-uses-only-the-host-value
+          observedAt: host-clock-time-at-the-confirming-submit-render-observation; caller-supplied-time-is-ignored
+          persistence: immutable-field-inside-the-existing-media.operation.job.submit.v1-acceptedRequestSnapshot; no-new-store-or-receipt-owner
+          authorityBoundary: host-receipt-records-the-authenticated-submit-intent-for-this-exact-effect-only; it-is-not-a-human-signature-legal-approval-or-source-rights-approval
         replay: same-tenant-principal-operation-requestId-and-fingerprint-returns-this-same-snapshot-and-job; different-fingerprint-conflicts
         noSecondOwner: true
       requiredOutputSlots: exactly-one-final-playable-recording
+      companionArtifactPolicy:
+        existingOwner: media.domain.artifact-version-and-existing-media_processing_attempt_outputs-attempt-registration-owner
+        playableSlotBinding: companion-is-bound-to-the-exact-expectedOutputSlotRef-for-the-single-final-playable-recording; it-does-not-create-an-output-slot
+        captionWebVttSidecar: exactly-one-durable-companion-when-the-exact-resolved-plan-has-one-or-more-CAPTION-source-versions; none-when-it-has-no-CAPTION-sources
+        sourceBinding: companion-records-the-exact-ordered-CAPTION-source-version-subset-from-sourceSnapshot-including-repeated-occurrences
+        artifactBinding: same-tenant-exact-media.domain.artifact-version-identity-and-content-digest-with-an-attempt-scoped-registration-receipt-bound-to-the-successful-render-attempt
+        timingBinding: SHA-256-canonical-digest-of-ordered-caption-cue-text-and-exact-rational-STORY-start-and-end-times-must-match-the-muxed-MP4-mov_text-track-and-WebVTT-companion; decoderProbeEvidenceRef-binds-that-digest-and-both-exact-artifact-versions
+        durableRequirementRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/durableJobSnapshot/requiredCompanionArtifacts
+        persistedResultRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization/companionArtifacts
+        outputVersionRefs: contains-only-the-one-playable-MP4-artifact-version; companion-is-exposed-only-through-the-typed-recorder-result
+        completion: required-companion-registration-digest-and-timing-evidence-are-part-of-the-accepted-result; missing-or-mismatched-companion-means-no-COMPLETED-or-PUBLISHED-result
       partialSuccessAllowed: false
       immutablePerJob: true
     negative: [new-job-on-same-idempotent-retry, outcome-unknown-blind-replay, duplicate-runtime-writer]
@@ -131,7 +187,7 @@ derivedValueObjects:
     classification: SCOPED_PROJECTION_OF_EXISTING_MEDIA_DOMAIN_NOT_NEW_INDEPENDENT_STORE
   - id: media.recorder.value.track.v1
     identity: [tenantId, projectId, revisionId, trackId]
-    fields: [trackKind, sourceId, clipIds, muteSoloState, gainAutomation, effectRefs, ordering]
+    fields: [trackKind, semanticRole-when-present, sourceId, clipIds, muteSoloState, gainAutomation, effectRefs, ordering]
     invariant: track-effects-are-explicit-editorial-projections
     classification: SCOPED_PROJECTION_OF_EXISTING_MEDIA_DOMAIN_NOT_NEW_INDEPENDENT_STORE
   - id: media.recorder.value.clip.v1
@@ -201,6 +257,85 @@ derivedValueObjects:
     fields: [resolution, containerProfileRef, frameRateRational, frameRateModeRef, aspectRatioRational, timebaseRef, durationPolicyRef, codecProfileRef, colorSpace, audioMixProfileRef, captionTreatmentRef, creditTreatmentRef, accessibilityProfile, qualityThresholds, maxOutputBytes, resourceBudget, licensingDecisionRef, outputSlotRefs]
     acceptanceCaseRefs: [MEDIA-REC-P0-AC-037, MEDIA-REC-P0-AC-038, MEDIA-REC-P0-AC-054]
     invariant: qualified-output-profile-and-render-time-fidelity-cannot-be-inferred-from-preview
+    devOnlyCandidate:
+      profileId: media.recorder.profile.dev-final-mp4-h264-aac-cfr30
+      profileVersion: "1"
+      scope: DEV_ONLY
+      profileVersionRef: exact-owner-reference-to-[trustedContext.tenantId,projectId,revisionId,profileId,profileVersion]
+      sourcePlanRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan
+      configuration:
+        resolution: exact-uniform-even-dimensions-of-the-selected-VIDEO-source-versions; mixed-or-odd-geometry-is-UNSUPPORTED; no-crop-or-stretch
+        containerProfileRef: MP4-faststart
+        frameRateRational: {numerator: 30, denominator: 1}
+        frameRateModeRef: CFR
+        aspectRatioRational: exact-width-to-height-ratio-of-the-resolved-output-geometry
+        timebaseRef: exact-TimelineSnapshot.STORY-clock-and-rational-values; no-clock-conversion-or-rescaling
+        durationPolicyRef: exact-STORY-end-of-the-VIDEO-sequence; required-CREDIT-slate-occupies-only-the-final-five-seconds-and-does-not-extend-duration; duration-at-least-5-seconds-and-at-most-86400-seconds
+        codecProfileRef: H.264-libx264-veryfast-CRF-18-video-plus-AAC-128-kbps-audio
+        colorSpace: BT.709-limited-range-yuv420p
+        audioMixProfileRef: ordered-AUDIO-narration-source-clips-at-exact-STORY-intervals; undefined-overlap-or-mix-semantics-return-UNSUPPORTED
+        captionTreatmentRef: parse-ordered-exact-CAPTION-WebVTT-source-versions; mux-MP4-mov_text-subtitle-track-and-produce-exactly-one-durable-WebVTT-companion-only-when-CAPTION-sources-are-present; companion-cue-text-and-exact-rational-STORY-timing-match-the-mov_text-track
+        creditTreatmentRef: require-exactly-one-full-frame-CREDIT-slate-for-the-final-five-STORY-seconds; do-not-render-it-as-a-transparent-or-positioned-overlay
+        accessibilityProfile: NOT_ASSESSED_BY_THIS_DEV_ONLY_CANDIDATE
+        qualityThresholds: []
+        maxOutputBytes: 2147483648
+        resourceBudget: {maxDurationSeconds: 86400, maxTotalSourceBytes: 268435456, maxClips: 256, maxOutputBytes: 2147483648}
+        licensingDecisionRef: NOT_ESTABLISHED
+        outputSlotRefs: [final-playable-recording]
+      output:
+        requiredOutputSlotCount: 1
+        requiredOutputKind: final-playable-recording
+        companionArtifactPolicyRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/companionArtifactPolicy
+        companionArtifacts: exactly-one-caption-WebVTT-companion-iff-sourceSnapshot-contains-CAPTION-source-versions; companion-is-not-a-playable-slot-or-outputVersionRef
+        partialSuccessAllowed: false
+        deliveryOptions: []
+        artifactRegistrationPolicy:
+          appliesTo: single-required-playable-output-and-any-required-caption-WebVTT-companion
+          classification:
+            source: host-resolved-exact-sourceSnapshot.artifactVersionRefs-and-their-persisted-artifact-classifications
+            sourceRefs: every-exact-source-version-including-caption-and-credit-sources; preserve-snapshot-order-and-repeated-occurrences
+            floor: INTERNAL
+            rule: maximum-of-INTERNAL-and-every-exact-source-artifact-classification
+            classOrder: [PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED]
+            publicRule: PUBLIC-source-classification-is-below-the-INTERNAL-floor
+            unknownOrMissing: reject
+            callerClassification: never-authoritative; any-caller-value-must-equal-the-host-derived-classification-or-be-denied
+          expiresAt:
+            anchor: host-output-registration-time
+            rule: minimum-of-registration-time-plus-30-days-every-exact-source-artifact-expiresAt-and-every-accepted-current-source-rights-decision-expiresAt
+            exactSourceRefs: every-exact-sourceSnapshot.artifactVersionRef-including-caption-and-credit-sources
+            rightsRefs: every-current-source-rights-decision-bound-to-the-exact-sourceSnapshot-version
+            storageRetention: expiresAt-minus-host-output-registration-time
+            remainingLifetime: must-be-strictly-positive-at-registration
+            callerExpiryOrRetention: never-authoritative; any-caller-value-must-equal-the-host-derived-bound-or-be-denied
+          cap: 30-days; reused-existing-development-artifact-retention-cap
+          failureCases: [missing-or-malformed-source-classification, unknown-source-classification, caller-classification-downgrade, source-artifact-expired-at-registration, source-rights-decision-expired-at-registration, output-expiry-after-any-source-or-rights-expiry, output-expiry-after-30-day-cap, nonpositive-computed-retention]
+      canonicalVersionAndConfigurationDigest:
+        algorithm: SHA-256
+        payload: immutable-profile-identity-tuple-and-every-declared-configuration-output-and-resource-budget-field
+        canonicalization: canonical-json-v1; recursively-lexicographic-object-keys; preserve-array-order; compact-JSON; UTF-8; integer-numeric-fields-only
+        computationOwner: media.recorder.value.render-profile.v1-owner
+        callerDigest: ignored-and-recomputed; any-supplied-digest-must-match-or-deny
+      qualification:
+        runtime: NOT_ADMITTED
+        codec: NOT_ESTABLISHED
+        license: NOT_ASSERTED
+        production: NOT_ADMITTED
+      negativeCases:
+        - reject-stale-project-revision-or-profile-version
+        - reject-caller-asserted-profile-configuration-digest
+        - reject-missing-or-cross-tenant-source-artifact-version
+        - reject-missing-or-wrong-role-CREDIT-slate
+        - reject-credit-slate-not-full-frame-or-not-exactly-final-five-seconds
+        - reject-nonexact-CFR-30-frame-boundary-without-rounding
+        - reject-missing-or-malformed-exact-source-artifact-classification
+        - reject-unknown-exact-source-artifact-classification
+        - reject-output-classification-below-max-INTERNAL-and-all-exact-source-classifications
+        - reject-caller-asserted-or-downgraded-output-classification
+        - reject-source-artifact-or-accepted-current-source-rights-decision-expired-at-registration
+        - reject-output-expiry-beyond-any-exact-source-or-current-rights-expiry
+        - reject-output-expiry-beyond-the-30-day-development-artifact-cap
+        - reject-nonpositive-computed-output-retention
     finalRecorderOutput:
       decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
       operationRef: media.operation.action.submit-render
@@ -558,7 +693,7 @@ pdp0CaseOperationCrosswalk:
       negative: denial-unknown-conflict-and-authorization-are-preserved-before-any-product-effect
     - groupId: CROSSPLATFORM
       acceptanceCaseIds: [MEDIA-REC-P0-AC-067, MEDIA-REC-P0-AC-068, MEDIA-REC-P0-AC-069, MEDIA-REC-P0-AC-070]
-      proposedPdp1OperationRefs: [media.recorder.operation.capture.probe.v1, media.operation.action.submit-render]
+      proposedPdp1OperationRefs: [media.recorder.operation.capture.probe.v1]
       results: typed-owner-operation-result-not-transport-status
       negative: denial-unknown-conflict-and-authorization-are-preserved-before-any-product-effect
     - groupId: ACCESSIBILITY

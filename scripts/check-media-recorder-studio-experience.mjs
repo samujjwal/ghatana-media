@@ -9,6 +9,7 @@ const paths = {
   "p0": ".product-experience/pdp-0-product-truth/recorder-studio-extension.yaml",
   "req": ".product-experience/pdp-0-product-truth/requirements.yaml",
   "p1": ".product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml",
+  "p1Operations": ".product-experience/pdp-1-domain-data/operations.yaml",
   "p2": ".product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml",
   "p3": ".product-experience/pdp-3-product-experience/recorder-studio-experience.yaml",
   "journeys": ".product-experience/pdp-3-product-experience/journey-registry.yaml",
@@ -55,10 +56,69 @@ export function verifyRecorderStudioExperience({ root=defaultRoot, overrides={} 
     }
   } catch(error) {fail('screen-contracts: unreadable directory: '+error.message);}
   if(errors.length)return { errors, stats:{sourceDocumentsValid:false} };
-  const {p0,p1,p2,p3,req,journeys,screens,templates,layouts,recipes,identities,components,registry,topology}=sources;
-  if(!p0 || !p1 || !p2 || !p3 || !req || !journeys || !screens || !templates || !layouts || !recipes || !identities || !components || !registry || !topology) {
+  const {p0,p1,p1Operations,p2,p3,req,journeys,screens,templates,layouts,recipes,identities,components,registry,topology}=sources;
+  if(!p0 || !p1 || !p1Operations || !p2 || !p3 || !req || !journeys || !screens || !templates || !layouts || !recipes || !identities || !components || !registry || !topology) {
     return {errors:['Missing source document contents'],stats:{sourceDocumentsValid:false}};
   }
+  const pxd288DecisionRef='.product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation';
+  const pxd288Operation='media.operation.action.submit-render';
+  const pxd288Mapping=(p3.stepOperationBindingSemantics?.scopedOwnerMappings??[])
+    .find(x=>x.decisionRef===pxd288DecisionRef);
+  const pxd288Flow=(p3.flowContracts??[]).find(x=>x.id==='media.recorder.p3.flow.pipe.v1');
+  const pxd288Readback=pxd288Mapping?.transportBinding?.exactReadback;
+  const pxd288Steps=pxd288Flow?.stepContracts??[];
+  const pxd288ResultSpecialization=(p1Operations.ownerDefinedOperationContracts?.records??[])
+    .find(x=>x.id===pxd288Operation)?.recorderOutputResultSpecialization;
+  if(!pxd288Mapping || !sameIds(pxd288Mapping.appliesTo??[],[
+      'media.recorder.p3.flow.pipe.v1','media.recorder.p3.step.037.v1','media.recorder.p3.step.039.v1']) ||
+     pxd288Mapping.selectedExistingOperationRef!==pxd288Operation ||
+     pxd288Mapping.selectedOperationSourceRef!=='.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render' ||
+     pxd288Mapping.projectBackedTimelinePlanRef!=='.product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan' ||
+     pxd288Mapping.creditSlateRuleRef!=='.product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan/creditSlate' ||
+     !pxd288Mapping.creditDurationAnchor?.includes('exact VIDEO sequence end') ||
+     !pxd288Mapping.creditDurationAnchor?.includes('cannot extend the sequence') ||
+     pxd288Mapping.renderProfileCandidateRef!=='.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/devOnlyCandidate' ||
+     pxd288Mapping.profileDigestRuleRef!=='.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/devOnlyCandidate/canonicalVersionAndConfigurationDigest' ||
+     pxd288Mapping.jobSnapshotInputEqualityRef!=='.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/durableJobSnapshot/inputEquality' ||
+     pxd288Mapping.requiredCompanionArtifactsRef!=='.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/durableJobSnapshot/requiredCompanionArtifacts' ||
+     pxd288Mapping.companionResultRef!=='.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization/companionArtifacts' ||
+     !pxd288Mapping.timelineRoleMapping?.includes('VIDEO=capture-source-version') ||
+     !pxd288Mapping.timelineRoleMapping?.includes('OVERLAY.semanticRole=CREDIT') ||
+     !pxd288Mapping.sceneRunDisposition?.includes('Empty for timeline-only plans') ||
+     !pxd288Mapping.sceneRunDisposition?.includes('never synthesize') ||
+     !pxd288Mapping.profileAndTimeDisposition?.includes('exact rational STORY times') ||
+     !pxd288Mapping.profileAndTimeDisposition?.includes('NOT_ADMITTED') ||
+     !pxd288Mapping.profileAndTimeDisposition?.includes('without rounding') ||
+     pxd288Mapping.transportBinding?.outerOperationRef!=='media.operation.job.submit.v1' ||
+     pxd288Mapping.transportBinding?.outerOperationVersion!==1 ||
+     pxd288Mapping.transportBinding?.canonicalHttpOperation?.method!=='POST' ||
+     pxd288Mapping.transportBinding?.canonicalHttpOperation?.path!=='/api/v2/jobs' ||
+     pxd288Mapping.transportBinding?.targetOperationRef!==pxd288Operation ||
+     pxd288Mapping.transportBinding?.targetOperationVersion!==1 ||
+     !pxd288Mapping.transportBinding?.requestTransportShape?.includes('typedInputs equals the exact ordered artifact-version identities in directRequestFields.sourceSnapshot.artifactVersionRefs') ||
+     pxd288Mapping.transportBinding?.typedRequestSchemaRef!=='.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema' ||
+     pxd288Mapping.transportBinding?.runtimeAdmission!=='NOT_ADMITTED' ||
+     pxd288Flow?.decisionRef!==pxd288DecisionRef ||
+     pxd288Flow?.selectedOperationRef!==pxd288Operation ||
+     pxd288Flow?.operationSelectionStatus!=='STEP_PRIMARY_PROPOSAL_NOT_OWNER_OR_RUNTIME_ADMITTED' ||
+     !pxd288Flow?.operationCandidateRefs?.includes(pxd288Operation) ||
+     !['037','039'].every(suffix=>pxd288Steps.some(step=>step.id===`media.recorder.p3.step.${suffix}.v1` &&
+       step.primaryPdp1OperationRef===pxd288Operation &&
+       step.bindingDisposition==='PROPOSED_PRIMARY_OPERATION_NOT_RUNTIME_ADMITTED')) ||
+     pxd288Readback?.operationRef!=='media.operation-slice.inspect-job' ||
+     pxd288Readback?.operationVersion!==1 ||
+     pxd288Readback?.canonicalHttpOperation?.method!=='GET' ||
+     pxd288Readback?.canonicalHttpOperation?.path!=='/api/v2/jobs/{jobId}' ||
+     pxd288Readback?.resultPath!=='job.result.recorderRenderResult' ||
+     pxd288Readback?.companionArtifactsRef!=='.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization/companionArtifacts' ||
+     !pxd288Readback?.predicate?.includes('exactly one playable outputVersionRef') ||
+     !pxd288Readback?.predicate?.includes('immutable host-derived requiredCompanionArtifacts snapshot') ||
+     !pxd288Readback?.predicate?.includes('sidecar is not an outputVersionRef or playable slot') ||
+     !pxd288Readback?.predicate?.includes('current per-source rights') ||
+     !pxd288Readback?.predicate?.includes('PUBLISHED') ||
+     !pxd288ResultSpecialization?.expectedOutputSet?.playableOutputVersionRefs?.includes('exactly-one-final-playable-MP4-artifact-version-only') ||
+     !pxd288ResultSpecialization?.exactResultBindings?.companionArtifacts?.includes('otherwise-exactly-one-CAPTION_WEBVTT_SIDECAR'))
+    fail('PXD-288 PDP3 flow must bind existing submit-render admission and exact job readback without runtime admission');
   const requiredIdentities=[
     ['.product-experience/pdp-0-product-truth/recorder-studio-extension.yaml','ART-P0-RECORDER-STUDIO-EXTENSION','PRODUCT_TRUTH_AUTHORITY'],
     ['.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml','ART-P1-RECORDER-STUDIO-CONTRACTS','DOMAIN_DATA_AUTHORITY'],
@@ -101,7 +161,10 @@ export function verifyRecorderStudioExperience({ root=defaultRoot, overrides={} 
   const groupP1=p1.pdp0CaseOperationCrosswalk?.groups??[];
   const groupP2=p2.pdp0AcceptanceCaseProjection?.groups??[];
   const operationRecords=p1.canonicalOperationProposals?.records??[];
-  const operations=new Set(operationRecords.map(x=>x.id));
+  // Some PDP-3 candidates are existing canonical owner operations, not Recorder Studio-local proposals.
+  const ownerOperationRecords=p1Operations.ownerDefinedOperationContracts?.records??[];
+  const ownerOperationById=new Map(ownerOperationRecords.map(x=>[x.id,x]));
+  const operations=new Set([...operationRecords.map(x=>x.id),...ownerOperationRecords.map(x=>x.id)]);
   const operationById=new Map(operationRecords.map(x=>[x.id,x]));
   if(!sameIds(flows.map(x=>x.sourceProfileRef),features.map(x=>x.id)))
     fail('PDP3 flows must exactly cover the sixteen canonical PDP0 feature profiles');
@@ -195,9 +258,27 @@ export function verifyRecorderStudioExperience({ root=defaultRoot, overrides={} 
       if(step.bindingDisposition==='PROPOSED_PRIMARY_OPERATION_NOT_RUNTIME_ADMITTED') {
         exactOperationSteps++;
         const operation=operationById.get(step.primaryPdp1OperationRef);
-        if(!operation || !(flow.operationCandidateRefs??[]).includes(step.primaryPdp1OperationRef) ||
-           operation.runtimeStatus!=='NOT_ADMITTED' ||
-           operation.effectBoundary!==step.inheritedEffectBoundary ||
+        const ownerOperation=ownerOperationById.get(step.primaryPdp1OperationRef);
+        const ownerScopeStatus=String(ownerOperation?.scopeStatus??'');
+        const ownerScopeStatusParts=ownerScopeStatus.split(';').map(value=>value.trim()).filter(Boolean);
+        const ownerRuntimeNotAdmitted=ownerScopeStatusParts.some(value =>
+          value==='runtime-NOT_ADMITTED' || value==='transport/runtime-NOT_ADMITTED');
+        const ownerRuntimeAdmitted=ownerScopeStatusParts.some(value =>
+          value==='runtime-ADMITTED' || value==='transport/runtime-ADMITTED');
+        const localOperationMatches=Boolean(operation &&
+          operation.runtimeStatus==='NOT_ADMITTED' &&
+          operation.effectBoundary===step.inheritedEffectBoundary);
+        const ownerRenderOperationMatches=Boolean(ownerOperation &&
+          ownerOperation.operationKind==='COMMAND' &&
+          ownerOperation.contractVersion===1 &&
+          ownerRuntimeNotAdmitted && !ownerRuntimeAdmitted &&
+          ownerOperation.recorderFinalRenderBinding?.operationIdentity===ownerOperation.id &&
+          ownerOperation.recorderFinalRenderBinding?.decisionRef===
+            '.product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation' &&
+          ownerOperation.recorderFinalRenderBinding?.requestMapping?.admittedOperationRef===ownerOperation.id &&
+          step.inheritedEffectBoundary==='CANONICAL_PRODUCT_STATE_CHANGE');
+        if(!(flow.operationCandidateRefs??[]).includes(step.primaryPdp1OperationRef) ||
+           !(localOperationMatches || ownerRenderOperationMatches) ||
            !['OBSERVATION_ONLY','LOCAL_CANDIDATE_OR_DRAFT','CANONICAL_PRODUCT_STATE_CHANGE','GOVERNED_EXTERNAL_REQUEST'].includes(step.inheritedEffectBoundary))
           fail(String(step.id)+': exact operation choice is not a matching unadmitted PDP1 candidate');
         if(!sameIds(Object.keys(step),[

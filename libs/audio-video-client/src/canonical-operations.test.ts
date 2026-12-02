@@ -84,6 +84,33 @@ function recordedFetch(respond: (url: string, init: RequestInit) => Response | P
 }
 
 const renderDigest = (digit: string) => `sha256:${digit.repeat(64)}`;
+const inspectReadAuthorityRef = ".product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead";
+
+function canonicalInspectJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    const encoded = JSON.stringify(value);
+    if (encoded === undefined) throw new TypeError("Test inspect-job value is not canonical JSON.");
+    return encoded;
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalInspectJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+  return `{${entries.map(([key, nested]) => `${JSON.stringify(key)}:${canonicalInspectJson(nested)}`).join(",")}}`;
+}
+
+async function withInspectResultDigest<T extends Record<string, unknown>>(body: T): Promise<T> {
+  const observation = body.readObservation as Record<string, unknown>;
+  const observationWithoutDigest = { ...observation };
+  delete observationWithoutDigest.resultDigest;
+  const digestInput = { ...body, readObservation: observationWithoutDigest };
+  const bytes = new TextEncoder().encode(canonicalInspectJson(digestInput));
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  const resultDigest = `sha256:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  return {
+    ...body,
+    readObservation: { ...observation, resultDigest },
+  } as T;
+}
 
 function finalRenderInput(tenantId = "tenant-1", principalId = "principal-1") {
   return {
@@ -295,6 +322,271 @@ describe("MediaCanonicalClient final-render status readback", () => {
     await expect(client.getFinalRenderJobStatus(
       "job-render-1", expectedRequestId, expectedFingerprint,
     )).rejects.toThrow(message);
+  });
+});
+
+describe("MediaCanonicalClient PDP-1 final-render readback", () => {
+  const expectedRequestId = "render-intent:client-test-v1";
+  const expectedFingerprint = renderDigest("e");
+  const sourceRef = { tenantId: "tenant-1", artifactId: "source-1", versionId: "source-version-1" };
+  const mappingFor = (status: string, finality: string) => {
+    if (status === "COMPLETED" && finality === "PUBLISHED") return {
+      disposition: "EXACT_CANONICAL_STATE",
+      canonicalStateRef: ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/COMPLETED",
+      reason: "RENDER completion is canonical only when the typed recorder result is joined to the exact request, job revision, successful attempt fence, immutable source and plan/profile versions, required output slot, registered artifact digest, decode/probe evidence, current per-source rights decisions, and result authority.",
+    };
+    if (status === "COMPLETED") return {
+      disposition: "NOT_MAPPED_RUNTIME_ONLY",
+      reason: "The stored response does not establish verified outputs are registered and satisfy the accepted result contract required by PDP-1 COMPLETED.",
+    };
+    if (status === "OUTCOME_UNKNOWN") return {
+      disposition: "EXACT_CANONICAL_STATE",
+      canonicalStateRef: ".product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job/stateDefinitions/OUTCOME_UNKNOWN",
+      reason: "Both source and PDP-1 explicitly preserve uncertainty that an external effect may have occurred without a known result; this does not establish completion, failure, replay safety, or provider reconciliation.",
+    };
+    if (status === "RUNNING") return {
+      disposition: "NOT_MAPPED_RUNTIME_ONLY",
+      reason: "The stored status has no fenced current attempt or admitted-stage evidence; PDP-1 RUNNING requires a current fenced attempt executing an admitted stage.",
+    };
+    throw new Error(`No P1 fixture mapping for ${status}`);
+  };
+  const recorderResult = (overrides: Record<string, unknown> = {}) => ({
+    schemaVersion: "media.recorder.render-result.v2",
+    requestId: expectedRequestId,
+    requestFingerprint: "e".repeat(64),
+    logicalJobId: "job-render-1",
+    jobRevisionRef: { tenantId: "tenant-1", jobId: "job-render-1", revision: 7 },
+    sourceSnapshotId: "snapshot-1",
+    sourceSnapshotDigest: renderDigest("c"),
+    exactSourceVersionRefs: [sourceRef],
+    resolvedPlanRef: { tenantId: "tenant-1", planId: "plan-1" },
+    resolvedPlanVersionRef: { tenantId: "tenant-1", planId: "plan-1", fingerprint: renderDigest("a") },
+    renderProfileRef: "media.render-profile.final.v1",
+    renderProfileVersionRef: {
+      profileRef: "media.render-profile.final.v1", profileVersion: "1.0.0",
+      profileVersionRef: "render-profile-version:1", configurationDigest: renderDigest("d"),
+    },
+    expectedOutputSlotRef: "recorder-output-slot:final-v1",
+    artifactVersionRef: { artifactId: "out-1", versionId: "outv-1" },
+    contentDigest: "f".repeat(64),
+    registrationReceiptRef: {
+      owner: "media_processing_attempt_outputs", tenantId: "tenant-1", jobId: "job-render-1",
+      attemptNumber: 2, artifactVersionRef: { artifactId: "out-1", versionId: "outv-1" },
+    },
+    decoderProbeEvidenceRef: "decoder-probe-evidence:1",
+    purposeBinding: { purpose: "recording production", purposeRef: "purpose:recording-production-v1" },
+    sourceRightsDecisionRefs: [{
+      authorityId: "rights-authority-1", decisionId: "rights-decision-1", exactSourceArtifactVersionRef: sourceRef,
+      purpose: "recording production", verifiedAt: timestamp, expiresAt: "2026-11-30T12:00:00.000Z", revocationEpoch: 0,
+    }],
+    resultAuthorityRef: {
+      owner: "media_processing_jobs", tenantId: "tenant-1", jobId: "job-render-1",
+      revision: 7, attemptNumber: 2, fencingToken: 9,
+    },
+    ...overrides,
+  });
+  const observed = (options: {
+    finality?: string;
+    status?: string;
+    mappingDisposition?: string;
+    result?: Record<string, unknown>;
+    job?: Record<string, unknown>;
+    envelope?: Record<string, unknown>;
+    readObservation?: Record<string, unknown>;
+  } = {}) => {
+    const finality = options.finality ?? "PUBLISHED";
+    const status = options.status ?? "COMPLETED";
+    const result = options.result ?? {
+      outputVersionRefs: ["media-artifact-version:v1:b3V0LTE:b3V0di0x"],
+      recorderRenderResult: recorderResult(),
+    };
+    const mapping = mappingFor(status, finality);
+    return {
+      outcome: "OBSERVED",
+      operationRef: "media.operation-slice.inspect-job",
+      operationVersion: 1,
+      tenantId: "tenant-1",
+      principalId: "principal-1",
+      job: {
+        jobId: "job-render-1", requestId: expectedRequestId, tenantId: "tenant-1", principalId: "principal-1",
+        artifactId: "", jobType: "RENDER", providerId: null, status,
+        createdAt: timestamp, startedAt: timestamp, completedAt: status === "COMPLETED" ? timestamp : null,
+        result, failureCode: null, version: 7, requestFingerprint: expectedFingerprint,
+        ...options.job,
+      },
+      readObservation: {
+        tenantId: "tenant-1", principalId: "principal-1", readVersion: 7,
+        resultDigest: renderDigest("a"), observedAt: timestamp,
+        readAuthorityRef: inspectReadAuthorityRef, effectFinality: finality,
+        canonicalStateMapping: {
+          sourceStatus: status,
+          ...mapping,
+          ...(options.mappingDisposition ? { disposition: options.mappingDisposition } : {}),
+        },
+        ...options.readObservation,
+      },
+      ...options.envelope,
+    };
+  };
+
+  it("returns typed recorder output only for PUBLISHED with exact result, fence, source, and scope joins", async () => {
+    const { fetchImpl, calls } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(observed()), 200));
+    const client = clientWith(fetchImpl);
+    const readback = await client.getFinalRenderJobReadback("job-render-1", expectedRequestId, expectedFingerprint);
+
+    expect(readback.outcome).toBe("OBSERVED");
+    if (readback.outcome !== "OBSERVED" || readback.readObservation.effectFinality !== "PUBLISHED") {
+      throw new Error("Expected a PUBLISHED final-render readback.");
+    }
+    const publishedResult = readback.recorderRenderResult;
+    if (!publishedResult) throw new Error("PUBLISHED readback omitted its typed render result.");
+    expect(publishedResult.schemaVersion).toBe("media.recorder.render-result.v2");
+    expect(publishedResult.resultAuthorityRef.fencingToken).toBe(9);
+    expect(publishedResult.artifactVersionRef).toEqual({ artifactId: "out-1", versionId: "outv-1" });
+    expect(readback.outcome === "OBSERVED" ? readback.job.artifactId : undefined).toBe("");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://media.example.test/api/v2/jobs/job-render-1");
+  });
+
+  it.each([
+    ["unknown", { finality: "OUTCOME_UNKNOWN", status: "OUTCOME_UNKNOWN", result: { disposition: "RESULT_NOT_PRESENT" } }],
+    ["unverified output", {
+      finality: "OUTPUT_REGISTRATION_UNVERIFIED", mappingDisposition: "NOT_MAPPED_RUNTIME_ONLY",
+      result: { disposition: "RENDER_RESULT_WITHHELD", reason: "PUBLISHED_FINALITY_NOT_ESTABLISHED" },
+    }],
+    ["active", { finality: "EFFECT_MAY_BE_ACTIVE", status: "RUNNING", result: { disposition: "RESULT_NOT_PRESENT" } }],
+  ])("keeps %s readbacks non-published", async (_label, options) => {
+    const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(observed({
+      ...options,
+    })), 200));
+    const readback = await clientWith(fetchImpl).getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    );
+    expect(readback.outcome).toBe("OBSERVED");
+    if (readback.outcome !== "OBSERVED") throw new Error("Expected an observed job.");
+    expect(readback.readObservation.effectFinality).not.toBe("PUBLISHED");
+    expect("recorderRenderResult" in readback).toBe(false);
+  });
+
+  it.each([
+    ["status/finality", observed({ status: "RUNNING", finality: "NOT_TERMINAL" }), /status\/finality mapping/u],
+    ["status/reason", observed({
+      status: "RUNNING", finality: "EFFECT_MAY_BE_ACTIVE",
+      readObservation: { canonicalStateMapping: {
+        sourceStatus: "RUNNING", disposition: "NOT_MAPPED_RUNTIME_ONLY", reason: "generic host mapping",
+      } },
+    }), /canonical status reason/u],
+  ])("rejects a noncanonical PDP-1 %s", async (_label, body, message) => {
+    const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(body), 200));
+    await expect(clientWith(fetchImpl).getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(message);
+  });
+
+  it.each([
+    ["tenant scope", observed({ envelope: { tenantId: "tenant-other" } }), /envelope tenant scope does not match/u],
+    ["principal scope", observed({ job: { principalId: "principal-other" } }), /job principal scope does not match/u],
+    ["request identity", observed({ job: { requestId: "render-intent:other" } }), /request identity does not match/u],
+    ["fingerprint", observed({ job: { requestFingerprint: renderDigest("f") } }), /request fingerprint does not match/u],
+    ["result attempt", observed({ result: { outputVersionRefs: ["media-artifact-version:v1:b3V0LTE:b3V0di0x"], recorderRenderResult: recorderResult({
+      resultAuthorityRef: { owner: "media_processing_jobs", tenantId: "tenant-1", jobId: "job-render-1", revision: 7, attemptNumber: 3, fencingToken: 9 },
+    }) } }), /attempt fence join does not match/u],
+    ["output ref", observed({ result: { outputVersionRefs: ["media-artifact-version:v1:b3V0LTE:b3V0di0y"], recorderRenderResult: recorderResult() } }), /registered output version join does not match/u],
+  ])("rejects a PUBLISHED response with mismatched %s", async (_label, body, message) => {
+    const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(body), 200));
+    await expect(clientWith(fetchImpl).getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(message);
+  });
+
+  it.each([
+    ["job observation", observed({ job: { providerId: "tampered-provider" } })],
+    ["result content", observed({ result: { outputVersionRefs: ["media-artifact-version:v1:b3V0LTE:b3V0di0x"], recorderRenderResult: recorderResult({ contentDigest: "0".repeat(64) }) } })],
+    ["read timestamp", observed({ readObservation: { observedAt: "2026-10-30T12:00:01.000Z" } })],
+  ])("rejects changed %s when the canonical result digest is stale", async (_label, body) => {
+    const { fetchImpl } = recordedFetch(() => jsonResponse(body, 200));
+    await expect(clientWith(fetchImpl).getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(/result digest does not match/u);
+  });
+
+  it("requires the exact inspect-job read authority reference", async () => {
+    const body = observed({ readObservation: { readAuthorityRef: "media.authority.job-status-dimension-read.v1" } });
+    const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(body), 200));
+    await expect(clientWith(fetchImpl).getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(/inspect-job read authority does not match/u);
+  });
+
+  it.each([
+    ["result not present", { disposition: "RESULT_NOT_PRESENT" }],
+    ["result withheld", { disposition: "RENDER_RESULT_WITHHELD", reason: "PUBLISHED_FINALITY_NOT_ESTABLISHED" }],
+  ])("rejects PUBLISHED when the recorder result is %s", async (_label, result) => {
+    const body = observed({ result });
+    const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(body), 200));
+    await expect(clientWith(fetchImpl).getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(/PUBLISHED readback requires the exact typed recorder result/u);
+  });
+
+  it("rejects a typed recorder result disclosure whenever finality is not PUBLISHED", async () => {
+    const body = observed({
+      status: "RUNNING",
+      finality: "EFFECT_MAY_BE_ACTIVE",
+    });
+    const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(body), 200));
+    await expect(clientWith(fetchImpl).getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(/cannot be exposed without PUBLISHED finality/u);
+  });
+
+  it("rejects a nonempty job artifactId for RENDER and a blank artifactId for non-RENDER", async () => {
+    const nonemptyRender = observed({ job: { artifactId: "out-1" } });
+    const nonemptyRenderClient = clientWith(recordedFetch(
+      async () => jsonResponse(await withInspectResultDigest(nonemptyRender), 200),
+    ).fetchImpl);
+    await expect(nonemptyRenderClient.getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(/RENDER job artifactId must be empty/u);
+
+    const blankNonRender = observed({ job: { jobType: "TRANSCODE", artifactId: "" } });
+    const blankNonRenderClient = clientWith(recordedFetch(
+      async () => jsonResponse(await withInspectResultDigest(blankNonRender), 200),
+    ).fetchImpl);
+    await expect(blankNonRenderClient.getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(/job artifactId must be a non-empty string/u);
+  });
+
+  it("preserves PDP-1 absence and unavailable outcomes without implying publication", async () => {
+    const absent = {
+      outcome: "NOT_FOUND_IN_CALLER_SCOPE", operationRef: "media.operation-slice.inspect-job", operationVersion: 1,
+      tenantId: "tenant-1", principalId: "principal-1", observationDisposition: "ABSENT_OR_INACCESSIBLE_IN_CALLER_SCOPE",
+      observedAt: timestamp, effectFinality: "NOT_PROVEN_FROM_ABSENCE", errorCode: "JOB_NOT_FOUND",
+    };
+    const unavailable = {
+      outcome: "OBSERVATION_UNAVAILABLE", operationRef: "media.operation-slice.inspect-job", operationVersion: 1,
+      tenantId: "tenant-1", principalId: "principal-1", observationDisposition: "READ_UNAVAILABLE",
+      observedAt: timestamp, effectFinality: "UNKNOWN", retryDisposition: "BOUNDED_REOBSERVATION_ONLY",
+    };
+    const absentClient = clientWith(recordedFetch(() => jsonResponse(absent, 404)).fetchImpl);
+    const absentReadback = await absentClient.getFinalRenderJobReadback("job-render-1", expectedRequestId, expectedFingerprint);
+    expect(absentReadback).toMatchObject({ outcome: "NOT_FOUND_IN_CALLER_SCOPE", effectFinality: "NOT_PROVEN_FROM_ABSENCE" });
+    const unavailableClient = clientWith(recordedFetch(() => jsonResponse(unavailable, 200)).fetchImpl);
+    const unavailableReadback = await unavailableClient.getFinalRenderJobReadback("job-render-1", expectedRequestId, expectedFingerprint);
+    expect(unavailableReadback).toMatchObject({ outcome: "OBSERVATION_UNAVAILABLE", effectFinality: "UNKNOWN" });
+  });
+
+  it("rejects a typed absence envelope sent with an observed HTTP status", async () => {
+    const absent = {
+      outcome: "NOT_FOUND_IN_CALLER_SCOPE", operationRef: "media.operation-slice.inspect-job", operationVersion: 1,
+      tenantId: "tenant-1", principalId: "principal-1", observationDisposition: "ABSENT_OR_INACCESSIBLE_IN_CALLER_SCOPE",
+      observedAt: timestamp, effectFinality: "NOT_PROVEN_FROM_ABSENCE",
+    };
+    const { fetchImpl } = recordedFetch(() => jsonResponse(absent, 200));
+    await expect(clientWith(fetchImpl).getFinalRenderJobReadback(
+      "job-render-1", expectedRequestId, expectedFingerprint,
+    )).rejects.toThrow(/HTTP status does not match/u);
   });
 });
 

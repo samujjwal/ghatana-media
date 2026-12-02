@@ -20,6 +20,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.Scene;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackSemanticRole;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -95,14 +96,15 @@ class PostgresqlDevProjectTimelineStoreFactoryTest {
                     new RationalTime(30_000, 30_000, 1, Clock.SOURCE_PRESENTATION),
                     new RationalTime(0, 24, 1, Clock.STORY),
                     new RationalTime(24, 24, 1, Clock.STORY));
-            replayableEdit = List.of(new AddScene(scene), new AddTrack(track), new PutClip(clip));
+            Track creditTrack = new Track("track-credit", scene.sceneId(), TrackKind.OVERLAY, 1, TrackSemanticRole.CREDIT);
+            replayableEdit = List.of(new AddScene(scene), new AddTrack(track), new AddTrack(creditTrack), new PutClip(clip));
             Clip equivalentClip = new Clip(clip.clipId(), clip.sceneId(), clip.trackId(), clip.source(),
                     new RationalTime(0, 1, 1, Clock.SOURCE_PRESENTATION),
                     new RationalTime(1, 1, 1, Clock.SOURCE_PRESENTATION),
                     new RationalTime(0, 1, 1, Clock.STORY),
                     new RationalTime(1, 1, 1, Clock.STORY));
             assertThat(equivalentClip).isEqualTo(clip);
-            equivalentEncoding = List.of(new AddScene(scene), new AddTrack(track),
+            equivalentEncoding = List.of(new AddScene(scene), new AddTrack(track), new AddTrack(creditTrack),
                     new PutClip(equivalentClip));
             var edited = engine.edit(actor, projectId, "timeline-main", timelineRevisionId,
                     replayableEdit, editRequestId);
@@ -128,6 +130,8 @@ class PostgresqlDevProjectTimelineStoreFactoryTest {
                     .extracting(snapshot -> snapshot.timelineId()).containsExactly("timeline-main");
             assertThat(engine.revision(actor, projectId, editedRevisionId).timelines().getFirst().graph().scenes())
                     .extracting(scene -> scene.sceneId()).containsExactly("scene-main");
+            assertThat(engine.revision(actor, projectId, editedRevisionId).timelines().getFirst().graph().tracks())
+                    .contains(new Track("track-credit", "scene-main", TrackKind.OVERLAY, 1, TrackSemanticRole.CREDIT));
             assertThat(engine.edit(actor, projectId, "timeline-main", timelineRevisionId,
                     replayableEdit, editRequestId)).isEqualTo(
                     engine.revision(actor, projectId, editedRevisionId));

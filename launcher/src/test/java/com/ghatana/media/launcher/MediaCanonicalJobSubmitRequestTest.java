@@ -1,12 +1,20 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaGovernanceContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderPlanVersionRef;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -17,6 +25,8 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -27,6 +37,62 @@ class MediaCanonicalJobSubmitRequestTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void genericRenderSubmissionIsRejectedBeforeJobOrAttemptAdmission() {
+        LocalMediaRuntimeSupport.JobStore jobs = new LocalMediaRuntimeSupport.JobStore();
+        AtomicInteger admissionEffects = new AtomicInteger();
+        MediaJobStore observedJobs = (MediaJobStore) Proxy.newProxyInstance(
+                MediaJobStore.class.getClassLoader(),
+                new Class<?>[] {MediaJobStore.class},
+                (proxy, method, arguments) -> {
+                    if (Set.of("create", "createRenderJob", "claim", "startRenderAttempt")
+                            .contains(method.getName())) {
+                        admissionEffects.incrementAndGet();
+                    }
+                    try {
+                        return method.invoke(jobs, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        MediaRuntime runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8_093, 4_096, 1_024, 1_024,
+                        Duration.ofSeconds(10), 2, "", "", true, false, tempDir,
+                        0, 1, 1, false),
+                new LocalMediaRuntimeSupport.FileArtifactStore(tempDir.resolve("generic-render-artifacts")),
+                observedJobs,
+                new LocalMediaRuntimeSupport.StreamStore(),
+                null,
+                List.of(),
+                List.of());
+        try {
+            ProcessingJobRequest legacyRender = new ProcessingJobRequest(
+                    "generic-render-request", "tenant-a", "principal-a", "generic-render-correlation",
+                    "", null, JobType.RENDER, "", Map.of(), MediaGovernanceContext.compatibilityDefault(),
+                    "media.operation.action.submit-render", 1L);
+
+            assertThatThrownBy(() -> runtime.submit(legacyRender, authenticatedPrincipal()))
+                    .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                    .satisfies(failure -> assertThat(
+                            ((MediaCapabilityNotAdmittedException) failure).reason())
+                            .isEqualTo(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED))
+                    .hasMessageContaining("generic job submission cannot admit rendering")
+                    .hasMessageContaining("durable pre-mux claim");
+            assertThatThrownBy(() -> runtime.submit(legacyRender))
+                    .isInstanceOf(MediaCapabilityNotAdmittedException.class)
+                    .satisfies(failure -> assertThat(
+                            ((MediaCapabilityNotAdmittedException) failure).reason())
+                            .isEqualTo(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED))
+                    .hasMessageContaining("generic job submission cannot admit rendering")
+                    .hasMessageContaining("durable pre-mux claim");
+            // No accepted job means no lease, durable LOCAL_RENDER attempt, or codec dispatch can exist.
+            assertThat(jobs.list("tenant-a", 100)).isEmpty();
+            assertThat(admissionEffects).hasValue(0);
+        } finally {
+            runtime.close();
+        }
+    }
 
     @Test
     void parsesCanonicalShapeAndRejectsUnknownOuterAndDirectFields() throws Exception {
@@ -41,6 +107,10 @@ class MediaCanonicalJobSubmitRequestTest {
         assertThat(parsed.directRequestFields()).containsOnlyKeys(
                 "exactTargetRefs", "admittedOperationRef", "explicitConfirmation", "sourceSnapshot",
                 "renderProfileRef", "destinationOptions");
+        assertThat(parsed.canonicalRequest().get("typedInputs"))
+                .isEqualTo(object(parsed.directRequestFields(), "sourceSnapshot").get("artifactVersionRefs"));
+        assertThat(parsed.projectRevisionRef()).isEqualTo(
+                new MediaCanonicalJobSubmitRequest.ProjectRevisionRef("tenant-a", "project-one", "revision-one"));
 
         Map<String, Object> withUnknownOuterField = requestShape();
         withUnknownOuterField.put("tenantId", "tenant-a");
@@ -71,17 +141,132 @@ class MediaCanonicalJobSubmitRequestTest {
         Map<String, Object> sourceVersion = (Map<String, Object>) sourceVersions.get(0);
         object(sourceVersion, "identity").put("tenantId", "tenant-other");
         assertInvalid(sourceTenantMismatch, "tenant-a");
+
+        Map<String, Object> projectRevisionTenantMismatch = requestShape();
+        Map<String, Object> source = object(object(projectRevisionTenantMismatch, "directRequestFields"), "sourceSnapshot");
+        object(object(source, "projectRevisionRef"), "identity").put("tenantId", "tenant-other");
+        assertInvalid(projectRevisionTenantMismatch, "tenant-a");
     }
 
     @Test
-    void rejectsMalformedOrNonemptyTypedInputs() throws Exception {
+    @SuppressWarnings("unchecked")
+    void validatesTypedInputsAgainstExactSourceVersionsAndTheirOrder() throws Exception {
         Map<String, Object> malformed = requestShape();
         malformed.put("typedInputs", "[]");
         assertInvalid(malformed, "tenant-a");
 
-        Map<String, Object> nonempty = requestShape();
-        nonempty.put("typedInputs", List.of(Map.of("artifactType", "unused")));
-        assertInvalid(nonempty, "tenant-a");
+        Map<String, Object> ordered = requestShape();
+        Map<String, Object> orderedSnapshot = object(object(ordered, "directRequestFields"), "sourceSnapshot");
+        List<Object> orderedSources = (List<Object>) orderedSnapshot.get("artifactVersionRefs");
+        orderedSources.add(artifactVersionRef("tenant-a", "artifact-two", "version-two"));
+        List<Object> orderedInputs = (List<Object>) ordered.get("typedInputs");
+        orderedInputs.add(artifactVersionRef("tenant-a", "artifact-two", "version-two"));
+        assertThat(parse(ordered, "tenant-a").canonicalRequest().get("typedInputs"))
+                .isEqualTo(orderedInputs);
+
+        Map<String, Object> reordered = requestShape();
+        Map<String, Object> reorderedSnapshot = object(object(reordered, "directRequestFields"), "sourceSnapshot");
+        ((List<Object>) reorderedSnapshot.get("artifactVersionRefs"))
+                .add(artifactVersionRef("tenant-a", "artifact-two", "version-two"));
+        List<Object> reorderedInputs = (List<Object>) reordered.get("typedInputs");
+        reorderedInputs.add(artifactVersionRef("tenant-a", "artifact-two", "version-two"));
+        java.util.Collections.swap(reorderedInputs, 0, 1);
+        assertInvalid(reordered, "tenant-a");
+
+        Map<String, Object> mismatched = requestShape();
+        Map<String, Object> mismatchedInput = object((Map<String, Object>)
+                ((List<Object>) mismatched.get("typedInputs")).getFirst(), "identity");
+        mismatchedInput.put("versionId", "version-other");
+        assertInvalid(mismatched, "tenant-a");
+    }
+
+    @Test
+    void hostObservedEffectDigestDoesNotAffectInputFingerprintAndBindsTrustedEffectIdentity() throws Exception {
+        Map<String, Object> request = requestShape();
+        Map<String, Object> direct = object(request, "directRequestFields");
+        Map<String, Object> snapshot = object(direct, "sourceSnapshot");
+        snapshot.put("snapshotDigest", canonicalDigestWithoutDigestField(snapshot));
+        AuthenticatedPrincipal principal = authenticatedPrincipal();
+        String immutableInputFingerprint = MediaRuntime.canonicalRenderImmutableInputFingerprint(
+                request, direct, principal, List.of());
+        String requestFingerprint = MediaRuntime.canonicalRenderSubmissionFingerprint(request, direct, principal);
+        RenderPlanVersionRef resolvedPlan = new RenderPlanVersionRef("tenant-a", "plan-one", digest("a"));
+        String effectDigest = MediaRuntime.canonicalRenderEffectDigest(
+                principal, (String) request.get("requestId"), resolvedPlan, immutableInputFingerprint);
+
+        Map<String, Object> changedConfirmation = new LinkedHashMap<>(object(direct, "explicitConfirmation"));
+        changedConfirmation.put("effectDigest", digest("f"));
+        Map<String, Object> changedDirect = new LinkedHashMap<>(direct);
+        changedDirect.put("explicitConfirmation", changedConfirmation);
+        Map<String, Object> changedRequest = new LinkedHashMap<>(request);
+        changedRequest.put("directRequestFields", changedDirect);
+        assertThat(MediaRuntime.canonicalRenderSubmissionFingerprint(changedRequest, changedDirect, principal))
+                .isNotEqualTo(requestFingerprint);
+        assertThat(MediaRuntime.canonicalRenderImmutableInputFingerprint(
+                changedRequest, changedDirect, principal, List.of()))
+                .isEqualTo(immutableInputFingerprint);
+
+        assertThat(MediaRuntime.canonicalRenderEffectDigest(
+                principal, (String) request.get("requestId"),
+                new RenderPlanVersionRef("tenant-a", "plan-one", digest("e")), immutableInputFingerprint))
+                .isNotEqualTo(effectDigest);
+        assertThat(MediaRuntime.canonicalRenderEffectDigest(
+                principal, (String) request.get("requestId"),
+                new RenderPlanVersionRef("tenant-a", "plan-other", digest("a")), immutableInputFingerprint))
+                .isNotEqualTo(effectDigest);
+        assertThat(MediaRuntime.canonicalRenderEffectDigest(
+                new AuthenticatedPrincipal("tenant-a", "principal-other",
+                        Instant.parse("2026-12-01T00:00:00Z"), AssuranceSource.LOCAL_UNVERIFIED),
+                (String) request.get("requestId"), resolvedPlan, immutableInputFingerprint))
+                .isNotEqualTo(effectDigest);
+        assertThat(MediaRuntime.canonicalRenderEffectDigest(
+                principal, (String) request.get("requestId"), resolvedPlan, digest("f")))
+                .isNotEqualTo(effectDigest);
+    }
+
+    @Test
+    void hostConfirmationReceiptUsesTrustedPrincipalAndTimeAndRejectsCallerMismatches() throws Exception {
+        Map<String, Object> request = requestShape();
+        Map<String, Object> direct = object(request, "directRequestFields");
+        Map<String, Object> snapshot = object(direct, "sourceSnapshot");
+        snapshot.put("snapshotDigest", canonicalDigestWithoutDigestField(snapshot));
+        AuthenticatedPrincipal principal = authenticatedPrincipal();
+        String immutableInputFingerprint = MediaRuntime.canonicalRenderImmutableInputFingerprint(
+                request, direct, principal, List.of());
+        RenderPlanVersionRef resolvedPlan = new RenderPlanVersionRef("tenant-a", "plan-one", digest("a"));
+        String effectDigest = MediaRuntime.canonicalRenderEffectDigest(
+                principal, (String) request.get("requestId"), resolvedPlan, immutableInputFingerprint);
+        Instant hostObservedAt = Instant.parse("2026-12-02T12:34:56Z");
+
+        Map<String, Object> callerConfirmation = new LinkedHashMap<>(object(direct, "explicitConfirmation"));
+        callerConfirmation.put("actorPrincipalId", "caller-forged-principal");
+        callerConfirmation.put("observedAt", "1999-01-01T00:00:00Z");
+        callerConfirmation.put("effectDigest", effectDigest);
+        Map<String, Object> receipt = MediaRuntime.canonicalRenderConfirmationReceipt(
+                callerConfirmation, principal, (String) request.get("requestId"), resolvedPlan,
+                immutableInputFingerprint, hostObservedAt);
+
+        assertThat(receipt)
+                .containsEntry("actorPrincipalId", principal.principalId())
+                .containsEntry("observedAt", hostObservedAt.toString())
+                .containsEntry("requestId", request.get("requestId"))
+                .containsEntry("effectDigest", effectDigest)
+                .doesNotContainValue("caller-forged-principal")
+                .doesNotContainValue("1999-01-01T00:00:00Z");
+
+        Map<String, Object> wrongTarget = new LinkedHashMap<>(callerConfirmation);
+        wrongTarget.put("targetRef", map(
+                "objectType", "media.domain.resolved-plan",
+                "identity", map("tenantId", "tenant-a", "planId", "plan-other")));
+        assertThatThrownBy(() -> MediaRuntime.canonicalRenderConfirmationReceipt(
+                wrongTarget, principal, (String) request.get("requestId"), resolvedPlan,
+                immutableInputFingerprint, hostObservedAt)).isInstanceOf(SecurityException.class);
+
+        Map<String, Object> wrongDigest = new LinkedHashMap<>(callerConfirmation);
+        wrongDigest.put("effectDigest", digest("f"));
+        assertThatThrownBy(() -> MediaRuntime.canonicalRenderConfirmationReceipt(
+                wrongDigest, principal, (String) request.get("requestId"), resolvedPlan,
+                immutableInputFingerprint, hostObservedAt)).isInstanceOf(SecurityException.class);
     }
 
     @Test
@@ -108,10 +293,56 @@ class MediaCanonicalJobSubmitRequestTest {
                             AssuranceSource.LOCAL_UNVERIFIED));
 
             assertThat(response).containsEntry("outcome", "REJECTED");
-            assertThat(object(response, "error")).containsEntry("code", "NOT_ADMITTED");
+            assertThat(object(response, "error")).containsEntry("code", "SOURCE_UNAVAILABLE");
             assertThat(jobs.list("tenant-a", 100)).isEmpty();
         } finally {
             runtime.close();
+        }
+    }
+
+    @Test
+    void resolvedExactProjectRevisionStillDoesNotAdmitWithoutPlanRoleProfileAndConfirmationOwners() throws Exception {
+        MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(
+                new MediaDevProjectRenderHttpTest.InMemoryManagedStore());
+        String workspace = projects.workspaceId("tenant-a", "principal-a");
+        var project = projects.createProject(
+                "tenant-a", "principal-a", workspace, "Recorder plan", "project-create-resolved-submit");
+        Map<String, Object> wireRequest = requestShape();
+        Map<String, Object> sourceSnapshot = object(
+                object(wireRequest, "directRequestFields"), "sourceSnapshot");
+        sourceSnapshot.put("projectRevisionRef", map(
+                "objectType", "media.domain.project-revision",
+                "identity", map("tenantId", "tenant-a", "projectId", project.project().projectId(),
+                        "revisionId", project.initialRevision().revisionId())));
+        sourceSnapshot.put("snapshotDigest", canonicalDigestWithoutDigestField(sourceSnapshot));
+        MediaCanonicalJobSubmitRequest request = parse(wireRequest, "tenant-a");
+        LocalMediaRuntimeSupport.JobStore jobs = new LocalMediaRuntimeSupport.JobStore();
+        MediaRuntime runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8_093, 4_096, 1_024, 1_024,
+                        Duration.ofSeconds(10), 2, "", "", true, false, tempDir,
+                        0, 1, 1, false),
+                new LocalMediaRuntimeSupport.FileArtifactStore(tempDir.resolve("resolved-artifacts")),
+                jobs,
+                new LocalMediaRuntimeSupport.StreamStore(),
+                null,
+                List.of(),
+                List.of());
+        try {
+            Map<String, Object> response = runtime.submitCanonicalRenderJob(
+                    request,
+                    new AuthenticatedPrincipal("tenant-a", "principal-a",
+                            Instant.parse("2026-12-01T00:00:00Z"), AssuranceSource.LOCAL_UNVERIFIED),
+                    projects);
+
+            assertThat(response).containsEntry("outcome", "REJECTED");
+            assertThat(object(response, "error"))
+                    .containsEntry("code", "SOURCE_UNAVAILABLE");
+            assertThat((String) object(response, "error").get("message"))
+                    .contains("exact project revision resolved", "role-bound", "render-profile", "confirmation");
+            assertThat(jobs.list("tenant-a", 100)).isEmpty();
+        } finally {
+            runtime.close();
+            projects.close();
         }
     }
 
@@ -212,6 +443,7 @@ class MediaCanonicalJobSubmitRequestTest {
         String sourceDigest = digest("c");
         String configurationDigest = digest("d");
         String profileRef = "media.render-profile.final.v1";
+        Map<String, Object> sourceVersion = artifactVersionRef("tenant-a", "artifact-one", "version-one");
         Map<String, Object> planIdentity = map("tenantId", "tenant-a", "planId", "plan-one");
         Map<String, Object> profile = map(
                 "profileRef", profileRef,
@@ -233,13 +465,13 @@ class MediaCanonicalJobSubmitRequestTest {
                         "effectDigest", effectDigest),
                 "sourceSnapshot", map(
                         "snapshotId", "snapshot-one",
-                        "artifactVersionRefs", new ArrayList<>(List.of(map(
-                                "objectType", "media.domain.artifact-version",
-                                "identity", map("tenantId", "tenant-a", "artifactId", "artifact-one",
-                                        "versionId", "version-one")))),
+                        "artifactVersionRefs", new ArrayList<>(List.of(sourceVersion)),
                         "snapshotDigest", sourceDigest,
                         "projectBacked", true,
-                        "projectRevisionRef", "project-revision:one"),
+                        "projectRevisionRef", map(
+                                "objectType", "media.domain.project-revision",
+                                "identity", map("tenantId", "tenant-a", "projectId", "project-one",
+                                        "revisionId", "revision-one"))),
                 "renderProfileRef", profileRef,
                 "destinationOptions", new ArrayList<>());
         return map(
@@ -251,7 +483,7 @@ class MediaCanonicalJobSubmitRequestTest {
                 "directRequestFields", directFields,
                 "parameters", new LinkedHashMap<>(),
                 "requestId", "render-intent:one",
-                "typedInputs", new ArrayList<>(),
+                "typedInputs", new ArrayList<>(List.of(artifactVersionRef("tenant-a", "artifact-one", "version-one"))),
                 "profile", profile,
                 "fallbackPolicy", map("mode", "DENY", "alternatives", new ArrayList<>()),
                 "deadline", map("maximumDurationMs", 120_000),
@@ -259,6 +491,11 @@ class MediaCanonicalJobSubmitRequestTest {
                         "maximumOutputBytes", 200_000_000, "maximumAttempts", 1, "maximumCostUnits", 0),
                 "purpose", "recording production",
                 "purposeRef", "purpose:recording-production-v1");
+    }
+
+    private static Map<String, Object> artifactVersionRef(String tenantId, String artifactId, String versionId) {
+        return map("objectType", "media.domain.artifact-version",
+                "identity", map("tenantId", tenantId, "artifactId", artifactId, "versionId", versionId));
     }
 
     private static Map<String, Object> map(Object... entries) {

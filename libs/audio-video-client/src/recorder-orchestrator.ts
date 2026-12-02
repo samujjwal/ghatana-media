@@ -646,7 +646,10 @@ export interface RecorderRenderSourceSnapshot {
   readonly artifactVersionRefs: readonly RecorderRenderSourceVersionRef[];
   readonly snapshotDigest: string;
   readonly projectBacked: boolean;
-  readonly projectRevisionRef?: string;
+  readonly projectRevisionRef?: Readonly<{
+    readonly objectType: "media.domain.project-revision";
+    readonly identity: Readonly<{ readonly tenantId: string; readonly projectId: string; readonly revisionId: string }>;
+  }>;
 }
 
 export interface RecorderRenderProfileIdentity {
@@ -710,7 +713,8 @@ export interface CanonicalFinalRenderJobSubmitRequest {
   }>;
   readonly parameters: Readonly<Record<string, never>>;
   readonly requestId: string;
-  readonly typedInputs: readonly [];
+  /** Exact source-version inputs, kept in the same order as sourceSnapshot.artifactVersionRefs. */
+  readonly typedInputs: readonly RecorderRenderSourceVersionRef[];
   readonly profile: RecorderRenderProfileIdentity;
   readonly fallbackPolicy: Readonly<{ readonly mode: "DENY"; readonly alternatives: readonly [] }>;
   readonly deadline: Readonly<{ readonly maximumDurationMs: number }>;
@@ -884,10 +888,30 @@ export function createFinalRenderJobSubmission(
     });
   }));
   const projectBacked = source.projectBacked;
-  let projectRevisionRef: string | undefined;
+  let projectRevisionRef: RecorderRenderSourceSnapshot["projectRevisionRef"];
   if (projectBacked) {
-    projectRevisionRef = renderJobText(source.projectRevisionRef,
-      "sourceSnapshot.projectRevisionRef", 384);
+    const revisionReference = renderJobRecord(source.projectRevisionRef,
+      "sourceSnapshot.projectRevisionRef", ["objectType", "identity"]);
+    if (revisionReference.objectType !== "media.domain.project-revision") {
+      throw new ScenarioError("INVALID_SCENARIO", "sourceSnapshot.projectRevisionRef.objectType is invalid");
+    }
+    const revisionIdentity = renderJobRecord(revisionReference.identity,
+      "sourceSnapshot.projectRevisionRef.identity", ["tenantId", "projectId", "revisionId"]);
+    const revisionTenantId = renderJobText(revisionIdentity.tenantId,
+      "sourceSnapshot.projectRevisionRef.identity.tenantId", 128, RENDER_JOB_OPAQUE_ID);
+    if (revisionTenantId !== tenantId) {
+      throw new ScenarioError("INVALID_SCENARIO", "project revision tenant must match the authenticated tenant");
+    }
+    projectRevisionRef = Object.freeze({
+      objectType: "media.domain.project-revision",
+      identity: Object.freeze({
+        tenantId: revisionTenantId,
+        projectId: renderJobText(revisionIdentity.projectId,
+          "sourceSnapshot.projectRevisionRef.identity.projectId", 128, RENDER_JOB_OPAQUE_ID),
+        revisionId: renderJobText(revisionIdentity.revisionId,
+          "sourceSnapshot.projectRevisionRef.identity.revisionId", 128, RENDER_JOB_OPAQUE_ID),
+      }),
+    });
   } else if (Object.hasOwn(source, "projectRevisionRef")) {
     throw new ScenarioError("INVALID_SCENARIO", "unbacked source snapshots must omit projectRevisionRef");
   }
@@ -922,7 +946,6 @@ export function createFinalRenderJobSubmission(
   const purpose = input.purpose;
   const purposeRef = input.purposeRef;
   const destinationOptions = Object.freeze([]) as readonly [];
-  const noTypedInputs = Object.freeze([]) as readonly [];
   const submission: CanonicalFinalRenderJobSubmitRequest = {
     operationRef: RENDER_JOB_SUBMIT_OPERATION,
     operationVersion: 1,
@@ -939,7 +962,7 @@ export function createFinalRenderJobSubmission(
     }),
     parameters: Object.freeze({}),
     requestId,
-    typedInputs: noTypedInputs,
+    typedInputs: artifactVersionRefs,
     profile,
     fallbackPolicy: Object.freeze({ mode: "DENY" as const, alternatives: Object.freeze([]) as readonly [] }),
     deadline,

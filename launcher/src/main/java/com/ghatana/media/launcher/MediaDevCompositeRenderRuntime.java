@@ -1,14 +1,20 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.launcher.MediaDevCompositePlan.CaptionMode;
+import com.ghatana.media.launcher.MediaDevCompositePlan.Color;
+import com.ghatana.media.launcher.MediaDevCompositePlan.GapPolicy;
 import com.ghatana.media.launcher.MediaDevCompositePlan.Planned;
 import com.ghatana.media.launcher.MediaDevCompositePlan.Spec;
 import com.ghatana.media.launcher.MediaDevCompositePlan.Timed;
 import com.ghatana.media.launcher.MediaDevSpeechRuntime.SpeechRefusedException;
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBinding;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.VerifiedCaptionWebVttCompanion;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
@@ -20,10 +26,16 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptStart;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderPlanVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderProfileVersionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifactKind;
 import tools.jackson.databind.JsonNode;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.math.BigDecimal;
@@ -85,6 +97,9 @@ final class MediaDevCompositeRenderRuntime {
     static final String SPACE_RESERVE_ENV = "MEDIA_DEV_COMPOSITE_SPACE_RESERVE_BYTES";
     static final String MAX_SOURCE_ENV = "MEDIA_DEV_COMPOSITE_MAX_SOURCE_BYTES";
     static final String WORK_PREFIX = "media-dev-composite-";
+    static final int CANONICAL_AAC_BITRATE_BPS = 128_000;
+    private static final int GENERIC_AAC_BITRATE_BPS = 160_000;
+    private static final long CLAIM_FENCE_PROCESS_POLL_NANOS = Duration.ofMillis(100).toNanos();
     /**
      * Headroom kept below the requested ceiling when the sum is limited. The encoder (AAC) adds inter-sample overshoot after
      * the guard has measured the float mix; measured on the decoded master with ffmpeg ebur128=peak=true, a 0.1 dB margin
@@ -94,6 +109,9 @@ final class MediaDevCompositeRenderRuntime {
     /** The summed audio is measured and limited in memory (about 16 bytes per stereo sample frame); bounded accordingly. */
     static final double MAX_PEAK_GUARDED_SECONDS = 600.0;
     private static final Pattern WORK_DIR = Pattern.compile("^" + WORK_PREFIX + "(\\d+)-.*$");
+    private static final Pattern READBACK_WEBVTT_TIMING = Pattern.compile(
+            "^(?:(\\d{2,}):)?([0-5]\\d):([0-5]\\d)\\.(\\d{3})[ \\t]+-->[ \\t]+"
+                    + "(?:(\\d{2,}):)?([0-5]\\d):([0-5]\\d)\\.(\\d{3})(?:[ \\t](.*))?$");
     private static final Set<String> VIDEO_TYPES = Set.of("video/mp4", "video/quicktime", "video/webm", "video/x-matroska");
     private static final Set<String> AUDIO_TYPES = Set.of("audio/wav", "audio/x-wav", "audio/wave", "audio/mpeg",
             "audio/mp4", "audio/aac", "audio/flac", "audio/ogg");
@@ -147,8 +165,94 @@ final class MediaDevCompositeRenderRuntime {
         }
     }
 
+    /** Renderer-proven readback of one already registered local effect; it carries no upload or job mutation. */
+    record RevalidatedRenderOutputEvidence(
+            String requestId,
+            String requestFingerprint,
+            RenderPlanVersionRef resolvedPlan,
+            String sourceSnapshotId,
+            String sourceSnapshotDigest,
+            List<RenderSourceArtifactVersionRef> exactSourceVersionRefs,
+            RenderProfileVersionRef renderProfile,
+            String outputSlotId,
+            String sha256,
+            long sizeBytes,
+            Map<String, Object> verification,
+            Optional<VerifiedCaptionWebVttCompanion> captionCompanion) {
+        RevalidatedRenderOutputEvidence {
+            exactSourceVersionRefs = List.copyOf(exactSourceVersionRefs);
+            verification = Map.copyOf(verification);
+            captionCompanion = Objects.requireNonNull(captionCompanion, "captionCompanion");
+            if (sizeBytes < 1 || !sha256.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("revalidated output must bind its exact SHA-256 and byte size");
+            }
+            captionCompanion.ifPresent(companion -> {
+                if (!companion.playableOutputSha256().equals(sha256)
+                        || !companion.expectedOutputSlotRef().equals(outputSlotId)) {
+                    throw new IllegalArgumentException("revalidated companion does not bind the playable output slot and digest");
+                }
+            });
+        }
+    }
+
+    private record StagedReadbackFile(Path path, String sha256, long sizeBytes) { }
+
+    /**
+     * Bridges durable job-lease/deadline loss into process cancellation while retaining user-cancel identity.
+     * The store-backed fence is sampled immediately before each child starts and at most every 100 ms while it runs.
+     */
+    private static final class ClaimFencedCancellationToken implements BoundedProcessRunner.CancellationToken {
+        private final BoundedProcessRunner.CancellationSource userCancellation;
+        private final BooleanSupplier currentClaimFence;
+        private volatile boolean claimFenceLost;
+        private volatile RuntimeException claimFenceFailure;
+        private long lastFenceCheckNanos;
+        private boolean hasCheckedFence;
+
+        private ClaimFencedCancellationToken(
+                BoundedProcessRunner.CancellationSource userCancellation, BooleanSupplier currentClaimFence) {
+            this.userCancellation = userCancellation;
+            this.currentClaimFence = currentClaimFence;
+        }
+
+        @Override
+        public boolean isCancelled() {
+            if (userCancellation.isCancelled() || claimFenceLost || claimFenceFailure != null) return true;
+            if (!refreshFence(false)) return true;
+            return userCancellation.isCancelled();
+        }
+
+        private void checkBeforeProcess() {
+            if (!userCancellation.isCancelled() && !claimFenceLost && claimFenceFailure == null) refreshFence(true);
+            cancelled(this);
+        }
+
+        private boolean refreshFence(boolean force) {
+            if (userCancellation.isCancelled() || claimFenceLost || claimFenceFailure != null) return false;
+            long now = System.nanoTime();
+            if (!force && hasCheckedFence && now - lastFenceCheckNanos < CLAIM_FENCE_PROCESS_POLL_NANOS) return true;
+            lastFenceCheckNanos = now;
+            hasCheckedFence = true;
+            try {
+                if (currentClaimFence.getAsBoolean()) return true;
+                claimFenceLost = true;
+            } catch (RuntimeException unavailable) {
+                claimFenceFailure = unavailable;
+            }
+            return false;
+        }
+    }
+
     private record Probe(double durationSeconds, int width, int height, int channels, int sampleRate,
                          boolean hasVideo, boolean hasAudio) { }
+
+    private record CaptionSidecarCandidate(
+            Path file,
+            RequiredCompanionArtifact requirement,
+            String cueTimingDigest,
+            int cueCount,
+            String sha256,
+            long sizeBytes) { }
 
     /**
      * Verified, temporary MP4 bytes produced inside an already claimed LOCAL_RENDER attempt.
@@ -164,11 +268,14 @@ final class MediaDevCompositeRenderRuntime {
         private final Map<String, Object> verification;
         private final Built built;
         private final int cueCount;
+        private final Path captionCompanionFile;
+        private final VerifiedCaptionWebVttCompanion captionCompanion;
         private final AtomicBoolean closed = new AtomicBoolean();
 
         private VerifiedRenderOutput(Path workDirectory, Path outputFile, String requestKey,
                                      BoundedProcessRunner.CancellationSource cancellation, String sha256,
-                                     long sizeBytes, Map<String, Object> verification, Built built, int cueCount) {
+                                     long sizeBytes, Map<String, Object> verification, Built built, int cueCount,
+                                     Path captionCompanionFile, VerifiedCaptionWebVttCompanion captionCompanion) {
             this.workDirectory = workDirectory;
             this.outputFile = outputFile;
             this.requestKey = requestKey;
@@ -178,6 +285,8 @@ final class MediaDevCompositeRenderRuntime {
             this.verification = Map.copyOf(verification);
             this.built = built;
             this.cueCount = cueCount;
+            this.captionCompanionFile = captionCompanionFile;
+            this.captionCompanion = captionCompanion;
         }
 
         Path file() {
@@ -190,6 +299,50 @@ final class MediaDevCompositeRenderRuntime {
         long sizeBytes() { return sizeBytes; }
 
         Map<String, Object> verification() { return verification; }
+
+        Optional<VerifiedCaptionWebVttCompanion> captionCompanion() {
+            requireOpen();
+            return Optional.ofNullable(captionCompanion);
+        }
+
+        Path captionCompanionFile() {
+            requireOpen();
+            requireCaptionCompanion();
+            return captionCompanionFile;
+        }
+
+        byte[] captionCompanionBytes() {
+            requireOpen();
+            requireCaptionCompanion();
+            try {
+                byte[] bytes = Files.readAllBytes(captionCompanionFile);
+                if (bytes.length != captionCompanion.sizeBytes()
+                        || !HexFormat.of().formatHex(digest().digest(bytes)).equals(captionCompanion.sha256())) {
+                    throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException(
+                            "CAPTION_COMPANION_CHANGED_AFTER_VERIFICATION");
+                }
+                return bytes;
+            } catch (IOException failure) {
+                throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_COMPANION_UNAVAILABLE");
+            }
+        }
+
+        private void requireCaptionCompanion() {
+            if (captionCompanionFile == null || captionCompanion == null) {
+                throw new IllegalStateException("verified render output has no required caption companion");
+            }
+            try {
+                if (!Files.isRegularFile(captionCompanionFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        || Files.size(captionCompanionFile) != captionCompanion.sizeBytes()
+                        || !MediaDevCompositeRenderRuntime.sha256(captionCompanionFile)
+                                .equals(captionCompanion.sha256())) {
+                    throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException(
+                            "CAPTION_COMPANION_CHANGED_AFTER_VERIFICATION");
+                }
+            } catch (IOException failure) {
+                throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_COMPANION_UNAVAILABLE");
+            }
+        }
 
         private void requireOpen() {
             if (closed.get()) throw new IllegalStateException("verified render output is already closed");
@@ -235,6 +388,15 @@ final class MediaDevCompositeRenderRuntime {
     }
 
     Config config() { return config; }
+
+    /** Stable runtime-tool identity sourced from the configured executable, separate from the admitted profile digest. */
+    String rendererProviderVersion() {
+        String version = ffmpegVersion();
+        if ("unknown".equals(version) || !version.startsWith("ffmpeg version ")) {
+            throw new IllegalStateException("configured FFmpeg provider version is unknown");
+        }
+        return version;
+    }
 
     // ---------------------------------------------------------------- composition
 
@@ -347,9 +509,49 @@ final class MediaDevCompositeRenderRuntime {
     VerifiedRenderOutput renderVerifiedOutput(
             AttemptStart claim,
             RenderSubmissionSnapshot snapshot,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
+            BooleanSupplier currentClaimFence,
+            Supplier<CurrentRightsReadback> currentRightsReadback) {
+        return renderVerifiedOutput(claim, snapshot, ownerRequest, currentClaimFence, currentRightsReadback, () -> { });
+    }
+
+    VerifiedRenderOutput renderVerifiedOutput(
+            AttemptStart claim,
+            RenderSubmissionSnapshot snapshot,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
+            BooleanSupplier currentClaimFence,
+            Supplier<CurrentRightsReadback> currentRightsReadback,
+            Runnable beforeFirstMutatingEncoderDispatch) {
+        Objects.requireNonNull(ownerRequest, "ownerRequest");
+        Objects.requireNonNull(beforeFirstMutatingEncoderDispatch, "beforeFirstMutatingEncoderDispatch");
+        long effectiveOutputBudget = effectiveCanonicalOutputBudget(
+                snapshot, ownerRequest.maxOutputBytes(), config.maxOutputBytes());
+        Spec seedSpec = new Spec(2, 2, ownerRequest.frameRateNumerator(), GapPolicy.REFUSE, CaptionMode.MUX,
+                Color.NEUTRAL, List.of(), List.of());
+        Request request = new Request(ownerRequest.requestId(), ownerRequest.projectId(), ownerRequest.revisionId(),
+                ownerRequest.timelineId(), seedSpec, effectiveOutputBudget);
+        return renderVerifiedOutput(claim, snapshot, request, ownerRequest, currentClaimFence,
+                currentRightsReadback, beforeFirstMutatingEncoderDispatch);
+    }
+
+    VerifiedRenderOutput renderVerifiedOutput(
+            AttemptStart claim,
+            RenderSubmissionSnapshot snapshot,
             Request request,
             BooleanSupplier currentClaimFence,
             Supplier<CurrentRightsReadback> currentRightsReadback) {
+        return renderVerifiedOutput(claim, snapshot, request, null, currentClaimFence, currentRightsReadback,
+                () -> { });
+    }
+
+    private VerifiedRenderOutput renderVerifiedOutput(
+            AttemptStart claim,
+            RenderSubmissionSnapshot snapshot,
+            Request request,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
+            BooleanSupplier currentClaimFence,
+            Supplier<CurrentRightsReadback> currentRightsReadback,
+            Runnable beforeFirstMutatingEncoderDispatch) {
         Objects.requireNonNull(claim, "claim");
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(request, "request");
@@ -378,27 +580,336 @@ final class MediaDevCompositeRenderRuntime {
                 || !attempt.outputSlotId().equals(snapshot.outputSlotId())) {
             throw new IllegalArgumentException("verified render output requires the matching durable LOCAL_RENDER attempt");
         }
+        if (ownerRequest == null && MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID
+                .equals(snapshot.renderProfile().profileRef())) {
+            throw new IllegalArgumentException(
+                    "the canonical final-playable profile requires its owner-derived renderer request");
+        }
+        if (ownerRequest != null && request.maxOutputBytes() != effectiveCanonicalOutputBudget(
+                snapshot, ownerRequest.maxOutputBytes(), config.maxOutputBytes())) {
+            throw new IllegalArgumentException(
+                    "canonical output budget does not match the accepted execution bound and host/profile caps");
+        }
         requireCurrentRenderFence(currentClaimFence);
         requireCurrentRenderRights(claim, snapshot, currentRightsReadback);
         io.micrometer.core.instrument.Timer.Sample renderSample = runtime.startWorkflowStage();
         try {
-            PreparedRender prepared = prepare(running.tenantId(), running.principalId(), request);
+            PreparedRender prepared = prepare(running.tenantId(), running.principalId(), request, ownerRequest != null);
+            if (ownerRequest != null) validateOwnerRendererRequest(ownerRequest, snapshot, prepared);
             List<RenderSourceArtifactVersionRef> resolvedSourceRefs = exactSourceVersionRefs(running.tenantId(), prepared.sources());
             if (!resolvedSourceRefs.equals(snapshot.sourceSnapshot().artifactVersionRefs())) {
                 throw new IllegalArgumentException("verified render output sources do not match the accepted render snapshot");
             }
+            if (ownerRequest == null && !snapshot.requiredCompanionArtifacts().isEmpty()) {
+                throw new IllegalArgumentException(
+                        "an owner-derived renderer request is required for accepted companion artifacts");
+            }
+            RequiredCompanionArtifact captionCompanionRequirement = ownerRequest == null ? null
+                    : captionCompanionRequirement(snapshot, request, prepared.sources());
             requireCurrentRenderFence(currentClaimFence);
             requireCurrentRenderRights(claim, snapshot, currentRightsReadback);
+            AtomicBoolean dispatchMarkerCommitted = new AtomicBoolean();
+            Runnable beforeEncoderDispatch = () -> {
+                requireCurrentRenderFence(currentClaimFence);
+                requireCurrentRenderRights(claim, snapshot, currentRightsReadback);
+                if (dispatchMarkerCommitted.compareAndSet(false, true)) {
+                    beforeFirstMutatingEncoderDispatch.run();
+                }
+            };
             return produceVerifiedOutput(running.tenantId(), running.principalId(), request, prepared,
-                    currentClaimFence, () -> requireCurrentRenderRights(claim, snapshot, currentRightsReadback));
+                    currentClaimFence, beforeEncoderDispatch, captionCompanionRequirement, ownerRequest);
         } finally {
             runtime.stopWorkflowStage(renderSample,
                     com.ghatana.audiovideo.observability.MediaWorkflowMetrics.Stage.RENDER);
         }
     }
 
+    /**
+     * Revalidates already registered local output bytes without rendering, registering uploads, or changing job state.
+     * Source versions are resolved only to reconstruct the accepted profile's expected geometry and mapped cues.
+     */
+    RevalidatedRenderOutputEvidence revalidateRegisteredOutput(
+            RenderSubmissionSnapshot snapshot,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
+            String principalId,
+            Path registeredMp4,
+            Optional<Path> registeredCaptionVtt,
+            BooleanSupplier currentLeaseFence) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        Objects.requireNonNull(ownerRequest, "ownerRequest");
+        Objects.requireNonNull(registeredMp4, "registeredMp4");
+        Objects.requireNonNull(registeredCaptionVtt, "registeredCaptionVtt");
+        Objects.requireNonNull(currentLeaseFence, "currentLeaseFence");
+        if (!MediaCanonicalRecorderRenderPlanResolver.PROFILE_ID.equals(snapshot.renderProfile().profileRef())
+                || !snapshot.sourceSnapshot().projectBacked()
+                || !snapshot.sourceSnapshot().projectRevisionRef().equals(canonicalProjectRevisionRef(
+                        snapshot.resolvedPlan().tenantId(), ownerRequest.projectId(), ownerRequest.revisionId()))
+                || !snapshot.resolvedPlan().tenantId().equals(snapshot.sourceSnapshot().artifactVersionRefs().getFirst().tenantId())) {
+            throw new IllegalArgumentException("revalidation requires the exact accepted canonical project render snapshot");
+        }
+        long effectiveMaximumBytes = effectiveCanonicalOutputBudget(
+                snapshot, ownerRequest.maxOutputBytes(), config.maxOutputBytes());
+        Spec seedSpec = new Spec(2, 2, ownerRequest.frameRateNumerator(), GapPolicy.REFUSE, CaptionMode.MUX,
+                Color.NEUTRAL, List.of(), List.of());
+        Request verificationRequest = new Request(ownerRequest.requestId(), ownerRequest.projectId(),
+                ownerRequest.revisionId(), ownerRequest.timelineId(), seedSpec, effectiveMaximumBytes);
+        requireCurrentVerificationLease(currentLeaseFence);
+
+        String tenantId = snapshot.resolvedPlan().tenantId();
+        Revision revision = projects.revision(tenantId, principalId,
+                verificationRequest.projectId(), verificationRequest.revisionId());
+        TimelineSnapshot timeline = revision.timelines().stream()
+                .filter(candidate -> candidate.timelineId().equals(verificationRequest.timelineId()))
+                .findFirst().orElseThrow(() -> MediaDevCompositePlan.bad("timelineId", "TIMELINE_NOT_FOUND",
+                        "timeline is not part of the accepted project revision"));
+        Planned seedPlan = MediaDevCompositePlan.planCanonicalFinalPlayable(timeline, seedSpec,
+                new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()));
+        Map<String, Track> sourceTracks = new LinkedHashMap<>();
+        for (Track track : timeline.graph().tracks()) sourceTracks.put(track.trackId(), track);
+        List<Resolved> exactSources = resolve(tenantId, principalId, timeline, sourceTracks);
+        PreparedRender prepared = new PreparedRender(revision, timeline, seedPlan, exactSources, List.of(), "");
+        validateOwnerRendererRequest(ownerRequest, snapshot, prepared);
+        List<RenderSourceArtifactVersionRef> exactRefs = exactSourceVersionRefs(
+                tenantId, prepared.sources());
+        if (!exactRefs.equals(snapshot.sourceSnapshot().artifactVersionRefs())) {
+            throw new IllegalArgumentException("revalidation sources do not match the exact accepted render snapshot");
+        }
+        RequiredCompanionArtifact companionRequirement = captionCompanionRequirement(
+                snapshot, verificationRequest, prepared.sources());
+        if ((companionRequirement == null && registeredCaptionVtt.isPresent())
+                || (companionRequirement != null && registeredCaptionVtt.isEmpty())) {
+            throw new IllegalArgumentException(
+                    "registered caption sidecar presence does not match the accepted render snapshot");
+        }
+
+        Path work = null;
+        try {
+            requireCurrentVerificationLease(currentLeaseFence);
+            long sourceStageBytes = uniqueCanonicalProbeSources(prepared.sources()).stream()
+                    .mapToLong(source -> source.artifact().sizeBytes()).sum();
+            long registeredMp4Bytes = requireBoundedRegularFile(registeredMp4, effectiveMaximumBytes,
+                    "registered MP4");
+            long registeredVttBytes = registeredCaptionVtt.isPresent()
+                    ? requireBoundedRegularFile(registeredCaptionVtt.orElseThrow(), effectiveMaximumBytes,
+                            "registered WebVTT") : 0;
+            long demuxReadbackBytes = registeredVttBytes == 0 ? 0
+                    : Math.min(config.maxOutputBytes(), Math.max(1L << 20,
+                            Math.addExact(registeredVttBytes, 1L << 20)));
+            long requiredSpace = Math.addExact(Math.addExact(Math.addExact(Math.addExact(
+                    sourceStageBytes, registeredMp4Bytes), registeredVttBytes), demuxReadbackBytes),
+                    config.spaceReserveBytes());
+            long availableSpace = freeSpace.getAsLong();
+            if (availableSpace < requiredSpace) {
+                throw MediaDevCompositePlan.bad("limits.space", "RENDER_SPACE_BUDGET",
+                        "not enough free space to revalidate exact registered render files");
+            }
+            work = Files.createTempDirectory(config.tempRoot(), WORK_PREFIX + ProcessHandle.current().pid() + "-verify-");
+            Path readbackWork = work;
+            ClaimFencedCancellationToken leaseCancellation = new ClaimFencedCancellationToken(
+                    new BoundedProcessRunner.CancellationSource(), currentLeaseFence);
+            Map<String, Path> sourceFiles = new LinkedHashMap<>();
+            Map<String, Probe> sourceProbes = new LinkedHashMap<>();
+            int sourceIndex = 0;
+            for (Resolved source : uniqueCanonicalProbeSources(prepared.sources())) {
+                requireCurrentVerificationLease(currentLeaseFence);
+                Path staged = work.resolve("source-" + sourceIndex++ + extension(source));
+                stage(snapshot.resolvedPlan().tenantId(), principalId, source.artifact(), staged, leaseCancellation);
+                sourceFiles.put(ref(source), staged);
+                sourceProbes.put(ref(source), probe(staged, leaseCancellation));
+                requireCurrentVerificationLease(currentLeaseFence);
+            }
+            Spec exactSpec = exactOwnerGeometry(ownerRequest, prepared.sources(), sourceProbes);
+            Planned exactPlan = MediaDevCompositePlan.planCanonicalFinalPlayable(
+                    prepared.timeline(), exactSpec,
+                    new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()));
+            if (exactPlan.totalFrames() != ownerRequest.durationFrames()) {
+                throw new IllegalArgumentException("accepted render duration does not match the current exact timeline plan");
+            }
+            validateCanonicalProbeSources(exactPlan, prepared.sources(), sourceProbes, exactSpec, sourceFiles);
+            List<MediaDevWebVtt.Cue> cues = captions(tenantId, principalId,
+                    exactPlan, prepared.sources(), exactSpec, true).stream()
+                    .sorted(Comparator.comparingLong(MediaDevWebVtt.Cue::startMillis)
+                            .thenComparingLong(MediaDevWebVtt.Cue::endMillis)).toList();
+            if (companionRequirement != null && cues.isEmpty()) {
+                throw MediaDevCompositePlan.bad("composition.captions", "CAPTION_COMPANION_CUES_EMPTY",
+                        "the accepted caption sources produce no cues for the required companion");
+            }
+
+            StagedReadbackFile mp4 = stageRegisteredReadbackFile(registeredMp4,
+                    work.resolve("registered-output.mp4"), effectiveMaximumBytes, "registered MP4");
+            StagedReadbackFile vtt = registeredCaptionVtt.map(path -> {
+                try {
+                    return stageRegisteredReadbackFile(path, readbackWork.resolve("registered-caption.vtt"),
+                            effectiveMaximumBytes, "registered WebVTT");
+                } catch (IOException failure) {
+                    throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException(
+                            "REGISTERED_CAPTION_READBACK_FAILED");
+                }
+            }).orElse(null);
+            String expectedCueDigest = null;
+            if (vtt != null) {
+                requireCurrentVerificationLease(currentLeaseFence);
+                expectedCueDigest = cueTimingDigest(cues);
+                String sidecarCueDigest = readbackCueTimingDigest(vtt.path(), cues.size(), effectiveMaximumBytes);
+                if (!expectedCueDigest.equals(sidecarCueDigest)) {
+                    throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException(
+                            "CAPTION_SIDECAR_TIMING_MISMATCH");
+                }
+                requireCurrentVerificationLease(currentLeaseFence);
+            }
+            requireCurrentVerificationLease(currentLeaseFence);
+            Built expected = new Built(List.of(), "", !exactPlan.audio().isEmpty(),
+                    exactPlan.audio().isEmpty() ? 0 : CANONICAL_AAC_BITRATE_BPS, true, !cues.isEmpty(), false,
+                    config.preset(), exactPlan.audio().size(), null);
+            Map<String, Object> verification = verify(mp4.path(), exactSpec, exactPlan, expected,
+                    leaseCancellation, true);
+            requireCurrentVerificationLease(currentLeaseFence);
+
+            Optional<VerifiedCaptionWebVttCompanion> captionEvidence = Optional.empty();
+            if (vtt != null) {
+                CaptionSidecarCandidate sidecar = new CaptionSidecarCandidate(vtt.path(), companionRequirement,
+                        expectedCueDigest, cues.size(), vtt.sha256(), vtt.sizeBytes());
+                requireCurrentVerificationLease(currentLeaseFence);
+                captionEvidence = Optional.of(verifyCaptionCompanion(
+                        sidecar, mp4.sha256(), mp4.path(), work, leaseCancellation));
+                requireCurrentVerificationLease(currentLeaseFence);
+            }
+
+            requireReadbackUnchanged(registeredMp4, mp4, effectiveMaximumBytes, "registered MP4");
+            if (registeredCaptionVtt.isPresent()) {
+                requireReadbackUnchanged(registeredCaptionVtt.orElseThrow(), vtt,
+                        effectiveMaximumBytes, "registered WebVTT");
+            }
+            requireCurrentVerificationLease(currentLeaseFence);
+            return new RevalidatedRenderOutputEvidence(
+                    snapshot.requestId(), snapshot.requestFingerprint(), snapshot.resolvedPlan(),
+                    snapshot.sourceSnapshot().snapshotId(), snapshot.sourceSnapshot().snapshotDigest(), exactRefs,
+                    snapshot.renderProfile(), snapshot.outputSlotId(), mp4.sha256(), mp4.sizeBytes(),
+                    verification, captionEvidence);
+        } catch (IOException failure) {
+            requireCurrentVerificationLease(currentLeaseFence);
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException(
+                    "REGISTERED_RENDER_OUTPUT_READBACK_FAILED");
+        } catch (RuntimeException failure) {
+            requireCurrentVerificationLease(currentLeaseFence);
+            throw failure;
+        } finally {
+            deleteTree(work);
+        }
+    }
+
+    private static List<Resolved> uniqueCanonicalProbeSources(List<Resolved> sources) {
+        LinkedHashMap<String, Resolved> unique = new LinkedHashMap<>();
+        for (Resolved source : sources) {
+            if (source.kind() != TrackKind.VIDEO && source.kind() != TrackKind.OVERLAY) continue;
+            unique.putIfAbsent(ref(source), source);
+        }
+        return List.copyOf(unique.values());
+    }
+
+    private static void validateCanonicalProbeSources(
+            Planned planned, List<Resolved> sources, Map<String, Probe> probes, Spec spec, Map<String, Path> files) {
+        String creditClipId = planned.creditSlate() == null ? "" : planned.creditSlate().clip().clipId();
+        for (Resolved source : sources) {
+            if (source.kind() == TrackKind.VIDEO) {
+                Probe video = probes.get(ref(source));
+                if (video == null || !video.hasVideo()) {
+                    throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(source.clip(), "source"),
+                            "SOURCE_NOT_VIDEO", "the exact VIDEO source no longer probes as video");
+                }
+                trimRange(source.clip(), video);
+            } else if (source.kind() == TrackKind.OVERLAY) {
+                Probe credit = probes.get(ref(source));
+                if (!source.clip().clipId().equals(creditClipId) || credit == null
+                        || credit.width() != spec.width() || credit.height() != spec.height()) {
+                    throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(source.clip(), "source"),
+                            "CREDIT_SLATE_NOT_FULL_FRAME",
+                            "the exact CREDIT source must match the accepted output frame dimensions");
+                }
+                requireOpaqueFullFrameCredit(files.get(ref(source)), source.clip());
+            }
+        }
+    }
+
+    private static long requireBoundedRegularFile(Path file, long maximumBytes, String label) throws IOException {
+        if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException(label + " is missing or is not a regular non-symlink file");
+        }
+        long size = Files.size(file);
+        if (size < 1 || size > maximumBytes) {
+            throw new IllegalArgumentException(label + " is outside the accepted output byte bound");
+        }
+        return size;
+    }
+
+    private static StagedReadbackFile stageRegisteredReadbackFile(
+            Path source, Path target, long maximumBytes, String label) throws IOException {
+        long declaredSize = requireBoundedRegularFile(source, maximumBytes, label);
+        MessageDigest digest = digest();
+        long copied = 0;
+        try (var input = Files.newInputStream(source, java.nio.file.StandardOpenOption.READ,
+                     java.nio.file.LinkOption.NOFOLLOW_LINKS);
+             OutputStream output = new DigestOutputStream(Files.newOutputStream(target,
+                     java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE), digest)) {
+            byte[] buffer = new byte[64 * 1024];
+            while (true) {
+                int count = input.read(buffer);
+                if (count < 0) break;
+                copied = Math.addExact(copied, count);
+                if (copied > maximumBytes) {
+                    throw new IllegalArgumentException(label + " exceeds the accepted output byte bound");
+                }
+                output.write(buffer, 0, count);
+            }
+        }
+        String sha256 = HexFormat.of().formatHex(digest.digest());
+        if (copied != declaredSize || Files.size(source) != declaredSize
+                || !sha256.equals(sha256NoFollow(source))) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException(label + " changed while being staged");
+        }
+        return new StagedReadbackFile(target, sha256, copied);
+    }
+
+    private static void requireReadbackUnchanged(
+            Path source, StagedReadbackFile staged, long maximumBytes, String label) throws IOException {
+        long currentSize = requireBoundedRegularFile(source, maximumBytes, label);
+        if (currentSize != staged.sizeBytes() || !staged.sha256().equals(sha256NoFollow(source))) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException(
+                    label + " changed during revalidation");
+        }
+    }
+
+    private static String sha256NoFollow(Path file) throws IOException {
+        if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("revalidation input is not a regular non-symlink file");
+        }
+        MessageDigest digest = digest();
+        try (var input = Files.newInputStream(file, java.nio.file.StandardOpenOption.READ,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            byte[] buffer = new byte[64 * 1024];
+            while (true) {
+                int count = input.read(buffer);
+                if (count < 0) break;
+                digest.update(buffer, 0, count);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static void requireCurrentVerificationLease(BooleanSupplier fence) {
+        final boolean current;
+        try {
+            current = fence.getAsBoolean();
+        } catch (RuntimeException unavailable) {
+            throw new IllegalStateException("registered render output revalidation lease is unavailable", unavailable);
+        }
+        if (!current) {
+            throw new IllegalStateException("registered render output revalidation lease is stale or unavailable");
+        }
+    }
+
     private static List<RenderSourceArtifactVersionRef> exactSourceVersionRefs(String tenantId, List<Resolved> sources) {
-        LinkedHashSet<RenderSourceArtifactVersionRef> refs = new LinkedHashSet<>();
+        List<RenderSourceArtifactVersionRef> refs = new ArrayList<>(sources.size());
         for (Resolved source : sources) {
             refs.add(new RenderSourceArtifactVersionRef(tenantId, source.artifact().artifactId(),
                     source.artifact().versionId()));
@@ -406,7 +917,357 @@ final class MediaDevCompositeRenderRuntime {
         return List.copyOf(refs);
     }
 
+    private static String canonicalProjectRevisionRef(String tenantId, String projectId, String revisionId) {
+        return com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(Map.of(
+                "objectType", "media.domain.project-revision",
+                "identity", Map.of("tenantId", tenantId, "projectId", projectId, "revisionId", revisionId)));
+    }
+
+    /**
+     * All four output caps are immutable admission data except the current host cap. Keeping the persisted effective
+     * cap in the minimum prevents a later host configuration increase from widening an already accepted job.
+     */
+    static long effectiveCanonicalOutputBudget(
+            RenderSubmissionSnapshot snapshot, long profileMaximumBytes, long hostMaximumBytes) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        if (profileMaximumBytes < 1 || hostMaximumBytes < 1) {
+            throw new IllegalArgumentException("canonical profile and host output bounds must be positive");
+        }
+        Object rawBounds = snapshot.resolvedPurposeAndRightsDecisionRefs().get("renderExecutionBounds");
+        if (!(rawBounds instanceof Map<?, ?> bounds)) {
+            throw new IllegalArgumentException("accepted renderExecutionBounds are missing from the render snapshot");
+        }
+        long callerMaximum = exactPositiveLong(
+                bounds.get("maximumOutputBytes"), "renderExecutionBounds.maximumOutputBytes");
+        long persistedEffectiveMaximum = exactPositiveLong(
+                bounds.get("effectiveMaximumOutputBytes"), "renderExecutionBounds.effectiveMaximumOutputBytes");
+        return Math.min(Math.min(callerMaximum, persistedEffectiveMaximum),
+                Math.min(profileMaximumBytes, hostMaximumBytes));
+    }
+
+    private static long exactPositiveLong(Object rawValue, String field) {
+        final long value;
+        try {
+            if (rawValue instanceof Byte || rawValue instanceof Short
+                    || rawValue instanceof Integer || rawValue instanceof Long) {
+                value = ((Number) rawValue).longValue();
+            } else if (rawValue instanceof java.math.BigInteger integer) {
+                value = integer.longValueExact();
+            } else if (rawValue instanceof BigDecimal decimal) {
+                value = decimal.longValueExact();
+            } else {
+                throw new IllegalArgumentException(field + " must be an exact integer byte count");
+            }
+        } catch (ArithmeticException outsideRange) {
+            throw new IllegalArgumentException(field + " must be an exact integer byte count", outsideRange);
+        }
+        if (value < 1) throw new IllegalArgumentException(field + " must be positive");
+        return value;
+    }
+
+    private static RequiredCompanionArtifact captionCompanionRequirement(
+            RenderSubmissionSnapshot snapshot, Request request, List<Resolved> sources) {
+        List<RenderSourceArtifactVersionRef> exactCaptionSources = sources.stream()
+                .filter(source -> source.kind() == TrackKind.CAPTION)
+                .map(source -> new RenderSourceArtifactVersionRef(snapshot.resolvedPlan().tenantId(),
+                        source.artifact().artifactId(), source.artifact().versionId()))
+                .toList();
+        List<RequiredCompanionArtifact> requirements = snapshot.requiredCompanionArtifacts();
+        if (exactCaptionSources.isEmpty()) {
+            if (!requirements.isEmpty()) {
+                throw new IllegalArgumentException("render snapshot requires a caption companion without caption sources");
+            }
+            return null;
+        }
+        if (requirements.size() != 1) {
+            throw new IllegalArgumentException("render snapshot must require exactly one caption companion for caption sources");
+        }
+        RequiredCompanionArtifact requirement = requirements.getFirst();
+        if (requirement.kind() != RequiredCompanionArtifactKind.CAPTION_WEBVTT_SIDECAR
+                || !requirement.expectedOutputSlotRef().equals(snapshot.outputSlotId())
+                || !requirement.exactOrderedCaptionSourceVersionRefs().equals(exactCaptionSources)) {
+            throw new IllegalArgumentException("caption companion requirement does not match the exact ordered caption sources");
+        }
+        if (!request.spec().captions().mux()) {
+            throw MediaDevCompositePlan.bad("composition.captions", "CAPTION_COMPANION_REQUIRES_MUX",
+                    "caption sources in the canonical final-playable profile must be muxed into mov_text");
+        }
+        return requirement;
+    }
+
+    private void validateOwnerRendererRequest(
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
+            RenderSubmissionSnapshot snapshot,
+            PreparedRender prepared) {
+        if (!ownerRequest.requestId().equals(snapshot.requestId())
+                || !ownerRequest.projectId().equals(prepared.revision().projectId())
+                || !ownerRequest.revisionId().equals(prepared.revision().revisionId())
+                || !ownerRequest.timelineId().equals(prepared.timeline().timelineId())
+                || !ownerRequest.timelineSemanticVersionId().equals(prepared.timeline().semanticVersionId())
+                || !ownerRequest.exactTimelineSnapshot().equals(prepared.timeline())
+                || !ownerRequest.profile().version().equals(snapshot.renderProfile())
+                || ownerRequest.frameRateNumerator() != 30 || ownerRequest.frameRateDenominator() != 1
+                || ownerRequest.durationFrames() != prepared.planned().totalFrames()
+                || ownerRequest.maxOutputBytes() < 1
+                || !ownerRequest.outputSlotId().equals(snapshot.outputSlotId())
+                || ownerRequest.profile().outputSlots().size() != 1
+                || !ownerRequest.profile().outputSlots().getFirst().slotId().equals(ownerRequest.outputSlotId())
+                || !"final-playable-recording".equals(ownerRequest.profile().outputSlots().getFirst().kind())) {
+            throw new IllegalArgumentException("owner-derived renderer request does not match the exact accepted plan and profile");
+        }
+        List<MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource> expectedSources = roleBoundSources(
+                snapshot.resolvedPlan().tenantId(), prepared.timeline());
+        if (!expectedSources.equals(ownerRequest.orderedSourceClips())) {
+            throw new IllegalArgumentException("owner-derived source roles do not match the exact timeline snapshot");
+        }
+        List<RenderSourceArtifactVersionRef> expectedCaptionSources = expectedSources.stream()
+                .filter(source -> source.role() == MediaCanonicalRecorderRenderPlanResolver.SourceRole.CAPTION)
+                .map(MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource::sourceVersion).toList();
+        List<MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource> expectedCaptionClips = expectedSources.stream()
+                .filter(source -> source.role() == MediaCanonicalRecorderRenderPlanResolver.SourceRole.CAPTION).toList();
+        if (!expectedCaptionClips.equals(ownerRequest.exactOrderedCaptionClipRefs())
+                || ownerRequest.captionSidecarRequired() != !expectedCaptionSources.isEmpty()) {
+            throw new IllegalArgumentException("owner-derived caption sidecar requirement does not match exact caption clips");
+        }
+        var plannedCredit = prepared.planned().creditSlate();
+        var ownerCredit = ownerRequest.creditSlate();
+        if (plannedCredit == null || !ownerCredit.clipId().equals(plannedCredit.clip().clipId())
+                || !ownerCredit.sourceVersion().equals(new RenderSourceArtifactVersionRef(
+                        snapshot.resolvedPlan().tenantId(), plannedCredit.clip().source().artifactId(),
+                        plannedCredit.clip().source().artifactVersionId()))
+                || !ownerCredit.storyStart().equals(plannedCredit.clip().storyStart())
+                || !ownerCredit.storyEnd().equals(plannedCredit.clip().storyStart()
+                        .plus(plannedCredit.clip().storyDuration()))
+                || !ownerCredit.fullFrame() || !ownerCredit.opaque()) {
+            throw new IllegalArgumentException("owner-derived CREDIT binding does not match the exact planned final slate");
+        }
+    }
+
+    private static List<MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource> roleBoundSources(
+            String tenantId, TimelineSnapshot timeline) {
+        Map<String, Track> tracks = new LinkedHashMap<>();
+        for (Track track : timeline.graph().tracks()) tracks.put(track.trackId(), track);
+        List<MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource> sources = new ArrayList<>();
+        for (Clip clip : timeline.graph().clips()) {
+            Track track = tracks.get(clip.trackId());
+            MediaCanonicalRecorderRenderPlanResolver.SourceRole role = switch (track.kind()) {
+                case VIDEO -> MediaCanonicalRecorderRenderPlanResolver.SourceRole.CAPTURE;
+                case AUDIO -> MediaCanonicalRecorderRenderPlanResolver.SourceRole.NARRATION;
+                case CAPTION -> MediaCanonicalRecorderRenderPlanResolver.SourceRole.CAPTION;
+                case OVERLAY -> {
+                    if (track.semanticRole() != com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackSemanticRole.CREDIT) {
+                        throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "trackId"),
+                                "TRACK_ROLE_NOT_ADMITTED", "the canonical final-playable profile admits only CREDIT OVERLAY clips");
+                    }
+                    yield MediaCanonicalRecorderRenderPlanResolver.SourceRole.CREDIT;
+                }
+            };
+            sources.add(new MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource(role, clip.clipId(), clip.sceneId(),
+                    clip.trackId(), new RenderSourceArtifactVersionRef(tenantId, clip.source().artifactId(),
+                    clip.source().artifactVersionId()), clip.sourceIn(), clip.sourceOut(), clip.storyStart(),
+                    clip.storyStart().plus(clip.storyDuration())));
+        }
+        return List.copyOf(sources);
+    }
+
+    private Spec exactOwnerGeometry(
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
+            List<Resolved> sources,
+            Map<String, Probe> probes) {
+        List<Probe> videoProbes = sources.stream().filter(source -> source.kind() == TrackKind.VIDEO)
+                .map(source -> probes.get(ref(source))).toList();
+        if (videoProbes.isEmpty()) {
+            throw MediaDevCompositePlan.bad("timeline.clips", "TIMELINE_NO_VIDEO",
+                    "the canonical final-playable profile requires VIDEO source versions");
+        }
+        Probe first = videoProbes.getFirst();
+        int width = first.width();
+        int height = first.height();
+        if (!first.hasVideo() || width < 2 || height < 2 || width > 1920 || height > 1080
+                || width % 2 != 0 || height % 2 != 0) {
+            throw MediaDevCompositePlan.bad("timeline.videoSources", "VIDEO_GEOMETRY_NOT_ADMITTED",
+                    "selected VIDEO source dimensions must be uniform, even, and within the DEV render profile");
+        }
+        for (Probe probe : videoProbes) {
+            if (!probe.hasVideo() || probe.width() != width || probe.height() != height) {
+                throw MediaDevCompositePlan.bad("timeline.videoSources", "VIDEO_GEOMETRY_NOT_ADMITTED",
+                        "selected VIDEO source versions must have one exact shared geometry; cropping or stretching is unsupported");
+            }
+        }
+        return new Spec(width, height, ownerRequest.frameRateNumerator(), GapPolicy.REFUSE, CaptionMode.MUX,
+                Color.NEUTRAL, List.of(), List.of());
+    }
+
+    private CaptionSidecarCandidate prepareCaptionSidecar(
+            Path work, List<MediaDevWebVtt.Cue> cues, RequiredCompanionArtifact requirement, long maxBytes)
+            throws IOException {
+        if (cues.isEmpty()) {
+            throw MediaDevCompositePlan.bad("composition.captions", "CAPTION_COMPANION_CUES_EMPTY",
+                    "caption sources produced no cues for the required mov_text track and WebVTT companion");
+        }
+        Path file = work.resolve("caption-companion.vtt");
+        writeWebVtt(file, cues);
+        long size = Files.size(file);
+        if (size < 1 || size > maxBytes) {
+            throw MediaDevCompositePlan.bad("composition.captions", "CAPTION_COMPANION_SIZE_LIMIT",
+                    "the required WebVTT companion exceeds the render output budget");
+        }
+        String digest = sha256(file);
+        String cueDigest = cueTimingDigest(cues);
+        if (!cueDigest.equals(readbackCueTimingDigest(file, cues.size(), size))) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_SIDECAR_TIMING_MISMATCH");
+        }
+        return new CaptionSidecarCandidate(file, requirement, cueDigest, cues.size(), digest, size);
+    }
+
+    private VerifiedCaptionWebVttCompanion verifyCaptionCompanion(
+            CaptionSidecarCandidate sidecar, String playableDigest, Path mp4, Path work,
+            BoundedProcessRunner.CancellationToken cancellation) throws IOException {
+        checkBeforeProcess(cancellation);
+        Path demuxed = work.resolve("muxed-caption-readback.vtt");
+        long readbackLimit = Math.min(config.maxOutputBytes(), Math.max(1L << 20, sidecar.sizeBytes() + (1L << 20)));
+        BoundedProcessRunner.Result decoded = BoundedProcessRunner.run(List.of(config.ffmpeg().toString(), "-nostdin",
+                "-hide_banner", "-loglevel", "error", "-y", "-i", mp4.toString(), "-map", "0:s:0",
+                "-c:s", "webvtt", "-f", "webvtt", demuxed.toString()), work, Map.of(), Duration.ofSeconds(60),
+                1 << 16, 1 << 16, cancellation, demuxed, readbackLimit);
+        cancelled(cancellation);
+        if (!decoded.succeeded()) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_FAILED");
+        }
+        String decodedDigest = readbackCueTimingDigest(demuxed, sidecar.cueCount(), readbackLimit);
+        if (!sidecar.cueTimingDigest().equals(decodedDigest)) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_MISMATCH");
+        }
+        return new VerifiedCaptionWebVttCompanion(
+                sidecar.requirement().kind(), sidecar.requirement().expectedOutputSlotRef(),
+                sidecar.requirement().exactOrderedCaptionSourceVersionRefs(), sidecar.requirement().timingBinding(),
+                MediaRecorderRenderContracts.CAPTION_CUE_TIMING_SCHEMA_ID, sidecar.cueTimingDigest(),
+                sidecar.cueCount(), "text/vtt", sidecar.sha256(), playableDigest, sidecar.sizeBytes());
+    }
+
+    private static void writeWebVtt(Path target, List<MediaDevWebVtt.Cue> cues) throws IOException {
+        try (var writer = Files.newBufferedWriter(target, StandardCharsets.UTF_8)) {
+            writer.write("WEBVTT\n\n");
+            for (MediaDevWebVtt.Cue cue : cues) {
+                writer.write(stamp(cue.startMillis(), '.'));
+                writer.write(" --> ");
+                writer.write(stamp(cue.endMillis(), '.'));
+                writer.write('\n');
+                writer.write(cue.text());
+                writer.write("\n\n");
+            }
+        }
+    }
+
+    private static String cueTimingDigest(List<MediaDevWebVtt.Cue> cues) {
+        MessageDigest digest = digest();
+        digest.update((byte) '[');
+        for (int index = 0; index < cues.size(); index++) {
+            if (index > 0) digest.update((byte) ',');
+            updateCueDigest(digest, index, cues.get(index));
+        }
+        digest.update((byte) ']');
+        return "sha256:" + HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static String readbackCueTimingDigest(Path vtt, int expectedCueCount, long maximumBytes) throws IOException {
+        if (!Files.isRegularFile(vtt, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || Files.size(vtt) < 1 || Files.size(vtt) > maximumBytes) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_SIZE_INVALID");
+        }
+        MessageDigest digest = digest();
+        digest.update((byte) '[');
+        int cueCount = 0;
+        try (var reader = Files.newBufferedReader(vtt, StandardCharsets.UTF_8)) {
+            String header = reader.readLine();
+            if (header != null && header.startsWith("\ufeff")) header = header.substring(1);
+            if (header == null || !header.startsWith("WEBVTT")) {
+                throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_INVALID");
+            }
+            String line;
+            while ((line = reader.readLine()) != null && !line.isEmpty()) { }
+            while ((line = reader.readLine()) != null) {
+                if (line.isEmpty()) continue;
+                String timing = line;
+                java.util.regex.Matcher matcher = READBACK_WEBVTT_TIMING.matcher(timing);
+                if (!matcher.matches()) {
+                    timing = reader.readLine();
+                    if (timing == null) {
+                        throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_INVALID");
+                    }
+                    matcher = READBACK_WEBVTT_TIMING.matcher(timing);
+                }
+                if (!matcher.matches() || matcher.group(9) != null && !matcher.group(9).isBlank()) {
+                    throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_INVALID");
+                }
+                long start = readbackMillis(matcher, 1);
+                long end = readbackMillis(matcher, 5);
+                if (end <= start || cueCount >= expectedCueCount) {
+                    throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_MISMATCH");
+                }
+                StringBuilder text = new StringBuilder();
+                String cueText;
+                while ((cueText = reader.readLine()) != null && !cueText.isEmpty()) {
+                    if (cueText.length() > MediaDevWebVtt.MAX_LINE_CHARS) {
+                        throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_INVALID");
+                    }
+                    int nextLength = text.length() + cueText.length() + (text.isEmpty() ? 0 : 1);
+                    if (nextLength > MediaDevWebVtt.MAX_CUE_TEXT_CHARS) {
+                        throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_INVALID");
+                    }
+                    if (text.length() > 0) text.append('\n');
+                    text.append(cueText);
+                }
+                if (text.isEmpty()) {
+                    throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_INVALID");
+                }
+                if (cueCount > 0) digest.update((byte) ',');
+                updateCueDigest(digest, cueCount, new MediaDevWebVtt.Cue(start, end, text.toString()));
+                cueCount++;
+                if (cueText == null) break;
+            }
+        }
+        digest.update((byte) ']');
+        if (cueCount != expectedCueCount) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_MISMATCH");
+        }
+        return "sha256:" + HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static void updateCueDigest(MessageDigest digest, int index, MediaDevWebVtt.Cue cue) {
+        RationalTime start = new RationalTime(cue.startMillis(), 1000, 1, Clock.STORY);
+        RationalTime end = new RationalTime(cue.endMillis(), 1000, 1, Clock.STORY);
+        Map<String, Object> value = Map.of(
+                "cueOrder", index,
+                "storyStart", Map.of("ticks", Long.toString(start.ticks()),
+                        "rateNumerator", Long.toString(start.rateNumerator()),
+                        "rateDenominator", Long.toString(start.rateDenominator()), "clock", start.clock().name()),
+                "storyEnd", Map.of("ticks", Long.toString(end.ticks()),
+                        "rateNumerator", Long.toString(end.rateNumerator()),
+                        "rateDenominator", Long.toString(end.rateDenominator()), "clock", end.clock().name()),
+                "text", cue.text());
+        digest.update(com.ghatana.media.runtime.MediaJobRequestFingerprint.canonicalJson(value)
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static long readbackMillis(java.util.regex.Matcher matcher, int group) {
+        try {
+            long hours = matcher.group(group) == null ? 0 : Long.parseLong(matcher.group(group));
+            if (hours > 10_000) throw new ArithmeticException("caption cue time exceeds the renderer limit");
+            long minutes = Math.addExact(Math.multiplyExact(hours, 60), Long.parseLong(matcher.group(group + 1)));
+            long seconds = Math.addExact(Math.multiplyExact(minutes, 60), Long.parseLong(matcher.group(group + 2)));
+            return Math.addExact(Math.multiplyExact(seconds, 1000), Long.parseLong(matcher.group(group + 3)));
+        } catch (NumberFormatException | ArithmeticException invalid) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_TIMING_READBACK_INVALID");
+        }
+    }
+
     private PreparedRender prepare(String tenantId, String principalId, Request request) {
+        return prepare(tenantId, principalId, request, false);
+    }
+
+    private PreparedRender prepare(String tenantId, String principalId, Request request,
+                                   boolean canonicalFinalPlayableProfile) {
         Revision revision = projects.revision(tenantId, principalId, request.projectId(), request.revisionId());
         TimelineSnapshot timeline = revision.timelines().stream()
                 .filter(snapshot -> snapshot.timelineId().equals(request.timelineId())).findFirst()
@@ -416,11 +1277,13 @@ final class MediaDevCompositeRenderRuntime {
             throw MediaDevCompositePlan.bad("limits.maxOutputBytes", "RENDER_OUTPUT_BUDGET_EXCEEDED",
                     "maxOutputBytes must be within [1, " + config.maxOutputBytes() + "]");
         }
-        Planned planned = MediaDevCompositePlan.plan(timeline, request.spec(),
-                new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()));
+        MediaDevCompositePlan.Limits limits = new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds());
+        Planned planned = canonicalFinalPlayableProfile
+                ? MediaDevCompositePlan.planCanonicalFinalPlayable(timeline, request.spec(), limits)
+                : MediaDevCompositePlan.plan(timeline, request.spec(), limits);
         Map<String, Track> tracks = new LinkedHashMap<>();
         for (Track track : timeline.graph().tracks()) tracks.put(track.trackId(), track);
-        List<Resolved> sources = resolve(tenantId, principalId, planned, tracks);
+        List<Resolved> sources = resolve(tenantId, principalId, timeline, tracks);
         // Rights are checked for every distinct exact version on every call, a replay included.
         List<String> evidence = new ArrayList<>();
         Set<String> checked = new LinkedHashSet<>();
@@ -448,12 +1311,9 @@ final class MediaDevCompositeRenderRuntime {
         return new PreparedRender(revision, timeline, planned, sources, evidence, fingerprint);
     }
 
-    private List<Resolved> resolve(String tenantId, String principalId, Planned planned, Map<String, Track> tracks) {
-        List<Clip> ordered = new ArrayList<>();
-        for (var segment : planned.video()) if (!segment.black()) ordered.add(segment.clip());
-        for (Timed overlay : planned.overlays()) ordered.add(overlay.clip());
-        ordered.addAll(planned.audio());
-        ordered.addAll(planned.captions());
+    private List<Resolved> resolve(String tenantId, String principalId, TimelineSnapshot timeline,
+                                   Map<String, Track> tracks) {
+        List<Clip> ordered = timeline.graph().clips();
         List<Resolved> resolved = new ArrayList<>();
         long total = 0;
         for (Clip clip : ordered) {
@@ -517,11 +1377,29 @@ final class MediaDevCompositeRenderRuntime {
     private VerifiedRenderOutput produceVerifiedOutput(
             String tenantId, String principalId, Request request, PreparedRender prepared,
             BooleanSupplier currentClaimFence, Runnable beforeEncoderDispatch) {
+        return produceVerifiedOutput(tenantId, principalId, request, prepared, currentClaimFence,
+                beforeEncoderDispatch, null);
+    }
+
+    private VerifiedRenderOutput produceVerifiedOutput(
+            String tenantId, String principalId, Request request, PreparedRender prepared,
+            BooleanSupplier currentClaimFence, Runnable beforeEncoderDispatch,
+            RequiredCompanionArtifact captionCompanionRequirement) {
+        return produceVerifiedOutput(tenantId, principalId, request, prepared, currentClaimFence,
+                beforeEncoderDispatch, captionCompanionRequirement, null);
+    }
+
+    private VerifiedRenderOutput produceVerifiedOutput(
+            String tenantId, String principalId, Request request, PreparedRender prepared,
+            BooleanSupplier currentClaimFence, Runnable beforeEncoderDispatch,
+            RequiredCompanionArtifact captionCompanionRequirement,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest) {
         Spec spec = request.spec();
         Planned planned = prepared.planned();
         List<Resolved> sources = prepared.sources();
         String key = tenantId + "\u0000" + principalId + "\u0000" + request.requestId();
         BoundedProcessRunner.CancellationSource cancellation = new BoundedProcessRunner.CancellationSource();
+        ClaimFencedCancellationToken processCancellation = new ClaimFencedCancellationToken(cancellation, currentClaimFence);
         if (inFlight.putIfAbsent(key, cancellation) != null) {
             throw new SpeechRefusedException(409, "REQUEST_IN_PROGRESS",
                     "the same requestId is already rendering in this process; retry the same requestId");
@@ -533,7 +1411,10 @@ final class MediaDevCompositeRenderRuntime {
             for (Resolved source : sources) staged += source.artifact().sizeBytes();
             long audioScratch = planned.audio().isEmpty() ? 0
                     : 2L * (planned.totalFrames() * MediaDevCompositePlan.AUDIO_RATE * 8L / spec.fps() + 1);
-            long required = staged + audioScratch + request.maxOutputBytes() + config.spaceReserveBytes();
+            long companionScratch = captionCompanionRequirement == null ? 0
+                    : Math.addExact(request.maxOutputBytes(), 1L << 20);
+            long required = Math.addExact(Math.addExact(Math.addExact(staged, audioScratch),
+                    Math.addExact(request.maxOutputBytes(), companionScratch)), config.spaceReserveBytes());
             long free = freeSpace.getAsLong();
             if (free < required) {
                 throw MediaDevCompositePlan.bad("limits.space", "RENDER_SPACE_BUDGET",
@@ -541,7 +1422,7 @@ final class MediaDevCompositeRenderRuntime {
                                 + " bytes needed, " + free + " available); nothing was staged");
             }
             work = Files.createTempDirectory(config.tempRoot(), WORK_PREFIX + ProcessHandle.current().pid() + "-");
-            cancelled(cancellation);
+            cancelled(processCancellation);
             Map<String, Path> files = new LinkedHashMap<>();
             Map<String, Probe> probes = new LinkedHashMap<>();
             int index = 0;
@@ -549,26 +1430,37 @@ final class MediaDevCompositeRenderRuntime {
                 String ref = source.artifact().artifactId() + "@" + source.artifact().versionId();
                 if (files.containsKey(ref) || source.kind() == TrackKind.CAPTION) continue;
                 Path file = work.resolve("src-" + (index++) + extension(source));
-                stage(tenantId, principalId, source.artifact(), file);
+                stage(tenantId, principalId, source.artifact(), file, processCancellation);
                 files.put(ref, file);
-                probes.put(ref, probe(file, cancellation));
-                cancelled(cancellation);
+                probes.put(ref, probe(file, processCancellation));
+                cancelled(processCancellation);
             }
-            validateSources(planned, sources, probes, request.spec());
-            List<MediaDevWebVtt.Cue> cues = captions(tenantId, principalId, planned, sources, request.spec());
-            cancelled(cancellation);
-            if (!planned.audio().isEmpty()) {
-                beforeEncoderDispatch.run();
-                requireCurrentRenderFence(currentClaimFence);
+            if (ownerRequest != null) {
+                spec = exactOwnerGeometry(ownerRequest, sources, probes);
+                request = new Request(request.requestId(), request.projectId(), request.revisionId(), request.timelineId(),
+                        spec, request.maxOutputBytes(), request.annotations());
+                planned = MediaDevCompositePlan.planCanonicalFinalPlayable(prepared.timeline(), spec,
+                        new MediaDevCompositePlan.Limits(config.maxClips(), config.maxSeconds()));
+                if (planned.totalFrames() != ownerRequest.durationFrames()) {
+                    throw new IllegalArgumentException("owner duration frames do not match the exact VIDEO sequence");
+                }
             }
-            AudioMix mix = mixAudio(request, planned, sources, files, probes, work, cancellation);
-            Built built = build(request, planned, sources, files, probes, cues, work, mix);
+            validateSources(planned, sources, probes, spec, files);
+            List<MediaDevWebVtt.Cue> cues = captions(tenantId, principalId, planned, sources, spec);
+            if (ownerRequest != null) {
+                cues = cues.stream().sorted(Comparator.comparingLong(MediaDevWebVtt.Cue::startMillis)
+                        .thenComparingLong(MediaDevWebVtt.Cue::endMillis)).toList();
+            }
+            cancelled(processCancellation);
+            CaptionSidecarCandidate captionSidecar = captionCompanionRequirement == null ? null
+                    : prepareCaptionSidecar(work, cues, captionCompanionRequirement, request.maxOutputBytes());
+            AudioMix mix = mixAudio(
+                    request, planned, sources, files, probes, work, processCancellation, beforeEncoderDispatch);
+            Built built = build(request, planned, sources, files, probes, cues, work, mix, ownerRequest != null);
             Path output = work.resolve("out.mp4");
-            beforeEncoderDispatch.run();
-            requireCurrentRenderFence(currentClaimFence);
-            run(built.command(), work, output, request.maxOutputBytes(), cancellation);
-            cancelled(cancellation);
-            Map<String, Object> measured = verify(output, request.spec(), planned, built, cancellation);
+            run(built.command(), work, output, request.maxOutputBytes(), processCancellation, beforeEncoderDispatch);
+            cancelled(processCancellation);
+            Map<String, Object> measured = verify(output, spec, planned, built, processCancellation, ownerRequest != null);
             if (!Files.isRegularFile(output, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("NO_OUTPUT");
             }
@@ -577,9 +1469,12 @@ final class MediaDevCompositeRenderRuntime {
                 throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("OUTPUT_SIZE_OUT_OF_RANGE");
             }
             String outputDigest = sha256(output);
-            cancelled(cancellation);
+            cancelled(processCancellation);
+            VerifiedCaptionWebVttCompanion verifiedCaptionCompanion = captionSidecar == null ? null
+                    : verifyCaptionCompanion(captionSidecar, outputDigest, output, work, processCancellation);
             VerifiedRenderOutput result = new VerifiedRenderOutput(
-                    work, output, key, cancellation, outputDigest, sizeBytes, measured, built, cues.size());
+                    work, output, key, cancellation, outputDigest, sizeBytes, measured, built, cues.size(),
+                    captionSidecar == null ? null : captionSidecar.file(), verifiedCaptionCompanion);
             outputOwnsWorkspace = true;
             return result;
         } catch (IOException failure) {
@@ -652,7 +1547,45 @@ final class MediaDevCompositeRenderRuntime {
     int inFlightCount() { return inFlight.size(); }
 
     private static void cancelled(BoundedProcessRunner.CancellationToken token) {
-        if (token.isCancelled()) throw new SpeechRefusedException(409, "RENDER_CANCELLED",
+        if (!token.isCancelled()) return;
+        if (token instanceof ClaimFencedCancellationToken fenced) {
+            if (fenced.userCancellation.isCancelled()) throw renderCancelled();
+            if (fenced.claimFenceFailure != null) {
+                throw new IllegalStateException(
+                        "render attempt fence became unavailable during active FFmpeg/FFprobe work",
+                        fenced.claimFenceFailure);
+            }
+            if (fenced.claimFenceLost) {
+                throw new IllegalStateException("render attempt fence is stale during active FFmpeg/FFprobe work");
+            }
+        }
+        throw renderCancelled();
+    }
+
+    private static void checkBeforeProcess(BoundedProcessRunner.CancellationToken token) {
+        if (token instanceof ClaimFencedCancellationToken fenced) fenced.checkBeforeProcess();
+        else cancelled(token);
+    }
+
+    private static OutputStream cancellationCheckingOutputStream(
+            OutputStream delegate, BoundedProcessRunner.CancellationToken cancellation) {
+        return new java.io.FilterOutputStream(delegate) {
+            @Override public void write(int value) throws IOException {
+                cancelled(cancellation);
+                out.write(value);
+                cancelled(cancellation);
+            }
+
+            @Override public void write(byte[] bytes, int offset, int length) throws IOException {
+                cancelled(cancellation);
+                out.write(bytes, offset, length);
+                cancelled(cancellation);
+            }
+        };
+    }
+
+    private static SpeechRefusedException renderCancelled() {
+        return new SpeechRefusedException(409, "RENDER_CANCELLED",
                 "the render was cancelled; the encoder was stopped and nothing was registered");
     }
 
@@ -666,10 +1599,18 @@ final class MediaDevCompositeRenderRuntime {
     }
 
     private void stage(String tenantId, String principalId, MediaArtifact artifact, Path file) throws IOException {
+        stage(tenantId, principalId, artifact, file, BoundedProcessRunner.CancellationToken.NEVER);
+    }
+
+    private void stage(String tenantId, String principalId, MediaArtifact artifact, Path file,
+                       BoundedProcessRunner.CancellationToken cancellation) throws IOException {
         MessageDigest digest = digest();
-        try (OutputStream out = new DigestOutputStream(Files.newOutputStream(file), digest)) {
+        try (OutputStream out = cancellationCheckingOutputStream(
+                new DigestOutputStream(Files.newOutputStream(file), digest), cancellation)) {
+            cancelled(cancellation);
             runtime.copyArtifactContent(tenantId, principalId, artifact.artifactId(), artifact.version(), out,
                     config.maxSourceBytes()).orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+            cancelled(cancellation);
         }
         if (!HexFormat.of().formatHex(digest.digest()).equals(artifact.sha256())) {
             throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("SOURCE_DIGEST_MISMATCH");
@@ -679,11 +1620,15 @@ final class MediaDevCompositeRenderRuntime {
     // ---------------------------------------------------------------- probing and validation
 
     private Probe probe(Path file, BoundedProcessRunner.CancellationToken cancellation) throws IOException {
+        checkBeforeProcess(cancellation);
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(List.of(config.ffprobe().toString(), "-v", "error",
                 "-show_entries", "stream=codec_type,width,height,channels,sample_rate,duration:format=duration",
                 "-of", "json", file.toString()), file.getParent(), Map.of(), Duration.ofSeconds(30), 1 << 20, 1 << 16,
                 cancellation, null, 0);
-        if (result.end() == BoundedProcessRunner.End.CANCELLED) cancelled(() -> true);
+        cancelled(cancellation);
+        if (result.end() == BoundedProcessRunner.End.CANCELLED) {
+            throw renderCancelled();
+        }
         if (!result.succeeded()) {
             throw new SpeechRefusedException(422, "SOURCE_NOT_DECODABLE", "a source could not be probed by FFprobe");
         }
@@ -724,8 +1669,8 @@ final class MediaDevCompositeRenderRuntime {
         }
     }
 
-    private void validateSources(Planned planned, List<Resolved> sources, Map<String, Probe> probes, Spec spec) {
-        List<Timed> overlayTimes = planned.overlays();
+    private void validateSources(Planned planned, List<Resolved> sources, Map<String, Probe> probes, Spec spec,
+                                 Map<String, Path> files) {
         for (Resolved source : sources) {
             Probe probe = probes.get(source.artifact().artifactId() + "@" + source.artifact().versionId());
             Clip clip = source.clip();
@@ -746,22 +1691,56 @@ final class MediaDevCompositeRenderRuntime {
                     trimRange(clip, probe);
                 }
                 case OVERLAY -> {
-                    int i = overlayIndex(spec, clip.clipId());
-                    var placement = spec.overlays().get(i);
-                    if (probe.width() < 1 || probe.height() < 1) {
-                        throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"), "SOURCE_NOT_DECODABLE",
-                                "the overlay image could not be decoded");
-                    }
-                    if (placement.x() + probe.width() > spec.width() || placement.y() + probe.height() > spec.height()) {
-                        throw MediaDevCompositePlan.bad("composition.overlays[" + i + "]", "OVERLAY_OUT_OF_FRAME",
-                                "the " + probe.width() + "x" + probe.height() + " graphic at (" + placement.x() + ","
-                                        + placement.y() + ") does not fit the " + spec.width() + "x" + spec.height() + " frame");
+                    if (planned.creditSlate() != null
+                            && planned.creditSlate().clip().clipId().equals(clip.clipId())) {
+                        if (probe.width() != spec.width() || probe.height() != spec.height()) {
+                            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"),
+                                    "CREDIT_SLATE_NOT_FULL_FRAME",
+                                    "the CREDIT source must exactly match the full output frame dimensions");
+                        }
+                        requireOpaqueFullFrameCredit(files.get(ref(source)), clip);
+                    } else {
+                        int i = overlayIndex(spec, clip.clipId());
+                        var placement = spec.overlays().get(i);
+                        if (probe.width() < 1 || probe.height() < 1) {
+                            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"), "SOURCE_NOT_DECODABLE",
+                                    "the overlay image could not be decoded");
+                        }
+                        if (placement.x() + probe.width() > spec.width() || placement.y() + probe.height() > spec.height()) {
+                            throw MediaDevCompositePlan.bad("composition.overlays[" + i + "]", "OVERLAY_OUT_OF_FRAME",
+                                    "the " + probe.width() + "x" + probe.height() + " graphic at (" + placement.x() + ","
+                                            + placement.y() + ") does not fit the " + spec.width() + "x" + spec.height() + " frame");
+                        }
                     }
                 }
                 case CAPTION -> { }
             }
         }
-        Objects.requireNonNull(overlayTimes);
+    }
+
+    private static void requireOpaqueFullFrameCredit(Path file, Clip clip) {
+        final BufferedImage image;
+        try {
+            image = ImageIO.read(file.toFile());
+        } catch (IOException | RuntimeException unreadable) {
+            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"),
+                    "CREDIT_SLATE_NOT_DECODABLE", "the exact CREDIT image source is not decodable");
+        }
+        if (image == null) {
+            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"),
+                    "CREDIT_SLATE_NOT_DECODABLE", "the exact CREDIT image source is not decodable");
+        }
+        if (image.getColorModel().hasAlpha()) {
+            int width = image.getWidth();
+            int height = image.getHeight();
+            int[] pixels = image.getRGB(0, 0, width, height, null, 0, width);
+            for (int pixel : pixels) {
+                if ((pixel >>> 24) != 0xff) {
+                    throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"),
+                            "CREDIT_SLATE_NOT_OPAQUE", "the CREDIT image must be fully opaque");
+                }
+            }
+        }
     }
 
     private static void trimRange(Clip clip, Probe probe) {
@@ -784,6 +1763,11 @@ final class MediaDevCompositeRenderRuntime {
     /** Cues mapped onto the story clock (whole milliseconds), in clip order. */
     private List<MediaDevWebVtt.Cue> captions(String tenantId, String principalId, Planned planned, List<Resolved> sources,
                                               Spec spec) {
+        return captions(tenantId, principalId, planned, sources, spec, false);
+    }
+
+    private List<MediaDevWebVtt.Cue> captions(String tenantId, String principalId, Planned planned, List<Resolved> sources,
+                                              Spec spec, boolean verifyExactSourceDigest) {
         List<MediaDevWebVtt.Cue> mapped = new ArrayList<>();
         for (Resolved source : sources) {
             if (source.kind() != TrackKind.CAPTION) continue;
@@ -796,6 +1780,10 @@ final class MediaDevCompositeRenderRuntime {
                         "CAPTION_TIME_NOT_CENTISECOND_EXACT", "burned captions need centisecond-exact clip times");
             }
             byte[] bytes = support.read(tenantId, principalId, source.artifact());
+            if (verifyExactSourceDigest
+                    && !HexFormat.of().formatHex(digest().digest(bytes)).equals(source.artifact().sha256())) {
+                throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("CAPTION_SOURCE_DIGEST_MISMATCH");
+            }
             List<MediaDevWebVtt.Cue> cues;
             try {
                 cues = MediaDevWebVtt.parse(bytes);
@@ -834,11 +1822,13 @@ final class MediaDevCompositeRenderRuntime {
     private record AudioMix(Path file, double preTruePeakDbtp, double postTruePeakDbtp, double maxGainReductionDb,
                             long limitedFrames, boolean limiterApplied, double internalCeilingDbtp) { }
 
-    private record Built(List<String> command, String filterGraphSha256, boolean audio, boolean subtitles, boolean burned,
-                         String preset, int audioClipCount, AudioMix audioMix) { }
+    private record Built(List<String> command, String filterGraphSha256, boolean audio, int audioBitRateBps,
+                         boolean canonicalFinalPlayableProfile, boolean subtitles, boolean burned, String preset,
+                         int audioClipCount, AudioMix audioMix) { }
 
     private Built build(Request request, Planned planned, List<Resolved> sources, Map<String, Path> files,
-                        Map<String, Probe> probes, List<MediaDevWebVtt.Cue> cues, Path work, AudioMix mix)
+                        Map<String, Probe> probes, List<MediaDevWebVtt.Cue> cues, Path work, AudioMix mix,
+                        boolean canonicalFinalPlayableProfile)
             throws IOException {
         Spec spec = request.spec();
         int fps = spec.fps();
@@ -898,6 +1888,21 @@ final class MediaDevCompositeRenderRuntime {
             graph.add(current + "ass=filename=" + ass + "[vburn]");
             current = "[vburn]";
         }
+        if (planned.creditSlate() != null) {
+            Timed credit = planned.creditSlate();
+            Resolved source = byClip.get(credit.clip().clipId());
+            inputs.addAll(List.of("-loop", "1", "-framerate", Integer.toString(fps), "-t", totalDecimal, "-i",
+                    files.get(ref(source)).toString()));
+            String fullFrame = "[credit-full-frame]";
+            String next = "[vcredit]";
+            // The canonical CREDIT source is already checked as exact-size and opaque. It replaces the entire
+            // frame window; it does not consume a caller-supplied OVERLAY placement or opacity.
+            graph.add("[" + input++ + ":v]format=rgb24" + fullFrame);
+            graph.add(current + fullFrame + "overlay=x=0:y=0:format=auto:enable='gte(t,"
+                    + halfFrame(credit.startFrame(), fps) + ")*lt(t," + halfFrame(credit.endFrame(), fps)
+                    + ")':eof_action=pass" + next);
+            current = next;
+        }
         graph.add(current + "null[vfinal]");
         // ---- audio: the peak-guarded float mix of the AUDIO tracks, read as one raw input (see mixAudio) ----
         boolean audio = !planned.audio().isEmpty();
@@ -927,14 +1932,18 @@ final class MediaDevCompositeRenderRuntime {
         command.addAll(List.of("-c:v", "libx264", "-preset", config.preset(), "-crf", "18", "-pix_fmt", "yuv420p",
                 "-r", Integer.toString(fps), "-fps_mode", "cfr", "-frames:v", Long.toString(planned.totalFrames()),
                 "-threads", "2"));
-        if (audio) command.addAll(List.of("-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"));
+        int audioBitRateBps = audio ? (canonicalFinalPlayableProfile
+                ? CANONICAL_AAC_BITRATE_BPS : GENERIC_AAC_BITRATE_BPS) : 0;
+        if (audio) command.addAll(List.of("-c:a", "aac", "-b:a", (audioBitRateBps / 1000) + "k",
+                "-ar", "48000", "-ac", "2"));
         if (subtitles) command.addAll(List.of("-c:s", "mov_text", "-metadata:s:s:0", "language=und"));
         command.addAll(List.of("-movflags", "+faststart", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a",
                 "+bitexact", "-metadata", "comment=media.dev.composite-render request=" + request.requestId(),
                 "-fs", Long.toString(request.maxOutputBytes()), work.resolve("out.mp4").toString()));
         Objects.requireNonNull(totalSeconds);
-        return new Built(List.copyOf(command), MediaDevProjectRenderRuntime.sha256Hex(script), audio, subtitles, burned,
-                config.preset(), planned.audio().size(), audio ? mix : null);
+        return new Built(List.copyOf(command), MediaDevProjectRenderRuntime.sha256Hex(script), audio,
+                audioBitRateBps, canonicalFinalPlayableProfile, subtitles, burned, config.preset(),
+                planned.audio().size(), audio ? mix : null);
     }
 
     // ---------------------------------------------------------------- audio peak policy
@@ -945,8 +1954,8 @@ final class MediaDevCompositeRenderRuntime {
      * refuses it with 422 COMPOSITE_AUDIO_CLIPS. Returns null when there are no AUDIO clips.
      */
     private AudioMix mixAudio(Request request, Planned planned, List<Resolved> sources, Map<String, Path> files,
-                              Map<String, Probe> probes, Path work, BoundedProcessRunner.CancellationSource cancellation)
-            throws IOException {
+                              Map<String, Probe> probes, Path work, BoundedProcessRunner.CancellationToken cancellation,
+                              Runnable beforeEncoderDispatch) throws IOException {
         if (planned.audio().isEmpty()) return null;
         Spec spec = request.spec();
         if ((double) planned.totalFrames() / spec.fps() > MAX_PEAK_GUARDED_SECONDS) {
@@ -957,7 +1966,8 @@ final class MediaDevCompositeRenderRuntime {
         for (Resolved source : sources) byClip.put(source.clip().clipId(), source);
         Path raw = work.resolve("audio-mix.f32");
         long bound = (planned.totalFrames() * MediaDevCompositePlan.AUDIO_RATE * 8L / spec.fps()) + (1L << 20);
-        run(audioMixCommand(planned, spec, byClip, files, probes, work, raw), work, raw, bound, cancellation);
+        run(audioMixCommand(planned, spec, byClip, files, probes, work, raw), work, raw, bound, cancellation,
+                beforeEncoderDispatch);
         cancelled(cancellation);
         int frames;
         double[] left;
@@ -1102,12 +2112,17 @@ final class MediaDevCompositeRenderRuntime {
     // ---------------------------------------------------------------- execution and verification
 
     private void run(List<String> command, Path work, Path output, long maxOutputBytes,
-                     BoundedProcessRunner.CancellationSource cancellation) throws IOException {
+                     BoundedProcessRunner.CancellationToken cancellation,
+                     Runnable beforeEncoderDispatch) throws IOException {
+        checkBeforeProcess(cancellation);
+        beforeEncoderDispatch.run();
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(command, work, Map.of(), config.timeout(), 8192, 65_536,
                 cancellation, output, maxOutputBytes);
+        cancelled(cancellation);
         switch (result.end()) {
-            case CANCELLED -> throw new SpeechRefusedException(409, "RENDER_CANCELLED",
-                    "the render was cancelled; the encoder was stopped and nothing was registered");
+            case CANCELLED -> {
+                throw renderCancelled();
+            }
             case TIMED_OUT -> throw new MediaDevProjectRenderRuntime.RenderTimeoutException();
             case WATCHED_FILE_TOO_LARGE -> throw new SpeechRefusedException(422, "RENDER_OUTPUT_BUDGET_EXCEEDED",
                     "the encoded output exceeded the " + maxOutputBytes + " byte budget; the encoder was stopped and "
@@ -1126,13 +2141,18 @@ final class MediaDevCompositeRenderRuntime {
     }
 
     private Map<String, Object> verify(Path output, Spec spec, Planned planned, Built built,
-                                       BoundedProcessRunner.CancellationToken cancellation) throws IOException {
+                                       BoundedProcessRunner.CancellationToken cancellation,
+                                       boolean requireIndependentDecode) throws IOException {
+        checkBeforeProcess(cancellation);
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(List.of(config.ffprobe().toString(), "-v", "error",
                 "-count_frames", "-show_entries",
                 "stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,nb_read_frames,duration,channels,"
-                        + "sample_rate:format=duration,format_name", "-of", "json", output.toString()), output.getParent(),
+                        + "sample_rate,bit_rate:format=duration,format_name", "-of", "json", output.toString()), output.getParent(),
                 Map.of(), Duration.ofSeconds(60), 1 << 20, 1 << 16, cancellation, null, 0);
-        if (!result.succeeded()) throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("OUTPUT_NOT_PROBEABLE");
+        cancelled(cancellation);
+        if (!result.succeeded()) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("OUTPUT_NOT_PROBEABLE");
+        }
         JsonNode root = MediaDevDubSupport.JSON.readTree(result.stdout());
         JsonNode video = null, audio = null, subtitle = null;
         int videoStreams = 0, audioStreams = 0, subtitleStreams = 0;
@@ -1147,7 +2167,9 @@ final class MediaDevCompositeRenderRuntime {
         long frames = planned.totalFrames();
         double expected = (double) frames / spec.fps();
         double formatDuration = number(root.path("format").path("duration"));
-        boolean ok = videoStreams == 1 && "h264".equals(video.path("codec_name").asString(""))
+        long audioBitRateBps = 0;
+        String formatName = root.path("format").path("format_name").asString("");
+        boolean ok = formatName.contains("mp4") && videoStreams == 1 && "h264".equals(video.path("codec_name").asString(""))
                 && "yuv420p".equals(video.path("pix_fmt").asString("")) && video.path("width").asInt(0) == spec.width()
                 && video.path("height").asInt(0) == spec.height()
                 && (spec.fps() + "/1").equals(video.path("r_frame_rate").asString(""))
@@ -1157,21 +2179,47 @@ final class MediaDevCompositeRenderRuntime {
         double audioDuration = 0;
         if (ok && built.audio()) {
             audioDuration = number(audio.path("duration"));
+            audioBitRateBps = Math.round(number(audio.path("bit_rate")));
             ok = "aac".equals(audio.path("codec_name").asString("")) && audio.path("channels").asInt(0) == 2
                     && (int) number(audio.path("sample_rate")) == MediaDevCompositePlan.AUDIO_RATE
+                    && (!built.canonicalFinalPlayableProfile()
+                            || built.audioBitRateBps() == CANONICAL_AAC_BITRATE_BPS)
                     && Math.abs(audioDuration - expected) <= 0.05;
         }
         if (ok && built.subtitles()) ok = "mov_text".equals(subtitle.path("codec_name").asString(""));
         if (!ok) throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("OUTPUT_VERIFICATION_FAILED");
+        if (requireIndependentDecode) verifyIndependentDecode(output, cancellation);
         Map<String, Object> measured = new LinkedHashMap<>();
+        measured.put("profileProbePassed", true);
+        measured.put("independentDecodePassed", requireIndependentDecode);
+        measured.put("formatName", formatName);
         measured.put("videoCodec", "h264");
         measured.put("audioCodec", built.audio() ? "aac" : "none");
+        if (built.audio() && built.canonicalFinalPlayableProfile()) {
+            measured.put("audioEncoderTargetBitRateBps", built.audioBitRateBps());
+            measured.put("audioBitRateTargetEvidence", "ffmpeg-command:-b:a");
+            if (audioBitRateBps > 0) measured.put("audioStreamBitRateBps", audioBitRateBps);
+        }
         measured.put("subtitleCodec", built.subtitles() ? "mov_text" : "none");
         measured.put("videoFrameCount", frames);
         measured.put("formatDurationSeconds", formatDuration);
         measured.put("audioDurationSeconds", audioDuration);
         measured.put("expectedDurationSeconds", expected);
         return measured;
+    }
+
+    /** Performs a separate complete audio/video decode with errors promoted to a nonzero exit. */
+    private void verifyIndependentDecode(Path output, BoundedProcessRunner.CancellationToken cancellation)
+            throws IOException {
+        checkBeforeProcess(cancellation);
+        BoundedProcessRunner.Result decoded = BoundedProcessRunner.run(List.of(config.ffmpeg().toString(),
+                        "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-i", output.toString(),
+                        "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-"), output.getParent(), Map.of(),
+                config.timeout(), 1 << 16, 1 << 16, cancellation, null, 0);
+        cancelled(cancellation);
+        if (!decoded.succeeded()) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("OUTPUT_INDEPENDENT_DECODE_FAILED");
+        }
     }
 
     private String ffmpegVersion() {
@@ -1181,8 +2229,12 @@ final class MediaDevCompositeRenderRuntime {
             BoundedProcessRunner.Result result = BoundedProcessRunner.run(List.of(config.ffmpeg().toString(), "-version"),
                     config.tempRoot(), Map.of(), Duration.ofSeconds(10), 4096, 4096, BoundedProcessRunner.CancellationToken.NEVER,
                     null, 0);
-            String first = new String(result.stdout(), StandardCharsets.UTF_8).lines().findFirst().orElse("unknown");
-            ffmpegVersion = first.length() > 120 ? first.substring(0, 120) : first;
+            String first = result.succeeded()
+                    ? new String(result.stdout(), StandardCharsets.UTF_8).lines().findFirst().orElse("unknown")
+                    : "unknown";
+            ffmpegVersion = first.startsWith("ffmpeg version ")
+                    ? (first.length() > 120 ? first.substring(0, 120) : first)
+                    : "unknown";
         } catch (IOException unavailable) {
             ffmpegVersion = "unknown";
         }

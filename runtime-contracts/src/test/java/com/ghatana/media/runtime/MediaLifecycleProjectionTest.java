@@ -118,6 +118,13 @@ class MediaLifecycleProjectionTest {
     }
 
     @Test
+    void persistedDispatchMarkerProjectsAsDispatchedWithoutCollapsingToIntentOrRunning() {
+        assertThat(MediaLifecycleProjection.projectAttempt(
+                attempt(JobAttemptStatus.DISPATCHED, 1), AttemptFacts.none()))
+                .isEqualTo(LogicalAttemptStatus.DISPATCHED);
+    }
+
+    @Test
     void cancelRequestedAppliesOnlyToActiveAttempts() {
         assertThat(MediaLifecycleProjection.projectAttempt(
                 attempt(JobAttemptStatus.RUNNING, 1),

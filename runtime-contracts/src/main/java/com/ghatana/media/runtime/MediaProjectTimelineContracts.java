@@ -10,6 +10,7 @@ public final class MediaProjectTimelineContracts {
 
     public enum Clock { SOURCE_PRESENTATION, STORY }
     public enum TrackKind { VIDEO, AUDIO, CAPTION, OVERLAY }
+    public enum TrackSemanticRole { CREDIT }
     public enum SourceEligibility { ELIGIBLE, REVOKED, UNKNOWN }
 
     /** Exact non-negative time point. Rates are ticks per second and are normalized. */
@@ -98,12 +99,19 @@ public final class MediaProjectTimelineContracts {
         }
     }
 
-    public record Track(String trackId, String sceneId, TrackKind kind, int order) {
+    public record Track(String trackId, String sceneId, TrackKind kind, int order, TrackSemanticRole semanticRole) {
+        public Track(String trackId, String sceneId, TrackKind kind, int order) {
+            this(trackId, sceneId, kind, order, null);
+        }
+
         public Track {
             trackId = requiredOpaqueId(trackId, "trackId");
             sceneId = requiredOpaqueId(sceneId, "sceneId");
             Objects.requireNonNull(kind, "kind");
             if (order < 0) throw new IllegalArgumentException("track order must be non-negative");
+            if (semanticRole != null && kind != TrackKind.OVERLAY) {
+                throw new IllegalArgumentException("track semanticRole is supported only on OVERLAY tracks");
+            }
         }
     }
 

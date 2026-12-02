@@ -6,6 +6,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackSemanticRole;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -117,11 +118,20 @@ final class MediaDevCompositePlan {
         long endFrame() { return startFrame + frames; }
     }
 
-    record Planned(List<Segment> video, List<Timed> overlays, List<Clip> audio, List<Clip> captions, long totalFrames) { }
+    record Planned(List<Segment> video, List<Timed> overlays, List<Clip> audio, List<Clip> captions,
+                   long totalFrames, Timed creditSlate) { }
 
     private MediaDevCompositePlan() { }
 
     static Planned plan(TimelineSnapshot timeline, Spec spec, Limits limits) {
+        return plan(timeline, spec, limits, false);
+    }
+
+    static Planned planCanonicalFinalPlayable(TimelineSnapshot timeline, Spec spec, Limits limits) {
+        return plan(timeline, spec, limits, true);
+    }
+
+    private static Planned plan(TimelineSnapshot timeline, Spec spec, Limits limits, boolean requireCreditSlate) {
         Map<String, Track> tracks = new LinkedHashMap<>();
         for (Track track : timeline.graph().tracks()) tracks.put(track.trackId(), track);
         List<Clip> clips = timeline.graph().clips();
@@ -133,10 +143,34 @@ final class MediaDevCompositePlan {
         List<Clip> overlay = new ArrayList<>();
         List<Clip> audio = new ArrayList<>();
         List<Clip> caption = new ArrayList<>();
+        List<Track> creditTracks = timeline.graph().tracks().stream()
+                .filter(track -> track.semanticRole() == TrackSemanticRole.CREDIT).toList();
+        Track creditTrack = null;
+        Clip creditClip = null;
+        if (requireCreditSlate) {
+            if (creditTracks.isEmpty()) {
+                throw bad("timeline.tracks", "CREDIT_SLATE_REQUIRED",
+                        "the final-playable profile requires one OVERLAY track with semanticRole CREDIT");
+            }
+            if (creditTracks.size() != 1) {
+                throw bad("timeline.tracks", "CREDIT_SLATE_DUPLICATE",
+                        "the final-playable profile requires exactly one CREDIT track");
+            }
+            creditTrack = creditTracks.getFirst();
+            String creditTrackId = creditTrack.trackId();
+            List<Clip> creditClips = clips.stream().filter(clip -> clip.trackId().equals(creditTrackId)).toList();
+            if (creditClips.size() != 1) {
+                throw bad("timeline.tracks[" + creditTrack.trackId() + "]", "CREDIT_SLATE_CLIP_REQUIRED",
+                        "the CREDIT track must contain exactly one clip");
+            }
+            creditClip = creditClips.getFirst();
+        }
         for (Clip clip : clips) {
             switch (tracks.get(clip.trackId()).kind()) {
                 case VIDEO -> video.add(clip);
-                case OVERLAY -> overlay.add(clip);
+                case OVERLAY -> {
+                    if (!requireCreditSlate || !clip.trackId().equals(creditTrack.trackId())) overlay.add(clip);
+                }
                 case AUDIO -> audio.add(clip);
                 case CAPTION -> caption.add(clip);
             }
@@ -178,6 +212,18 @@ final class MediaDevCompositePlan {
         if ((double) total / spec.fps() > limits.maxSeconds()) {
             throw bad("timeline", "RENDER_DURATION_BUDGET",
                     "the timeline is longer than the " + limits.maxSeconds() + " s duration budget");
+        }
+        Timed creditSlate = null;
+        if (creditClip != null) {
+            long creditStart = frames(creditClip.storyStart(), spec.fps(), path(creditClip, "storyStart"));
+            long creditFrames = frames(creditClip.storyDuration(), spec.fps(), path(creditClip, "storyDuration"));
+            long requiredCreditFrames = Math.multiplyExact(5L, spec.fps());
+            if (total < requiredCreditFrames || creditFrames != requiredCreditFrames
+                    || creditStart != total - requiredCreditFrames) {
+                throw bad(path(creditClip, "storyStart"), "CREDIT_SLATE_INTERVAL_INVALID",
+                        "the CREDIT clip must cover exactly the final five STORY seconds of the video sequence");
+            }
+            creditSlate = new Timed(creditClip, creditStart, creditFrames);
         }
         // ---- overlays (frame-grid, same-track overlap refused) ----
         List<Timed> overlays = new ArrayList<>();
@@ -255,7 +301,7 @@ final class MediaDevCompositePlan {
                 throw bad("composition.audio[" + i + "].clipId", "COMPOSITION_CLIP_DUPLICATE", "audio clip has two gains");
             }
         }
-        return new Planned(segments, overlays, audio, caption, total);
+        return new Planned(segments, overlays, audio, caption, total, creditSlate);
     }
 
     // ---- helpers shared with the runtime ----

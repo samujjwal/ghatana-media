@@ -260,7 +260,7 @@ export async function runHeadlessApiExample({ env = process.env, fetchImpl = fet
       correlationId: randomUUID(),
       artifactId: artifact.artifactId,
       jobType: "TRANSCODE",
-      providerHint: "local-diagnostic",
+      providerHint: "local-ffmpeg-transcode",
       parameters: {},
       idempotencyKey: randomUUID(),
     });

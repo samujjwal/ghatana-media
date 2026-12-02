@@ -681,6 +681,79 @@ class MediaDevProjectTimelineHttpTest {
     }
 
     @Test
+    void devTimelinePersistsCreditRoleOnlyOnOverlayTracks() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-project-credit-role-");
+        MediaRuntime mediaRuntime = runtime(root);
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        HttpServer server = server(mediaRuntime, projectRuntime);
+        try {
+            String base = base(server);
+            String projectId = createProject(base, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, "Credit role");
+            String initialRevisionId = (String) object(read(send(base, "GET", "/dev/v1/projects/" + projectId,
+                    null, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true).body()).get("currentRevision")).get("revisionId");
+            HttpResponse<String> timeline = send(base, "POST", "/dev/v1/projects/" + projectId + "/timelines",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", initialRevisionId,
+                            "timelineId", "timeline-credit", "requestId", "timeline-credit-create")),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(timeline.statusCode()).as(timeline.body()).isEqualTo(201);
+            String timelineRevisionId = (String) object(read(timeline.body()).get("revision")).get("revisionId");
+
+            HttpResponse<String> edit = send(base, "POST",
+                    "/dev/v1/projects/" + projectId + "/timelines/timeline-credit/edits",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", timelineRevisionId,
+                            "requestId", "timeline-credit-tracks",
+                            "edits", List.of(
+                                    Map.of("type", "addScene", "sceneId", "scene-credit", "order", 0),
+                                    Map.of("type", "addTrack", "trackId", "credit-track", "sceneId", "scene-credit",
+                                            "trackKind", "OVERLAY", "order", 0, "semanticRole", "CREDIT"),
+                                    Map.of("type", "addTrack", "trackId", "generic-overlay", "sceneId", "scene-credit",
+                                            "trackKind", "OVERLAY", "order", 1)))),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(edit.statusCode()).as(edit.body()).isEqualTo(201);
+            Map<String, Object> editRevision = object(read(edit.body()).get("revision"));
+            String editRevisionId = (String) editRevision.get("revisionId");
+            HttpResponse<String> reopened = send(base, "GET",
+                    "/dev/v1/projects/" + projectId + "/revisions/" + editRevisionId,
+                    null, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(reopened.statusCode()).as(reopened.body()).isEqualTo(200);
+            Map<String, Object> graph = object(object(((List<?>) object(read(reopened.body()).get("revision"))
+                    .get("timelines")).getFirst()).get("graph"));
+            List<?> tracks = (List<?>) graph.get("tracks");
+            assertThat(object(tracks.get(0))).containsEntry("kind", "OVERLAY")
+                    .containsEntry("semanticRole", "CREDIT");
+            assertThat(object(tracks.get(1))).containsEntry("kind", "OVERLAY");
+            assertThat(object(tracks.get(1)).get("semanticRole")).isNull();
+
+            String editPath = "/dev/v1/projects/" + projectId + "/timelines/timeline-credit/edits";
+            HttpResponse<String> unknownRole = send(base, "POST", editPath,
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", editRevisionId,
+                            "requestId", "timeline-credit-unknown-role",
+                            "edits", List.of(Map.of("type", "addTrack", "trackId", "unknown-role",
+                                    "sceneId", "scene-credit", "trackKind", "OVERLAY", "order", 2,
+                                    "semanticRole", "TITLE")))),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(unknownRole.statusCode()).isEqualTo(400);
+            assertThat(unknownRole.body()).contains("INVALID_REQUEST");
+
+            HttpResponse<String> wrongKind = send(base, "POST", editPath,
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", editRevisionId,
+                            "requestId", "timeline-credit-wrong-kind",
+                            "edits", List.of(Map.of("type", "addTrack", "trackId", "audio-credit",
+                                    "sceneId", "scene-credit", "trackKind", "AUDIO", "order", 2,
+                                    "semanticRole", "CREDIT")))),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(wrongKind.statusCode()).isEqualTo(400);
+            assertThat(wrongKind.body()).contains("INVALID_REQUEST");
+            assertThat(object(read(send(base, "GET", "/dev/v1/projects/" + projectId,
+                    null, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true).body()).get("currentRevision"))
+                    .get("revisionId")).isEqualTo(editRevisionId);
+        } finally {
+            server.stop(0);
+            mediaRuntime.close();
+        }
+    }
+
+    @Test
     void devTimelineClipEditsRequireExactPrincipalOwnedArtifactVersionAndPreserveRationalTicks() throws Exception {
         Path root = Files.createTempDirectory("media-dev-project-clips-");
         MediaRuntime mediaRuntime = runtime(root);

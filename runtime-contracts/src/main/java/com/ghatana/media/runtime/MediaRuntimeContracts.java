@@ -24,6 +24,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @doc.pattern Component
  */
 public final class MediaRuntimeContracts {
+    /** Versioned pre-FFmpeg intent protocol stamped on new canonical local-render attempts. */
+    public static final String LOCAL_RENDER_DISPATCH_PROTOCOL_REF =
+            "media.recorder.local-render-dispatch.v1";
     /** Product-defined maximum upload/artifact size; deployments may configure a lower limit. */
     public static final long MAX_ARTIFACT_SIZE_BYTES = 2L * 1024 * 1024 * 1024;
     /** Largest artifact metadata value accepted by the historical 1 TiB read contract. */
@@ -56,7 +59,7 @@ public final class MediaRuntimeContracts {
     public enum CancellationOutcome { CONFIRMED, REQUESTED_UNCONFIRMED, UNSUPPORTED }
     public enum JobType { TRANSCODE, SPEECH_TO_TEXT, TEXT_TO_SPEECH, VISION, MULTIMODAL, RENDER }
     public enum AttemptExecutionKind { PROVIDER, LOCAL_RENDER }
-    public enum JobAttemptStatus { DISPATCH_INTENT, RUNNING, COMPLETED, FAILED, OUTCOME_UNKNOWN }
+    public enum JobAttemptStatus { DISPATCH_INTENT, DISPATCHED, RUNNING, COMPLETED, FAILED, OUTCOME_UNKNOWN }
     public enum StreamKind { AUDIO, VIDEO, MULTIMODAL }
     public enum StreamState { OPEN, CONNECTED, DEGRADED, DRAINING, CLOSED, FAILED }
     public enum ProcessingBoundary { LOCAL, EXTERNAL }
@@ -1740,6 +1743,63 @@ public final class MediaRuntimeContracts {
             artifactId = required(artifactId, "artifactId");
             versionId = requireOpaqueArtifactVersionId(versionId);
         }
+
+        public Map<String, Object> toJsonValue() {
+            return Map.of("objectType", "media.domain.artifact-version", "identity", Map.of(
+                    "tenantId", tenantId, "artifactId", artifactId, "versionId", versionId));
+        }
+    }
+
+    public enum RequiredCompanionArtifactKind { CAPTION_WEBVTT_SIDECAR }
+
+    /** Exact timeline-bound caption timing that the MP4 mov_text track and sidecar must both preserve. */
+    public record CaptionTimingBinding(String schemaId, String planDigest, String comparisonRule) {
+        public static final String SCHEMA_ID = "media.recorder.caption-timing-binding.v1";
+        public static final String COMPARISON_RULE =
+                "ordered-caption-cue-text-and-exact-rational-STORY-start-end-digest-must-match-"
+                        + "the-muxed-MP4-mov_text-track-and-WebVTT-companion";
+
+        public CaptionTimingBinding {
+            if (!SCHEMA_ID.equals(schemaId)) throw new IllegalArgumentException("unsupported caption timing binding schema");
+            planDigest = requirePrefixedSha256(planDigest, "caption timing plan digest");
+            if (!COMPARISON_RULE.equals(comparisonRule)) {
+                throw new IllegalArgumentException("caption timing binding comparison rule is invalid");
+            }
+        }
+
+        public Map<String, Object> toJsonValue() {
+            return Map.of("schemaId", schemaId, "planDigest", planDigest, "comparisonRule", comparisonRule);
+        }
+    }
+
+    /** Host-derived immutable WebVTT companion requirement; it is not an output slot or artifact ref. */
+    public record RequiredCompanionArtifact(
+            RequiredCompanionArtifactKind kind,
+            String expectedOutputSlotRef,
+            List<RenderSourceArtifactVersionRef> exactOrderedCaptionSourceVersionRefs,
+            CaptionTimingBinding timingBinding) {
+        public RequiredCompanionArtifact {
+            kind = java.util.Objects.requireNonNull(kind, "kind");
+            if (kind != RequiredCompanionArtifactKind.CAPTION_WEBVTT_SIDECAR) {
+                throw new IllegalArgumentException("unsupported render companion artifact kind");
+            }
+            expectedOutputSlotRef = boundedSnapshotText(expectedOutputSlotRef, "expectedOutputSlotRef", 128);
+            exactOrderedCaptionSourceVersionRefs = List.copyOf(java.util.Objects.requireNonNull(
+                    exactOrderedCaptionSourceVersionRefs, "exactOrderedCaptionSourceVersionRefs"));
+            if (exactOrderedCaptionSourceVersionRefs.isEmpty()) {
+                throw new IllegalArgumentException("caption WebVTT sidecar requires exact caption source versions");
+            }
+            timingBinding = java.util.Objects.requireNonNull(timingBinding, "timingBinding");
+        }
+
+        public Map<String, Object> toJsonValue() {
+            return Map.of(
+                    "kind", kind.name(),
+                    "expectedOutputSlotRef", expectedOutputSlotRef,
+                    "exactOrderedCaptionSourceVersionRefs", exactOrderedCaptionSourceVersionRefs.stream()
+                            .map(RenderSourceArtifactVersionRef::toJsonValue).toList(),
+                    "timingBinding", timingBinding.toJsonValue());
+        }
     }
 
     /** Exact ordered host-resolved source versions and project binding for one render. */
@@ -1779,7 +1839,7 @@ public final class MediaRuntimeContracts {
     /**
      * Immutable accepted request snapshot for the existing submit-render job operation. The caller must supply
      * the already validated closed request and generic job-submit typed input; this record preserves those exact
-     * inputs together with their typed plan, source, profile, authority, and single output-slot identities.
+     * inputs together with their typed plan, source, profile, authority, playable output slot, and companion rules.
      */
     public record RenderSubmissionSnapshot(
             String version,
@@ -1794,7 +1854,8 @@ public final class MediaRuntimeContracts {
             List<Map<String, Object>> typedInputs,
             List<Object> destinationOptions,
             Map<String, Object> resolvedPurposeAndRightsDecisionRefs,
-            String outputSlotId) {
+            String outputSlotId,
+            List<RequiredCompanionArtifact> requiredCompanionArtifacts) {
         public static final String VERSION = "media.recorder.render-submission-snapshot.v1";
         public static final String OPERATION_REF = "media.operation.action.submit-render";
 
@@ -1822,8 +1883,18 @@ public final class MediaRuntimeContracts {
             for (Map<String, Object> typedInput : java.util.Objects.requireNonNull(typedInputs, "typedInputs")) {
                 inputCopy.add(immutableJsonObject(typedInput));
             }
-            if (inputCopy.size() != 2) {
-                throw new IllegalArgumentException("submit-render snapshot requires the two canonical job-submit inputs");
+            List<Map<String, Object>> expectedTypedInputs = new ArrayList<>();
+            for (RenderSourceArtifactVersionRef reference : sourceSnapshot.artifactVersionRefs()) {
+                expectedTypedInputs.add(Map.of(
+                        "objectType", "media.domain.artifact-version",
+                        "identity", Map.of(
+                                "tenantId", reference.tenantId(),
+                                "artifactId", reference.artifactId(),
+                                "versionId", reference.versionId())));
+            }
+            if (!inputCopy.equals(expectedTypedInputs)) {
+                throw new IllegalArgumentException(
+                        "typedInputs must exactly match sourceSnapshot.artifactVersionRefs in identical order");
             }
             typedInputs = List.copyOf(inputCopy);
             destinationOptions = List.copyOf(java.util.Objects.requireNonNull(
@@ -1837,6 +1908,54 @@ public final class MediaRuntimeContracts {
                 throw new IllegalArgumentException("render snapshot requires resolved purpose and rights references");
             }
             outputSlotId = boundedSnapshotText(outputSlotId, "outputSlotId", 128);
+            // Null is accepted only for older persisted v1 snapshots written before this optional field existed.
+            requiredCompanionArtifacts = List.copyOf(requiredCompanionArtifacts == null
+                    ? List.of() : requiredCompanionArtifacts);
+            if (requiredCompanionArtifacts.size() > 1) {
+                throw new IllegalArgumentException("submit-render supports at most one caption companion requirement");
+            }
+            for (RequiredCompanionArtifact companion : requiredCompanionArtifacts) {
+                if (!outputSlotId.equals(companion.expectedOutputSlotRef())) {
+                    throw new IllegalArgumentException(
+                            "caption companion must bind the exact final playable recording output slot");
+                }
+                if (companion.exactOrderedCaptionSourceVersionRefs().stream()
+                        .anyMatch(reference -> !resolvedTenantId.equals(reference.tenantId()))) {
+                    throw new IllegalArgumentException("caption companion source versions must share the resolved plan tenant");
+                }
+                int sourceIndex = 0;
+                for (RenderSourceArtifactVersionRef captionSource : companion.exactOrderedCaptionSourceVersionRefs()) {
+                    while (sourceIndex < sourceSnapshot.artifactVersionRefs().size()
+                            && !captionSource.equals(sourceSnapshot.artifactVersionRefs().get(sourceIndex))) {
+                        sourceIndex++;
+                    }
+                    if (sourceIndex == sourceSnapshot.artifactVersionRefs().size()) {
+                        throw new IllegalArgumentException(
+                                "caption companion source versions must preserve an ordered source snapshot subset");
+                    }
+                    sourceIndex++;
+                }
+            }
+        }
+
+        /** Source-compatible constructor for snapshots without host-derived caption companion requirements. */
+        public RenderSubmissionSnapshot(
+                String version,
+                String requestId,
+                String requestFingerprint,
+                String targetOperationRef,
+                long targetOperationVersion,
+                RenderPlanVersionRef resolvedPlan,
+                RenderSourceSnapshot sourceSnapshot,
+                Map<String, Object> explicitConfirmation,
+                RenderProfileVersionRef renderProfile,
+                List<Map<String, Object>> typedInputs,
+                List<Object> destinationOptions,
+                Map<String, Object> resolvedPurposeAndRightsDecisionRefs,
+                String outputSlotId) {
+            this(version, requestId, requestFingerprint, targetOperationRef, targetOperationVersion,
+                    resolvedPlan, sourceSnapshot, explicitConfirmation, renderProfile, typedInputs,
+                    destinationOptions, resolvedPurposeAndRightsDecisionRefs, outputSlotId, List.of());
         }
 
         @Override public Map<String, Object> explicitConfirmation() {
@@ -2190,7 +2309,7 @@ public final class MediaRuntimeContracts {
         }
     }
 
-    /** A durable provider execution attempt. A DISPATCH_INTENT is persisted before provider I/O. */
+    /** A durable Media execution attempt. A DISPATCH_INTENT is persisted before its effect boundary. */
     public record JobAttempt(
             String tenantId,
             String jobId,
@@ -2201,11 +2320,27 @@ public final class MediaRuntimeContracts {
             JobAttemptStatus status,
             Instant createdAt,
             Instant completedAt,
-            String outcomeCode) {
+            String outcomeCode,
+            AttemptExecutionKind executionKind) {
+        /** Compatibility constructor for existing provider-owned attempt callers. */
+        public JobAttempt(
+                String tenantId, String jobId, int attemptNumber, String providerId, String requestId,
+                long fencingToken, JobAttemptStatus status, Instant createdAt, Instant completedAt,
+                String outcomeCode) {
+            this(tenantId, jobId, attemptNumber, providerId, requestId, fencingToken, status,
+                    createdAt, completedAt, outcomeCode, AttemptExecutionKind.PROVIDER);
+        }
+
         public JobAttempt {
             tenantId = required(tenantId, "tenantId");
             jobId = required(jobId, "jobId");
-            providerId = required(providerId, "providerId");
+            executionKind = java.util.Objects.requireNonNull(executionKind, "executionKind");
+            providerId = optional(providerId);
+            if (executionKind == AttemptExecutionKind.PROVIDER) {
+                providerId = required(providerId, "providerId");
+            } else if (!providerId.isBlank()) {
+                throw new IllegalArgumentException("local render attempt cannot carry provider identity");
+            }
             requestId = required(requestId, "requestId");
             if (attemptNumber < 1) throw new IllegalArgumentException("attemptNumber must be positive");
             if (fencingToken < 1) throw new IllegalArgumentException("fencingToken must be positive");
@@ -2953,6 +3088,14 @@ public final class MediaRuntimeContracts {
             return JobListSnapshot.unknown();
         }
         JobLease claim(ProcessingJob expected, String ownerId, Instant expiresAt);
+        /**
+         * Acquires a new job-owner lease for read-only reconciliation of an expired UNKNOWN local-render attempt.
+         * This advances only the current job lease fence; it never changes or retries the original effect attempt.
+         */
+        default JobLease claimUnknownRecorderRenderReconciliation(
+                ProcessingJob expectedUnknown, String ownerId, Instant expiresAt) {
+            throw new UnsupportedOperationException("UNKNOWN recorder render reconciliation claim is not supported");
+        }
         boolean leaseValid(JobLease lease);
         void release(JobLease lease);
         List<ProcessingJob> recoverable(int limit);
@@ -2977,6 +3120,27 @@ public final class MediaRuntimeContracts {
                 int attemptNumber, String requestFingerprint, String outputSlotId) {
             throw new UnsupportedOperationException("atomic local-render attempt start is not supported");
         }
+        /**
+         * Commits a durable local-render dispatch marker immediately before the first mutating encoder process.
+         * A LOCAL_RENDER row that remains DISPATCH_INTENDED after its lease expires can prove only that this marker
+         * was never committed; stores must still check exact upload sessions, artifacts, attempt outputs, and terminal
+         * result state before classifying the expired attempt as NO_EFFECT_PROVEN.
+         */
+        default void markRenderDispatched(ProcessingJob running, ProcessingAttempt attempt, JobLease lease) {
+            throw new UnsupportedOperationException("durable local-render dispatch marker is not supported");
+        }
+        /**
+         * Atomically classifies a stale unmarked canonical local-render attempt as NO_EFFECT_PROVEN before generic
+         * restart reconciliation. Implementations must validate the persisted snapshot and fingerprint, expired job
+         * lease, marker state, and absence of every exact output receipt, attempt-output row, and terminal result
+         * before recording this terminal failure. This does not reopen the job or allocate another attempt.
+         * DISPATCHED / UNKNOWN attempts and any observed output remain on read-only reconciliation and fail closed.
+         */
+        default java.util.Optional<ProcessingJob> classifyExpiredUnmarkedRenderNoEffect(
+                ProcessingJob expectedRunning, ProcessingAttempt staleAttempt,
+                ProcessingJob failed, MediaLifecycleEvent lifecycleEvent) {
+            throw new UnsupportedOperationException("unmarked canonical render classification is not supported");
+        }
         default ProcessingAttempt recordProviderReceipt(
                 ProcessingAttempt attempt, JobLease lease, String providerOperationId, String providerReceiptId) {
             throw new UnsupportedOperationException("provider receipt persistence is not supported");
@@ -2993,6 +3157,17 @@ public final class MediaRuntimeContracts {
                 ProcessingJob expected, ProcessingAttempt attempt, JobLease lease,
                 MediaRecorderRenderContracts.FinalizationEvidence evidence, MediaLifecycleEvent lifecycleEvent) {
             throw new UnsupportedOperationException("canonical recorder render finalization is not supported");
+        }
+        /**
+         * Finalizes already completed recorder output after an UNKNOWN local-render attempt. The supplied lease is
+         * the newer reconciliation job fence; {@code attempt.fencingToken()} remains the original effect fence and
+         * is preserved in the result and upload join. This operation observes durable output only and never renders
+         * or dispatches again.
+         */
+        default ProcessingJob commitReconciledRecorderRenderFinalOutcome(
+                ProcessingJob expectedUnknown, ProcessingAttempt originalAttempt, JobLease reconciliationLease,
+                MediaRecorderRenderContracts.FinalizationEvidence evidence, MediaLifecycleEvent lifecycleEvent) {
+            throw new UnsupportedOperationException("UNKNOWN recorder render reconciliation is not supported");
         }
         /** Exact terminal recorder result after canonical job, attempt-output, and artifact readback. */
         default Optional<MediaRecorderRenderContracts.RecorderRenderResult> findRecorderRenderResult(

@@ -15,6 +15,25 @@ test('source-derived Recorder Studio PDP3 exact coverage is 4/16/84/52/13 withou
   assert.deepEqual(result.errors,[]);
   assert.deepEqual(result.stats,{sourceDocumentsValid:true,logicalSurfaces:4,flowContracts:16,acceptanceCaseSteps:84,exactProposedPrimaryOperationSteps:63,explicitNonInvocationSteps:21,manualEditPaths:52,workspaceIntents:13,reusedCanonicalScreenViews:12,unregisteredScreenCandidates:1,baselineScreenViews:41,laneSpecificScreenViews:6,canonicalScreenContractIdentities:47,jobFamilySpecializations:1,interactiveScreenCaseContracts:4,interactiveFixtureDefinitions:6,scopedExperienceScenarios:7});
 });
+test('PXD-288 PDP3 binding stays on the existing submit-render and exact job readback',()=>{
+  const result=probe(p3=>{
+    const mapping=p3.stepOperationBindingSemantics.scopedOwnerMappings
+      .find(x=>x.decisionRef.includes('pxd-288'));
+    mapping.transportBinding.exactReadback.canonicalHttpOperation.path='/api/v1/jobs/{jobId}';
+    mapping.transportBinding.runtimeAdmission='ADMITTED';
+    mapping.renderProfileCandidateRef='.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#different-profile';
+  });
+  expectReject(result,'PXD-288 PDP3 flow must bind existing submit-render admission and exact job readback without runtime admission');
+});
+test('PXD-288 PUBLISHED readback requires the conditional sidecar companion join',()=>{
+  const result=probe(p3=>{
+    const mapping=p3.stepOperationBindingSemantics.scopedOwnerMappings
+      .find(x=>x.decisionRef.includes('pxd-288'));
+    mapping.transportBinding.exactReadback.companionArtifactsRef='caller-asserted-sidecar';
+    mapping.transportBinding.exactReadback.predicate='PUBLISHED when the MP4 artifact is present';
+  });
+  expectReject(result,'PXD-288 PDP3 flow must bind existing submit-render admission and exact job readback without runtime admission');
+});
 test('rejects missing PDP3 owner reference in the logical surface registry',()=>{
   const filename='.product-experience/surface-registry.yaml';
   const doc=parse(fs.readFileSync(path.join(root,filename),'utf8'));
@@ -76,6 +95,13 @@ test('rejects falsified PDP1 effect class or runtime admission',()=>{
   const changed=parse(p1text);
   changed.canonicalOperationProposals.records.find(x=>x.id==='media.recorder.operation.project.plan.evaluate.v1').runtimeStatus='ADMITTED';
   expectReject(verifyRecorderStudioExperience({overrides:{p1:stringify(changed)}}),
+    'exact operation choice is not a matching unadmitted PDP1 candidate');
+  const ownerOperations=parse(fs.readFileSync(path.join(root,'.product-experience/pdp-1-domain-data/operations.yaml'),'utf8'));
+  ownerOperations.ownerDefinedOperationContracts.records.find(x=>x.id==='media.operation.action.submit-render').scopeStatus='Media-owner-definition-recorded; transport/runtime-ADMITTED';
+  expectReject(verifyRecorderStudioExperience({overrides:{p1Operations:stringify(ownerOperations)}}),
+    'exact operation choice is not a matching unadmitted PDP1 candidate');
+  ownerOperations.ownerDefinedOperationContracts.records.find(x=>x.id==='media.operation.action.submit-render').scopeStatus='Media-owner-definition-recorded; transport/runtime-NOT_ADMITTED; transport/runtime-ADMITTED';
+  expectReject(verifyRecorderStudioExperience({overrides:{p1Operations:stringify(ownerOperations)}}),
     'exact operation choice is not a matching unadmitted PDP1 candidate');
 });
 test('rejects a no-invocation policy presented as a direct product effect',()=>{

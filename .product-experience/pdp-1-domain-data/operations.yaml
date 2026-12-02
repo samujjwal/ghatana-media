@@ -5840,10 +5840,27 @@ individualOperationContracts:
         authorityInput: trusted-host-tenant-and-principal; headers-alone-do-not-prove-identity
         ownershipGuard: record.tenantId-equals-tenantId-and-record.principalId-equals-principalId
         rightsImplication: none; metadata-read-does-not-authorize-bytes-processing-or-delivery
+        readAuthorityRef: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead
+        readVersion: exact-stored-ProcessingJob.version-returned-by-the-owner-read
+        observedAt: canonical-UTC-millisecond-host-time-sampled-after-the-job-read-and-after-all-current-source-rights-revalidations-required-for-PUBLISHED-recorder-render-disclosure
+        resultDigest: SHA-256-of-canonical-UTF8-JSON-for-the-complete-OBSERVED-response-envelope-excluding-only-readObservation.resultDigest; encoding-is-MediaJobRequestFingerprint.canonicalJson-with-recursively-sorted-object-keys-preserved-array-order-and-compact-JSON; checksum-is-not-a-signature-or-authority-proof
+        recorderRenderDisclosure: PUBLISHED-only-when-the-exact-persisted-result-and-all-request-job-attempt-source-plan-profile-output-and-decoder-probe-joins-are-current-and-every-source-rights-decision-is-revalidated-for-the-same-tenant-principal-operation-purpose-source-version-and-revocation-epoch-at-readObservation.observedAt; otherwise-do-not-expose-recorderRenderResult-or-outputVersionRefs
         noResultMeaning: absent-in-caller-scope; never-global-nonexistence-or-no-prior-effect
         unknownOutcome: unavailable-read-remains-unavailable;
           never-inferred-job-failure-or-safe-replay
         retry: bounded-query-reobservation-only; no-command-replay
+      canonicalRecorderRenderReadbackBinding:
+        decisionRef: .product-experience/decision-log.md#pxd-288--bind-final-recorder-rendering-to-the-existing-governed-render-job-operation
+        specializationOf: media.operation-slice.inspect-job@1
+        method: GET
+        path: /api/v2/jobs/{jobId}
+        handlerRef: launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java#canonicalJob
+        resultSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
+        readAuthorityRef: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead
+        successResponses: [200-OBSERVED, 200-OBSERVATION_UNAVAILABLE]
+        absentOrInaccessibleResponse: 404-NOT_FOUND_IN_CALLER_SCOPE; never-proves-no-prior-effect
+        infrastructureFailure: transport-5xx-only-when-no-typed-observation-envelope-can-be-generated
+        constraints: existing-route-and-operation-only; same-host-authenticated-tenant-and-principal; no-new-job-or-effect-on-read
       evidenceRefs:
         - launcher/src/test/java/com/ghatana/media/launcher/MediaRuntimeActiveTest.java
         - tests/media-canonical-read-contracts.test.mjs
@@ -5859,6 +5876,9 @@ individualOperationContracts:
           - runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaRuntimeContracts.java#ProcessingJob
           - runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaRuntimeContracts.java#JobStatus
           - launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java#job
+          - launcher/src/main/java/com/ghatana/media/launcher/MediaHttpHandler.java#canonicalJob
+          - launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#readRecorderRenderResult
+          - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead
           - .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-job
         requestSchema:
           type: object
@@ -5936,7 +5956,14 @@ individualOperationContracts:
                     requestId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
                     tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
                     principalId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
-                    artifactId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                    artifactId:
+                      oneOf:
+                        - const: ""
+                        - type: string
+                          format: opaque-id
+                          pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+                          minLength: 1
+                          maxLength: 128
                     jobType:
                       type: string
                       enum:
@@ -6015,6 +6042,20 @@ individualOperationContracts:
                               maxLength: 1048576
                         - type: object
                           additionalProperties: false
+                          required: [disposition, reason]
+                          properties:
+                            disposition:
+                              const: RENDER_RESULT_WITHHELD
+                            reason:
+                              const: PUBLISHED_FINALITY_NOT_ESTABLISHED
+                        - type: object
+                          additionalProperties: false
+                          required: [disposition]
+                          properties:
+                            disposition:
+                              const: RESULT_NOT_PRESENT
+                        - type: object
+                          additionalProperties: false
                           required: [outputVersionRefs, recorderRenderResult]
                           properties:
                             outputVersionRefs:
@@ -6050,6 +6091,7 @@ individualOperationContracts:
                                 - purposeBinding
                                 - sourceRightsDecisionRefs
                                 - resultAuthorityRef
+                                - companionArtifacts
                               properties:
                                 schemaVersion:
                                   const: media.recorder.render-result.v2
@@ -6150,6 +6192,88 @@ individualOperationContracts:
                                       format: opaque-version-id
                                       minLength: 1
                                       maxLength: 128
+                                companionArtifacts:
+                                  type: array
+                                  maxItems: 1
+                                  items:
+                                    type: object
+                                    additionalProperties: false
+                                    required:
+                                      - kind
+                                      - expectedOutputSlotRef
+                                      - tenantId
+                                      - artifactVersionRef
+                                      - contentDigest
+                                      - exactCaptionSourceVersionRefs
+                                      - captionCueTimingDigest
+                                      - registrationReceiptRef
+                                    properties:
+                                      kind:
+                                        const: CAPTION_WEBVTT_SIDECAR
+                                      expectedOutputSlotRef:
+                                        type: string
+                                        format: opaque-versioned-reference
+                                        minLength: 1
+                                        maxLength: 384
+                                      tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                      artifactVersionRef:
+                                        type: object
+                                        additionalProperties: false
+                                        required: [tenantId, artifactId, versionId]
+                                        properties:
+                                          tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                          artifactId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                          versionId:
+                                            type: string
+                                            format: opaque-version-id
+                                            minLength: 1
+                                            maxLength: 128
+                                      contentDigest:
+                                        type: string
+                                        pattern: ^[a-f0-9]{64}$
+                                      exactCaptionSourceVersionRefs:
+                                        type: array
+                                        minItems: 1
+                                        maxItems: 256
+                                        items:
+                                          type: object
+                                          additionalProperties: false
+                                          required: [tenantId, artifactId, versionId]
+                                          properties:
+                                            tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                            artifactId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                            versionId:
+                                              type: string
+                                              format: opaque-version-id
+                                              minLength: 1
+                                              maxLength: 128
+                                      captionCueTimingDigest:
+                                        type: string
+                                        pattern: ^sha256:[a-f0-9]{64}$
+                                      registrationReceiptRef:
+                                        type: object
+                                        additionalProperties: false
+                                        required: [owner, tenantId, jobId, attemptNumber, artifactVersionRef]
+                                        properties:
+                                          owner:
+                                            const: media_processing_attempt_outputs
+                                          tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                          jobId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                          attemptNumber:
+                                            type: integer
+                                            minimum: 1
+                                          artifactVersionRef:
+                                            type: object
+                                            additionalProperties: false
+                                            required: [tenantId, artifactId, versionId]
+                                            properties:
+                                              tenantId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                              artifactId: *a1_scope_1_scope_1_scope_1_scope_1_scope_1
+                                              versionId:
+                                                type: string
+                                                format: opaque-version-id
+                                                minLength: 1
+                                                maxLength: 128
                                 contentDigest:
                                   type: string
                                   pattern: ^[a-f0-9]{64}$
@@ -6250,7 +6374,7 @@ individualOperationContracts:
                                     fencingToken:
                                       type: integer
                                       minimum: 1
-                              invariant: The owner serializer preserves every declared field. Bind requestId and requestFingerprint to the stored job; logicalJobId and jobRevisionRef to job.jobId, tenantId and version; exactSourceVersionRefs in manifest order and sourceSnapshotDigest to the immutable accepted snapshot; resolvedPlanRef/resolvedPlanVersionRef and renderProfileRef/renderProfileVersionRef to the accepted versions; expectedOutputSlotRef to the single required recorder slot; outputVersionRefs to exactly the canonical ref for artifactVersionRef; artifactVersionRef and contentDigest to the one registered immutable output; registrationReceiptRef.artifactVersionRef to artifactVersionRef; decoderProbeEvidenceRef to successful independent decode/profile-probe evidence for that same attempt; purposeBinding to the accepted purpose and purposeRef; sourceRightsDecisionRefs one-to-one and in source order with exactSourceVersionRefs and the persisted purposeBinding. Bind registrationReceiptRef and resultAuthorityRef to the same attemptNumber; resultAuthorityRef tenantId/jobId/revision to the current job and jobRevisionRef; and resultAuthorityRef.fencingToken to that attempt's completed fence. Revalidate the source-rights authority at read time against the recorded purpose, validity interval and current revocation epoch at readObservation.observedAt; expired, revoked, missing or mismatched authority is not current and cannot yield PUBLISHED.
+                              invariant: The owner serializer preserves every declared field. Bind requestId and requestFingerprint to the stored job; logicalJobId and jobRevisionRef to job.jobId, tenantId and version; exactSourceVersionRefs in manifest order and sourceSnapshotDigest to the immutable accepted snapshot; resolvedPlanRef/resolvedPlanVersionRef and renderProfileRef/renderProfileVersionRef to the accepted versions; expectedOutputSlotRef to the single required recorder slot; outputVersionRefs to exactly the one canonical playable MP4 ref for artifactVersionRef; artifactVersionRef and contentDigest to the one registered immutable playable output; registrationReceiptRef.artifactVersionRef to artifactVersionRef; decoderProbeEvidenceRef to successful independent decode/profile-probe and caption-timing-parity evidence for that same attempt; purposeBinding to the accepted purpose and purposeRef; sourceRightsDecisionRefs one-to-one and in source order with exactSourceVersionRefs and the persisted purposeBinding. Bind each companionArtifacts entry to the immutable acceptedRequestSnapshot.requiredCompanionArtifacts entry, the same expectedOutputSlotRef, its exact same-tenant media.domain.artifact-version ref/contentDigest, and its attempt-scoped registrationReceiptRef; the sidecar receipt and resultAuthorityRef must identify the same successful attempt and completed fencingToken. Require exactly one CAPTION_WEBVTT_SIDECAR when the host-derived snapshot requirement has CAPTION source refs and none otherwise; its exactCaptionSourceVersionRefs preserve the required ordered occurrences and its captionCueTimingDigest matches the cue text and exact rational STORY timing in both the registered WebVTT bytes and MP4 mov_text track. A missing, extra, stale, wrong-tenant, wrong-slot, wrong-attempt, digest-mismatched, or timing-mismatched companion prevents COMPLETED and PUBLISHED; it is never a partial-success result. Bind registrationReceiptRef and resultAuthorityRef to the same attemptNumber; resultAuthorityRef tenantId/jobId/revision to the current job and jobRevisionRef; and resultAuthorityRef.fencingToken to that attempt's completed fence. Revalidate the source-rights authority at read time against the recorded purpose, validity interval and current revocation epoch at readObservation.observedAt; expired, revoked, missing or mismatched authority is not current and cannot yield PUBLISHED.
                     failureCode:
                       oneOf:
                         - type: string
@@ -6282,12 +6406,24 @@ individualOperationContracts:
                     resultDigest:
                       type: string
                       pattern: "^sha256:[a-f0-9]{64}$"
-                    observedAt: *a2_scope_1_scope_1_scope_1_scope_1_scope_1
-                    readAuthorityRef: &a4_scope_1_scope_1_scope_1_scope_1_scope_1
+                      algorithm: SHA-256
+                      encoding: MediaJobRequestFingerprint.canonicalJson; recursively sort object keys lexicographically, preserve array order, emit compact JSON, encode UTF-8
+                      scope: complete OBSERVED inspect-job response envelope excluding only readObservation.resultDigest
+                      authenticity: integrity-checksum-only; authenticated host context and transport remain the authority source
+                    observedAt:
                       type: string
-                      format: opaque-versioned-reference
-                      minLength: 1
-                      maxLength: 384
+                      format: date-time
+                      pattern: ^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$
+                      meaning: host-time-sampled-after-exact-job-read-and-after-current-per-source-rights-revalidation-required-for-PUBLISHED-recorder-RENDER-disclosure
+                    readAuthorityRef:
+                      allOf:
+                        - &a4_scope_1_scope_1_scope_1_scope_1_scope_1
+                          type: string
+                          format: opaque-versioned-reference
+                          minLength: 1
+                          maxLength: 384
+                        - const: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead
+                      sourceRef: .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead
                     effectFinality:
                       type: string
                       enum:
@@ -6601,6 +6737,11 @@ individualOperationContracts:
                       - job
                   then:
                     properties:
+                      job:
+                        properties:
+                          result:
+                            required:
+                              - recorderRenderResult
                       readObservation:
                         properties:
                           effectFinality:
@@ -6715,6 +6856,68 @@ individualOperationContracts:
                                 const: CANCELLED
                               disposition:
                                 const: NOT_MAPPED_RUNTIME_ONLY
+                - if:
+                    properties:
+                      job:
+                        properties:
+                          jobType:
+                            const: RENDER
+                        required:
+                          - jobType
+                    required:
+                      - job
+                  then:
+                    properties:
+                      job:
+                        properties:
+                          artifactId:
+                            const: ""
+                          result:
+                            oneOf:
+                              - required:
+                                  - outputVersionRefs
+                                  - recorderRenderResult
+                              - properties:
+                                  disposition:
+                                    const: RENDER_RESULT_WITHHELD
+                                  reason:
+                                    const: PUBLISHED_FINALITY_NOT_ESTABLISHED
+                                required:
+                                  - disposition
+                                  - reason
+                              - properties:
+                                  disposition:
+                                    const: RESULT_NOT_PRESENT
+                                required:
+                                  - disposition
+                - if:
+                    properties:
+                      job:
+                        properties:
+                          jobType:
+                            not:
+                              const: RENDER
+                        required:
+                          - jobType
+                    required:
+                      - job
+                  then:
+                    properties:
+                      job:
+                        properties:
+                          artifactId:
+                            type: string
+                            format: opaque-id
+                            pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+                            minLength: 1
+                            maxLength: 128
+                          result:
+                            not:
+                              properties:
+                                disposition:
+                                  const: RENDER_RESULT_WITHHELD
+                              required:
+                                - disposition
             - type: object
               additionalProperties: false
               required:
@@ -6769,16 +6972,28 @@ individualOperationContracts:
                   const: UNKNOWN
                 retryDisposition:
                   const: BOUNDED_REOBSERVATION_ONLY
-        ownerDefinition: Closed typed projection of the full stored ProcessingJob
-          record. Tenant and principal values are host-attested read scope and
-          must match the returned record owner; readVersion is the stored record
-          version; observedAt is the query observation time. Raw runtime result
-          remains recursively typed JSON and is not canonical output evidence.
-          Runtime status is preserved exactly and mapped to a PDP-1 state only
-          where the explicit mapping says EXACT_CANONICAL_STATE. A read, missing
-          record, or unavailable read never proves no dispatch, effect finality,
-          provider reconciliation, safe replay, rights to bytes, or output
-          registration.
+        ownerDefinition: >-
+          Closed typed projection of the full stored ProcessingJob record. Tenant and principal values are host-attested
+          read scope and must match the returned record owner; readVersion is the exact stored record version. The
+          v2 RENDER job keeps artifactId as the empty string even after output registration; the immutable rendered
+          artifact is represented only by the typed recorder result's artifactVersionRef. Non-RENDER job artifactId
+          remains a nonempty opaque identity. A stored result that cannot be disclosed uses the closed
+          RENDER_RESULT_WITHHELD object with reason PUBLISHED_FINALITY_NOT_ESTABLISHED; an empty/nonterminal result
+          uses RESULT_NOT_PRESENT. Never wrap a hidden RENDER result in a legacy raw-result projection.
+          readAuthorityRef is exactly
+          .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead;
+          it is distinct from the seven-dimensional jobStatusRead authority. For every OBSERVED result, resultDigest is
+          SHA-256 over UTF-8 bytes of MediaJobRequestFingerprint.canonicalJson applied to the complete response envelope
+          with only readObservation.resultDigest omitted; object keys sort recursively in lexicographic order, array
+          order is preserved, and JSON is compact. This digest is an integrity checksum only, not a signature or proof
+          of host authority. For PUBLISHED recorder RENDER disclosure, observedAt is canonical UTC milliseconds sampled
+          after the job read and after revalidating every exact source-rights decision; the persisted decision identity,
+          tenant, principal, operation, purpose, exact source version and revocation epoch must still match and be
+          current at that timestamp. Any denied, stale, expired, missing or mismatched source decision prevents
+          recorderRenderResult and outputVersionRefs disclosure; an unavailable rights owner yields UNKNOWN. The raw
+          runtime status is preserved and mapped only where the explicit mapping says EXACT_CANONICAL_STATE. A read,
+          missing record, or unavailable read never proves no dispatch, safe replay, provider reconciliation, or
+          external-effect finality. The authority scope does not reuse jobStatusRead.
         statusMappings:
           sourceStatusEnum: *a3_scope_1_scope_1_scope_1_scope_1_scope_1
           canonicalStatusDimension: overall-job-status
@@ -18411,9 +18626,31 @@ ownerDefinedOperationContracts:
               projectBacked:
                 type: boolean
               projectRevisionRef:
-                type: string
-                allowedObjectRefs:
-                  - media.domain.project-revision
+                type: object
+                additionalProperties: false
+                required: [objectType, identity]
+                properties:
+                  objectType:
+                    const: media.domain.project-revision
+                  identity:
+                    type: object
+                    additionalProperties: false
+                    required: [tenantId, projectId, revisionId]
+                    properties:
+                      tenantId:
+                        type: string
+                        format: opaque-id
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+                        trustedContextMatch: tenantId
+                      projectId:
+                        type: string
+                        format: opaque-id
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+                      revisionId:
+                        type: string
+                        format: opaque-id
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+                identityOwnerRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.project-revision
             allOf:
               - if:
                   properties:
@@ -18474,7 +18711,8 @@ ownerDefinedOperationContracts:
           admittedOperationRef: media.operation.action.submit-render
           explicitConfirmation: host-observed-for-exact-actor-target-and-effect
           sourceSnapshot: host-issued-immutable-manifest-with-ordered-canonical-media.domain.artifact-version-identities-and-canonical-digest; each-identity.tenantId-must-equal-trustedContext.tenantId
-          renderProfileRef: exact-owner-profile-ref; its profileVersion-profileVersionRef-and-configurationDigest-are-carried-once-by-the-existing-job.submit.v1-profile-object-and-must-resolve-to-this-reference
+          typedInputs: exact-ordered-projection-of-sourceSnapshot.artifactVersionRefs-as-full-media.domain.artifact-version-identities; count-and-order-must-match; no-flattening-or-substitution
+          renderProfileRef: media.recorder.profile.dev-final-mp4-h264-aac-cfr30; profileVersion-1-owner-resolves-for-the-exact-tenant-project-and-projectRevision-and-recomputes-profileVersionRef-and-configurationDigest-from-the-immutable-profile-candidate
           destinationOptions: []
           trustedContext: authenticated-host-tenant-and-principal-only
           excludedRequestMetadata: [fileName, classification, retention]
@@ -18506,9 +18744,9 @@ ownerDefinedOperationContracts:
               - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.submit/ownerDefinition/typedInputSlots/@slotId=input1
               - .product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.submit/ownerDefinition/typedInputSlots/@slotId=input2
             projection:
-              input1: project-the-existing-typed-operation-request-envelope-to-the-outer-job-submit-fields; payload.inputs-projects-to-outer-typedInputs
+              input1: project-the-existing-typed-operation-request-envelope-to-the-outer-job-submit-fields; payload.inputs-equals-the-exact-ordered-sourceSnapshot.artifactVersionRefs-and-projects-to-outer-typedInputs
               input2: project-requestId-only-to-outer-requestId; canonicalPayloadDigest-is-computed-by-the-receiver-and-never-caller-supplied
-            targetTypedInputs: []
+            targetOperationHasNoSeparateTypedInputsField: true
             targetDirectRequestFields:
               schemaRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/requestSchema
               requiredFields: [exactTargetRefs, admittedOperationRef, explicitConfirmation, sourceSnapshot, renderProfileRef, destinationOptions]
@@ -18520,7 +18758,7 @@ ownerDefinedOperationContracts:
               - input1.payload.capabilityRef=outer.capabilityRef
               - input1.payload.operationRef=outer.targetOperationRef
               - input1.payload.operationVersion=outer.targetOperationVersion
-              - input1.payload.inputs=outer.typedInputs=[]
+              - input1.payload.inputs=outer.typedInputs=directRequestFields.sourceSnapshot.artifactVersionRefs
               - input1.payload.directRequestFields=outer.directRequestFields
               - reconstructed.explicitConfirmation.targetRef.objectType=target.exactTargetRefs[0].objectType
               - reconstructed.explicitConfirmation.targetRef.identity=target.exactTargetRefs[0].identity
@@ -18534,9 +18772,9 @@ ownerDefinedOperationContracts:
               - input2.payload.requestId=outer.requestId
               - targetRequest.admittedOperationRef=outer.targetOperationRef
               - targetRequest.renderProfileRef=outer.profile.profileRef
-            validation: bind-both-P0-source-slots; outer-typedInputs-is-exactly-empty-because-submit-render-has-no-inputN-slots; exact-directFieldAdapter-reconstructs-requestId-plus-directRequestFields-and-validates-against-the-closed-submit-render-schema; target-rights-and-operation-capability-are-reevaluated-separately-from-generic-transport-admission; reject-any-disagreement-before-fingerprinting-or-acceptance
+            validation: bind-both-P0-source-slots; outer-typedInputs-is-the-exact-ordered-sourceSnapshot.artifactVersionRefs-projection; acceptedRequestSnapshot.typedInputs-must-equal-sourceSnapshot.artifactVersionRefs-in-identity-and-order; exact-directFieldAdapter-reconstructs-requestId-plus-directRequestFields-and-validates-against-the-closed-submit-render-schema; target-rights-and-operation-capability-are-reevaluated-separately-from-generic-transport-admission; reject-any-disagreement-before-fingerprinting-or-acceptance
           requestFingerprintCoverage: Include exact target schema closure and version; stable requestId from outer request and P0 input2; trusted tenant and principal; resolved-plan tenant+planId and planId+fingerprint; ordered full source artifact-version identities and recomputed snapshotDigest; project-backed revision when present; exact explicitConfirmation; required empty destinationOptions; and profileRef, profileVersion, profileVersionRef and configurationDigest. Require input1 generic capability/target/version/parameters/profile/fallback/deadline/budget/purpose/purposeRef equality with the outer request and bind outer directRequestFields to the validated reconstructed target request before fingerprinting.
-          genericJobSubmitFields: P0 input1 retains the existing typed-operation-request envelope; project capabilityRef, operationRef/version, inputs, parameters, profile, fallbackPolicy, deadline, resourceBudget, purpose and purposeRef to their exact outer job.submit.v1 fields. For submit-render, target inputs and parameters are empty, profile/fallback/deadline/budget/purpose fields equal their outer values, and directRequestFields carries the six exact target fields. P0 input2 projects only requestId; the receiver computes canonicalPayloadDigest.
+          genericJobSubmitFields: P0 input1 retains the existing typed-operation-request envelope; project capabilityRef, operationRef/version, inputs, parameters, profile, fallbackPolicy, deadline, resourceBudget, purpose and purposeRef to their exact outer job.submit.v1 fields. For submit-render, outer typedInputs equals the exact ordered sourceSnapshot.artifactVersionRefs, the reconstructed target operation has no separate typedInputs field, target parameters are empty, profile/fallback/deadline/budget/purpose fields equal their outer values, and directRequestFields carries the six exact target fields. P0 input2 projects only requestId; the receiver computes canonicalPayloadDigest.
           legacyRoute:
             sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1jobs/post
             disposition: UNRESOLVED_LEGACY_PROJECTION_NOT_SELECTED_FOR_THIS_BINDING
@@ -18685,14 +18923,20 @@ ownerDefinedOperationContracts:
         expectedOutputSet:
           authority: exact immutable recorder resolved-plan and render-profile versions bound to the admitted job
           cardinality: exactly-one-required-final-recording-slot
+          playableOutputVersionRefs: exactly-one-final-playable-MP4-artifact-version-only
+          companionArtifacts: exactly-one-CAPTION_WEBVTT_SIDECAR-when-the-host-derived-requiredCompanionArtifacts-snapshot-entry-exists; otherwise-none; companions-do-not-increase-playable-slot-cardinality-or-outputVersionRefs
+          companionOwner: existing-media.domain.artifact-version-and-media_processing_attempt_outputs-attempt-registration-owner
+          companionJoin: exact-requiredCompanionArtifacts-snapshot-entry-to-same-expectedOutputSlotRef-tenant-artifact-version-contentDigest-registration-receipt-attempt-and-captionCueTimingDigest
           partialSuccessAllowed: false
           deliveryIncluded: false
         exactResultBindings:
           resultSchemaVersion: media.recorder.render-result.v2
-          required: [schemaVersion, requestId, requestFingerprint, logicalJobId, jobRevisionRef, sourceSnapshotId, sourceSnapshotDigest, exactSourceVersionRefs, resolvedPlanRef, resolvedPlanVersionRef, renderProfileRef, renderProfileVersionRef, expectedOutputSlotRef, artifactVersionRef, contentDigest, registrationReceiptRef, decoderProbeEvidenceRef, purposeBinding, sourceRightsDecisionRefs, resultAuthorityRef]
+          required: [schemaVersion, requestId, requestFingerprint, logicalJobId, jobRevisionRef, sourceSnapshotId, sourceSnapshotDigest, exactSourceVersionRefs, resolvedPlanRef, resolvedPlanVersionRef, renderProfileRef, renderProfileVersionRef, expectedOutputSlotRef, artifactVersionRef, contentDigest, registrationReceiptRef, decoderProbeEvidenceRef, purposeBinding, sourceRightsDecisionRefs, resultAuthorityRef, companionArtifacts]
           identityRule: Every result and receipt joins to the original request, job, source snapshot, exact plan/profile versions, and required slot; a stale fence cannot publish or return success.
           attemptFenceRule: registrationReceiptRef.attemptNumber and resultAuthorityRef.attemptNumber identify the same successful LOCAL_RENDER attempt; resultAuthorityRef.fencingToken is the exact completed fence for that attempt and jobRevisionRef.
           rightsRule: purposeBinding is the exact persisted submit-render purpose and purposeRef; sourceRightsDecisionRefs are one-to-one, ordered with exactSourceVersionRefs, bind each exact source version and purpose, and are revalidated for expiry and revocation by the owner at every readback.
+          companionArtifacts: list-is-empty-only-when-the-host-derived-requiredCompanionArtifacts-snapshot-is-empty; otherwise-exactly-one-CAPTION_WEBVTT_SIDECAR-bound-to-the-single-playable-slot-and-existing-attempt-output-registration-owner; the-sidecar-is-a-typed-result-companion-and-never-an-outputVersionRef
+          captionTimingDigest: SHA-256-over-canonical-JSON-v1-ordered-cues-of-exact-text-and-reduced-rational-STORY-start-end; same-digest-is-recomputed-from-the-registered-WebVTT-sidecar-and-verified-against-the-MP4-mov_text-track-by-decoderProbeEvidenceRef
         inspectJobResultBinding:
           operationRef: media.operation-slice.inspect-job
           operationVersion: 1
@@ -18702,7 +18946,8 @@ ownerDefinedOperationContracts:
           otherJobs: preserve-the-existing-generic-inspect-job-projection
           missingOrInvalidRecorderResult: OUTPUT_REGISTRATION_UNVERIFIED-and-NOT_MAPPED_RUNTIME_ONLY
         terminalFinality:
-          publishedRequires: [required-slot-produced, exact-request-and-job-revision-join, exact-completed-attempt-and-fencing-join, exact-source-plan-profile-and-output-slot-join, immutable-artifact-registered, matching-content-digest, independent-decode-and-probe, current-per-source-rights-at-observedAt, authoritative-resultAuthorityRef-readback]
+          publishedRequires: [one-required-playable-slot-produced, exact-request-and-job-revision-join, exact-completed-attempt-and-fencing-join, exact-source-plan-profile-and-output-slot-join, immutable-playable-artifact-registered-with-matching-content-digest, required-caption-sidecar-present-only-when-snapshot-requires-it, sidecar-exact-slot-tenant-artifact-digest-attempt-registration-and-caption-source-joins, exact-WebVTT-to-mov_text-caption-cue-timing-digest-verified-by-independent-probe, current-per-source-rights-at-observedAt, authoritative-resultAuthorityRef-readback]
+          partialSuccess: forbidden-for-this-profile; an-absent-or-invalid-required-sidecar-cannot-yield-COMPLETED-PARTIALLY_SUCCEEDED-or-PUBLISHED
           admissionOnly: [durableAdmissionReceipt, http-response, codec-return, upload-session-acknowledgment, uncommitted-bytes]
           unknownBehavior: Preserve OUTCOME_UNKNOWN and RECONCILING as distinct non-final states; neither maps to PUBLISHED, and the original request and exact receipts are reconciled before any retry.
         authorityBoundary: This recorder specialization does not assert runtime admission, owner acceptance, independent review, legal source rights, delivery, or release qualification.

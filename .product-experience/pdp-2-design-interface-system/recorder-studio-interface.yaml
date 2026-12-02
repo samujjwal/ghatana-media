@@ -752,7 +752,13 @@ pdp0AcceptanceCaseProjection:
         planIdentity: [trustedContext.tenantId, planId]
         planVersion: [planId, fingerprint]
         sourceSnapshot: [snapshotId, orderedArtifactVersionRefs, snapshotDigest, projectBacked, projectRevisionRef-when-project-backed]
-        renderProfile: one-owner-resolved-reference-with-profileVersion-profileVersionRef-and-configurationDigest
+        typedInputsBinding: exact-ordered-media.domain.artifact-version-identities-equal-sourceSnapshot.artifactVersionRefs-in-length-identity-and-order; no-flattening-or-substitution
+        projectBackedTimelinePlanRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan
+        timelineRoleMapping: [VIDEO=capture-source-version, AUDIO=narration-source-version, CAPTION=caption-source-version, OVERLAY.semanticRole=CREDIT=required-final-credit-slate]
+        timelineOrderingAndTime: preserve-exact-TimelineSnapshot-order-and-rational-STORY-intervals; CFR-30-requires-exact-integer-frame-boundaries-or-denies-without-rounding
+        renderProfile: exact-owner-resolved-reference-with-profileVersion-profileVersionRef-and-configurationDigest; selected-development-candidate=.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/devOnlyCandidate
+        renderProfileDisclosure: show-DEV_ONLY-MP4-H264-AAC-CFR30-mov_text-plus-VTT-sidecar-and-required-final-five-second-full-frame-credit-slate; codec-license-and-production-qualification-are-NOT_ASSERTED
+        creditSlatePrecondition: exactly-one-OVERLAY.track.semanticRole=CREDIT-source-version-covering-the-final-five-rational-STORY-seconds-full-frame
         stableRequestIdentity: one-explicit-intent-reused-across-replay
         confirmation: bind-to-exact-actor-target-source-snapshot-and-effect
         immediateResult: media.operation.job.submit.v1-REQUEST_ACKNOWLEDGED; map-same-requestId-fingerprint-jobId-as-logicalJobId-canonicalStatus-QUEUED-and-original-admission-receipt; include-exact-sourceSnapshotDigest-and-renderProfileRef/versionRef-from-the-accepted-request
@@ -761,10 +767,12 @@ pdp0AcceptanceCaseProjection:
         terminalResultBinding:
           readbackContractRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-job/ownerWireSchema/resultSchema
           recorderSpecializationRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization
+          companionRequirementRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/durableJobSnapshot/requiredCompanionArtifacts
+          companionResultRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization/companionArtifacts
           resultPath: job.result.recorderRenderResult
-          publishedPredicate: Only the typed RENDER result with exact request/job/revision/attempt fence, source snapshot and versions, plan/profile versions, one required slot, registered artifact digest, receipt, decoder/probe evidence, current per-source rights, and resultAuthorityRef joins may map to PUBLISHED.
+          publishedPredicate: Only the typed RENDER result with exact request/job/revision/attempt fence, source snapshot and versions, plan/profile versions, exactly one required playable outputVersionRef, registered MP4 digest/receipt, required CAPTION_WEBVTT_SIDECAR iff the immutable host-derived snapshot requires it, exact sidecar slot/tenant/artifact/digest/attempt receipt/source/timing-digest joins, decoder/probe evidence, current per-source rights, and resultAuthorityRef joins may map to PUBLISHED; companion artifacts never increase playable-slot count.
           unknownAndReconciliation: Preserve OUTCOME_UNKNOWN and RECONCILING as distinct non-final outcomes; never infer PUBLISHED from job status alone.
-        terminalOutput: exactly-one-required-playable-recording; no-partial-success
+        terminalOutput: exactly-one-required-playable-recording; conditional-caption-sidecar-is-a-registered-companion-not-a-slot; missing-required-sidecar-or-parity-evidence-means-no-COMPLETED-or-PUBLISHED; no-partial-success
         legacyRouteDisposition: POST /api/v1/jobs-remains-unresolved-and-is-not-selected
         runtimeAdmission: NOT_ADMITTED
       denialRecovery: keep-the-exact-target-and-request; preserve-unknown-until-authoritative-readback; never-treat-admission-as-render-success-or-delivery
@@ -805,7 +813,7 @@ pdp0AcceptanceCaseProjection:
       presentation: trace-linked-run-diagnostics-with-safe-logs
       denialRecovery: no-sensitive-metric-labels
     - id: media.recorder.p2.group.crossplatform.v1
-      pdp1OperationRefs: [media.recorder.operation.capture.probe.v1, media.operation.action.submit-render]
+      pdp1OperationRefs: [media.recorder.operation.capture.probe.v1]
       cases: [MEDIA-REC-P0-AC-067, MEDIA-REC-P0-AC-068, MEDIA-REC-P0-AC-069, MEDIA-REC-P0-AC-070]
       surfaceId: media.surface.capture-adapters
       presentation: os-provider-codec-profile-and-qualification-screen

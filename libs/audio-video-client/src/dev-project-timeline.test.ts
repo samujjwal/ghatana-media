@@ -401,7 +401,11 @@ describe("Media DEV_ONLY project timeline client", () => {
         graph: {
           timelineId: "timeline-main",
           scenes: [{ sceneId: "scene-main", order: 0 }],
-          tracks: [{ trackId: "video-main", sceneId: "scene-main", kind: "VIDEO", order: 0 }],
+          tracks: [
+            { trackId: "video-main", sceneId: "scene-main", kind: "VIDEO", order: 0 },
+            { trackId: "credit-main", sceneId: "scene-main", kind: "OVERLAY", order: 1, semanticRole: "CREDIT" },
+            { trackId: "overlay-main", sceneId: "scene-main", kind: "OVERLAY", order: 2 },
+          ],
           clips: [],
         },
       }],
@@ -417,11 +421,17 @@ describe("Media DEV_ONLY project timeline client", () => {
       edits: [
         { type: "addScene" as const, sceneId: "scene-main", order: 0 },
         { type: "addTrack" as const, trackId: "video-main", sceneId: "scene-main", trackKind: "VIDEO" as const, order: 0 },
+        { type: "addTrack" as const, trackId: "credit-main", sceneId: "scene-main", trackKind: "OVERLAY" as const, order: 1, semanticRole: "CREDIT" as const },
+        { type: "addTrack" as const, trackId: "overlay-main", sceneId: "scene-main", trackKind: "OVERLAY" as const, order: 2 },
       ],
     };
     await expect(client.editTimeline("project-1", "timeline-main", request)).resolves.toMatchObject({
       scope: "DEV_ONLY",
-      revision: { revisionId: "revision-3", parentRevisionId: "revision-2" },
+      revision: { revisionId: "revision-3", parentRevisionId: "revision-2", timelines: [{ graph: { tracks: [
+        { trackId: "video-main", kind: "VIDEO" },
+        { trackId: "credit-main", kind: "OVERLAY", semanticRole: "CREDIT" },
+        { trackId: "overlay-main", kind: "OVERLAY" },
+      ] } }] },
     });
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0]![0]).toBe("http://127.0.0.1:8093/dev/v1/projects/project-1/timelines/timeline-main/edits");
@@ -534,6 +544,10 @@ describe("Media DEV_ONLY project timeline client", () => {
     { edits: [] },
     { edits: [{ type: "addScene", sceneId: "scene-1", order: -1 }] },
     { edits: [{ type: "addTrack", trackId: "track-1", sceneId: "scene-1", trackKind: "UNKNOWN", order: 0 }] },
+    { edits: [{ type: "addTrack", trackId: "track-1", sceneId: "scene-1", trackKind: "VIDEO", order: 0, semanticRole: "CREDIT" }] },
+    { edits: [{ type: "addTrack", trackId: "track-1", sceneId: "scene-1", trackKind: "AUDIO", order: 0, semanticRole: "CREDIT" }] },
+    { edits: [{ type: "addTrack", trackId: "track-1", sceneId: "scene-1", trackKind: "CAPTION", order: 0, semanticRole: "CREDIT" }] },
+    { edits: [{ type: "addTrack", trackId: "track-1", sceneId: "scene-1", trackKind: "OVERLAY", order: 0, semanticRole: "TITLE" }] },
     { edits: [{ type: "addScene", sceneId: "scene-1", order: 0, arbitrary: true }] },
     { edits: [{ type: "removeTrack", trackId: "track-1", arbitrary: true }] },
     { edits: [{ type: "putClip", clip: { ...clip, extra: true } }] },
@@ -565,6 +579,22 @@ describe("Media DEV_ONLY project timeline client", () => {
     await expect(client.editTimeline("project-1", "timeline-main", {
       expectedHeadRevisionId: "revision-head", requestId: "timeline-edit-clip-2", edits: [{ type: "putClip", clip }],
     })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
+
+  it.each([
+    { trackId: "track-1", sceneId: "scene-1", kind: "VIDEO", order: 0, semanticRole: "CREDIT" },
+    { trackId: "track-1", sceneId: "scene-1", kind: "OVERLAY", order: 0, semanticRole: "TITLE" },
+  ])("rejects a project revision with an invalid track semantic role (%j)", async (track) => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ scope: "DEV_ONLY", revision: {
+      ...initialRevision,
+      revisionId: "revision-invalid-track-role",
+      timelines: [{ semanticVersionId: "timeline-version-1", graph: {
+        timelineId: "timeline-main", scenes: [{ sceneId: "scene-1", order: 0 }], tracks: [track], clips: [],
+      } }],
+    } }));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    await expect(client.getRevision("project-1", "revision-invalid-track-role"))
+      .rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
 
   it("does not retry a timeline edit after a revision conflict", async () => {

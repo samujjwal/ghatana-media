@@ -18,6 +18,7 @@ const paths = {
   p0: '.product-experience/pdp-0-product-truth/recorder-studio-extension.yaml',
   domain: '.product-experience/pdp-1-domain-data/domain-objects.yaml',
   p1: '.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml',
+  p1Operations: '.product-experience/pdp-1-domain-data/operations.yaml',
   p2: '.product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml',
   journeyCatalog: '.product-experience/pdp-0-product-truth/journey-catalog.yaml',
   domainVersioning: '.product-experience/pdp-1-domain-data/versioning.yaml',
@@ -54,7 +55,7 @@ export function verifyRecorderStudioDefinitions({root = defaultRoot, overrides =
   const parsedDocs = {};
   // Syntax and duplicate mapping keys are source-level errors, even when
   // count-based selectors coincidentally find every expected line.
-  for (const id of ['registry', 'requirements', 'leafReview', 'campaignExtensions', 'applicationsChannels', 'actorCatalog', 'p0', 'journeyCatalog', 'domain', 'domainVersioning', 'p1', 'interfaceGrammar', 'editingGrammar', 'p2', 'templates', 'recipes', 'layouts']) {
+  for (const id of ['registry', 'requirements', 'leafReview', 'campaignExtensions', 'applicationsChannels', 'actorCatalog', 'p0', 'journeyCatalog', 'domain', 'domainVersioning', 'p1', 'p1Operations', 'interfaceGrammar', 'editingGrammar', 'p2', 'templates', 'recipes', 'layouts']) {
     const document = parseDocument(original[id], {uniqueKeys:true, strict:true});
     parsedDocs[id] = document;
     for (const issue of document.errors) fail(id+': invalid or duplicate YAML mapping: '+issue.message);
@@ -179,9 +180,18 @@ export function verifyRecorderStudioDefinitions({root = defaultRoot, overrides =
   const definitionExtensionRows = currentDefinitionPopulation.records ?? [];
   const definitionExtensionIds = definitionExtensionRows.map(row => row.capabilityId);
   const definitionExtensionSet = new Set(definitionExtensionIds);
+  const sourceSuccessorPopulation = currentDefinitionPopulation.pdp0SourceSuccessors ?? {};
+  const sourceSuccessorRows = sourceSuccessorPopulation.records ?? [];
+  const sourceSuccessorIds = sourceSuccessorRows.map(row => row.capabilityId);
+  const sourceSuccessorSet = new Set(sourceSuccessorIds);
   const currentCapabilityIds = new Set(allCapIds);
   const joinedCapabilityIds = new Set([...ownerAdjudicationSet, ...definitionExtensionSet]);
-  if (allCapIds.length !== 469 || canonCaps.size !== 469) fail('current capability definition denominator must be 469');
+  const aggregateCapabilityIds = new Set([...joinedCapabilityIds, ...sourceSuccessorSet]);
+  if (allCapIds.length !== 470 || canonCaps.size !== 470
+      || currentDefinitionPopulation.aggregateCurrentCapabilityDefinitionsIncludingSourceSuccessors !== 470
+      || sourceSuccessorPopulation.aggregateCapabilityDefinitionCount !== 470) {
+    fail('aggregate P0 capability definition denominator including the separate PXD-283 source successor must be 470');
+  }
   if (ownerAdjudicationRows.length !== 462 || ownerAdjudicationSet.size !== 462
       || leafReviewDocument?.ownerCapabilityLeafAdjudication?.exactLeafCount !== 462
       || leafReviewDocument?.ownerCapabilityLeafAdjudication?.uniqueLeafCount !== 462) {
@@ -196,9 +206,26 @@ export function verifyRecorderStudioDefinitions({root = defaultRoot, overrides =
       || currentDefinitionPopulation.independentAcceptance !== 'NOT_CLAIMED'
       || [...definitionExtensionSet].some(id => ownerAdjudicationSet.has(id))
       || joinedCapabilityIds.size !== 469
-      || [...currentCapabilityIds].some(id => !joinedCapabilityIds.has(id))
       || [...joinedCapabilityIds].some(id => !currentCapabilityIds.has(id))) {
-    fail('current capabilities must partition into 462 owner-adjudicated leaves and seven separately recorded definition extensions');
+    fail('PXD-226 capability population must partition into 462 owner-adjudicated leaves and seven separately recorded definition extensions');
+  }
+  const expectedPxd283Successor = 'media.job.reconcile-outcome';
+  if (sourceSuccessorRows.length !== 1 || sourceSuccessorSet.size !== 1
+      || sourceSuccessorIds[0] !== expectedPxd283Successor
+      || sourceSuccessorPopulation.sourceDecisionRef !== '.product-experience/decision-log.md#PXD-283'
+      || sourceSuccessorPopulation.historicalOwnerAdjudicationDenominator !== 462
+      || sourceSuccessorPopulation.successorCapabilityCount !== 1
+      || sourceSuccessorPopulation.aggregateCurrentCapabilityCount !== 464
+      || sourceSuccessorPopulation.ownerApproval !== 'NOT_CLAIMED'
+      || sourceSuccessorPopulation.independentAcceptance !== 'NOT_CLAIMED'
+      || sourceSuccessorPopulation.runtimeAdmission !== 'NOT_ADMITTED'
+      || sourceSuccessorRows[0]?.capabilityRef !== '.product-experience/pdp-0-product-truth/capabilities.yaml#capabilities/@id=media.job.reconcile-outcome'
+      || sourceSuccessorRows[0]?.decisionRef !== '.product-experience/decision-log.md#PXD-283'
+      || [...sourceSuccessorSet].some(id => ownerAdjudicationSet.has(id) || definitionExtensionSet.has(id))
+      || aggregateCapabilityIds.size !== 470
+      || [...currentCapabilityIds].some(id => !aggregateCapabilityIds.has(id))
+      || [...aggregateCapabilityIds].some(id => !currentCapabilityIds.has(id))) {
+    fail('P0 capability catalog must add exactly one separate PXD-283 PDP-0 source successor to the unchanged 462+7 population');
   }
   if (canonicalRequirementRows.length !== 38 || canonReqIds.size !== 38 ||
       canonicalRequirementIds.some(id => typeof id !== 'string' || !/^MEDIA-REQ-CAP-[A-Z-]+$/u.test(id)))
@@ -318,8 +345,286 @@ export function verifyRecorderStudioDefinitions({root = defaultRoot, overrides =
     fail('PDP1 15 typed proposal operation contracts missing/duplicate');
   // Check semantic ownership rather than accepting a green count for 84
   // source cases and 52 edit kinds that might be incorrectly cross-bound.
-  const p1Doc = parsedDocs.p1.toJS(), p2Doc = parsedDocs.p2.toJS();
+  const domainObjectsDoc = parsedDocs.domain.toJS();
+  const p1Doc = parsedDocs.p1.toJS(), p1OperationsDoc = parsedDocs.p1Operations.toJS(), p2Doc = parsedDocs.p2.toJS();
   const ownedOperations = p1Doc.canonicalOperationProposals?.records ?? [];
+  const recorderRenderBinding = p1Doc.objects?.find(row => row?.id === 'media.recorder.production-run')?.finalRenderPlanBinding;
+  const durableJobSnapshot = recorderRenderBinding?.durableJobSnapshot;
+  const confirmationReceipt = durableJobSnapshot?.hostObservedConfirmationReceipt;
+  const expectedConfirmationReceiptFields = [
+    'actorPrincipalId', 'requestId', 'operationRef', 'operationVersion', 'planIdentity', 'planVersion',
+    'immutableInputFingerprint', 'effectDigest', 'observedAt',
+  ];
+  const expectedEffectDigestMaterial = [
+    'trustedContext.tenantId', 'authenticated-trustedContext.principalId', 'requestId',
+    'operationRef', 'operationVersion', 'planIdentity', 'planVersion', 'immutableInputFingerprint',
+  ];
+  if (!durableJobSnapshot?.fields?.includes('hostObservedConfirmationReceipt')
+      || confirmationReceipt?.schemaId !== 'media.operation.action.submit-render.confirmation-receipt.v1'
+      || !confirmationReceipt.confirmationAction?.includes('submit-render-request-itself')
+      || !confirmationReceipt.confirmationAction?.includes('explicitConfirmation.confirmed-is-true')
+      || !confirmationReceipt.intentOnly?.includes('does-not-establish-actor-authority')
+      || confirmationReceipt.mutability !== 'immutable-after-persistence-in-the-acceptedRequestSnapshot'
+      || !sameSet(confirmationReceipt.untrustedCallerFields ?? [], ['timestamp', 'principalId', 'explicitConfirmation.effectDigest'])
+      || !sameSet(confirmationReceipt.fields ?? [], expectedConfirmationReceiptFields)
+      || confirmationReceipt.actorPrincipalId !== 'authenticated-trustedContext.principalId; caller-supplied-principal-is-ignored'
+      || confirmationReceipt.operationIdentity?.[0] !== 'media.operation.action.submit-render'
+      || confirmationReceipt.operationIdentity?.[1] !== 1
+      || !confirmationReceipt.immutableInputFingerprint?.algorithm?.includes('MediaJobRequestFingerprint.canonicalJson')
+      || !confirmationReceipt.immutableInputFingerprint?.material?.includes('exclude-the-entire-explicitConfirmation-object')
+      || !confirmationReceipt.effectDigest?.algorithm?.includes('MediaJobRequestFingerprint.canonicalJson')
+      || !sameSet(confirmationReceipt.effectDigest?.material ?? [], expectedEffectDigestMaterial)
+      || !confirmationReceipt.effectDigest?.callerValue?.includes('must-match-or-be-denied')
+      || !confirmationReceipt.observedAt?.includes('host-clock-time')
+      || !confirmationReceipt.persistence?.includes('inside-the-existing-media.operation.job.submit.v1-acceptedRequestSnapshot')
+      || !confirmationReceipt.persistence?.includes('no-new-store')
+      || !confirmationReceipt.authorityBoundary?.includes('not-a-human-signature-legal-approval-or-source-rights-approval'))
+    fail('PXD-288 requires a host-observed, exact-effect confirmation receipt in the existing acceptedRequestSnapshot');
+  const planIdentity = recorderRenderBinding?.exactTargetIdentity;
+  const sourceSnapshot = recorderRenderBinding?.sourceSnapshot;
+  const renderProfileVersion = recorderRenderBinding?.renderProfileVersion;
+  const resolvedPlanBinding = domainObjectsDoc.objects?.find(row => row?.id === 'media.domain.resolved-plan')?.recorderFinalRenderBinding;
+  const projectBackedTimelinePlan = resolvedPlanBinding?.projectBackedTimelinePlan;
+  const devRenderProfile = p1Doc.derivedValueObjects?.find(row => row?.id === 'media.recorder.value.render-profile.v1')?.devOnlyCandidate;
+  const artifactRegistrationPolicy = devRenderProfile?.output?.artifactRegistrationPolicy;
+  const pxd288SubmitRender = p1OperationsDoc.ownerDefinedOperationContracts?.records
+    ?.find(row => row?.id === 'media.operation.action.submit-render');
+  const recorderResultSpecialization = pxd288SubmitRender?.recorderOutputResultSpecialization;
+  const inspectJobResult = p1OperationsDoc.individualOperationContracts?.records
+    ?.find(row => row?.id === 'media.operation-slice.inspect-job')?.ownerWireSchema?.resultSchema;
+  const inspectJobResultUnion = inspectJobResult?.oneOf?.[0]?.properties?.job?.properties?.result?.oneOf ?? [];
+  const publishedRecorderResultVariant = inspectJobResultUnion
+    .find(variant => variant?.properties?.recorderRenderResult);
+  const publishedRecorderResult = publishedRecorderResultVariant?.properties?.recorderRenderResult;
+  const companionArtifactsSchema = publishedRecorderResult?.properties?.companionArtifacts;
+  const p2PipeInteraction = p2Doc.pdp0AcceptanceCaseProjection?.groups
+    ?.find(row => row?.id === 'media.recorder.p2.group.pipe.v1')?.finalRenderInteraction;
+  if (recorderRenderBinding?.canonicalPlanRef !== 'media.domain.resolved-plan'
+      || JSON.stringify(planIdentity?.identityTuple) !== JSON.stringify(['trustedContext.tenantId', 'planId'])
+      || JSON.stringify(planIdentity?.exactVersionTuple) !== JSON.stringify(['planId', 'fingerprint'])
+      || !planIdentity?.equality?.includes('exactVersionTuple.planId-must-equal-identityTuple.planId')
+      || !resolvedPlanBinding?.exactPlanIdentity?.issuance?.includes('canonical-resolved-plan-owner-issues-planId-and-recomputes')
+      || !resolvedPlanBinding?.exactPlanIdentity?.issuer?.includes('existing-exact-media.domain.project-revision-owner')
+      || !sameSet(resolvedPlanBinding?.exactPlanIdentity?.canonicalPlanMaterial ?? [], [
+        'schemaVersion', 'trustedContext.tenantId', 'exactProjectRevisionRef', 'exactTimelineSnapshotIdentity',
+        'canonicalTimelineGraphWithRoleMappingAndExactRationalTimes', 'orderedFullArtifactVersionRefs',
+        'persistedMediaRunRefs', 'renderProfileIdentityAndConfigurationDigest', 'outputSlotAndPolicy',
+      ])
+      || !resolvedPlanBinding?.exactPlanIdentity?.planIdAlgorithm?.includes('first-24-bytes-of-SHA-256')
+      || !resolvedPlanBinding?.exactPlanIdentity?.fingerprintAlgorithm?.includes('full-256-bit-fingerprint-separately')
+      || !resolvedPlanBinding?.exactPlanIdentity?.callerSelectorRule?.includes('untrusted-selectors-only')
+      || !resolvedPlanBinding?.exactPlanIdentity?.collisionRule?.includes('different-full-fingerprint-is-a-conflict')
+      || !resolvedPlanBinding?.exactPlanIdentity?.storageRule?.includes('no-separate-plan-store-or-resolver-API')
+      || resolvedPlanBinding?.sourceSnapshot?.projectBacked !== true
+      || !resolvedPlanBinding?.sourceSnapshot?.orderedArtifactVersionRefs?.includes('complete-host-resolved-plan-source-manifest')
+      || !resolvedPlanBinding?.sourceSnapshot?.orderedArtifactVersionRefs?.includes('projectSource.orderedArtifactVersionRefs-are-only-the-timeline-derived-subset')
+      || !sameSet(resolvedPlanBinding?.nonClaims ?? [], [
+        'timeline-derived-project-source-refs-alone-do-not-establish-a-complete-plan-source-manifest',
+        'this-binding-does-not-create-scene-runs; timeline-only-final-renders-carry-an-empty-sceneRunRefs-list',
+      ])
+      || resolvedPlanBinding?.renderProfileVersion?.ownerRef !== '.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1'
+      || resolvedPlanBinding?.explicitConfirmation?.source !== 'authorized-host-action'
+      || !resolvedPlanBinding?.explicitConfirmation?.binds?.includes('trustedContext.principalId')
+      || !resolvedPlanBinding?.explicitConfirmation?.callerConfirmation?.includes('never-establishes-actor-authority')
+      || projectBackedTimelinePlan?.identityTuple?.length !== 5
+      || projectBackedTimelinePlan?.graphRef !== 'exact-TimelineSnapshot.graph'
+      || !projectBackedTimelinePlan?.ordering?.includes('preserve-scenes-by-order')
+      || !projectBackedTimelinePlan?.ordering?.includes('storyStart-then-clipId')
+      || !projectBackedTimelinePlan?.rationalTime?.includes('no-float-rounding-rescaling-or-clock-conversion')
+      || JSON.stringify(projectBackedTimelinePlan?.clipRoleMapping) !== JSON.stringify({
+        VIDEO: 'capture-source-version',
+        AUDIO: 'narration-source-version',
+        CAPTION: 'caption-source-version',
+        OVERLAY: 'require-track.semanticRole=CREDIT-for-this-profile; all-other-overlay-role-semantics-remain-undefined',
+      })
+      || JSON.stringify(projectBackedTimelinePlan?.sceneRunRefs?.timelineOnly) !== JSON.stringify([])
+      || !projectBackedTimelinePlan?.sceneRunRefs?.persistedRuns?.includes('exact-existing-media.domain.media-run-owner-refs-only')
+      || !projectBackedTimelinePlan?.sceneRunRefs?.persistedRuns?.includes('never-synthesize-a-run-or-scene-run-ref')
+      || projectBackedTimelinePlan?.creditSlate?.track !== 'exactly-one-OVERLAY-track-with-semanticRole-CREDIT'
+      || projectBackedTimelinePlan?.creditSlate?.clip !== 'exactly-one-clip-on-that-track-with-one-exact-same-tenant-artifactVersionRef'
+      || !projectBackedTimelinePlan?.creditSlate?.interval?.includes('exact-rational-five-seconds')
+      || !projectBackedTimelinePlan?.creditSlate?.presentation?.includes('one-full-frame-final-credit-slate')
+      || !projectBackedTimelinePlan?.creditSlate?.finalPlanDuration?.includes('exact-STORY-end-of-the-VIDEO-sequence')
+      || !projectBackedTimelinePlan?.creditSlate?.minimumDuration?.includes('at-least-exactly-five-STORY-seconds')
+      || !projectBackedTimelinePlan?.creditSlate?.unsupported?.includes('may-not-extend-it')
+      || !projectBackedTimelinePlan?.frameMapping?.includes('exact-integer-frame')
+      || !projectBackedTimelinePlan?.unsupported?.includes('do-not-infer-transition-or-mix-policy')
+      || !sameSet(recorderRenderBinding?.binds ?? [], [
+        'ordered-scene-run-refs', 'exact-capture-narration-caption-and-credit-version-refs',
+        'rational-clock-and-timebase', 'duration', 'output-policy', 'render-profile-ref-and-version',
+      ])
+      || !sourceSnapshot?.owner?.includes('media.domain.resolved-plan')
+      || !sameSet(sourceSnapshot?.fields ?? [], [
+        'snapshotId', 'orderedArtifactVersionRefs', 'snapshotDigest', 'projectBacked', 'projectRevisionRef-when-project-backed',
+      ])
+      || !sourceSnapshot?.digest?.includes('sha256-of-canonical-json-v1')
+      || !sourceSnapshot?.canonicalization?.includes('lexicographically sorted object keys')
+      || !sourceSnapshot?.canonicalization?.includes('exact array order preserved')
+      || !sourceSnapshot?.projectRevisionRefResolution?.includes('resolve-exact-tenant-project-revision')
+      || sourceSnapshot?.projectBackedRecorderManifestRef !== '.product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan'
+      || !sourceSnapshot?.projectBackedManifestOrder?.includes('VIDEO-AUDIO-CAPTION-and-CREDIT')
+      || !sourceSnapshot?.projectBackedManifestOrder?.includes('preserve-repeated-occurrences')
+      || !renderProfileVersion?.owner?.includes('media.recorder.value.render-profile.v1')
+      || JSON.stringify(renderProfileVersion?.identityTuple) !== JSON.stringify([
+        'trustedContext.tenantId', 'projectId', 'revisionId', 'profileId', 'profileVersion',
+      ])
+      || renderProfileVersion?.devOnlyCandidateProfileId !== 'media.recorder.profile.dev-final-mp4-h264-aac-cfr30'
+      || renderProfileVersion?.devOnlyCandidateProfileVersion !== '1'
+      || !renderProfileVersion?.issuance?.includes('no-separate-profile-store-or-mutable-latest-pointer')
+      || renderProfileVersion?.configurationDigestCanonicalizationRef !== '.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/devOnlyCandidate/canonicalVersionAndConfigurationDigest'
+      || !renderProfileVersion?.configurationDigest?.includes('sha256-of-canonical-json-v1')
+      || !renderProfileVersion?.callerDigest?.includes('untrusted-until-recomputed-by-the-profile-owner')
+      || renderProfileVersion?.devOnlyCandidateRef !== '.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/devOnlyCandidate'
+      || devRenderProfile?.profileId !== 'media.recorder.profile.dev-final-mp4-h264-aac-cfr30'
+      || devRenderProfile?.profileVersion !== '1'
+      || devRenderProfile?.scope !== 'DEV_ONLY'
+      || devRenderProfile?.configuration?.containerProfileRef !== 'MP4-faststart'
+      || JSON.stringify(devRenderProfile?.configuration?.frameRateRational) !== JSON.stringify({numerator:30,denominator:1})
+      || devRenderProfile?.configuration?.frameRateModeRef !== 'CFR'
+      || !devRenderProfile?.configuration?.codecProfileRef?.includes('H.264-libx264')
+      || !devRenderProfile?.configuration?.codecProfileRef?.includes('AAC-128-kbps')
+      || !devRenderProfile?.configuration?.captionTreatmentRef?.includes('mux-MP4-mov_text-subtitle-track')
+      || !devRenderProfile?.configuration?.captionTreatmentRef?.includes('exactly-one-durable-WebVTT-companion-only-when-CAPTION-sources-are-present')
+      || devRenderProfile?.configuration?.maxOutputBytes !== 2147483648
+      || devRenderProfile?.output?.requiredOutputSlotCount !== 1
+      || !devRenderProfile?.output?.companionArtifacts?.includes('exactly-one-caption-WebVTT-companion-iff-sourceSnapshot-contains-CAPTION-source-versions')
+      || devRenderProfile?.output?.partialSuccessAllowed !== false
+      || !devRenderProfile?.canonicalVersionAndConfigurationDigest?.canonicalization?.includes('canonical-json-v1')
+      || !devRenderProfile?.canonicalVersionAndConfigurationDigest?.payload?.includes('every-declared-configuration-output-and-resource-budget-field')
+      || !devRenderProfile?.canonicalVersionAndConfigurationDigest?.callerDigest?.includes('recomputed')
+      || devRenderProfile?.qualification?.codec !== 'NOT_ESTABLISHED'
+      || devRenderProfile?.qualification?.license !== 'NOT_ASSERTED'
+      || devRenderProfile?.qualification?.production !== 'NOT_ADMITTED'
+      || p2PipeInteraction?.projectBackedTimelinePlanRef !== '.product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan'
+      || !p2PipeInteraction?.renderProfile?.includes('selected-development-candidate=.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/devOnlyCandidate')
+      || !p2PipeInteraction?.renderProfileDisclosure?.includes('codec-license-and-production-qualification-are-NOT_ASSERTED')
+      || !p2PipeInteraction?.creditSlatePrecondition?.includes('semanticRole=CREDIT')
+      || !p2PipeInteraction?.terminalResultBinding?.publishedPredicate?.includes('exactly one required playable outputVersionRef')
+      || !p2PipeInteraction?.terminalResultBinding?.publishedPredicate?.includes('required CAPTION_WEBVTT_SIDECAR iff the immutable host-derived snapshot requires it')
+      || !p2PipeInteraction?.terminalResultBinding?.publishedPredicate?.includes('companion artifacts never increase playable-slot count')
+      || !p2PipeInteraction?.terminalOutput?.includes('conditional-caption-sidecar-is-a-registered-companion-not-a-slot')
+      || p2PipeInteraction?.terminalResultBinding?.companionRequirementRef !== '.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/durableJobSnapshot/requiredCompanionArtifacts'
+      || p2PipeInteraction?.terminalResultBinding?.companionResultRef !== '.product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization/companionArtifacts'
+      || !p2PipeInteraction?.typedInputsBinding?.includes('exact-ordered-media.domain.artifact-version-identities-equal-sourceSnapshot.artifactVersionRefs')
+      || !durableJobSnapshot?.inputEquality?.includes('outer-media.operation.job.submit.v1.typedInputs-equals-the-exact-ordered-media.domain.artifact-version-identities')
+      || !durableJobSnapshot?.inputEquality?.includes('acceptedRequestSnapshot.typedInputs-and-sourceSnapshot.artifactVersionRefs-must-remain-identical')
+      || !durableJobSnapshot?.inputEquality?.includes('identical-in-length-identity-and-order')
+      || durableJobSnapshot?.storageOwner !== 'media.domain.processing-job'
+      || !durableJobSnapshot?.persistence?.includes('existing-media.operation.job.submit.v1-acceptedRequestSnapshot')
+      || !sameSet(durableJobSnapshot?.fields ?? [], [
+        'requestId', 'requestFingerprint', 'targetOperationRef', 'targetOperationVersion', 'resolvedPlanRef',
+        'resolvedPlanVersion', 'sourceSnapshot', 'requiredCompanionArtifacts', 'explicitConfirmation', 'hostObservedConfirmationReceipt',
+        'renderProfileRef', 'renderProfileVersion', 'typedInputs', 'resolvedPurposeAndRightsDecisionRefs',
+      ])
+      || durableJobSnapshot?.requiredCompanionArtifacts?.persistence !== 'immutable-host-derived-field-inside-the-existing-acceptedRequestSnapshot; never-a-caller-request-field-or-worker-assertion'
+      || !durableJobSnapshot?.requiredCompanionArtifacts?.derivation?.includes('iff-one-or-more-CAPTION-source-clip-occurrences-exist')
+      || !durableJobSnapshot?.requiredCompanionArtifacts?.commitRule?.includes('without-project-re-resolution')
+      || !durableJobSnapshot?.requiredCompanionArtifacts?.fingerprintBinding?.includes('included-in-the-host-computed-immutableInputFingerprint')
+      || recorderRenderBinding?.requiredOutputSlots !== 'exactly-one-final-playable-recording'
+      || recorderRenderBinding?.companionArtifactPolicy?.outputVersionRefs !== 'contains-only-the-one-playable-MP4-artifact-version; companion-is-exposed-only-through-the-typed-recorder-result'
+      || recorderRenderBinding?.companionArtifactPolicy?.captionWebVttSidecar !== 'exactly-one-durable-companion-when-the-exact-resolved-plan-has-one-or-more-CAPTION-source-versions; none-when-it-has-no-CAPTION-sources'
+      || recorderRenderBinding?.partialSuccessAllowed !== false
+      || recorderRenderBinding?.immutablePerJob !== true)
+    fail('PXD-288 requires the exact owner-resolved plan, ordered source manifest and immutable profile versions in the existing job snapshot');
+  if (devRenderProfile?.configuration?.durationPolicyRef === undefined
+      || !devRenderProfile.configuration.durationPolicyRef.includes('exact-STORY-end-of-the-VIDEO-sequence')
+      || !devRenderProfile.configuration.durationPolicyRef.includes('CREDIT-slate-occupies-only-the-final-five-seconds-and-does-not-extend-duration')) {
+    fail('PXD-288 development profile duration must end with the VIDEO sequence while CREDIT stays within its final five seconds');
+  }
+  if (artifactRegistrationPolicy?.appliesTo !== 'single-required-playable-output-and-any-required-caption-WebVTT-companion'
+      || artifactRegistrationPolicy?.classification?.source !== 'host-resolved-exact-sourceSnapshot.artifactVersionRefs-and-their-persisted-artifact-classifications'
+      || artifactRegistrationPolicy?.classification?.sourceRefs !== 'every-exact-source-version-including-caption-and-credit-sources; preserve-snapshot-order-and-repeated-occurrences'
+      || !artifactRegistrationPolicy?.classification?.rule?.includes('maximum-of-INTERNAL-and-every-exact-source-artifact-classification')
+      || JSON.stringify(artifactRegistrationPolicy?.classification?.classOrder) !== JSON.stringify([
+        'PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED',
+      ])
+      || artifactRegistrationPolicy?.classification?.publicRule !== 'PUBLIC-source-classification-is-below-the-INTERNAL-floor'
+      || artifactRegistrationPolicy?.classification?.unknownOrMissing !== 'reject'
+      || artifactRegistrationPolicy?.classification?.callerClassification !== 'never-authoritative; any-caller-value-must-equal-the-host-derived-classification-or-be-denied'
+      || artifactRegistrationPolicy?.expiresAt?.anchor !== 'host-output-registration-time'
+      || !artifactRegistrationPolicy?.expiresAt?.rule?.includes('minimum-of-registration-time-plus-30-days')
+      || !artifactRegistrationPolicy?.expiresAt?.rule?.includes('every-exact-source-artifact-expiresAt')
+      || !artifactRegistrationPolicy?.expiresAt?.rule?.includes('every-accepted-current-source-rights-decision-expiresAt')
+      || artifactRegistrationPolicy?.expiresAt?.exactSourceRefs !== 'every-exact-sourceSnapshot.artifactVersionRef-including-caption-and-credit-sources'
+      || artifactRegistrationPolicy?.expiresAt?.rightsRefs !== 'every-current-source-rights-decision-bound-to-the-exact-sourceSnapshot-version'
+      || artifactRegistrationPolicy?.expiresAt?.storageRetention !== 'expiresAt-minus-host-output-registration-time'
+      || artifactRegistrationPolicy?.expiresAt?.remainingLifetime !== 'must-be-strictly-positive-at-registration'
+      || artifactRegistrationPolicy?.expiresAt?.callerExpiryOrRetention !== 'never-authoritative; any-caller-value-must-equal-the-host-derived-bound-or-be-denied'
+      || artifactRegistrationPolicy?.cap !== '30-days; reused-existing-development-artifact-retention-cap'
+      || !artifactRegistrationPolicy?.failureCases?.includes('missing-or-malformed-source-classification')
+      || !artifactRegistrationPolicy?.failureCases?.includes('unknown-source-classification')
+      || !artifactRegistrationPolicy?.failureCases?.includes('caller-classification-downgrade')
+      || !artifactRegistrationPolicy?.failureCases?.includes('source-artifact-expired-at-registration')
+      || !artifactRegistrationPolicy?.failureCases?.includes('source-rights-decision-expired-at-registration')
+      || !artifactRegistrationPolicy?.failureCases?.includes('output-expiry-after-any-source-or-rights-expiry')
+      || !artifactRegistrationPolicy?.failureCases?.includes('output-expiry-after-30-day-cap')
+      || !artifactRegistrationPolicy?.failureCases?.includes('nonpositive-computed-retention')
+      || !devRenderProfile?.negativeCases?.includes('reject-missing-or-malformed-exact-source-artifact-classification')
+      || !devRenderProfile?.negativeCases?.includes('reject-unknown-exact-source-artifact-classification')
+      || !devRenderProfile?.negativeCases?.includes('reject-output-classification-below-max-INTERNAL-and-all-exact-source-classifications')
+      || !devRenderProfile?.negativeCases?.includes('reject-caller-asserted-or-downgraded-output-classification')
+      || !devRenderProfile?.negativeCases?.includes('reject-source-artifact-or-accepted-current-source-rights-decision-expired-at-registration')
+      || !devRenderProfile?.negativeCases?.includes('reject-output-expiry-beyond-any-exact-source-or-current-rights-expiry')
+      || !devRenderProfile?.negativeCases?.includes('reject-output-expiry-beyond-the-30-day-development-artifact-cap')
+      || !devRenderProfile?.negativeCases?.includes('reject-nonpositive-computed-output-retention')) {
+    fail('PXD-288 development profile must bind host-derived output classification and source/right-bounded expiry');
+  }
+  const existingOwnerOperations = [
+    ...(p1OperationsDoc.individualOperationContracts?.records ?? []),
+    ...(p1OperationsDoc.ownerDefinedOperationContracts?.records ?? []),
+  ];
+  const submitRenderOperationId = 'media.operation.action.submit-render';
+  const submitRenderOwnerRecords = existingOwnerOperations.filter(row => row?.id === submitRenderOperationId);
+  const submitRenderOwner = submitRenderOwnerRecords[0];
+  const submitRenderSchema = submitRenderOwner?.requestSchema;
+  const submitRenderMapping = submitRenderOwner?.recorderFinalRenderBinding;
+  if (submitRenderOwnerRecords.length === 1 && (
+      submitRenderSchema?.additionalProperties !== false
+      || !sameSet(submitRenderSchema?.required ?? [], [
+        'requestId', 'exactTargetRefs', 'admittedOperationRef', 'explicitConfirmation',
+        'sourceSnapshot', 'renderProfileRef', 'destinationOptions',
+      ])
+      || submitRenderSchema?.properties?.exactTargetRefs?.items?.properties?.objectType?.const !== 'media.domain.resolved-plan'
+      || submitRenderSchema?.properties?.admittedOperationRef?.const !== submitRenderOperationId
+      || JSON.stringify(submitRenderSchema?.properties?.destinationOptions?.const) !== JSON.stringify([])
+      || submitRenderMapping?.operationIdentity !== submitRenderOperationId
+      || submitRenderMapping?.requestMapping?.admittedOperationRef !== submitRenderOperationId
+      || !submitRenderMapping?.requestMapping?.renderProfileRef?.includes('media.recorder.profile.dev-final-mp4-h264-aac-cfr30')
+      || !submitRenderMapping?.requestMapping?.renderProfileRef?.includes('profileVersion-1')
+      || submitRenderMapping?.requestMapping?.destinationOptions?.length !== 0
+      || !submitRenderMapping?.requestMapping?.typedInputs?.includes('exact-ordered-projection-of-sourceSnapshot.artifactVersionRefs')
+      || !submitRenderMapping?.transportBinding?.typedInputs?.projection?.input1?.includes('payload.inputs-equals-the-exact-ordered-sourceSnapshot.artifactVersionRefs')
+      || submitRenderMapping?.transportBinding?.typedInputs?.targetOperationHasNoSeparateTypedInputsField !== true
+      || !submitRenderMapping?.transportBinding?.typedInputs?.equalityChecks?.some(value => value.includes('outer.typedInputs=directRequestFields.sourceSnapshot.artifactVersionRefs'))
+      || !submitRenderMapping?.transportBinding?.typedInputs?.validation?.includes('acceptedRequestSnapshot.typedInputs-must-equal-sourceSnapshot.artifactVersionRefs')
+      || submitRenderMapping?.transportBinding?.outerOperationRef !== 'media.operation.job.submit.v1'
+      || submitRenderMapping?.transportBinding?.canonicalHttpOperation?.method !== 'POST'
+      || submitRenderMapping?.transportBinding?.canonicalHttpOperation?.path !== '/api/v2/jobs'
+      || submitRenderMapping?.transportBinding?.targetOperationRef !== submitRenderOperationId
+      || submitRenderMapping?.transportBinding?.targetOperationVersion !== 1))
+    fail('PXD-288 must preserve the closed submit-render v1 request and bind it through the existing job-submit transport');
+  const requiredCompanionFields = [
+    'kind', 'expectedOutputSlotRef', 'tenantId', 'artifactVersionRef', 'contentDigest',
+    'exactCaptionSourceVersionRefs', 'captionCueTimingDigest', 'registrationReceiptRef',
+  ];
+  const sidecarSchema = companionArtifactsSchema?.items;
+  if (!recorderResultSpecialization?.expectedOutputSet?.companionArtifacts?.includes('exactly-one-CAPTION_WEBVTT_SIDECAR-when-the-host-derived-requiredCompanionArtifacts-snapshot-entry-exists')
+      || !recorderResultSpecialization?.expectedOutputSet?.companionArtifacts?.includes('otherwise-none')
+      || !recorderResultSpecialization?.expectedOutputSet?.companionJoin?.includes('same-expectedOutputSlotRef-tenant-artifact-version-contentDigest-registration-receipt-attempt-and-captionCueTimingDigest')
+      || !recorderResultSpecialization?.exactResultBindings?.required?.includes('companionArtifacts')
+      || !recorderResultSpecialization?.exactResultBindings?.companionArtifacts?.includes('list-is-empty-only-when-the-host-derived-requiredCompanionArtifacts-snapshot-is-empty')
+      || !recorderResultSpecialization?.exactResultBindings?.captionTimingDigest?.includes('same-digest-is-recomputed-from-the-registered-WebVTT-sidecar')
+      || publishedRecorderResultVariant?.properties?.outputVersionRefs?.maxItems !== 1
+      || !publishedRecorderResultVariant?.required?.includes('outputVersionRefs')
+      || !publishedRecorderResultVariant?.required?.includes('recorderRenderResult')
+      || !publishedRecorderResult?.required?.includes('companionArtifacts')
+      || companionArtifactsSchema?.maxItems !== 1
+      || !sameSet(sidecarSchema?.required ?? [], requiredCompanionFields)
+      || sidecarSchema?.properties?.kind?.const !== 'CAPTION_WEBVTT_SIDECAR'
+      || sidecarSchema?.properties?.registrationReceiptRef?.properties?.owner?.const !== 'media_processing_attempt_outputs'
+      || !recorderResultSpecialization?.terminalFinality?.publishedRequires?.includes('required-caption-sidecar-present-only-when-snapshot-requires-it')
+      || !recorderResultSpecialization?.terminalFinality?.partialSuccess?.includes('absent-or-invalid-required-sidecar-cannot-yield-COMPLETED-PARTIALLY_SUCCEEDED-or-PUBLISHED'))
+    fail('PXD-288 requires the conditional VTT artifact to be durably joined as a companion without adding a playable output slot');
   const p1Crosswalk = p1Doc.pdp0CaseOperationCrosswalk?.groups ?? [];
   const p2Crosswalk = p2Doc.pdp0AcceptanceCaseProjection?.groups ?? [];
   const p1Groups = new Map(p1Crosswalk.map(row => [row.groupId, row]));
@@ -329,7 +634,13 @@ export function verifyRecorderStudioDefinitions({root = defaultRoot, overrides =
   const groups = new Set([...caseDetails.values()].map(row => row.group));
   if (p1Groups.size !== 16 || p2Groups.size !== 16 || groups.size !== 16)
     fail('PDP0-PDP1-PDP2 16 unique feature group identities are required');
+  // Recorder proposals are authored here; existing Media operations remain
+  // owned by operations.yaml and are valid crosswalk targets only when that
+  // canonical source contains the exact operation identity.
   const opIds = new Set(p1ProposedOperations);
+  if (submitRenderOwnerRecords.length === 1) opIds.add(submitRenderOperationId);
+  else if (submitRenderOwnerRecords.length > 1)
+    fail('PDP1 canonical owner operation media.operation.action.submit-render is duplicated');
   for (const group of groups) {
     const actualCases = caseIds.filter(id => caseDetails.get(id)?.group === group);
     const p1Group=p1Groups.get(group), p2Group=p2Groups.get(group);
@@ -342,6 +653,8 @@ export function verifyRecorderStudioDefinitions({root = defaultRoot, overrides =
       fail(group+': PDP1/PDP2 operation selection mismatch');
     for (const op of [...(p1Group.proposedPdp1OperationRefs ?? []),...(p2Group.pdp1OperationRefs ?? [])])
       if (!opIds.has(op)) fail(group+': missing PDP1 proposed operation '+op);
+    if (group !== 'PIPE' && (p1Group.proposedPdp1OperationRefs ?? []).includes(submitRenderOperationId))
+      fail(group+': PXD-288 submit-render binding is limited to PIPE');
     const owner=caseDetails.get(actualCases[0])?.surface;
     if (owner !== p2Group.surfaceId || !actualCases.every(id => caseDetails.get(id)?.surface === owner))
       fail(group+': wrong PDP2 owner surface');

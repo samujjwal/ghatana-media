@@ -48,7 +48,9 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.InMemoryManagedStore;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.RENDER_PERMISSIONS;
@@ -91,6 +93,38 @@ class MediaDevCompositeRenderHttpTest {
 
     private String ffmpeg;
     private String ffprobe;
+
+    @Test
+    void canonicalOutputBudgetClampsCallerPersistedProfileAndHostBounds() {
+        RenderSubmissionSnapshot base = renderSnapshot("render-budget", List.of(
+                new RenderSourceArtifactVersionRef(TENANT, "artifact-budget", "version-budget")));
+
+        RenderSubmissionSnapshot persistedCap = withExecutionBounds(base,
+                Map.of("maximumOutputBytes", 8_000L, "effectiveMaximumOutputBytes", 4_500L));
+        assertThat(MediaDevCompositeRenderRuntime.effectiveCanonicalOutputBudget(persistedCap, 6_000L, 7_000L))
+                .isEqualTo(4_500L);
+
+        RenderSubmissionSnapshot callerCap = withExecutionBounds(base,
+                Map.of("maximumOutputBytes", 3_000L, "effectiveMaximumOutputBytes", 4_500L));
+        assertThat(MediaDevCompositeRenderRuntime.effectiveCanonicalOutputBudget(callerCap, 6_000L, 7_000L))
+                .isEqualTo(3_000L);
+
+        assertThat(MediaDevCompositeRenderRuntime.effectiveCanonicalOutputBudget(persistedCap, 2_200L, 7_000L))
+                .isEqualTo(2_200L);
+        assertThat(MediaDevCompositeRenderRuntime.effectiveCanonicalOutputBudget(persistedCap, 6_000L, 1_700L))
+                .isEqualTo(1_700L);
+
+        assertThatThrown(() -> MediaDevCompositeRenderRuntime.effectiveCanonicalOutputBudget(base, 6_000L, 7_000L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("renderExecutionBounds");
+        assertThatThrown(() -> MediaDevCompositeRenderRuntime.effectiveCanonicalOutputBudget(
+                withExecutionBounds(base, Map.of("maximumOutputBytes", "8000", "effectiveMaximumOutputBytes", 4_500L)),
+                6_000L, 7_000L)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("exact integer");
+        assertThatThrown(() -> MediaDevCompositeRenderRuntime.effectiveCanonicalOutputBudget(
+                withExecutionBounds(base, Map.of("maximumOutputBytes", 8_000L, "effectiveMaximumOutputBytes", 0L)),
+                6_000L, 7_000L)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("positive");
+    }
 
     // ---------------------------------------------------------------- the journey on decoded output
 
@@ -275,10 +309,12 @@ class MediaDevCompositeRenderHttpTest {
         MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
         HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
         try {
-            Fixture fx = fixture(base(server), runtime, root);
+            assertThat(composite.rendererProviderVersion()).startsWith("ffmpeg version ");
+            Fixture fx = withCanonicalCredit(base(server), fixture(base(server), runtime, root));
             int registeredBefore = registrations.get();
             MediaDevCompositeRenderRuntime.Request request = new MediaDevCompositeRenderRuntime.Request(
-                    "job-output-only", fx.projectId(), fx.revisionId(), "timeline-main", plainSpec(), 1 << 20);
+                    "job-output-only", fx.projectId(), fx.revisionId(), "timeline-main",
+                    plainSpecWithCredit(), 1 << 20);
             RenderSubmissionSnapshot snapshot = renderSnapshot(request.requestId(), fx);
 
             assertThatThrown(() -> composite.renderVerifiedOutput(
@@ -331,10 +367,17 @@ class MediaDevCompositeRenderHttpTest {
                 assertThat(Files.size(outputPath)).isEqualTo(output.sizeBytes()).isPositive();
                 assertThat(digest).isEqualTo(output.sha256());
                 assertThat(output.verification()).containsEntry("videoCodec", "h264")
-                        .containsEntry("subtitleCodec", "mov_text");
+                        .containsEntry("subtitleCodec", "mov_text")
+                        .containsEntry("independentDecodePassed", false)
+                        .containsEntry("profileProbePassed", true);
+                assertThat(output.captionCompanion()).isEmpty();
                 assertThat(run(ffprobe, "-v", "error", "-show_entries", "format=format_name",
                         "-of", "default=noprint_wrappers=1:nokey=1", outputPath.toString()))
                         .contains("mp4");
+                assertThat(nearly(frame(outputPath, 25), 0, 0, 0, 255, 255))
+                        .as("first exact final-slate frame is a full-frame opaque credit image").isTrue();
+                assertThat(nearly(frame(outputPath, 24), 160, 60, 0, 255, 0))
+                        .as("frame before final slate remains the video sequence").isTrue();
                 assertThat(composite.inFlightCount()).isEqualTo(1);
                 assertThat(registrations.get()).isEqualTo(registeredBefore);
             }
@@ -367,6 +410,173 @@ class MediaDevCompositeRenderHttpTest {
     }
 
     @Test
+    void ownerDerivedRenderReturnsCaptionSidecarOnlyAfterMovTextReadbackMatches() throws Exception {
+        tools();
+        Path root = Files.createTempDirectory("media-dev-composite-caption-companion-");
+        Path temp = Files.createDirectories(root.resolve("work"));
+        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
+        try {
+            String base = base(server);
+            Fixture fx = withUniformCanonicalCredit(base, fixture(base, runtime, root));
+            String requestId = "job-caption-companion";
+            OwnerRenderSetup setup = ownerRenderSetup(requestId, fx);
+            var owner = setup.owner();
+            RenderSubmissionSnapshot snapshot = setup.snapshot();
+            var rendererRequest = setup.rendererRequest();
+            AttemptStart claim = renderClaim(requestId, "job-caption-companion", snapshot);
+            AtomicInteger dispatchMarkers = new AtomicInteger();
+
+            try (var output = composite.renderVerifiedOutput(claim, snapshot, rendererRequest, () -> true,
+                    () -> currentRightsReadback(claim, snapshot), dispatchMarkers::incrementAndGet)) {
+                assertThat(output.verification()).containsEntry("independentDecodePassed", true)
+                        .containsEntry("profileProbePassed", true);
+                assertThat(output.verification())
+                        .containsEntry("audioEncoderTargetBitRateBps",
+                                MediaDevCompositeRenderRuntime.CANONICAL_AAC_BITRATE_BPS)
+                        .containsEntry("audioBitRateTargetEvidence", "ffmpeg-command:-b:a");
+                assertThat((Number) output.verification().get("audioStreamBitRateBps")).isNotNull();
+                assertThat(((Number) output.verification().get("audioStreamBitRateBps")).longValue()).isPositive();
+                var companion = output.captionCompanion().orElseThrow();
+                byte[] bytes = output.captionCompanionBytes();
+                assertThat(new String(bytes, StandardCharsets.UTF_8)).startsWith("WEBVTT\n\n")
+                        .contains("00:00:00.500 --> 00:00:01.500\nHello world")
+                        .contains("00:00:02.500 --> 00:00:03.500\nSecond cue");
+                assertThat(companion.kind()).isEqualTo(
+                        com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifactKind.CAPTION_WEBVTT_SIDECAR);
+                assertThat(companion.expectedOutputSlotRef()).isEqualTo(snapshot.outputSlotId());
+                assertThat(companion.exactOrderedCaptionSourceVersionRefs())
+                        .containsExactlyElementsOf(owner.plan().exactOrderedCaptionClipRefs().stream()
+                                .map(MediaCanonicalRecorderRenderPlanResolver.RoleBoundSource::sourceVersion).toList());
+                assertThat(companion.timingBinding()).isEqualTo(
+                        snapshot.requiredCompanionArtifacts().getFirst().timingBinding());
+                assertThat(companion.cueTimingSchemaId())
+                        .isEqualTo(MediaRecorderRenderContracts.CAPTION_CUE_TIMING_SCHEMA_ID);
+                assertThat(companion.cueCount()).isEqualTo(2);
+                assertThat(companion.sha256()).isEqualTo(HexFormat.of().formatHex(
+                        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
+                assertThat(companion.sizeBytes()).isEqualTo(bytes.length);
+                assertThat(companion.playableOutputSha256()).isEqualTo(output.sha256());
+                assertThat(subtitleCues(output.file())).containsExactly(
+                        "00:00:00,500 --> 00:00:01,500 Hello world",
+                        "00:00:02,500 --> 00:00:03,500 Second cue");
+
+                int registeredBefore = registrations.get();
+                var revalidated = composite.revalidateRegisteredOutput(snapshot, rendererRequest, OWNER,
+                        output.file(), java.util.Optional.of(output.captionCompanionFile()), () -> true);
+                assertThat(revalidated.requestId()).isEqualTo(snapshot.requestId());
+                assertThat(revalidated.requestFingerprint()).isEqualTo(snapshot.requestFingerprint());
+                assertThat(revalidated.resolvedPlan()).isEqualTo(snapshot.resolvedPlan());
+                assertThat(revalidated.sourceSnapshotId()).isEqualTo(snapshot.sourceSnapshot().snapshotId());
+                assertThat(revalidated.exactSourceVersionRefs())
+                        .containsExactlyElementsOf(snapshot.sourceSnapshot().artifactVersionRefs());
+                assertThat(revalidated.renderProfile()).isEqualTo(snapshot.renderProfile());
+                assertThat(revalidated.outputSlotId()).isEqualTo(snapshot.outputSlotId());
+                assertThat(revalidated.sha256()).isEqualTo(output.sha256());
+                assertThat(revalidated.sizeBytes()).isEqualTo(output.sizeBytes());
+                assertThat(revalidated.verification()).containsEntry("independentDecodePassed", true)
+                        .containsEntry("profileProbePassed", true);
+                assertThat(revalidated.captionCompanion()).contains(companion);
+                assertThat(registrations.get()).isEqualTo(registeredBefore);
+
+                assertThatThrown(() -> composite.revalidateRegisteredOutput(snapshot, rendererRequest, OWNER,
+                        output.file(), java.util.Optional.of(output.captionCompanionFile()), () -> false))
+                        .isInstanceOf(IllegalStateException.class).hasMessageContaining("lease is stale");
+                assertThatThrown(() -> composite.revalidateRegisteredOutput(snapshot, rendererRequest, OWNER,
+                        output.file(), java.util.Optional.empty(), () -> true))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("sidecar presence");
+
+                Path mismatchedVtt = Files.createTempFile(root, "mismatched-caption-", ".vtt");
+                try {
+                    Files.writeString(mismatchedVtt,
+                            new String(bytes, StandardCharsets.UTF_8).replace("Hello world", "Changed text"),
+                            StandardCharsets.UTF_8);
+                    assertThatThrown(() -> composite.revalidateRegisteredOutput(snapshot, rendererRequest, OWNER,
+                            output.file(), java.util.Optional.of(mismatchedVtt), () -> true))
+                            .isInstanceOf(MediaDevProjectRenderRuntime.RenderExecutionFailedException.class)
+                            .hasMessageContaining("CAPTION_SIDECAR_TIMING_MISMATCH");
+                } finally {
+                    Files.deleteIfExists(mismatchedVtt);
+                }
+            }
+            assertThat(dispatchMarkers).as("audio mix and final mux share one durable dispatch marker")
+                    .hasValue(1);
+
+            String failedRequestId = "job-caption-companion-marker-failure";
+            OwnerRenderSetup failedSetup = ownerRenderSetup(failedRequestId, fx);
+            AttemptStart failedClaim = renderClaim(failedRequestId, "job-caption-companion-marker-failure",
+                    failedSetup.snapshot());
+            int registeredBeforeFailure = registrations.get();
+            AtomicInteger failedMarkerCalls = new AtomicInteger();
+            assertThatThrown(() -> composite.renderVerifiedOutput(failedClaim, failedSetup.snapshot(),
+                    failedSetup.rendererRequest(), () -> true,
+                    () -> currentRightsReadback(failedClaim, failedSetup.snapshot()), () -> {
+                        failedMarkerCalls.incrementAndGet();
+                        throw new IllegalStateException("durable dispatch marker unavailable");
+                    })).isInstanceOf(IllegalStateException.class)
+                    .hasMessage("durable dispatch marker unavailable");
+            assertThat(failedMarkerCalls).hasValue(1);
+            assertThat(registrations.get()).isEqualTo(registeredBeforeFailure);
+            assertThat(composite.inFlightCount()).isZero();
+            assertNoRenderWorkspace(temp);
+        } finally {
+            server.stop(0);
+            deleteTree(root);
+        }
+    }
+
+    @Test
+    void ownerDerivedRenderRejectsMixedVideoGeometryBeforeEncoderDispatch() throws Exception {
+        tools();
+        Path root = Files.createTempDirectory("media-dev-composite-owner-geometry-");
+        Path temp = Files.createDirectories(root.resolve("work"));
+        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
+        try {
+            String base = base(server);
+            Fixture fx = withMixedGeometryCanonicalCredit(base, fixture(base, runtime, root));
+            OwnerRenderSetup setup = ownerRenderSetup("job-owner-geometry", fx);
+            AttemptStart claim = renderClaim("job-owner-geometry", "job-owner-geometry", setup.snapshot());
+
+            assertThatThrown(() -> composite.renderVerifiedOutput(claim, setup.snapshot(), setup.rendererRequest(),
+                    () -> true, () -> currentRightsReadback(claim, setup.snapshot())))
+                    .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                            refusal -> assertThat(refusal.code()).isEqualTo("VIDEO_GEOMETRY_NOT_ADMITTED"));
+            assertThat(registrations.get()).isZero();
+            assertThat(composite.inFlightCount()).isZero();
+            assertNoRenderWorkspace(temp);
+        } finally {
+            server.stop(0);
+            deleteTree(root);
+        }
+    }
+
+    @Test
+    void canonicalFinalPlayableRejectsWrongSizeAndTransparentCreditBeforeEncoderDispatch() throws Exception {
+        tools();
+        Path root = Files.createTempDirectory("media-dev-composite-credit-reject-");
+        Path temp = Files.createDirectories(root.resolve("work"));
+        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
+        try {
+            String base = base(server);
+            Fixture fx = withUniformCanonicalCredit(base, fixture(base, runtime, root));
+            Fixture wrongSize = withCreditSource(base, fx, fx.graphic());
+            assertRejectedCreditSource(temp, wrongSize, "job-credit-size", "CREDIT_SLATE_NOT_FULL_FRAME");
+
+            BufferedImage transparentImage = new BufferedImage(W, H, BufferedImage.TYPE_INT_ARGB);
+            ByteArrayOutputStream transparentPng = new ByteArrayOutputStream();
+            ImageIO.write(transparentImage, "png", transparentPng);
+            MediaArtifact transparentCredit = upload(runtime, "transparent-credit.png", "image/png", transparentPng.toByteArray());
+            Fixture transparent = withCreditSource(base, wrongSize, transparentCredit);
+            assertRejectedCreditSource(temp, transparent, "job-credit-transparent", "CREDIT_SLATE_NOT_OPAQUE");
+        } finally {
+            server.stop(0);
+            deleteTree(root);
+        }
+    }
+
+    @Test
     void currentRightsReadbackIsRevalidatedAtAllRenderCheckpoints() throws Exception {
         tools();
         Path root = Files.createTempDirectory("media-dev-composite-rights-readback-");
@@ -374,7 +584,8 @@ class MediaDevCompositeRenderHttpTest {
         MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
         HttpServer server = server(runtime, config(temp, "ultrafast", 120, 64L << 20, 0));
         try {
-            Fixture fx = fixture(base(server), runtime, root);
+            String base = base(server);
+            Fixture fx = fixture(base, runtime, root);
             MediaDevCompositeRenderRuntime.Request request = new MediaDevCompositeRenderRuntime.Request(
                     "job-output-rights-checkpoints", fx.projectId(), fx.revisionId(),
                     "timeline-main", plainSpec(), 1 << 20);
@@ -445,6 +656,64 @@ class MediaDevCompositeRenderHttpTest {
             assertThat(beforeEncoderChecks).hasValue(3);
             assertNoRenderWorkspace(temp);
             assertThat(composite.inFlightCount()).isZero();
+        } finally {
+            server.stop(0);
+            deleteTree(root);
+        }
+    }
+
+    @Test
+    void losingRenderLeaseStopsAnActiveProbeWithoutMisclassifyingUserCancellation() throws Exception {
+        tools();
+        Path root = Files.createTempDirectory("media-dev-composite-lease-cancel-");
+        Path temp = Files.createDirectories(root.resolve("work"));
+        Path pidFile = root.resolve("probe.pid");
+        Path slowProbe = root.resolve("slow-ffprobe");
+        Files.writeString(slowProbe, "#!/bin/sh\nprintf '%s\\n' \"$$\" > '" + pidFile
+                + "'\nexec /bin/sleep 30\n", StandardCharsets.UTF_8);
+        assertThat(slowProbe.toFile().setExecutable(true)).isTrue();
+        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        MediaDevCompositeRenderRuntime.Config baseConfig = config(temp, "ultrafast", 120, 64L << 20, 0);
+        MediaDevCompositeRenderRuntime.Config slowProbeConfig = new MediaDevCompositeRenderRuntime.Config(
+                baseConfig.ffmpeg(), slowProbe, baseConfig.tempRoot(), baseConfig.timeout(), baseConfig.maxSourceBytes(),
+                baseConfig.maxTotalSourceBytes(), baseConfig.maxOutputBytes(), baseConfig.spaceReserveBytes(),
+                baseConfig.maxClips(), baseConfig.maxSeconds(), baseConfig.preset());
+        HttpServer server = server(runtime, slowProbeConfig);
+        try {
+            String base = base(server);
+            Fixture fx = withUniformCanonicalCredit(base, fixture(base, runtime, root));
+            String requestId = "job-probe-lease-loss";
+            OwnerRenderSetup setup = ownerRenderSetup(requestId, fx);
+            AttemptStart claim = renderClaim(requestId, "job-probe-lease-loss", setup.snapshot());
+            AtomicBoolean leaseCurrent = new AtomicBoolean(true);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            CompletableFuture<Void> rendering = CompletableFuture.runAsync(() -> {
+                try (var ignored = composite.renderVerifiedOutput(claim, setup.snapshot(), setup.rendererRequest(),
+                        leaseCurrent::get, () -> currentRightsReadback(claim, setup.snapshot()))) {
+                    failure.set(new AssertionError("render unexpectedly survived lease loss"));
+                } catch (Throwable thrown) {
+                    failure.set(thrown);
+                }
+            });
+
+            long waitUntil = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (!Files.exists(pidFile) && System.nanoTime() < waitUntil) Thread.sleep(10);
+            assertThat(Files.exists(pidFile)).as("the delayed FFprobe child started").isTrue();
+            long probePid = Long.parseLong(Files.readString(pidFile, StandardCharsets.UTF_8).trim());
+            long fenceLostAt = System.nanoTime();
+            leaseCurrent.set(false);
+            rendering.get(3, TimeUnit.SECONDS);
+
+            assertThat(Duration.ofNanos(System.nanoTime() - fenceLostAt).toMillis())
+                    .as("active FFprobe work stops promptly after the durable fence is lost")
+                    .isLessThan(2_000);
+            assertThat(failure.get()).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("render attempt fence is stale")
+                    .hasMessageContaining("FFmpeg/FFprobe");
+            assertThat(ProcessHandle.of(probePid).map(ProcessHandle::isAlive).orElse(false)).isFalse();
+            assertThat(composite.inFlightCount()).isZero();
+            assertThat(registrations.get()).isZero();
+            assertNoRenderWorkspace(temp);
         } finally {
             server.stop(0);
             deleteTree(root);
@@ -720,7 +989,12 @@ class MediaDevCompositeRenderHttpTest {
     }
 
     record Fixture(String projectId, String revisionId, MediaArtifact a, MediaArtifact b, MediaArtifact narration,
-                   MediaArtifact music, MediaArtifact graphic, MediaArtifact vtt) { }
+                   MediaArtifact music, MediaArtifact graphic, MediaArtifact vtt, MediaArtifact credit) { }
+
+    private record OwnerRenderSetup(
+            MediaCanonicalRecorderRenderPlanResolver.OwnerResolved owner,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest rendererRequest,
+            RenderSubmissionSnapshot snapshot) { }
 
     private Fixture fixture(String base, MediaRuntime runtime, Path root) throws Exception {
         Path gen = Files.createDirectories(root.resolve("gen"));
@@ -737,6 +1011,10 @@ class MediaDevCompositeRenderHttpTest {
         for (int y = 0; y < 30; y++) for (int x = 0; x < 100; x++) image.setRGB(x, y, 0xffff00ff);
         ByteArrayOutputStream png = new ByteArrayOutputStream();
         ImageIO.write(image, "png", png);
+        BufferedImage creditImage = new BufferedImage(W, H, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) creditImage.setRGB(x, y, 0xff00ffff);
+        ByteArrayOutputStream creditPng = new ByteArrayOutputStream();
+        ImageIO.write(creditImage, "png", creditPng);
         String vtt = "WEBVTT\n\n00:00:00.500 --> 00:00:01.500\nHello world\n\n00:00:02.500 --> 00:00:03.500\nSecond cue\n";
         MediaArtifact artifactA = upload(runtime, "a.mp4", "video/mp4", Files.readAllBytes(a));
         MediaArtifact artifactB = upload(runtime, "b.mp4", "video/mp4", Files.readAllBytes(b));
@@ -744,6 +1022,7 @@ class MediaDevCompositeRenderHttpTest {
         MediaArtifact artifactM = upload(runtime, "music.wav", "audio/wav", Files.readAllBytes(music));
         MediaArtifact artifactG = upload(runtime, "lower-third.png", "image/png", png.toByteArray());
         MediaArtifact artifactV = upload(runtime, "cues.vtt", "text/vtt", vtt.getBytes(StandardCharsets.UTF_8));
+        MediaArtifact artifactCredit = upload(runtime, "final-credit.png", "image/png", creditPng.toByteArray());
         String workspaceId = (String) read(send(base, "GET", "/dev/v1/context", null, OWNER, RENDER_PERMISSIONS).body())
                 .get("selectedAuthorizedWorkspaceId");
         HttpResponse<String> project = send(base, "POST", "/dev/v1/projects", JSON.writeValueAsString(Map.of(
@@ -771,7 +1050,93 @@ class MediaDevCompositeRenderHttpTest {
                 clip("aud-mus", "audio-mus", artifactM, 0, 4000, 0, 4000),
                 clip("ov-1", "overlay-main", artifactG, 0, 2000, 2000, 2000),
                 clip("cap-1", "caption-main", artifactV, 0, 4000, 0, 4000)));
-        return new Fixture(projectId, head, artifactA, artifactB, artifactN, artifactM, artifactG, artifactV);
+        return new Fixture(projectId, head, artifactA, artifactB, artifactN, artifactM, artifactG, artifactV, artifactCredit);
+    }
+
+    private Fixture withCanonicalCredit(String base, Fixture fx) throws Exception {
+        String head = edit(base, fx.projectId(), fx.revisionId(), List.of(
+                Map.of("type", "addTrack", "trackId", "credit-main", "sceneId", "scene-main", "trackKind", "OVERLAY",
+                        "order", 5, "semanticRole", "CREDIT")));
+        head = edit(base, fx.projectId(), head, List.of(
+                clip("v-final-tail", "video-main", fx.a(), 0, 2000, 4000, 2000),
+                clip("credit-slate", "credit-main", fx.credit(), 0, 5000, 1000, 5000)));
+        return new Fixture(fx.projectId(), head, fx.a(), fx.b(), fx.narration(), fx.music(), fx.graphic(), fx.vtt(), fx.credit());
+    }
+
+    private Fixture withUniformCanonicalCredit(String base, Fixture fx) throws Exception {
+        String head = edit(base, fx.projectId(), fx.revisionId(), List.of(
+                Map.of("type", "removeClip", "clipId", "aud-mus"),
+                Map.of("type", "removeTrack", "trackId", "audio-mus"),
+                Map.of("type", "removeClip", "clipId", "ov-1"),
+                Map.of("type", "removeTrack", "trackId", "overlay-main")));
+        head = edit(base, fx.projectId(), head, List.of(
+                Map.of("type", "addTrack", "trackId", "credit-main", "sceneId", "scene-main", "trackKind", "OVERLAY",
+                        "order", 5, "semanticRole", "CREDIT")));
+        head = edit(base, fx.projectId(), head, List.of(
+                clip("v-b", "video-main", fx.a(), 0, 2000, 2000, 2000),
+                clip("v-final-tail", "video-main", fx.a(), 0, 2000, 4000, 2000),
+                clip("credit-slate", "credit-main", fx.credit(), 0, 5000, 1000, 5000)));
+        return new Fixture(fx.projectId(), head, fx.a(), fx.b(), fx.narration(), fx.music(), fx.graphic(), fx.vtt(), fx.credit());
+    }
+
+    private Fixture withMixedGeometryCanonicalCredit(String base, Fixture fx) throws Exception {
+        String head = edit(base, fx.projectId(), fx.revisionId(), List.of(
+                Map.of("type", "removeClip", "clipId", "aud-mus"),
+                Map.of("type", "removeTrack", "trackId", "audio-mus"),
+                Map.of("type", "removeClip", "clipId", "ov-1"),
+                Map.of("type", "removeTrack", "trackId", "overlay-main")));
+        head = edit(base, fx.projectId(), head, List.of(
+                Map.of("type", "addTrack", "trackId", "credit-main", "sceneId", "scene-main", "trackKind", "OVERLAY",
+                        "order", 5, "semanticRole", "CREDIT")));
+        head = edit(base, fx.projectId(), head, List.of(
+                clip("v-final-tail", "video-main", fx.a(), 0, 2000, 4000, 2000),
+                clip("credit-slate", "credit-main", fx.credit(), 0, 5000, 1000, 5000)));
+        return new Fixture(fx.projectId(), head, fx.a(), fx.b(), fx.narration(), fx.music(), fx.graphic(), fx.vtt(), fx.credit());
+    }
+
+    private OwnerRenderSetup ownerRenderSetup(String requestId, Fixture fx) {
+        var authenticated = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                TENANT, OWNER, Instant.EPOCH);
+        var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwner(
+                new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(TENANT, fx.projectId(), fx.revisionId()),
+                authenticated, projects);
+        var rendererRequest = new MediaCanonicalRecorderRenderPlanResolver.RendererRequest(
+                requestId, fx.projectId(), fx.revisionId(), "timeline-main",
+                owner.plan().timelineSnapshot().semanticVersionId(), owner.plan().timelineSnapshot(), owner.profile(),
+                owner.plan().orderedRoleSources(), owner.plan().exactOrderedCaptionClipRefs(),
+                owner.plan().creditSlate(), 30, 1, owner.plan().finalDurationFrames(),
+                MediaCanonicalRecorderRenderPlanResolver.MAX_OUTPUT_BYTES,
+                "final-playable-recording", owner.plan().captionSidecarRequired());
+        RenderSubmissionSnapshot snapshot = new RenderSubmissionSnapshot(
+                RenderSubmissionSnapshot.VERSION, requestId, "e".repeat(64),
+                RenderSubmissionSnapshot.OPERATION_REF, 1, owner.planVersion(), owner.sourceSnapshot(),
+                Map.of("confirmationReceiptRef", "fixture-confirmation"), owner.profile().version(),
+                owner.typedInputs(), List.of(), Map.of("purpose", "media.recording.render",
+                        "purposeRef", "fixture-purpose", "renderExecutionBounds", Map.of(
+                                "maximumOutputBytes", MediaCanonicalRecorderRenderPlanResolver.MAX_OUTPUT_BYTES,
+                                "effectiveMaximumOutputBytes", 32L << 20)), "final-playable-recording",
+                owner.requiredCompanionArtifacts());
+        return new OwnerRenderSetup(owner, rendererRequest, snapshot);
+    }
+
+    private Fixture withCreditSource(String base, Fixture fx, MediaArtifact source) throws Exception {
+        String head = edit(base, fx.projectId(), fx.revisionId(), List.of(
+                clip("credit-slate", "credit-main", source, 0, 5000, 1000, 5000)));
+        return new Fixture(fx.projectId(), head, fx.a(), fx.b(), fx.narration(), fx.music(), fx.graphic(), fx.vtt(), source);
+    }
+
+    private void assertRejectedCreditSource(Path temp, Fixture fx, String requestId, String code)
+            throws Exception {
+        OwnerRenderSetup setup = ownerRenderSetup(requestId, fx);
+        RenderSubmissionSnapshot snapshot = setup.snapshot();
+        AttemptStart claim = renderClaim(requestId, "job-" + requestId, snapshot);
+        assertThatThrown(() -> composite.renderVerifiedOutput(claim, snapshot, setup.rendererRequest(), () -> true,
+                () -> currentRightsReadback(claim, snapshot)))
+                .isInstanceOfSatisfying(MediaDevSpeechRuntime.SpeechRefusedException.class,
+                        refusal -> assertThat(refusal.code()).isEqualTo(code));
+        assertThat(composite.inFlightCount()).isZero();
+        assertThat(registrations.get()).isZero();
+        assertNoRenderWorkspace(temp);
     }
 
     private void colours(Path out, int fps, String size, String... colours) throws Exception {
@@ -820,6 +1185,13 @@ class MediaDevCompositeRenderHttpTest {
         return new MediaDevCompositePlan.Spec(W, H, FPS, MediaDevCompositePlan.GapPolicy.REFUSE,
                 MediaDevCompositePlan.CaptionMode.MUX, MediaDevCompositePlan.Color.NEUTRAL,
                 List.of(new MediaDevCompositePlan.Overlay("ov-1", 20, 100, 1.0)), List.of());
+    }
+
+    private static MediaDevCompositePlan.Spec plainSpecWithCredit() {
+        return new MediaDevCompositePlan.Spec(W, H, FPS, MediaDevCompositePlan.GapPolicy.REFUSE,
+                MediaDevCompositePlan.CaptionMode.MUX, MediaDevCompositePlan.Color.NEUTRAL,
+                List.of(new MediaDevCompositePlan.Overlay("ov-1", 20, 100, 1.0),
+                        new MediaDevCompositePlan.Overlay("credit-slate", 0, 0, 1.0)), List.of());
     }
 
     private static AttemptStart renderClaim(String requestId, String jobId, RenderSubmissionSnapshot snapshot) {
@@ -875,17 +1247,13 @@ class MediaDevCompositeRenderHttpTest {
     private RenderSubmissionSnapshot renderSnapshot(String requestId, Fixture fx) {
         var timeline = projects.revision(TENANT, OWNER, fx.projectId(), fx.revisionId()).timelines().stream()
                 .filter(candidate -> candidate.timelineId().equals("timeline-main")).findFirst().orElseThrow();
-        var planned = MediaDevCompositePlan.plan(timeline, plainSpec(), new MediaDevCompositePlan.Limits(64, 120));
-        List<String> artifactIds = new ArrayList<>();
-        for (var segment : planned.video()) if (!segment.black()) artifactIds.add(segment.clip().source().artifactId());
-        for (var overlay : planned.overlays()) artifactIds.add(overlay.clip().source().artifactId());
-        for (var clip : planned.audio()) artifactIds.add(clip.source().artifactId());
-        for (var clip : planned.captions()) artifactIds.add(clip.source().artifactId());
-        Map<String, MediaArtifact> artifacts = Map.of(
-                fx.a().artifactId(), fx.a(), fx.b().artifactId(), fx.b(),
-                fx.graphic().artifactId(), fx.graphic(), fx.narration().artifactId(), fx.narration(),
-                fx.music().artifactId(), fx.music(), fx.vtt().artifactId(), fx.vtt());
-        return renderSnapshot(requestId, artifactIds.stream().map(id -> sourceRef(artifacts.get(id))).distinct().toList());
+        List<String> artifactIds = timeline.graph().clips().stream()
+                .map(clip -> clip.source().artifactId()).toList();
+        Map<String, MediaArtifact> artifacts = new java.util.LinkedHashMap<>();
+        for (MediaArtifact artifact : List.of(fx.a(), fx.b(), fx.graphic(), fx.narration(), fx.music(), fx.vtt(), fx.credit())) {
+            artifacts.putIfAbsent(artifact.artifactId(), artifact);
+        }
+        return renderSnapshot(requestId, artifactIds.stream().map(id -> sourceRef(artifacts.get(id))).toList());
     }
 
     private static RenderSubmissionSnapshot renderSnapshot(
@@ -899,9 +1267,23 @@ class MediaDevCompositeRenderHttpTest {
                         "fixture-project-revision"),
                 Map.of("confirmationReceiptRef", "fixture-confirmation"),
                 new RenderProfileVersionRef("fixture-profile", "1", "fixture-profile-v1", digest),
-                List.of(Map.of("slotId", "input1"), Map.of("slotId", "input2")), List.of(),
+                sourceRefs.stream().map(source -> Map.of("objectType", "media.domain.artifact-version",
+                        "identity", Map.of("tenantId", source.tenantId(), "artifactId", source.artifactId(),
+                                "versionId", source.versionId()))).toList(), List.of(),
                 Map.of("purpose", "media.recording.render", "purposeRef", "fixture-purpose",
                         "rightsDecisionRef", "fixture-rights"), "recording");
+    }
+
+    private static RenderSubmissionSnapshot withExecutionBounds(
+            RenderSubmissionSnapshot snapshot, Map<String, Object> executionBounds) {
+        java.util.LinkedHashMap<String, Object> purposeAndRights = new java.util.LinkedHashMap<>(
+                snapshot.resolvedPurposeAndRightsDecisionRefs());
+        purposeAndRights.put("renderExecutionBounds", executionBounds);
+        return new RenderSubmissionSnapshot(snapshot.version(), snapshot.requestId(), snapshot.requestFingerprint(),
+                snapshot.targetOperationRef(), snapshot.targetOperationVersion(), snapshot.resolvedPlan(),
+                snapshot.sourceSnapshot(), snapshot.explicitConfirmation(), snapshot.renderProfile(),
+                snapshot.typedInputs(), snapshot.destinationOptions(), purposeAndRights, snapshot.outputSlotId(),
+                snapshot.requiredCompanionArtifacts());
     }
 
     private static RenderSourceArtifactVersionRef sourceRef(MediaArtifact artifact) {

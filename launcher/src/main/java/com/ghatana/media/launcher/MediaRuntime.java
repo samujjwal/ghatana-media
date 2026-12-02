@@ -9,6 +9,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ParentCancellationContext
 import com.ghatana.media.runtime.MediaRuntimeContracts.AutomationRisk;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt;
+import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptExecutionKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.BiometricSensitivity;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ConsentDecision;
 import com.ghatana.media.runtime.MediaRuntimeContracts.DataClassification;
@@ -58,10 +59,27 @@ import com.ghatana.media.runtime.MediaStreamOutcomeUnknownException;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifactKind;
 import com.ghatana.media.runtime.MediaModalityContracts;
 import com.ghatana.media.runtime.MediaProcessingRuntimePort;
 import com.ghatana.media.runtime.MediaSpeechToTextAdmission;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Evidence;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.RecorderRenderResult;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.DecoderProbeEvidence;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBinding;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.UploadReceiptIdentity;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.FinalizationEvidence;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.CompanionArtifactFinalizationEvidence;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderPlanVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderProfileVersionRef;
 import com.ghatana.media.runtime.MediaTranscriptContracts.MediaTranscriptStore;
 import com.ghatana.media.runtime.MediaJobView;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
@@ -80,12 +98,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.Duration;
 import java.time.Clock;
 import java.time.format.DateTimeParseException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -94,19 +116,26 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Objects;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Standalone Media Runtime composition for resumable artifacts, asynchronous jobs, and streams.
@@ -210,10 +239,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final List<MediaProcessingProvider> processingProviders;
     private final List<MediaStreamingProvider> streamingProviders;
     private final ConcurrentMap<String, JobControl> activeJobs = new ConcurrentHashMap<>();
+    private final Set<String> activeRecorderRenderJobs = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, StreamControl> activeStreams = new ConcurrentHashMap<>();
     /** Serializes provider dispatch and persisted cursor updates for each stream session. */
     private final ConcurrentMap<String, Object> streamOperationLocks = new ConcurrentHashMap<>();
     private final Semaphore concurrency;
+    private final AtomicInteger recorderRenderThreadSequence = new AtomicInteger();
+    /**
+     * Bounded, no-queue workers for accepted canonical recorder renders. Admission permits are reserved
+     * before durable job creation, so each accepted job has an immediately available worker slot.
+     */
+    private final ThreadPoolExecutor recorderRenderExecutor;
     /** Per-tenant fairness bound; a single tenant cannot exhaust the global pool. */
     private final ConcurrentMap<String, Semaphore> tenantConcurrency = new ConcurrentHashMap<>();
     private final String workerId = "media-worker-" + UUID.randomUUID();
@@ -367,6 +403,20 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         refreshEventPlaneBridgeMetric();
         this.devAdmission = new MediaDevRenderAdmission(metricsRegistry,
                 config.devRenderMaxConcurrent(), config.devRenderMaxConcurrentPerTenant());
+        this.recorderRenderExecutor = new ThreadPoolExecutor(
+                0,
+                config.devRenderMaxConcurrent(),
+                30,
+                TimeUnit.SECONDS,
+                new SynchronousQueue<>(),
+                task -> {
+                    Thread thread = new Thread(task,
+                            "media-recorder-render-" + recorderRenderThreadSequence.incrementAndGet());
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+        this.recorderRenderExecutor.allowCoreThreadTimeOut(true);
         this.processingProviders = List.copyOf(processingProviders);
         this.streamingProviders = List.copyOf(streamingProviders);
         this.concurrency = new Semaphore(config.maximumConcurrentJobs(), true);
@@ -1146,6 +1196,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "AUTHENTICATED_IDENTITY",
                     "source-rights resolution requires an authenticated ingress identity");
         }
+        rejectGenericRenderSubmission(request);
         if (selectProcessingProviders(request).stream()
                 .anyMatch(provider -> provider.processingBoundary() == ProcessingBoundary.EXTERNAL)) {
             throw new MediaCapabilityNotAdmittedException(
@@ -1156,15 +1207,41 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 request.tenantId(), request.principalId(), clock.instant()));
     }
 
+    private static void rejectGenericRenderSubmission(ProcessingJobRequest request) {
+        if (request.jobType() == com.ghatana.media.runtime.MediaRuntimeContracts.JobType.RENDER) {
+            // RENDER has no source-artifact/provider request shape. Admitting it through the generic job lane
+            // would bypass the accepted render snapshot and its durable LOCAL_RENDER claim/fence. Until the
+            // canonical submit-render owner has resolved every required plan/profile/source/confirmation input,
+            // refuse before source lookup, job creation, lease claim, or codec dispatch.
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    request.jobType().name(),
+                    "generic job submission cannot admit rendering; use canonical submit-render after the "
+                            + "owner-resolved snapshot and durable pre-mux claim are available");
+        }
+    }
+
     /**
-     * Strict source-defined transport boundary for recorder submit-render. The wire contract is available, but the
-     * canonical resolved-plan and render-profile owners are not implemented in this runtime yet. Until those owners
-     * can resolve and verify the exact immutable plan/profile versions and their single output slot, this method
-     * returns a definitive pre-admission rejection and never creates a job or starts codec work.
+     * Strict source-defined transport boundary for recorder submit-render. Without a project owner, exact project
+     * revision resolution cannot begin; the canonical resolved-plan, role-source, render-profile, and confirmation
+     * owners are also required before a job can be admitted. This overload therefore remains fail-closed.
      */
     public Map<String, Object> submitCanonicalRenderJob(
             MediaCanonicalJobSubmitRequest request,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        return submitCanonicalRenderJob(request, authenticated, null);
+    }
+
+    /**
+     * Source-resolves the exact project revision and its one non-empty timeline-derived source subset before
+     * refusing incomplete recorder plans. This project subset is not the complete plan manifest: role-bound
+     * capture/narration/caption/credit sources, immutable profile, and host-observed confirmation still require
+     * their own authorities, so this method creates no job.
+     */
+    public Map<String, Object> submitCanonicalRenderJob(
+            MediaCanonicalJobSubmitRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner) {
         ensureOpen();
         java.util.Objects.requireNonNull(request, "request");
         java.util.Objects.requireNonNull(authenticated, "authenticated");
@@ -1185,6 +1262,1780 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         String requestFingerprint = canonicalRenderSubmissionFingerprint(
                 canonicalRequest, directRequestFields, authenticated);
+        MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedProjectRevision = request.projectRevisionRef();
+        if (requestedProjectRevision != null) {
+            try {
+                var projectSourceSubset = MediaCanonicalRenderProjectSourceResolver.resolve(
+                        requestedProjectRevision, authenticated, projectTimelineOwner);
+                if (projectSourceSubset.orderedArtifactVersionRefs().stream()
+                        .anyMatch(reference -> !authenticated.tenantId().equals(reference.tenantId()))) {
+                    return canonicalRenderRejection(request, requestFingerprint,
+                            "SOURCE_NOT_FOUND_OR_NOT_VISIBLE",
+                            "a project timeline source is outside the authenticated tenant scope");
+                }
+            } catch (MediaCanonicalRenderProjectSourceResolver.ResolutionFailure unavailable) {
+                String message = unavailable.getMessage();
+                if ("SOURCE_UNAVAILABLE".equals(unavailable.errorCode())) {
+                    message = "the exact project revision resolved but its timeline-derived source subset is "
+                            + "unavailable: " + unavailable.getMessage()
+                            + "; role-bound capture/narration/caption/credit sources, an immutable "
+                            + "render-profile version, and host-observed confirmation are also required";
+                }
+                return canonicalRenderRejection(request, requestFingerprint, unavailable.errorCode(), message);
+            }
+        } else {
+            return canonicalRenderRejection(request, requestFingerprint, "SOURCE_UNAVAILABLE",
+                    "project-free plan resolution is outside the admitted PXD-288 binding");
+        }
+        // Exact project revision resolution alone cannot establish the plan-selected source manifest, narration/
+        // caption/credit roles, capture receipts, a profile version, or confirmation.
+        return canonicalRenderRejection(request, requestFingerprint, "SOURCE_UNAVAILABLE",
+                "the exact project revision resolved and its ordered timeline-derived source subset was derived, "
+                        + "but scene-run and role-bound capture/narration/caption/credit "
+                        + "sources, an immutable render-profile version, and host-observed confirmation are not "
+                        + "available from their owners; no job was created");
+    }
+
+    /**
+     * Admits the source-defined DEV_ONLY render only after the existing project owner, render profile, source
+     * versions, current rights, host confirmation, capacity permit and durable snapshot are all resolved.
+     */
+    public Map<String, Object> submitCanonicalRenderJob(
+            MediaCanonicalJobSubmitRequest request,
+            AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner,
+            MediaDevCompositeRenderRuntime compositeRenderOwner) {
+        ensureOpen();
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(authenticated, "authenticated");
+        String transportFingerprint;
+        try {
+            transportFingerprint = canonicalRenderSubmissionFingerprint(
+                    request.canonicalRequest(), request.directRequestFields(), authenticated);
+        } catch (RuntimeException invalid) {
+            return Map.of(
+                    "outcome", "REJECTED",
+                    "operationRef", RenderSubmissionSnapshot.OPERATION_REF,
+                    "operationVersion", 1,
+                    "requestId", request.requestId(),
+                    "observedAt", clock.instant().toString(),
+                    "error", Map.of("code", "INVALID_REQUEST",
+                            "message", "canonical submit-render request could not be fingerprinted"));
+        }
+        if (!jobStore.durable()) {
+            return canonicalRenderRejection(request, transportFingerprint, "DURABLE_STORE_UNAVAILABLE",
+                    "submit-render requires the existing durable Media job store");
+        }
+        String rawFingerprint = transportFingerprint.substring("sha256:".length());
+        final Optional<ProcessingJob> prior;
+        try {
+            prior = jobStore.findByRequest(authenticated.tenantId(), request.requestId());
+        } catch (RuntimeException unavailable) {
+            return canonicalRenderUnknown(request, transportFingerprint,
+                    "durable job request identity could not be read");
+        }
+        if (prior.isPresent()) {
+            ProcessingJob existing = prior.orElseThrow();
+            if (!renderRequestIdentityMatches(existing, rawFingerprint, authenticated)) {
+                return canonicalRenderRejection(request, transportFingerprint,
+                        "IDEMPOTENCY_CONFLICT", "requestId is already bound to a different canonical submit-render request");
+            }
+            RenderSubmissionSnapshot storedSnapshot;
+            try {
+                storedSnapshot = jobStore.findRenderSubmissionSnapshot(existing.tenantId(), existing.jobId())
+                        .orElseThrow(() -> new IllegalStateException("persisted render snapshot is unavailable"));
+            } catch (RuntimeException unavailable) {
+                return canonicalRenderUnknown(request, transportFingerprint,
+                        "the original durable admission receipt snapshot could not be read");
+            }
+            Map<String, Object> replayFailure = resumeExactCanonicalRenderReplay(
+                    existing, storedSnapshot, request, rawFingerprint, transportFingerprint,
+                    authenticated, projectTimelineOwner, compositeRenderOwner);
+            if (replayFailure != null) return replayFailure;
+            return canonicalRenderAdmissionAcknowledgment(request, transportFingerprint, storedSnapshot, existing,
+                    "SAME_REQUEST_REPLAY");
+        }
+        if (compositeRenderOwner == null || projectTimelineOwner == null) {
+            return canonicalRenderRejection(request, transportFingerprint, "SOURCE_UNAVAILABLE",
+                    "the existing project timeline and local composite render owners are required");
+        }
+        if (config.productionLike()) {
+            return canonicalRenderRejection(request, transportFingerprint, "NOT_ADMITTED",
+                    "the selected recorder profile is DEV_ONLY and is not admitted in production-like runtime");
+        }
+        if (sourceAuthorizationAuthority == null || !sourceAuthorizationAuthority.ready()) {
+            return canonicalRenderRejection(request, transportFingerprint, "SOURCE_RIGHTS_UNAVAILABLE",
+                    "the existing current source-rights authority is required for every render source");
+        }
+
+        final MediaCanonicalRecorderRenderPlanResolver.Resolved resolved;
+        try {
+            resolved = MediaCanonicalRecorderRenderPlanResolver.resolve(
+                    request, authenticated, projectTimelineOwner, clock.instant());
+        } catch (MediaCanonicalRecorderRenderPlanResolver.ResolutionFailure unavailable) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    unavailable.errorCode(), unavailable.getMessage());
+        } catch (SecurityException denied) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    "CONFIRMATION_REQUIRED", "host confirmation does not match the resolved render effect");
+        } catch (RuntimeException invalid) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    "INVALID_REQUEST", "submit-render did not match the owner-resolved plan and profile");
+        }
+        if (!authenticated.tenantId().equals(resolved.plan().projectRevision().tenantId())) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    "SOURCE_NOT_FOUND_OR_NOT_VISIBLE", "the resolved project revision is outside the authenticated tenant");
+        }
+
+        final Map<String, Object> requestedExecutionBounds;
+        try {
+            requestedExecutionBounds = canonicalRenderExecutionBounds(request, resolved, compositeRenderOwner);
+        } catch (CanonicalRenderBoundsException unsupported) {
+            return canonicalRenderRejection(request, transportFingerprint, "UNSUPPORTED", unsupported.getMessage());
+        } catch (RuntimeException invalid) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    "INVALID_REQUEST", "submit-render resource bounds are invalid");
+        }
+
+        final List<MediaArtifact> sourceArtifacts;
+        final List<SourceRightsDecisionRef> rightsReferences;
+        final Map<String, Object> executionBounds;
+        try {
+            sourceArtifacts = resolveExactRenderSourceArtifacts(resolved, authenticated);
+            executionBounds = bindCanonicalRenderHostBounds(
+                    resolved, sourceArtifacts, requestedExecutionBounds, compositeRenderOwner);
+            rightsReferences = resolveInitialRenderRights(
+                    resolved, sourceArtifacts, authenticated, compositeRenderOwner.rendererProviderVersion());
+        } catch (CanonicalRenderBoundsException unsupported) {
+            return canonicalRenderRejection(request, transportFingerprint, "UNSUPPORTED", unsupported.getMessage());
+        } catch (MediaCapabilityNotAdmittedException denied) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    "SOURCE_RIGHTS_NOT_ADMITTED", "current exact source rights do not admit local rendering");
+        } catch (RuntimeException unavailable) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    "SOURCE_UNAVAILABLE", "an exact source artifact or current rights decision is unavailable");
+        }
+
+        Map<String, Object> purposeAndRights = new LinkedHashMap<>(resolved.resolvedPurposeFields());
+        purposeAndRights.put("renderExecutionBounds", executionBounds);
+        purposeAndRights.put("renderProcessingBinding", Map.of(
+                "providerId", MediaDevCompositeRenderRuntime.ENGINE,
+                "providerVersion", compositeRenderOwner.rendererProviderVersion(),
+                "processingBoundary", ProcessingBoundary.LOCAL.name(),
+                "processingRegion", "local",
+                "providerRetention", ProviderDataRetention.NONE.name()));
+        purposeAndRights.put("sourceRightsDecisionRefs", rightsReferences.stream()
+                .map(MediaRuntime::sourceRightsDecisionValue).toList());
+        RenderSubmissionSnapshot snapshot;
+        try {
+            snapshot = new RenderSubmissionSnapshot(
+                    RenderSubmissionSnapshot.VERSION,
+                    request.requestId(),
+                    rawFingerprint,
+                    RenderSubmissionSnapshot.OPERATION_REF,
+                    1,
+                    resolved.planVersion(),
+                    resolved.sourceSnapshot(),
+                    resolved.confirmationReceipt(),
+                    resolved.profile().version(),
+                    resolved.typedInputs(),
+                    List.of(),
+                    purposeAndRights,
+                    MediaCanonicalRecorderRenderPlanResolver.OUTPUT_SLOT,
+                    resolved.requiredCompanionArtifacts());
+        } catch (RuntimeException invalidSnapshot) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    "SNAPSHOT_INVALID", "the owner-resolved render snapshot is internally inconsistent");
+        }
+
+        final MediaDevRenderAdmission.Permit permit;
+        try {
+            permit = devAdmission.acquire(MediaDevRenderAdmission.LANE_RENDER, "mp4", authenticated.tenantId());
+        } catch (MediaDevRenderAdmission.CapacityExhaustedException exhausted) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    MediaDevRenderAdmission.CAPACITY_CODE, "local render capacity is exhausted");
+        }
+        Instant acceptedAt = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        ProcessingJob candidate = new ProcessingJob(
+                UUID.randomUUID().toString(), request.requestId(), authenticated.tenantId(),
+                authenticated.principalId(), "", JobType.RENDER, "", JobStatus.ACCEPTED,
+                acceptedAt, null, null, Map.of(), "", 1, "", rawFingerprint,
+                RenderSubmissionSnapshot.OPERATION_REF, 1L);
+        final ProcessingJob accepted;
+        try {
+            accepted = jobStore.createRenderJob(candidate, rawFingerprint, snapshot);
+        } catch (RuntimeException unavailable) {
+            permit.close();
+            final Optional<ProcessingJob> raced;
+            try {
+                raced = jobStore.findByRequest(authenticated.tenantId(), request.requestId());
+            } catch (RuntimeException readUnavailable) {
+                return canonicalRenderUnknown(request, transportFingerprint,
+                        "durable render admission could not be confirmed");
+            }
+            if (raced.isPresent()) {
+                ProcessingJob existing = raced.orElseThrow();
+                if (!renderRequestIdentityMatches(existing, rawFingerprint, authenticated)) {
+                    return canonicalRenderRejection(request, transportFingerprint,
+                            "IDEMPOTENCY_CONFLICT", "requestId is already bound to a different canonical submit-render request");
+                }
+                RenderSubmissionSnapshot stored = jobStore.findRenderSubmissionSnapshot(
+                        existing.tenantId(), existing.jobId()).orElse(null);
+                if (stored == null) {
+                    return canonicalRenderUnknown(request, transportFingerprint,
+                            "the original durable admission receipt snapshot could not be read");
+                }
+                Map<String, Object> replayFailure = resumeExactCanonicalRenderReplay(
+                        existing, stored, request, rawFingerprint, transportFingerprint,
+                        authenticated, projectTimelineOwner, compositeRenderOwner);
+                if (replayFailure != null) return replayFailure;
+                return canonicalRenderAdmissionAcknowledgment(request, transportFingerprint, stored, existing,
+                        "SAME_REQUEST_REPLAY");
+            }
+            return canonicalRenderUnknown(request, transportFingerprint,
+                    "durable render admission could not be confirmed");
+        }
+        if (!candidate.jobId().equals(accepted.jobId())) {
+            permit.close();
+            if (!renderRequestIdentityMatches(accepted, rawFingerprint, authenticated)) {
+                return canonicalRenderRejection(request, transportFingerprint,
+                        "IDEMPOTENCY_CONFLICT", "requestId is already bound to a different canonical submit-render request");
+            }
+            RenderSubmissionSnapshot stored = jobStore.findRenderSubmissionSnapshot(
+                    accepted.tenantId(), accepted.jobId()).orElse(null);
+            if (stored == null) {
+                return canonicalRenderUnknown(request, transportFingerprint,
+                        "the original durable admission receipt snapshot could not be read");
+            }
+            Map<String, Object> replayFailure = resumeExactCanonicalRenderReplay(
+                    accepted, stored, request, rawFingerprint, transportFingerprint,
+                    authenticated, projectTimelineOwner, compositeRenderOwner);
+            if (replayFailure != null) return replayFailure;
+            return canonicalRenderAdmissionAcknowledgment(request, transportFingerprint, stored, accepted,
+                    "SAME_REQUEST_REPLAY");
+        }
+
+        if (activeRecorderRenderJobs.add(accepted.jobId())) {
+            scheduleCanonicalRender(accepted, snapshot, resolved.rendererRequest(), authenticated,
+                    compositeRenderOwner, sourceArtifacts, rightsReferences, permit);
+        } else {
+            permit.close();
+        }
+        return canonicalRenderAdmissionAcknowledgment(request, transportFingerprint, resolved, accepted);
+    }
+
+    private static boolean renderRequestIdentityMatches(
+            ProcessingJob existing,
+            String rawFingerprint,
+            AuthenticatedPrincipal authenticated) {
+        return existing.jobType() == JobType.RENDER
+                && existing.tenantId().equals(authenticated.tenantId())
+                && existing.principalId().equals(authenticated.principalId())
+                && existing.requestFingerprint().equals(rawFingerprint)
+                && RenderSubmissionSnapshot.OPERATION_REF.equals(existing.canonicalTargetOperationRef())
+                && Long.valueOf(1L).equals(existing.canonicalTargetOperationVersion());
+    }
+
+    /** Revalidate the exact accepted owner bindings before replaying its receipt or resuming unfinished work. */
+    private Map<String, Object> resumeExactCanonicalRenderReplay(
+            ProcessingJob existing,
+            RenderSubmissionSnapshot storedSnapshot,
+            MediaCanonicalJobSubmitRequest request,
+            String rawFingerprint,
+            String transportFingerprint,
+            AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner,
+            MediaDevCompositeRenderRuntime compositeRenderOwner) {
+        if (projectTimelineOwner == null || compositeRenderOwner == null) {
+            return canonicalRenderUnknown(request, transportFingerprint,
+                    "the original render receipt cannot be replayed without its current plan and render owners");
+        }
+        if (config.productionLike()) {
+            return canonicalRenderRejection(request, transportFingerprint, "NOT_ADMITTED",
+                    "the DEV_ONLY recorder profile is not admitted by the current runtime");
+        }
+        if (sourceAuthorizationAuthority == null) {
+            return canonicalRenderUnknown(request, transportFingerprint,
+                    "the current source-rights authority is unavailable for exact replay");
+        }
+        try {
+            MediaCanonicalRecorderRenderPlanResolver.Resolved resolved =
+                    MediaCanonicalRecorderRenderPlanResolver.resolve(
+                            request, authenticated, projectTimelineOwner, clock.instant());
+            Map<String, Object> requestedBounds = canonicalRenderExecutionBounds(
+                    request, resolved, compositeRenderOwner);
+            List<MediaArtifact> sourceArtifacts = resolveExactRenderSourceArtifacts(resolved, authenticated);
+            Map<String, Object> currentExecutionBounds = bindCanonicalRenderHostBounds(
+                    resolved, sourceArtifacts, requestedBounds, compositeRenderOwner);
+            requireRenderReplayMatches(existing, storedSnapshot, resolved, rawFingerprint,
+                    authenticated, currentExecutionBounds);
+            requireRenderProcessingBinding(storedSnapshot, compositeRenderOwner.rendererProviderVersion());
+            requireCurrentRenderReplayRights(storedSnapshot, sourceArtifacts, authenticated,
+                    compositeRenderOwner.rendererProviderVersion());
+            if (existing.status() == JobStatus.ACCEPTED) {
+                scheduleAcceptedCanonicalRender(existing, resolved.rendererRequest(), authenticated,
+                        compositeRenderOwner);
+            } else if (existing.status() == JobStatus.OUTCOME_UNKNOWN) {
+                scheduleUnknownCanonicalRenderReconciliation(existing, resolved, authenticated,
+                        compositeRenderOwner);
+            }
+            return null;
+        } catch (MediaCanonicalRecorderRenderPlanResolver.ResolutionFailure unavailable) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    unavailable.errorCode(), unavailable.getMessage());
+        } catch (CanonicalRenderBoundsException unsupported) {
+            return canonicalRenderRejection(request, transportFingerprint, "UNSUPPORTED", unsupported.getMessage());
+        } catch (SecurityException denied) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    "CONFIRMATION_REQUIRED", "host confirmation does not match the resolved render effect");
+        } catch (CanonicalRenderReplayRightsDeniedException denied) {
+            return canonicalRenderRejection(request, transportFingerprint, "SOURCE_RIGHTS_NOT_ADMITTED",
+                    "current exact source rights do not admit replay of the accepted render request");
+        } catch (CanonicalRenderReplayRightsUnavailableException unavailable) {
+            return canonicalRenderUnknown(request, transportFingerprint,
+                    "current exact source-rights evidence could not be revalidated for replay");
+        } catch (RuntimeException unavailableOrChanged) {
+            audit.warn("MEDIA_CANONICAL_RENDER_REPLAY_NOT_RESUMED tenantId={} jobId={} failureType={}",
+                    existing.tenantId(), existing.jobId(), unavailableOrChanged.getClass().getSimpleName());
+            return canonicalRenderUnknown(request, transportFingerprint,
+                    "the exact owner-bound render snapshot or current authority could not be revalidated");
+        }
+    }
+
+    private void scheduleAcceptedCanonicalRender(
+            ProcessingJob accepted,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest rendererRequest,
+            AuthenticatedPrincipal authenticated,
+            MediaDevCompositeRenderRuntime compositeRenderOwner) {
+        if (accepted.status() != JobStatus.ACCEPTED || !activeRecorderRenderJobs.add(accepted.jobId())) return;
+        try {
+            if (jobStore.findProcessingAttempt(accepted.tenantId(), accepted.jobId(), 1).isPresent()) {
+                activeRecorderRenderJobs.remove(accepted.jobId());
+                return;
+            }
+            RenderSubmissionSnapshot snapshot = jobStore.findRenderSubmissionSnapshot(
+                    accepted.tenantId(), accepted.jobId()).orElseThrow();
+            MediaDevRenderAdmission.Permit permit = devAdmission.acquire(
+                    MediaDevRenderAdmission.LANE_RENDER, "mp4", accepted.tenantId());
+            scheduleCanonicalRender(accepted, snapshot, rendererRequest, authenticated,
+                    compositeRenderOwner, List.of(), decodeSourceRightsDecisionRefs(snapshot), permit);
+        } catch (MediaDevRenderAdmission.CapacityExhaustedException exhausted) {
+            activeRecorderRenderJobs.remove(accepted.jobId());
+        } catch (RuntimeException unavailable) {
+            activeRecorderRenderJobs.remove(accepted.jobId());
+            audit.warn("MEDIA_CANONICAL_RENDER_REPLAY_NOT_SCHEDULED tenantId={} jobId={} failureType={}",
+                    accepted.tenantId(), accepted.jobId(), unavailable.getClass().getSimpleName());
+        }
+    }
+
+    /** Schedules read-only reconciliation of the original LOCAL_RENDER effect; it never rerenders an UNKNOWN job. */
+    private void scheduleUnknownCanonicalRenderReconciliation(
+            ProcessingJob unknown,
+            MediaCanonicalRecorderRenderPlanResolver.Resolved resolved,
+            AuthenticatedPrincipal authenticated,
+            MediaDevCompositeRenderRuntime compositeRenderOwner) {
+        if (unknown.status() != JobStatus.OUTCOME_UNKNOWN || !activeRecorderRenderJobs.add(unknown.jobId())) return;
+        final MediaDevRenderAdmission.Permit permit;
+        try {
+            // Reconciliation performs bounded exact-byte reads and a full decode, so it shares the render bulkhead.
+            permit = devAdmission.acquire(MediaDevRenderAdmission.LANE_RENDER, "mp4", unknown.tenantId());
+        } catch (MediaDevRenderAdmission.CapacityExhaustedException exhausted) {
+            activeRecorderRenderJobs.remove(unknown.jobId());
+            audit.warn("MEDIA_CANONICAL_RENDER_RECONCILIATION_CAPACITY_EXHAUSTED tenantId={} jobId={}",
+                    unknown.tenantId(), unknown.jobId());
+            return;
+        }
+        CompletableFuture<ProcessingJob> completion = executeRecorderRender(permit, () -> {
+            try {
+                return reconcileUnknownCanonicalRender(unknown, resolved, authenticated, compositeRenderOwner);
+            } finally {
+                activeRecorderRenderJobs.remove(unknown.jobId());
+            }
+        });
+        completion.whenComplete((result, failure) -> {
+            activeRecorderRenderJobs.remove(unknown.jobId());
+            if (failure != null) {
+                audit.warn("MEDIA_CANONICAL_RENDER_RECONCILIATION_FAILED tenantId={} jobId={} failureType={}",
+                        unknown.tenantId(), unknown.jobId(), failure.getClass().getSimpleName());
+            } else if (result != null && result.status() != JobStatus.COMPLETED) {
+                audit.warn("MEDIA_CANONICAL_RENDER_REMAINS_UNKNOWN tenantId={} jobId={}",
+                        unknown.tenantId(), unknown.jobId());
+            }
+        });
+    }
+
+    private void scheduleCanonicalRender(
+            ProcessingJob accepted,
+            RenderSubmissionSnapshot snapshot,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest rendererRequest,
+            AuthenticatedPrincipal authenticated,
+            MediaDevCompositeRenderRuntime compositeRenderOwner,
+            List<MediaArtifact> initialSourceArtifacts,
+            List<SourceRightsDecisionRef> acceptedRights,
+            MediaDevRenderAdmission.Permit permit) {
+        CompletableFuture<ProcessingJob> completion = executeRecorderRender(permit, () -> {
+            try {
+                return executeCanonicalRender(accepted, snapshot, rendererRequest, authenticated,
+                        compositeRenderOwner, initialSourceArtifacts, acceptedRights);
+            } finally {
+                activeRecorderRenderJobs.remove(accepted.jobId());
+            }
+        });
+        completion.whenComplete((ignored, failure) -> {
+            activeRecorderRenderJobs.remove(accepted.jobId());
+            if (failure != null) {
+                audit.warn("MEDIA_CANONICAL_RENDER_WORKER_FAILED tenantId={} jobId={} failureType={}",
+                        accepted.tenantId(), accepted.jobId(), failure.getClass().getSimpleName());
+            }
+        });
+    }
+
+    private void requireRenderReplayMatches(
+            ProcessingJob existing,
+            MediaCanonicalRecorderRenderPlanResolver.Resolved resolved,
+            String rawFingerprint,
+            AuthenticatedPrincipal authenticated,
+            Map<String, Object> executionBounds) {
+        if (existing.jobType() != JobType.RENDER
+                || !existing.tenantId().equals(authenticated.tenantId())
+                || !existing.principalId().equals(authenticated.principalId())
+                || !existing.requestFingerprint().equals(rawFingerprint)
+                || !RenderSubmissionSnapshot.OPERATION_REF.equals(existing.canonicalTargetOperationRef())
+                || !Long.valueOf(1L).equals(existing.canonicalTargetOperationVersion())) {
+            throw new IllegalStateException("render replay identity changed");
+        }
+        RenderSubmissionSnapshot stored = jobStore.findRenderSubmissionSnapshot(
+                existing.tenantId(), existing.jobId()).orElseThrow(
+                        () -> new IllegalStateException("persisted render snapshot is unavailable"));
+        if (!stored.requestId().equals(existing.requestId())
+                || !stored.requestFingerprint().equals(rawFingerprint)
+                || !RenderSubmissionSnapshot.OPERATION_REF.equals(stored.targetOperationRef())
+                || stored.targetOperationVersion() != 1L
+                || !stored.resolvedPlan().equals(resolved.planVersion())
+                || !stored.sourceSnapshot().equals(resolved.sourceSnapshot())
+                || !stored.renderProfile().equals(resolved.profile().version())
+                || !stored.typedInputs().equals(resolved.typedInputs())
+                || !stored.requiredCompanionArtifacts().equals(resolved.requiredCompanionArtifacts())
+                || !Objects.equals(stored.resolvedPurposeAndRightsDecisionRefs().get("purpose"),
+                        resolved.resolvedPurposeFields().get("purpose"))
+                || !Objects.equals(stored.resolvedPurposeAndRightsDecisionRefs().get("purposeRef"),
+                        resolved.resolvedPurposeFields().get("purposeRef"))
+                || !renderExecutionBoundsRequestMatches(
+                        stored.resolvedPurposeAndRightsDecisionRefs().get("renderExecutionBounds"), executionBounds)
+                || !confirmationReceiptMatches(stored.explicitConfirmation(), resolved.confirmationReceipt())) {
+            throw new IllegalStateException("render replay snapshot changed");
+        }
+    }
+
+    private static boolean renderExecutionBoundsRequestMatches(Object persisted, Map<String, Object> requested) {
+        if (!(persisted instanceof Map<?, ?> persistedBounds)) return false;
+        for (String field : List.of("maximumDurationMs", "maximumInputBytes", "maximumOutputBytes",
+                "maximumAttempts", "maximumCostUnits")) {
+            try {
+                if (exactLong(persistedBounds.get(field), field) != exactLong(requested.get(field), field)) return false;
+            } catch (RuntimeException malformed) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Map<String, Object> canonicalRenderExecutionBounds(
+            MediaCanonicalJobSubmitRequest request,
+            MediaCanonicalRecorderRenderPlanResolver.Resolved resolved,
+            MediaDevCompositeRenderRuntime owner) {
+        Map<String, Object> canonical = request.canonicalRequest();
+        Map<?, ?> deadline = requireObject(canonical.get("deadline"), "deadline");
+        Map<?, ?> budget = requireObject(canonical.get("resourceBudget"), "resourceBudget");
+        long maximumDurationMs = positiveLong(deadline.get("maximumDurationMs"), "deadline.maximumDurationMs");
+        long maximumInputBytes = positiveLong(budget.get("maximumInputBytes"), "resourceBudget.maximumInputBytes");
+        long maximumOutputBytes = positiveLong(budget.get("maximumOutputBytes"), "resourceBudget.maximumOutputBytes");
+        long maximumAttempts = positiveLong(budget.get("maximumAttempts"), "resourceBudget.maximumAttempts");
+        long maximumCostUnits = nonNegativeLong(budget.get("maximumCostUnits"), "resourceBudget.maximumCostUnits");
+        Map<?, ?> profileBudget = requireObject(
+                resolved.profile().configuration().get("resourceBudget"), "profile.resourceBudget");
+        long profileOutputBytes = positiveLong(profileBudget.get("maxOutputBytes"), "profile.maxOutputBytes");
+        long effectiveOutputBytes = Math.min(Math.min(maximumOutputBytes, profileOutputBytes),
+                owner.config().maxOutputBytes());
+        if (effectiveOutputBytes < 1) {
+            throw new CanonicalRenderBoundsException("the selected profile and host have no usable output budget");
+        }
+        return Map.ofEntries(
+                Map.entry("maximumDurationMs", maximumDurationMs),
+                Map.entry("maximumInputBytes", maximumInputBytes),
+                Map.entry("maximumOutputBytes", maximumOutputBytes),
+                Map.entry("maximumAttempts", maximumAttempts),
+                Map.entry("maximumCostUnits", maximumCostUnits),
+                Map.entry("effectiveMaximumOutputBytes", effectiveOutputBytes));
+    }
+
+    private static Map<String, Object> bindCanonicalRenderHostBounds(
+            MediaCanonicalRecorderRenderPlanResolver.Resolved resolved,
+            List<MediaArtifact> sourceArtifacts,
+            Map<String, Object> requestedBounds,
+            MediaDevCompositeRenderRuntime owner) {
+        MediaDevCompositeRenderRuntime.Config host = owner.config();
+        Map<?, ?> profileBudget = requireObject(
+                resolved.profile().configuration().get("resourceBudget"), "profile.resourceBudget");
+        long profileDurationSeconds = positiveLong(
+                profileBudget.get("maxDurationSeconds"), "profile.maxDurationSeconds");
+        long profileTotalInputBytes = positiveLong(
+                profileBudget.get("maxTotalSourceBytes"), "profile.maxTotalSourceBytes");
+        long profileMaxClips = positiveLong(profileBudget.get("maxClips"), "profile.maxClips");
+        long profileMaxOutputBytes = positiveLong(profileBudget.get("maxOutputBytes"), "profile.maxOutputBytes");
+        long maximumInputBytes = positiveLong(requestedBounds.get("maximumInputBytes"), "maximumInputBytes");
+        long maximumOutputBytes = positiveLong(requestedBounds.get("maximumOutputBytes"), "maximumOutputBytes");
+        long effectiveOutputBytes = Math.min(Math.min(maximumOutputBytes, profileMaxOutputBytes), host.maxOutputBytes());
+
+        long sourceOccurrences = resolved.plan().orderedRoleSources().size();
+        if (sourceOccurrences > profileMaxClips || sourceOccurrences > host.maxClips()) {
+            throw new CanonicalRenderBoundsException("the exact render plan exceeds the profile or host clip limit");
+        }
+        long durationFrames = resolved.plan().finalDurationFrames();
+        long frameRate = resolved.rendererRequest().frameRateNumerator();
+        if (durationFrames > profileDurationSeconds * frameRate
+                || durationFrames / (double) frameRate > host.maxSeconds()) {
+            throw new CanonicalRenderBoundsException("the exact render duration exceeds the profile or host limit");
+        }
+        if (sourceArtifacts.size() != resolved.sourceSnapshot().artifactVersionRefs().size()) {
+            throw new CanonicalRenderBoundsException("the exact render source occurrence list is incomplete");
+        }
+        long totalSourceBytes = 0;
+        for (MediaArtifact artifact : sourceArtifacts) {
+            if (artifact.sizeBytes() < 1 || artifact.sizeBytes() > host.maxSourceBytes()) {
+                throw new CanonicalRenderBoundsException("an exact render source exceeds the host per-source byte limit");
+            }
+            try {
+                totalSourceBytes = Math.addExact(totalSourceBytes, artifact.sizeBytes());
+            } catch (ArithmeticException overflow) {
+                throw new CanonicalRenderBoundsException("the exact render source byte total exceeds supported bounds");
+            }
+        }
+        long effectiveInputBytes = Math.min(Math.min(profileTotalInputBytes, host.maxTotalSourceBytes()), maximumInputBytes);
+        if (totalSourceBytes > effectiveInputBytes) {
+            throw new CanonicalRenderBoundsException("the exact render sources exceed the profile, caller, or host byte budget");
+        }
+        if (effectiveOutputBytes < 1) {
+            throw new CanonicalRenderBoundsException("the selected profile, caller, and host have no usable output budget");
+        }
+        Map<String, Object> bound = new LinkedHashMap<>(requestedBounds);
+        bound.put("effectiveMaximumInputBytes", effectiveInputBytes);
+        bound.put("effectiveMaximumOutputBytes", effectiveOutputBytes);
+        bound.put("effectiveMaximumDurationFrames", Math.min(
+                Math.multiplyExact(profileDurationSeconds, frameRate),
+                (long) Math.floor(host.maxSeconds() * frameRate)));
+        bound.put("effectiveMaximumSourceBytes", host.maxSourceBytes());
+        bound.put("effectiveMaximumClips", Math.min(profileMaxClips, host.maxClips()));
+        return Map.copyOf(bound);
+    }
+
+    private static Map<?, ?> requireObject(Object value, String field) {
+        if (!(value instanceof Map<?, ?> object)) throw new IllegalArgumentException(field + " must be an object");
+        return object;
+    }
+
+    private static long positiveLong(Object value, String field) {
+        long parsed = exactLong(value, field);
+        if (parsed < 1) throw new IllegalArgumentException(field + " must be positive");
+        return parsed;
+    }
+
+    private static long nonNegativeLong(Object value, String field) {
+        long parsed = exactLong(value, field);
+        if (parsed < 0) throw new IllegalArgumentException(field + " must not be negative");
+        return parsed;
+    }
+
+    private static final class CanonicalRenderBoundsException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        CanonicalRenderBoundsException(String message) { super(message); }
+    }
+
+    private static boolean confirmationReceiptMatches(Map<String, Object> persisted, Map<String, Object> current) {
+        Map<String, Object> persistedIdentity = new LinkedHashMap<>(persisted);
+        Map<String, Object> currentIdentity = new LinkedHashMap<>(current);
+        persistedIdentity.remove("observedAt");
+        currentIdentity.remove("observedAt");
+        return persistedIdentity.equals(currentIdentity);
+    }
+
+    private Map<String, Object> canonicalRenderAdmissionAcknowledgment(
+            MediaCanonicalJobSubmitRequest request,
+            String transportFingerprint,
+            MediaCanonicalRecorderRenderPlanResolver.Resolved resolved,
+            ProcessingJob accepted) {
+        return canonicalRenderAdmissionAcknowledgment(request, transportFingerprint,
+                resolved.sourceSnapshot().snapshotDigest(), resolved.profile().version(), accepted,
+                "NEW_LOGICAL_REQUEST");
+    }
+
+    private Map<String, Object> canonicalRenderAdmissionAcknowledgment(
+            MediaCanonicalJobSubmitRequest request,
+            String transportFingerprint,
+            RenderSubmissionSnapshot snapshot,
+            ProcessingJob accepted,
+            String replayDisposition) {
+        return canonicalRenderAdmissionAcknowledgment(request, transportFingerprint,
+                snapshot.sourceSnapshot().snapshotDigest(), snapshot.renderProfile(), accepted, replayDisposition);
+    }
+
+    private Map<String, Object> canonicalRenderAdmissionAcknowledgment(
+            MediaCanonicalJobSubmitRequest request,
+            String transportFingerprint,
+            String sourceSnapshotDigest,
+            RenderProfileVersionRef renderProfile,
+            ProcessingJob accepted,
+            String replayDisposition) {
+        String jobId = accepted.jobId();
+        // Job identity and creation time anchor the original durable admission; disposition describes this response.
+        String observedAt = accepted.createdAt().toString();
+        Map<String, Object> receipt = Map.ofEntries(
+                Map.entry("outcome", "REQUEST_ACKNOWLEDGED"),
+                Map.entry("operationRef", "media.operation.job.submit.v1"),
+                Map.entry("operationVersion", 1),
+                Map.entry("requestId", request.requestId()),
+                Map.entry("requestFingerprint", transportFingerprint),
+                Map.entry("jobId", jobId),
+                Map.entry("canonicalStatus", "QUEUED"),
+                Map.entry("observationLocation", Map.of(
+                        "operationRef", "media.operation-slice.inspect-job",
+                        "jobId", jobId,
+                        "observedAt", observedAt)),
+                Map.entry("replayDisposition", replayDisposition),
+                Map.entry("acceptedAt", accepted.createdAt().toString()));
+        return Map.ofEntries(
+                Map.entry("operationRef", RenderSubmissionSnapshot.OPERATION_REF),
+                Map.entry("operationVersion", 1),
+                Map.entry("outcome", "REQUEST_ACKNOWLEDGED"),
+                Map.entry("requestId", request.requestId()),
+                Map.entry("requestFingerprint", transportFingerprint),
+                Map.entry("logicalJobId", jobId),
+                Map.entry("canonicalStatus", "QUEUED"),
+                Map.entry("sourceSnapshotDigest", sourceSnapshotDigest),
+                Map.entry("renderProfileRef", renderProfile.profileRef()),
+                Map.entry("renderProfileVersionRef", renderProfile.profileVersionRef()),
+                Map.entry("durableAdmissionReceipt", receipt));
+    }
+
+    private Map<String, Object> canonicalRenderUnknown(
+            MediaCanonicalJobSubmitRequest request, String fingerprint, String message) {
+        return Map.of(
+                "outcome", "UNKNOWN_OUTCOME",
+                "operationRef", RenderSubmissionSnapshot.OPERATION_REF,
+                "operationVersion", 1,
+                "requestId", request.requestId(),
+                "requestFingerprint", fingerprint,
+                "observedAt", clock.instant().toString(),
+                "error", Map.of("code", "DURABLE_OUTCOME_UNKNOWN", "message", message));
+    }
+
+    private List<MediaArtifact> resolveExactRenderSourceArtifacts(
+            MediaCanonicalRecorderRenderPlanResolver.Resolved resolved,
+            AuthenticatedPrincipal authenticated) {
+        List<RenderSourceArtifactVersionRef> exactRefs = resolved.sourceSnapshot().artifactVersionRefs();
+        if (exactRefs.isEmpty() || exactRefs.size() != resolved.plan().orderedRoleSources().size()) {
+            throw new IllegalArgumentException("resolved plan source order is incomplete");
+        }
+        return resolveExactRenderSourceArtifacts(resolved.sourceSnapshot(), authenticated);
+    }
+
+    private List<MediaArtifact> resolveExactRenderSourceArtifacts(
+            com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceSnapshot sourceSnapshot,
+            AuthenticatedPrincipal authenticated) {
+        List<RenderSourceArtifactVersionRef> exactRefs = sourceSnapshot.artifactVersionRefs();
+        if (exactRefs.isEmpty()) throw new IllegalArgumentException("render source snapshot is empty");
+        List<MediaArtifact> artifacts = new ArrayList<>(exactRefs.size());
+        Instant now = clock.instant();
+        for (RenderSourceArtifactVersionRef exact : exactRefs) {
+            if (!authenticated.tenantId().equals(exact.tenantId())) {
+                throw new SecurityException("render source version is outside the authenticated tenant");
+            }
+            MediaArtifactVersionReference reference = new MediaArtifactVersionReference(
+                    exact.artifactId(), exact.versionId());
+            MediaArtifact artifact = artifact(authenticated.tenantId(), authenticated.principalId(), reference)
+                    .orElseThrow(() -> new IllegalArgumentException("exact render source version is unavailable"));
+            if (!artifact.tenantId().equals(exact.tenantId())
+                    || !artifact.artifactId().equals(exact.artifactId())
+                    || !artifact.versionId().equals(exact.versionId())
+                    || !artifact.expiresAt().isAfter(now)) {
+                throw new IllegalArgumentException("exact render source version is stale or expired");
+            }
+            // Validate every persisted class before any durable job or render side effect.
+            DataClassification.valueOf(artifact.classification());
+            artifacts.add(artifact);
+        }
+        return List.copyOf(artifacts);
+    }
+
+    private List<MediaArtifact> resolveExactRenderSourceArtifacts(
+            RenderSubmissionSnapshot snapshot,
+            AuthenticatedPrincipal authenticated) {
+        return resolveExactRenderSourceArtifacts(snapshot.sourceSnapshot(), authenticated);
+    }
+
+    private List<SourceRightsDecisionRef> resolveInitialRenderRights(
+            MediaCanonicalRecorderRenderPlanResolver.Resolved resolved,
+            List<MediaArtifact> sourceArtifacts,
+            AuthenticatedPrincipal authenticated,
+            String rendererProviderVersion) {
+        if (sourceAuthorizationAuthority == null || !sourceAuthorizationAuthority.ready()) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    RenderSubmissionSnapshot.OPERATION_REF,
+                    "current source-rights authority is unavailable");
+        }
+        List<RenderSourceArtifactVersionRef> exactRefs = resolved.sourceSnapshot().artifactVersionRefs();
+        if (exactRefs.size() != sourceArtifacts.size()) {
+            throw new IllegalArgumentException("source artifact readback does not match the immutable snapshot");
+        }
+        String purpose = resolved.sourceRightsRequirements().purpose();
+        List<SourceRightsDecisionRef> references = new ArrayList<>(exactRefs.size());
+        Set<String> decisionIdentities = new java.util.HashSet<>();
+        Instant now = clock.instant();
+        for (int index = 0; index < exactRefs.size(); index++) {
+            RenderSourceArtifactVersionRef exact = exactRefs.get(index);
+            MediaArtifact artifact = sourceArtifacts.get(index);
+            if (!artifact.tenantId().equals(exact.tenantId())
+                    || !artifact.artifactId().equals(exact.artifactId())
+                    || !artifact.versionId().equals(exact.versionId())) {
+                throw new IllegalArgumentException("source rights request is not bound to the exact source occurrence");
+            }
+            MediaSourceAuthorizationContracts.Request authorizationRequest =
+                    new MediaSourceAuthorizationContracts.Request(
+                            authenticated.tenantId(), authenticated.principalId(), artifact.artifactId(),
+                            artifact.version(), artifact.sha256(), RenderSubmissionSnapshot.OPERATION_REF,
+                            purpose, MediaDevCompositeRenderRuntime.ENGINE, rendererProviderVersion,
+                            ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, artifact.versionId());
+            MediaSourceAuthorizationContracts.Decision decision = sourceAuthorizationAuthority.resolve(
+                    authorizationRequest, authenticated);
+            Evidence evidence = decision == null ? null : decision.evidence();
+            if (decision == null || decision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || evidence == null || !evidence.matches(authorizationRequest) || !evidence.currentAt(clock)
+                    || !artifact.expiresAt().isAfter(now)) {
+                throw new MediaCapabilityNotAdmittedException(
+                        MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                        RenderSubmissionSnapshot.OPERATION_REF,
+                        "exact source version is not currently authorized for local rendering");
+            }
+            SourceRightsDecisionRef reference = new SourceRightsDecisionRef(
+                    evidence.authorityId(), evidence.decisionId(), exact, evidence.purpose(),
+                    evidence.verifiedAt(), evidence.expiresAt(), evidence.revocationEpoch());
+            if (!persistedDecisionMatches(reference, evidence, authenticated, now)) {
+                throw new MediaCapabilityNotAdmittedException(
+                        MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                        RenderSubmissionSnapshot.OPERATION_REF,
+                        "source-rights evidence does not match the exact render source");
+            }
+            String key = reference.authorityId() + "\u0000" + reference.decisionId();
+            if (!decisionIdentities.add(key)) {
+                throw new MediaCapabilityNotAdmittedException(
+                        MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                        RenderSubmissionSnapshot.OPERATION_REF,
+                        "source-rights authority did not issue a distinct decision for every exact source occurrence");
+            }
+            references.add(reference);
+        }
+        return List.copyOf(references);
+    }
+
+    private static Map<String, Object> sourceRightsDecisionValue(SourceRightsDecisionRef reference) {
+        return Map.of(
+                "authorityId", reference.authorityId(),
+                "decisionId", reference.decisionId(),
+                "exactSourceArtifactVersionRef", Map.of(
+                        "tenantId", reference.exactSourceArtifactVersionRef().tenantId(),
+                        "artifactId", reference.exactSourceArtifactVersionRef().artifactId(),
+                        "versionId", reference.exactSourceArtifactVersionRef().versionId()),
+                "purpose", reference.purpose(),
+                "verifiedAt", reference.verifiedAt().toString(),
+                "expiresAt", reference.expiresAt().toString(),
+                "revocationEpoch", reference.revocationEpoch());
+    }
+
+    private static List<SourceRightsDecisionRef> decodeSourceRightsDecisionRefs(RenderSubmissionSnapshot snapshot) {
+        Map<String, Object> purposeAndRights = snapshot.resolvedPurposeAndRightsDecisionRefs();
+        Object raw = purposeAndRights.get("sourceRightsDecisionRefs");
+        if (!(raw instanceof List<?> values)
+                || values.size() != snapshot.sourceSnapshot().artifactVersionRefs().size()) {
+            throw new IllegalArgumentException("accepted render snapshot has incomplete per-source rights references");
+        }
+        List<SourceRightsDecisionRef> references = new ArrayList<>(values.size());
+        for (Object value : values) {
+            if (!(value instanceof Map<?, ?> item)
+                    || !item.keySet().equals(Set.of("authorityId", "decisionId", "exactSourceArtifactVersionRef",
+                            "purpose", "verifiedAt", "expiresAt", "revocationEpoch"))) {
+                throw new IllegalArgumentException("accepted render snapshot source-rights reference is malformed");
+            }
+            if (!(item.get("exactSourceArtifactVersionRef") instanceof Map<?, ?> source)
+                    || !source.keySet().equals(Set.of("tenantId", "artifactId", "versionId"))) {
+                throw new IllegalArgumentException("accepted source-rights version reference is malformed");
+            }
+            references.add(new SourceRightsDecisionRef(
+                    requiredText(item.get("authorityId"), "rights authorityId"),
+                    requiredText(item.get("decisionId"), "rights decisionId"),
+                    new RenderSourceArtifactVersionRef(
+                            requiredText(source.get("tenantId"), "rights source tenantId"),
+                            requiredText(source.get("artifactId"), "rights source artifactId"),
+                            requiredText(source.get("versionId"), "rights source versionId")),
+                    requiredText(item.get("purpose"), "rights purpose"),
+                    Instant.parse(requiredText(item.get("verifiedAt"), "rights verifiedAt")),
+                    Instant.parse(requiredText(item.get("expiresAt"), "rights expiresAt")),
+                    exactLong(item.get("revocationEpoch"), "rights revocationEpoch")));
+        }
+        return List.copyOf(references);
+    }
+
+    private static void requireRenderProcessingBinding(
+            RenderSubmissionSnapshot snapshot, String currentProviderVersion) {
+        Object raw = snapshot.resolvedPurposeAndRightsDecisionRefs().get("renderProcessingBinding");
+        if (!(raw instanceof Map<?, ?> binding)
+                || !binding.keySet().equals(Set.of(
+                        "providerId", "providerVersion", "processingBoundary", "processingRegion", "providerRetention"))
+                || !MediaDevCompositeRenderRuntime.ENGINE.equals(binding.get("providerId"))
+                || !currentProviderVersion.equals(binding.get("providerVersion"))
+                || !ProcessingBoundary.LOCAL.name().equals(binding.get("processingBoundary"))
+                || !"local".equals(binding.get("processingRegion"))
+                || !ProviderDataRetention.NONE.name().equals(binding.get("providerRetention"))) {
+            throw new IllegalArgumentException(
+                    "accepted render provider binding does not match the configured local renderer");
+        }
+    }
+
+    /** Revalidates every persisted source decision against its exact current source and renderer binding. */
+    private void requireCurrentRenderReplayRights(
+            RenderSubmissionSnapshot snapshot,
+            List<MediaArtifact> sourceArtifacts,
+            AuthenticatedPrincipal authenticated,
+            String rendererProviderVersion) {
+        if (sourceAuthorizationAuthority == null || !sourceAuthorizationAuthority.ready()) {
+            throw new CanonicalRenderReplayRightsUnavailableException(
+                    "current source-rights authority is unavailable");
+        }
+        List<RenderSourceArtifactVersionRef> exactSources = snapshot.sourceSnapshot().artifactVersionRefs();
+        List<SourceRightsDecisionRef> references = decodeSourceRightsDecisionRefs(snapshot);
+        if (exactSources.isEmpty() || references.size() != exactSources.size()
+                || sourceArtifacts.size() != exactSources.size()) {
+            throw new CanonicalRenderReplayRightsDeniedException(
+                    "stored source-rights decisions do not cover the exact source manifest");
+        }
+        Object rawPurpose = snapshot.resolvedPurposeAndRightsDecisionRefs().get("purpose");
+        if (!(rawPurpose instanceof String purpose) || purpose.isBlank()) {
+            throw new CanonicalRenderReplayRightsDeniedException("accepted render purpose is unavailable");
+        }
+
+        Set<String> decisionIdentities = new java.util.HashSet<>();
+        List<Evidence> evidence = new ArrayList<>(references.size());
+        Instant checkedAt = clock.instant();
+        for (int index = 0; index < references.size(); index++) {
+            SourceRightsDecisionRef reference = references.get(index);
+            RenderSourceArtifactVersionRef exact = exactSources.get(index);
+            MediaArtifact artifact = sourceArtifacts.get(index);
+            if (!reference.exactSourceArtifactVersionRef().equals(exact)
+                    || !reference.purpose().equals(purpose)
+                    || !artifact.tenantId().equals(exact.tenantId())
+                    || !artifact.artifactId().equals(exact.artifactId())
+                    || !artifact.versionId().equals(exact.versionId())
+                    || !artifact.expiresAt().isAfter(checkedAt)) {
+                throw new CanonicalRenderReplayRightsDeniedException(
+                        "stored source-rights decision is not bound to the current exact source occurrence");
+            }
+            String decisionKey = reference.authorityId() + "\u0000" + reference.decisionId();
+            if (!decisionIdentities.add(decisionKey)) {
+                throw new CanonicalRenderReplayRightsDeniedException(
+                        "stored source-rights decisions are not distinct per source occurrence");
+            }
+            MediaSourceAuthorizationContracts.Request authorizationRequest =
+                    new MediaSourceAuthorizationContracts.Request(
+                            authenticated.tenantId(), authenticated.principalId(), artifact.artifactId(),
+                            artifact.version(), artifact.sha256(), RenderSubmissionSnapshot.OPERATION_REF,
+                            purpose, MediaDevCompositeRenderRuntime.ENGINE, rendererProviderVersion,
+                            ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, artifact.versionId());
+            MediaSourceAuthorizationContracts.Decision decision;
+            try {
+                decision = sourceAuthorizationAuthority.revalidatePersistedDecision(reference, authenticated);
+            } catch (RuntimeException unavailable) {
+                throw new CanonicalRenderReplayRightsUnavailableException(
+                        "source-rights revalidation failed", unavailable);
+            }
+            if (decision == null || decision.status() == MediaSourceAuthorizationContracts.Status.UNAVAILABLE) {
+                throw new CanonicalRenderReplayRightsUnavailableException(
+                        "source-rights authority returned no current decision");
+            }
+            if (decision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || decision.evidence() == null || !decision.evidence().matches(authorizationRequest)) {
+                throw new CanonicalRenderReplayRightsDeniedException(
+                        "source-rights decision no longer allows this exact render binding");
+            }
+            evidence.add(decision.evidence());
+        }
+        Instant observedAt = clock.instant();
+        for (int index = 0; index < references.size(); index++) {
+            if (!persistedDecisionMatches(references.get(index), evidence.get(index), authenticated, observedAt)) {
+                throw new CanonicalRenderReplayRightsDeniedException(
+                        "current source-rights evidence does not match the accepted exact decision");
+            }
+        }
+    }
+
+    private CurrentRightsReadback currentRenderRightsReadback(
+            ProcessingJob job,
+            ProcessingAttempt attempt,
+            RenderSubmissionSnapshot snapshot,
+            AuthenticatedPrincipal authenticated,
+            List<SourceRightsDecisionRef> references) {
+        if (sourceAuthorizationAuthority == null || !sourceAuthorizationAuthority.ready()) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    RenderSubmissionSnapshot.OPERATION_REF,
+                    "current source-rights authority is unavailable");
+        }
+        List<RenderSourceArtifactVersionRef> exactSources = snapshot.sourceSnapshot().artifactVersionRefs();
+        if (references.size() != exactSources.size()) {
+            throw new IllegalArgumentException("current rights readback does not cover every exact render source");
+        }
+        List<Evidence> evidence = new ArrayList<>(references.size());
+        for (SourceRightsDecisionRef reference : references) {
+            MediaSourceAuthorizationContracts.Decision decision = sourceAuthorizationAuthority
+                    .revalidatePersistedDecision(reference, authenticated);
+            if (decision == null || decision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || decision.evidence() == null) {
+                throw new MediaCapabilityNotAdmittedException(
+                        MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                        RenderSubmissionSnapshot.OPERATION_REF,
+                        "a persisted source-rights decision is no longer current");
+            }
+            evidence.add(decision.evidence());
+        }
+        Instant observedAt = clock.instant();
+        for (int index = 0; index < references.size(); index++) {
+            if (!persistedDecisionMatches(references.get(index), evidence.get(index), authenticated, observedAt)) {
+                throw new MediaCapabilityNotAdmittedException(
+                        MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                        RenderSubmissionSnapshot.OPERATION_REF,
+                        "current source-rights readback does not match the accepted exact source decision");
+            }
+        }
+        return new CurrentRightsReadback(
+                com.ghatana.media.runtime.MediaRecorderRenderContracts.CURRENT_RIGHTS_READBACK_VERSION,
+                RenderPurposeBinding.fromSnapshot(snapshot), job.requestId(), job.requestFingerprint(), job.jobId(),
+                attempt.attemptNumber(), attempt.fencingToken(), snapshot.sourceSnapshot().snapshotId(),
+                snapshot.sourceSnapshot().snapshotDigest(), exactSources, references, snapshot.resolvedPlan(),
+                snapshot.renderProfile().profileRef(), snapshot.renderProfile().profileVersionRef(),
+                snapshot.outputSlotId());
+    }
+
+    private static String requiredText(Object value, String field) {
+        if (!(value instanceof String text) || text.isBlank()) {
+            throw new IllegalArgumentException(field + " is required");
+        }
+        return text;
+    }
+
+    private static long exactLong(Object value, String field) {
+        if (!(value instanceof Number number)) throw new IllegalArgumentException(field + " must be an integer");
+        long parsed = number.longValue();
+        if (number.doubleValue() != parsed) throw new IllegalArgumentException(field + " must be an integer");
+        return parsed;
+    }
+
+    private ProcessingJob executeCanonicalRender(
+            ProcessingJob accepted,
+            RenderSubmissionSnapshot snapshot,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest rendererRequest,
+            AuthenticatedPrincipal authenticated,
+            MediaDevCompositeRenderRuntime compositeRenderOwner,
+            List<MediaArtifact> initialSourceArtifacts,
+            List<SourceRightsDecisionRef> acceptedRights) {
+        if (accepted.status() != JobStatus.ACCEPTED
+                || accepted.jobType() != JobType.RENDER
+                || !accepted.requestFingerprint().equals(snapshot.requestFingerprint())) {
+            return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+        }
+        Instant renderDeadline = canonicalRenderDeadline(accepted, snapshot);
+        Instant leaseExpiry = clock.instant().plus(Duration.ofMinutes(10)).plusSeconds(30);
+        Instant deadlineLeaseExpiry = renderDeadline.plusSeconds(30);
+        if (deadlineLeaseExpiry.isBefore(leaseExpiry)) leaseExpiry = deadlineLeaseExpiry;
+        if (!leaseExpiry.isAfter(clock.instant())) leaseExpiry = clock.instant().plusSeconds(30);
+        JobLease lease;
+        try {
+            lease = jobStore.claim(accepted, "media-recorder-render-" + UUID.randomUUID(), leaseExpiry);
+        } catch (RuntimeException claimUnavailable) {
+            return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+        }
+        if (lease == null) return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+
+        Instant startedAt = clock.instant();
+        ProcessingJob runningCandidate = new ProcessingJob(
+                accepted.jobId(), accepted.requestId(), accepted.tenantId(), accepted.principalId(), "",
+                JobType.RENDER, "", JobStatus.RUNNING, accepted.createdAt(), startedAt, null,
+                Map.of(), "", accepted.version() + 1, "", accepted.requestFingerprint(),
+                accepted.canonicalTargetOperationRef(), accepted.canonicalTargetOperationVersion());
+        final AttemptStart claim;
+        try {
+            claim = jobStore.startRenderAttempt(accepted, runningCandidate, lease, 1,
+                    accepted.requestFingerprint(), snapshot.outputSlotId());
+        } catch (RuntimeException startUnavailable) {
+            jobStore.release(lease);
+            return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+        }
+        ProcessingJob running = claim.running();
+        ProcessingAttempt attempt = claim.attempt();
+        java.util.function.BooleanSupplier currentRenderFence = () -> jobStore.leaseValid(lease)
+                && clock.instant().isBefore(renderDeadline);
+        List<SourceRightsDecisionRef> rights = acceptedRights.isEmpty()
+                ? decodeSourceRightsDecisionRefs(snapshot) : List.copyOf(acceptedRights);
+
+        if (!currentRenderFence.getAsBoolean()) {
+            return markRenderPreDispatchNoEffect(running, attempt, lease,
+                    "RENDER_DEADLINE_EXCEEDED_BEFORE_DISPATCH");
+        }
+
+        // This first fresh check is deliberately before entering the renderer. A denied/revoked source therefore
+        // has a durable claim but a proven no-effect finality, and cannot be mistaken for an ambiguous mux.
+        List<MediaArtifact> sourceArtifacts;
+        try {
+            sourceArtifacts = initialSourceArtifacts.isEmpty()
+                    ? resolveExactRenderSourceArtifacts(snapshot, authenticated)
+                    : List.copyOf(initialSourceArtifacts);
+            currentRenderRightsReadback(running, attempt, snapshot, authenticated, rights);
+            if (!currentRenderFence.getAsBoolean()) {
+                return markRenderPreDispatchNoEffect(running, attempt, lease,
+                        "RENDER_DEADLINE_EXCEEDED_BEFORE_DISPATCH");
+            }
+        } catch (RuntimeException deniedBeforeRender) {
+            return markRenderPreDispatchNoEffect(running, attempt, lease,
+                    "RENDER_SOURCE_NOT_CURRENT");
+        }
+
+        try (MediaDevCompositeRenderRuntime.VerifiedRenderOutput output =
+                     compositeRenderOwner.renderVerifiedOutput(
+                             claim, snapshot, rendererRequest,
+                             currentRenderFence,
+                             () -> currentRenderRightsReadback(running, attempt, snapshot, authenticated, rights),
+                             () -> jobStore.markRenderDispatched(running, attempt, lease))) {
+            if (!currentRenderFence.getAsBoolean()) {
+                throw new IllegalStateException("recorder render lease fence was superseded");
+            }
+            CurrentRightsReadback registrationRights = currentRenderRightsReadback(
+                    running, attempt, snapshot, authenticated, rights);
+            sourceArtifacts = resolveExactRenderSourceArtifacts(snapshot, authenticated);
+            Instant registrationAt = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            RenderOutputRegistrationPolicy outputPolicy = deriveRenderOutputRegistrationPolicy(
+                    rendererRequest.profile(), sourceArtifacts, registrationRights.sourceRightsDecisionRefs(),
+                    snapshot.sourceSnapshot().artifactVersionRefs(), registrationAt);
+
+            Map<String, Object> lineage = canonicalRenderOutputMetadata(
+                    running, snapshot, rendererRequest, compositeRenderOwner.rendererProviderVersion(),
+                    output.verification(), output.sha256(), output.sizeBytes());
+            RegisteredRenderArtifact playable = registerRenderFile(
+                    running, snapshot, null,
+                    output.file(), output.sha256(), output.sizeBytes(), "video/mp4", "mp4",
+                    "recording-" + safeArtifactName(running.jobId()) + ".mp4",
+                    outputPolicy, lineage, attempt, false, currentRenderFence);
+
+            List<CompanionArtifactFinalizationEvidence> companionEvidence = new ArrayList<>();
+            Optional<com.ghatana.media.runtime.MediaRecorderRenderContracts.VerifiedCaptionWebVttCompanion>
+                    verifiedCompanion = output.captionCompanion();
+            if (snapshot.requiredCompanionArtifacts().isEmpty()) {
+                if (verifiedCompanion.isPresent()) {
+                    throw new IllegalStateException("renderer produced an unrequested caption companion");
+                }
+            } else {
+                var companion = verifiedCompanion.orElseThrow(() ->
+                        new IllegalStateException("renderer omitted the required caption WebVTT companion"));
+                Map<String, Object> companionMetadata = new LinkedHashMap<>(lineage);
+                companionMetadata.put("companionArtifact", companion.toJsonValue());
+                companionMetadata.put("playableOutputSha256", output.sha256());
+                RegisteredRenderArtifact sidecar = registerRenderFile(
+                        running, snapshot, companion.kind(), output.captionCompanionFile(),
+                        companion.sha256(), companion.sizeBytes(), "text/vtt", "vtt",
+                        "recording-" + safeArtifactName(running.jobId()) + ".vtt",
+                        outputPolicy, companionMetadata, attempt, true, currentRenderFence);
+                companionEvidence.add(new CompanionArtifactFinalizationEvidence(
+                        companion, MediaArtifactVersionReference.from(sidecar.artifact()),
+                        companion.sha256(), sidecar.uploadReceiptIdentity()));
+            }
+
+            if (!currentRenderFence.getAsBoolean()) {
+                throw new IllegalStateException("recorder render lease fence was superseded before finalization");
+            }
+            CurrentRightsReadback finalRights = currentRenderRightsReadback(
+                    running, attempt, snapshot, authenticated, rights);
+            if (!finalRights.currentAt(clock.instant())) {
+                throw new MediaCapabilityNotAdmittedException(
+                        MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                        RenderSubmissionSnapshot.OPERATION_REF,
+                        "source rights expired before recorder finalization");
+            }
+            Object independentDecode = output.verification().get("independentDecodePassed");
+            Object profileProbe = output.verification().get("profileProbePassed");
+            if (!Boolean.TRUE.equals(independentDecode) || !Boolean.TRUE.equals(profileProbe)) {
+                throw new IllegalStateException("verified output is missing independent decode/profile probe evidence");
+            }
+            String probeDigest = sha256Hex(MediaJobRequestFingerprint.canonicalJson(Map.of(
+                    "verification", output.verification(),
+                    "artifactSha256", output.sha256(),
+                    "requestId", running.requestId(),
+                    "requestFingerprint", running.requestFingerprint(),
+                    "attemptNumber", attempt.attemptNumber(),
+                    "fencingToken", attempt.fencingToken())));
+            DecoderProbeEvidence probeEvidence = new DecoderProbeEvidence(
+                    "media.recorder.decoder-probe.v1:" + probeDigest,
+                    running.requestId(), running.requestFingerprint(), running.jobId(),
+                    attempt.attemptNumber(), attempt.fencingToken(), snapshot.sourceSnapshot().snapshotId(),
+                    snapshot.sourceSnapshot().snapshotDigest(), snapshot.sourceSnapshot().artifactVersionRefs(),
+                    snapshot.resolvedPlan(), snapshot.renderProfile().profileRef(),
+                    snapshot.renderProfile().profileVersionRef(), snapshot.outputSlotId(),
+                    MediaArtifactVersionReference.from(playable.artifact()), output.sha256(),
+                    true, true, clock.instant());
+            FinalizationEvidence finalization = new FinalizationEvidence(
+                    MediaArtifactVersionReference.from(playable.artifact()), output.sha256(),
+                    playable.uploadReceiptIdentity(), probeEvidence, finalRights, companionEvidence);
+            ProcessingJob completedCandidate = new ProcessingJob(
+                    running.jobId(), running.requestId(), running.tenantId(), running.principalId(), "",
+                    JobType.RENDER, "", JobStatus.COMPLETED, running.createdAt(), running.startedAt(),
+                    clock.instant(), Map.of(), "", running.version() + 1, "", running.requestFingerprint(),
+                    running.canonicalTargetOperationRef(), running.canonicalTargetOperationVersion());
+            MediaLifecycleEvent completedEvent = lifecycleEvent(
+                    running, completedCandidate, outputPolicy.classification().name());
+            if (!currentRenderFence.getAsBoolean()) {
+                throw new IllegalStateException("recorder render deadline expired before durable finalization");
+            }
+            jobStore.commitRecorderRenderFinalOutcome(running, attempt, lease, finalization, completedEvent);
+            ProcessingJob committed = jobStore.find(running.tenantId(), running.jobId()).orElseThrow(
+                    () -> new IllegalStateException("completed recorder render job could not be read back"));
+            Optional<RecorderRenderResult> result = jobStore.findRecorderRenderResult(
+                    running.tenantId(), running.jobId());
+            if (committed.status() != JobStatus.COMPLETED || result.isEmpty()
+                    || !recorderResultMatchesJob(committed, result.orElseThrow())) {
+                throw new IllegalStateException("canonical recorder final result failed exact durable readback");
+            }
+            RecorderRenderReadback currentReadback = readRecorderRenderResult(running.jobId(), authenticated);
+            if (currentReadback.disposition() != RecorderRenderReadbackDisposition.PUBLISHED
+                    || currentReadback.result().isEmpty()) {
+                audit.warn("MEDIA_CANONICAL_RENDER_COMMITTED_NOT_CURRENTLY_PUBLISHED tenantId={} jobId={} disposition={}",
+                        running.tenantId(), running.jobId(), currentReadback.disposition().name());
+            }
+            return committed;
+        } catch (RuntimeException ambiguous) {
+            ProcessingJob current = jobStore.find(running.tenantId(), running.jobId()).orElse(running);
+            if (current.status() == JobStatus.COMPLETED) return current;
+            return markRenderOutcomeUnknown(current, attempt, lease, ambiguous);
+        } finally {
+            jobStore.release(lease);
+        }
+    }
+
+    private static Instant canonicalRenderDeadline(ProcessingJob job, RenderSubmissionSnapshot snapshot) {
+        long maximumDurationMs = positiveLong(
+                requireObject(snapshot.resolvedPurposeAndRightsDecisionRefs().get("renderExecutionBounds"),
+                        "renderExecutionBounds").get("maximumDurationMs"),
+                "renderExecutionBounds.maximumDurationMs");
+        return job.createdAt().plusMillis(maximumDurationMs);
+    }
+
+    /**
+     * Reconciles only outputs left by the exact original LOCAL_RENDER attempt. Missing or mismatched receipts,
+     * stale rights, or a failed independent decode leave the job OUTCOME_UNKNOWN; this path never starts a new render.
+     */
+    private ProcessingJob reconcileUnknownCanonicalRender(
+            ProcessingJob unknown,
+            MediaCanonicalRecorderRenderPlanResolver.Resolved resolved,
+            AuthenticatedPrincipal authenticated,
+            MediaDevCompositeRenderRuntime compositeRenderOwner) {
+        ProcessingJob current = jobStore.find(unknown.tenantId(), unknown.jobId()).orElse(unknown);
+        if (current.status() != JobStatus.OUTCOME_UNKNOWN
+                || current.jobType() != JobType.RENDER
+                || !RenderSubmissionSnapshot.OPERATION_REF.equals(current.canonicalTargetOperationRef())) {
+            return current;
+        }
+        ProcessingAttempt attempt;
+        RenderSubmissionSnapshot snapshot;
+        try {
+            attempt = jobStore.findProcessingAttempt(current.tenantId(), current.jobId(), 1).orElse(null);
+            snapshot = jobStore.findRenderSubmissionSnapshot(current.tenantId(), current.jobId()).orElse(null);
+            if (attempt == null || snapshot == null
+                    || attempt.executionKind() != AttemptExecutionKind.LOCAL_RENDER
+                    || attempt.finality() != AttemptFinality.UNKNOWN
+                    || !attempt.tenantId().equals(current.tenantId())
+                    || !attempt.jobId().equals(current.jobId())
+                    || !attempt.requestId().equals(current.requestId())
+                    || !attempt.requestFingerprint().equals(current.requestFingerprint())
+                    || !attempt.outputSlotId().equals(snapshot.outputSlotId())
+                    || !snapshot.requestId().equals(current.requestId())
+                    || !snapshot.requestFingerprint().equals(current.requestFingerprint())
+                    || !snapshot.sourceSnapshot().equals(resolved.sourceSnapshot())
+                    || !snapshot.resolvedPlan().equals(resolved.planVersion())
+                    || !snapshot.renderProfile().equals(resolved.profile().version())) {
+                return current;
+            }
+            requireRenderProcessingBinding(snapshot, compositeRenderOwner.rendererProviderVersion());
+        } catch (RuntimeException unavailable) {
+            audit.warn("MEDIA_CANONICAL_RENDER_RECONCILIATION_INPUT_UNAVAILABLE tenantId={} jobId={} failureType={}",
+                    current.tenantId(), current.jobId(), unavailable.getClass().getSimpleName());
+            return current;
+        }
+
+        Instant renderDeadline;
+        try {
+            renderDeadline = canonicalRenderDeadline(current, snapshot);
+        } catch (RuntimeException invalidBounds) {
+            return current;
+        }
+        if (!clock.instant().isBefore(renderDeadline)) return current;
+
+        JobLease reconciliationLease;
+        try {
+            Instant reconciliationLeaseExpiry = clock.instant().plus(Duration.ofMinutes(10)).plusSeconds(30);
+            Instant renderDeadlineLeaseExpiry = renderDeadline.plusSeconds(30);
+            if (renderDeadlineLeaseExpiry.isBefore(reconciliationLeaseExpiry)) {
+                reconciliationLeaseExpiry = renderDeadlineLeaseExpiry;
+            }
+            reconciliationLease = jobStore.claimUnknownRecorderRenderReconciliation(
+                    current, "media-recorder-render-reconcile-" + UUID.randomUUID(),
+                    reconciliationLeaseExpiry);
+        } catch (RuntimeException unavailable) {
+            return jobStore.find(current.tenantId(), current.jobId()).orElse(current);
+        }
+        if (reconciliationLease == null) return current;
+        java.util.function.BooleanSupplier currentReconciliationFence = () ->
+                jobStore.leaseValid(reconciliationLease) && clock.instant().isBefore(renderDeadline);
+
+        Path stagedMp4 = null;
+        Path stagedCaption = null;
+        try {
+            if (!currentReconciliationFence.getAsBoolean()) return current;
+            List<SourceRightsDecisionRef> rights = decodeSourceRightsDecisionRefs(snapshot);
+            List<MediaArtifact> sourceArtifacts = resolveExactRenderSourceArtifacts(snapshot, authenticated);
+            CurrentRightsReadback currentRights = currentRenderRightsReadback(
+                    current, attempt, snapshot, authenticated, rights);
+            if (!currentRights.currentAt(clock.instant())) return current;
+
+            var primary = findVerifiedRenderUploadReceipt(current, attempt, snapshot, null).orElse(null);
+            if (primary == null) return current;
+            Optional<VerifiedRenderUploadReceipt> captionReceipt;
+            if (snapshot.requiredCompanionArtifacts().isEmpty()) {
+                captionReceipt = findVerifiedRenderUploadReceipt(
+                        current, attempt, snapshot, RequiredCompanionArtifactKind.CAPTION_WEBVTT_SIDECAR);
+                if (captionReceipt.isPresent()) return current;
+            } else {
+                RequiredCompanionArtifact requirement = snapshot.requiredCompanionArtifacts().getFirst();
+                captionReceipt = findVerifiedRenderUploadReceipt(current, attempt, snapshot, requirement.kind());
+                if (captionReceipt.isEmpty()) return current;
+            }
+
+            Map<?, ?> storedVerification = requireObject(
+                    primary.receipt().session().metadata().get("verification"), "stored output verification");
+            String providerVersion = compositeRenderOwner.rendererProviderVersion();
+            long effectiveOutputBudget = MediaDevCompositeRenderRuntime.effectiveCanonicalOutputBudget(
+                    snapshot, resolved.rendererRequest().maxOutputBytes(), compositeRenderOwner.config().maxOutputBytes());
+            String outputName = "recording-" + safeArtifactName(current.jobId()) + ".mp4";
+            if (!primary.receipt().session().fileName().equals(outputName)
+                    || !primary.receipt().session().contentType().equals("video/mp4")
+                    || primary.artifact().sizeBytes() > effectiveOutputBudget) {
+                return current;
+            }
+            Instant registrationAt = primary.receipt().session().expiresAt()
+                    .minus(primary.receipt().session().retention());
+            RenderOutputRegistrationPolicy outputPolicy = deriveRenderOutputRegistrationPolicy(
+                    resolved.profile(), sourceArtifacts, rights, snapshot.sourceSnapshot().artifactVersionRefs(), registrationAt);
+            if (!primary.receipt().session().classification().equals(outputPolicy.classification().name())
+                    || !primary.receipt().session().expiresAt().equals(outputPolicy.expiresAt())
+                    || !primary.receipt().session().retention().equals(outputPolicy.retention())
+                    || !primary.artifact().classification().equals(outputPolicy.classification().name())
+                    || !primary.artifact().expiresAt().equals(outputPolicy.expiresAt())) {
+                return current;
+            }
+
+            stagedMp4 = stageRegisteredRenderArtifact(current, primary.artifact(), effectiveOutputBudget);
+            if (captionReceipt.isPresent()) {
+                var receipt = captionReceipt.orElseThrow();
+                MediaArtifact artifact = receipt.artifact();
+                if (!receipt.receipt().session().fileName().equals("recording-" + safeArtifactName(current.jobId()) + ".vtt")
+                        || !receipt.receipt().session().contentType().equals("text/vtt")
+                        || !receipt.receipt().session().classification().equals(outputPolicy.classification().name())
+                        || !receipt.receipt().session().expiresAt().equals(outputPolicy.expiresAt())
+                        || !receipt.receipt().session().retention().equals(outputPolicy.retention())
+                        || !artifact.classification().equals(outputPolicy.classification().name())
+                        || !artifact.expiresAt().equals(outputPolicy.expiresAt())) {
+                    return current;
+                }
+                stagedCaption = stageRegisteredRenderArtifact(current, artifact,
+                        effectiveOutputBudget);
+            }
+
+            MediaDevCompositeRenderRuntime.RevalidatedRenderOutputEvidence verified =
+                    compositeRenderOwner.revalidateRegisteredOutput(snapshot, resolved.rendererRequest(),
+                            authenticated.principalId(), stagedMp4, Optional.ofNullable(stagedCaption),
+                            currentReconciliationFence);
+            if (!verified.requestId().equals(current.requestId())
+                    || !verified.requestFingerprint().equals(current.requestFingerprint())
+                    || !verified.resolvedPlan().equals(snapshot.resolvedPlan())
+                    || !verified.sourceSnapshotId().equals(snapshot.sourceSnapshot().snapshotId())
+                    || !verified.sourceSnapshotDigest().equals(snapshot.sourceSnapshot().snapshotDigest())
+                    || !verified.exactSourceVersionRefs().equals(snapshot.sourceSnapshot().artifactVersionRefs())
+                    || !verified.renderProfile().equals(snapshot.renderProfile())
+                    || !verified.outputSlotId().equals(snapshot.outputSlotId())
+                    || !verified.sha256().equals(primary.artifact().sha256())
+                    || verified.sizeBytes() != primary.artifact().sizeBytes()
+                    || !Boolean.TRUE.equals(verified.verification().get("independentDecodePassed"))
+                    || !Boolean.TRUE.equals(verified.verification().get("profileProbePassed"))
+                    || !verified.verification().equals(storedVerification)) {
+                return current;
+            }
+            Map<String, Object> expectedOutputMetadata = canonicalRenderOutputMetadata(
+                    current, snapshot, resolved.rendererRequest(), providerVersion,
+                    verified.verification(), verified.sha256(), verified.sizeBytes());
+            if (!primary.receipt().session().metadata().equals(expectedOutputMetadata)
+                    || !primary.artifact().metadata().equals(expectedOutputMetadata)) {
+                return current;
+            }
+
+            List<CompanionArtifactFinalizationEvidence> companionEvidence = new ArrayList<>();
+            if (snapshot.requiredCompanionArtifacts().isEmpty()) {
+                if (verified.captionCompanion().isPresent()) return current;
+            } else {
+                var requirement = snapshot.requiredCompanionArtifacts().getFirst();
+                var companion = verified.captionCompanion().orElse(null);
+                var receipt = captionReceipt.orElseThrow();
+                MediaArtifact artifact = receipt.artifact();
+                if (companion == null
+                        || companion.kind() != requirement.kind()
+                        || !companion.expectedOutputSlotRef().equals(requirement.expectedOutputSlotRef())
+                        || !companion.exactOrderedCaptionSourceVersionRefs().equals(
+                                requirement.exactOrderedCaptionSourceVersionRefs())
+                        || !companion.timingBinding().equals(requirement.timingBinding())
+                        || !companion.sha256().equals(artifact.sha256())
+                        || companion.sizeBytes() != artifact.sizeBytes()) {
+                    return current;
+                }
+                Map<String, Object> expectedCompanionMetadata = new LinkedHashMap<>(expectedOutputMetadata);
+                expectedCompanionMetadata.put("companionArtifact", companion.toJsonValue());
+                expectedCompanionMetadata.put("playableOutputSha256", verified.sha256());
+                Map<String, Object> immutableCompanionMetadata = Map.copyOf(expectedCompanionMetadata);
+                if (!receipt.receipt().session().metadata().equals(immutableCompanionMetadata)
+                        || !artifact.metadata().equals(immutableCompanionMetadata)) {
+                    return current;
+                }
+                companionEvidence.add(new CompanionArtifactFinalizationEvidence(
+                        companion, MediaArtifactVersionReference.from(artifact), artifact.sha256(),
+                        receiptIdentity(receipt.receipt())));
+            }
+
+            if (!currentReconciliationFence.getAsBoolean()) return current;
+            CurrentRightsReadback finalRights = currentRenderRightsReadback(
+                    current, attempt, snapshot, authenticated, rights);
+            if (!finalRights.currentAt(clock.instant())) return current;
+            String probeDigest = sha256Hex(MediaJobRequestFingerprint.canonicalJson(Map.of(
+                    "verification", verified.verification(),
+                    "artifactSha256", verified.sha256(),
+                    "requestId", current.requestId(),
+                    "requestFingerprint", current.requestFingerprint(),
+                    "attemptNumber", attempt.attemptNumber(),
+                    "fencingToken", attempt.fencingToken())));
+            DecoderProbeEvidence probeEvidence = new DecoderProbeEvidence(
+                    "media.recorder.decoder-probe.v1:" + probeDigest,
+                    current.requestId(), current.requestFingerprint(), current.jobId(),
+                    attempt.attemptNumber(), attempt.fencingToken(), snapshot.sourceSnapshot().snapshotId(),
+                    snapshot.sourceSnapshot().snapshotDigest(), snapshot.sourceSnapshot().artifactVersionRefs(),
+                    snapshot.resolvedPlan(), snapshot.renderProfile().profileRef(),
+                    snapshot.renderProfile().profileVersionRef(), snapshot.outputSlotId(),
+                    MediaArtifactVersionReference.from(primary.artifact()), verified.sha256(), true, true, clock.instant());
+            FinalizationEvidence finalization = new FinalizationEvidence(
+                    MediaArtifactVersionReference.from(primary.artifact()), verified.sha256(),
+                    receiptIdentity(primary.receipt()), probeEvidence, finalRights, companionEvidence);
+            ProcessingJob completedCandidate = new ProcessingJob(
+                    current.jobId(), current.requestId(), current.tenantId(), current.principalId(), "",
+                    JobType.RENDER, "", JobStatus.COMPLETED, current.createdAt(), current.startedAt(),
+                    clock.instant(), Map.of(), "", current.version() + 1, "", current.requestFingerprint(),
+                    current.canonicalTargetOperationRef(), current.canonicalTargetOperationVersion());
+            if (!currentReconciliationFence.getAsBoolean()) return current;
+            jobStore.commitReconciledRecorderRenderFinalOutcome(
+                    current, attempt, reconciliationLease, finalization,
+                    lifecycleEvent(current, completedCandidate, outputPolicy.classification().name()));
+            ProcessingJob completed = jobStore.find(current.tenantId(), current.jobId()).orElseThrow();
+            Optional<RecorderRenderResult> result = jobStore.findRecorderRenderResult(
+                    current.tenantId(), current.jobId());
+            if (completed.status() != JobStatus.COMPLETED || result.isEmpty()
+                    || !recorderResultMatchesJob(completed, result.orElseThrow())) {
+                throw new IllegalStateException("reconciled recorder result failed exact durable readback");
+            }
+            RecorderRenderReadback currentReadback = readRecorderRenderResult(current.jobId(), authenticated);
+            if (currentReadback.disposition() != RecorderRenderReadbackDisposition.PUBLISHED
+                    || currentReadback.result().isEmpty()) {
+                audit.warn("MEDIA_CANONICAL_RENDER_RECONCILED_NOT_CURRENTLY_PUBLISHED tenantId={} jobId={} disposition={}",
+                        current.tenantId(), current.jobId(), currentReadback.disposition().name());
+            }
+            return completed;
+        } catch (java.io.IOException | RuntimeException unavailable) {
+            audit.warn("MEDIA_CANONICAL_RENDER_RECONCILIATION_EVIDENCE_INCOMPLETE tenantId={} jobId={} failureType={}",
+                    current.tenantId(), current.jobId(), unavailable.getClass().getSimpleName());
+            return jobStore.find(current.tenantId(), current.jobId()).orElse(current);
+        } finally {
+            deleteStagedRenderArtifact(stagedMp4);
+            deleteStagedRenderArtifact(stagedCaption);
+            jobStore.release(reconciliationLease);
+        }
+    }
+
+    private record VerifiedRenderUploadReceipt(
+            com.ghatana.media.runtime.MediaRuntimeContracts.UploadReceipt receipt,
+            MediaArtifact artifact) { }
+
+    private Optional<VerifiedRenderUploadReceipt> findVerifiedRenderUploadReceipt(
+            ProcessingJob job,
+            ProcessingAttempt attempt,
+            RenderSubmissionSnapshot snapshot,
+            RequiredCompanionArtifactKind companionKind) {
+        String key = companionKind == null
+                ? com.ghatana.media.runtime.MediaRecorderRenderContracts.renderOutputUploadIdempotencyKey(
+                        job.tenantId(), job.jobId(), job.requestId(), job.requestFingerprint(),
+                        attempt.attemptNumber(), attempt.fencingToken(), snapshot.outputSlotId())
+                : com.ghatana.media.runtime.MediaRecorderRenderContracts.renderCompanionUploadIdempotencyKey(
+                        job.tenantId(), job.jobId(), job.requestId(), job.requestFingerprint(),
+                        attempt.attemptNumber(), attempt.fencingToken(), snapshot.outputSlotId(), companionKind);
+        var receipt = artifactStore.findUploadReceipt(job.tenantId(), job.principalId(), key).orElse(null);
+        if (receipt == null || !receipt.idempotencyKey().equals(key)
+                || !receipt.requestFingerprint().matches("sha256:[a-f0-9]{64}")) return Optional.empty();
+        var session = receipt.session();
+        MediaArtifact artifact = receipt.artifact().orElse(null);
+        if (session.status() != UploadStatus.COMPLETED || artifact == null
+                || !session.tenantId().equals(job.tenantId())
+                || !session.principalId().equals(job.principalId())
+                || session.expectedSizeBytes() != artifact.sizeBytes()
+                || !session.expectedSha256().equals(artifact.sha256())
+                || !artifact.artifactId().equals(receipt.artifactId())
+                || !artifact.tenantId().equals(job.tenantId())
+                || !artifact.principalId().equals(job.principalId())
+                || !artifact.expiresAt().isAfter(clock.instant())) return Optional.empty();
+        MediaArtifact exact = artifactStore.artifact(job.tenantId(), MediaArtifactVersionReference.from(artifact))
+                .filter(value -> value.principalId().equals(job.principalId()))
+                .orElse(null);
+        return exact != null && exact.equals(artifact)
+                ? Optional.of(new VerifiedRenderUploadReceipt(receipt, artifact)) : Optional.empty();
+    }
+
+    private Path stageRegisteredRenderArtifact(ProcessingJob job, MediaArtifact artifact, long maxBytes)
+            throws java.io.IOException {
+        if (artifact.sizeBytes() < 1 || artifact.sizeBytes() > maxBytes) {
+            throw new IllegalArgumentException("registered render artifact exceeds its accepted output bound");
+        }
+        Path staged = privateStagingFile();
+        boolean complete = false;
+        try (OutputStream output = Files.newOutputStream(staged)) {
+            ArtifactContentReadReceipt read = copyArtifactContent(
+                    job.tenantId(), job.principalId(), artifact.artifactId(), artifact.version(), output, maxBytes)
+                    .orElseThrow(() -> new IllegalStateException("registered output bytes are unavailable"));
+            if (!read.version().equals(artifact.version()) || read.bytesCopied() != artifact.sizeBytes()
+                    || !read.sha256().equals(artifact.sha256())) {
+                throw new IllegalStateException("registered output bytes do not match the exact artifact receipt");
+            }
+            complete = true;
+            return staged;
+        } finally {
+            if (!complete) Files.deleteIfExists(staged);
+        }
+    }
+
+    private static UploadReceiptIdentity receiptIdentity(
+            com.ghatana.media.runtime.MediaRuntimeContracts.UploadReceipt receipt) {
+        return new UploadReceiptIdentity(
+                receipt.session().uploadId(), receipt.idempotencyKey(), receipt.requestFingerprint());
+    }
+
+    private static void deleteStagedRenderArtifact(Path path) {
+        if (path == null) return;
+        try { Files.deleteIfExists(path); }
+        catch (java.io.IOException ignored) { }
+    }
+
+    private ProcessingJob markRenderPreDispatchNoEffect(
+            ProcessingJob running, ProcessingAttempt attempt, JobLease lease, String failureCode) {
+        try {
+            if (!jobStore.leaseValid(lease)) return jobStore.find(running.tenantId(), running.jobId()).orElse(running);
+            ProcessingJob failed = new ProcessingJob(
+                    running.jobId(), running.requestId(), running.tenantId(), running.principalId(), "",
+                    JobType.RENDER, "", JobStatus.FAILED, running.createdAt(), running.startedAt(),
+                    clock.instant(), Map.of(), failureCode, running.version() + 1, "",
+                    running.requestFingerprint(), running.canonicalTargetOperationRef(),
+                    running.canonicalTargetOperationVersion());
+            return jobStore.markPreDispatchNoEffect(
+                    running, attempt, failed, lifecycleEvent(running, failed, "INTERNAL"));
+        } catch (RuntimeException unavailable) {
+            audit.error("MEDIA_CANONICAL_RENDER_NO_EFFECT_WRITE_FAILED tenantId={} jobId={} failureType={}",
+                    running.tenantId(), running.jobId(), unavailable.getClass().getSimpleName());
+            return jobStore.find(running.tenantId(), running.jobId()).orElse(running);
+        }
+    }
+
+    private ProcessingJob markRenderOutcomeUnknown(
+            ProcessingJob running, ProcessingAttempt attempt, JobLease lease, RuntimeException failure) {
+        try {
+            if (running.status() != JobStatus.RUNNING || !jobStore.leaseValid(lease)) return running;
+            ProcessingJob unknown = new ProcessingJob(
+                    running.jobId(), running.requestId(), running.tenantId(), running.principalId(), "",
+                    JobType.RENDER, "", JobStatus.OUTCOME_UNKNOWN, running.createdAt(), running.startedAt(),
+                    null, Map.of(), "RENDER_OUTCOME_UNKNOWN", running.version() + 1, "",
+                    running.requestFingerprint(), running.canonicalTargetOperationRef(),
+                    running.canonicalTargetOperationVersion());
+            return jobStore.markOutcomeUnknown( running, attempt, unknown,
+                    Map.of("executionKind", "LOCAL_RENDER", "outcome", "UNKNOWN",
+                            "failureType", failure.getClass().getSimpleName()),
+                    unknownOutcomeEvent(unknown, "INTERNAL", running.requestId()));
+        } catch (RuntimeException unavailable) {
+            audit.error("MEDIA_CANONICAL_RENDER_UNKNOWN_WRITE_FAILED tenantId={} jobId={} failureType={}",
+                    running.tenantId(), running.jobId(), unavailable.getClass().getSimpleName());
+            return jobStore.find(running.tenantId(), running.jobId()).orElse(running);
+        }
+    }
+
+    private record RenderOutputRegistrationPolicy(
+            DataClassification classification, Instant expiresAt, Duration retention, Instant registeredAt) { }
+
+    private RenderOutputRegistrationPolicy deriveRenderOutputRegistrationPolicy(
+            MediaCanonicalRecorderRenderPlanResolver.DevRenderProfile profile,
+            List<MediaArtifact> sourceArtifacts,
+            List<SourceRightsDecisionRef> rightsReferences,
+            List<RenderSourceArtifactVersionRef> exactSources,
+            Instant registrationAt) {
+        if (sourceArtifacts.size() != exactSources.size() || rightsReferences.size() != exactSources.size()) {
+            throw new IllegalArgumentException("output registration policy must cover every exact source and rights decision");
+        }
+        requireCanonicalRenderOutputPolicy(profile.output());
+        DataClassification classification = DataClassification.INTERNAL;
+        Instant expiresAt = registrationAt.plus(Duration.ofDays(30));
+        for (int index = 0; index < exactSources.size(); index++) {
+            RenderSourceArtifactVersionRef exact = exactSources.get(index);
+            MediaArtifact source = sourceArtifacts.get(index);
+            SourceRightsDecisionRef rights = rightsReferences.get(index);
+            if (!source.tenantId().equals(exact.tenantId())
+                    || !source.artifactId().equals(exact.artifactId())
+                    || !source.versionId().equals(exact.versionId())
+                    || !rights.exactSourceArtifactVersionRef().equals(exact)) {
+                throw new IllegalArgumentException("output policy inputs do not match the exact source snapshot order");
+            }
+            DataClassification sourceClassification = DataClassification.valueOf(source.classification());
+            if (sourceClassification.ordinal() > classification.ordinal()) classification = sourceClassification;
+            if (!source.expiresAt().isAfter(registrationAt) || !rights.expiresAt().isAfter(registrationAt)) {
+                throw new IllegalArgumentException("source artifact or accepted rights decision expires before registration");
+            }
+            if (source.expiresAt().isBefore(expiresAt)) expiresAt = source.expiresAt();
+            if (rights.expiresAt().isBefore(expiresAt)) expiresAt = rights.expiresAt();
+        }
+        expiresAt = expiresAt.truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        if (!expiresAt.isAfter(registrationAt)) {
+            throw new IllegalArgumentException("computed recorder output lifetime is not positive");
+        }
+        Duration retention = Duration.between(registrationAt, expiresAt);
+        if (retention.isZero() || retention.isNegative() || retention.getNano() % 1_000_000 != 0) {
+            throw new IllegalArgumentException("computed recorder output retention is invalid");
+        }
+        return new RenderOutputRegistrationPolicy(classification, expiresAt, retention, registrationAt);
+    }
+
+    private static void requireCanonicalRenderOutputPolicy(Map<String, Object> profileOutput) {
+        if (!Boolean.FALSE.equals(profileOutput.get("partialSuccessAllowed"))
+                || !(profileOutput.get("deliveryOptions") instanceof List<?> destinations) || !destinations.isEmpty()
+                || !(profileOutput.get("artifactRegistrationPolicy") instanceof Map<?, ?> policy)
+                || !(policy.get("classification") instanceof Map<?, ?> classification)
+                || !(policy.get("expiresAt") instanceof Map<?, ?> expiry)
+                || !"host-resolved-exact-sourceSnapshot.artifactVersionRefs-and-their-persisted-artifact-classifications"
+                        .equals(classification.get("source"))
+                || !"every-exact-source-version-including-caption-and-credit-sources; preserve-snapshot-order-and-repeated-occurrences"
+                        .equals(classification.get("sourceRefs"))
+                || !"INTERNAL".equals(classification.get("floor"))
+                || !"maximum-of-INTERNAL-and-every-exact-source-artifact-classification".equals(classification.get("rule"))
+                || !List.of("PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED").equals(classification.get("classOrder"))
+                || !"reject".equals(classification.get("unknownOrMissing"))
+                || !"never-authoritative; any-caller-value-must-equal-the-host-derived-classification-or-be-denied"
+                        .equals(classification.get("callerClassification"))
+                || !"host-output-registration-time".equals(expiry.get("anchor"))
+                || !"minimum-of-registration-time-plus-30-days-every-exact-source-artifact-expiresAt-and-every-accepted-current-source-rights-decision-expiresAt"
+                        .equals(expiry.get("rule"))
+                || !"every-exact-sourceSnapshot.artifactVersionRef-including-caption-and-credit-sources"
+                        .equals(expiry.get("exactSourceRefs"))
+                || !"every-current-source-rights-decision-bound-to-the-exact-sourceSnapshot-version"
+                        .equals(expiry.get("rightsRefs"))
+                || !"expiresAt-minus-host-output-registration-time".equals(expiry.get("storageRetention"))
+                || !"must-be-strictly-positive-at-registration".equals(expiry.get("remainingLifetime"))
+                || !"never-authoritative; any-caller-value-must-equal-the-host-derived-bound-or-be-denied"
+                        .equals(expiry.get("callerExpiryOrRetention"))
+                || !"30-days; reused-existing-development-artifact-retention-cap".equals(policy.get("cap"))) {
+            throw new IllegalArgumentException("resolved profile does not carry the admitted exact output registration policy");
+        }
+    }
+
+    private Map<String, Object> canonicalRenderOutputMetadata(
+            ProcessingJob job,
+            RenderSubmissionSnapshot snapshot,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest rendererRequest,
+            String rendererProviderVersion,
+            Map<String, Object> verification,
+            String contentDigest,
+            long contentSize) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("purpose", RenderPurposeBinding.fromSnapshot(snapshot).purpose());
+        metadata.put("renderSchema", "media.recorder.canonical-render-output.v1");
+        metadata.put("scope", "DEV_ONLY");
+        metadata.put("engine", MediaDevCompositeRenderRuntime.ENGINE);
+        metadata.put("engineVersion", rendererProviderVersion);
+        metadata.put("requestId", job.requestId());
+        metadata.put("requestFingerprint", job.requestFingerprint());
+        metadata.put("jobId", job.jobId());
+        metadata.put("projectId", rendererRequest.projectId());
+        metadata.put("revisionId", rendererRequest.revisionId());
+        metadata.put("timelineId", rendererRequest.timelineId());
+        metadata.put("timelineSemanticVersionId", rendererRequest.timelineSemanticVersionId());
+        metadata.put("resolvedPlanVersionRef", Map.of(
+                "tenantId", snapshot.resolvedPlan().tenantId(),
+                "planId", snapshot.resolvedPlan().planId(),
+                "fingerprint", snapshot.resolvedPlan().fingerprint()));
+        metadata.put("sourceSnapshot", Map.of(
+                "snapshotId", snapshot.sourceSnapshot().snapshotId(),
+                "artifactVersionRefs", snapshot.sourceSnapshot().artifactVersionRefs().stream()
+                        .map(RenderSourceArtifactVersionRef::toJsonValue).toList(),
+                "snapshotDigest", snapshot.sourceSnapshot().snapshotDigest(),
+                "projectBacked", snapshot.sourceSnapshot().projectBacked(),
+                "projectRevisionRef", snapshot.sourceSnapshot().projectRevisionRef()));
+        metadata.put("sourceVersionRefs", snapshot.sourceSnapshot().artifactVersionRefs().stream()
+                .map(RenderSourceArtifactVersionRef::toJsonValue).toList());
+        metadata.put("renderProfileVersionRef", snapshot.renderProfile().profileVersionRef());
+        metadata.put("outputSlotRef", snapshot.outputSlotId());
+        metadata.put("outputSha256", contentDigest);
+        metadata.put("outputSizeBytes", contentSize);
+        metadata.put("verification", verification);
+        metadata.put("sourceRightsDecisionRefs", decodeSourceRightsDecisionRefs(snapshot).stream()
+                .map(MediaRuntime::sourceRightsDecisionValue).toList());
+        return Map.copyOf(metadata);
+    }
+
+    private record RegisteredRenderArtifact(
+            MediaArtifact artifact, UploadReceiptIdentity uploadReceiptIdentity) { }
+
+    private RegisteredRenderArtifact registerRenderFile(
+            ProcessingJob job,
+            RenderSubmissionSnapshot snapshot,
+            RequiredCompanionArtifactKind kind,
+            Path file,
+            String expectedSha256,
+            long expectedSizeBytes,
+            String contentType,
+            String extension,
+            String fileName,
+            RenderOutputRegistrationPolicy policy,
+            Map<String, Object> metadata,
+            ProcessingAttempt attempt,
+            boolean companion,
+            java.util.function.BooleanSupplier currentRenderFence) {
+        requireCurrentRenderFence(currentRenderFence);
+        final long actualFileSize;
+        try {
+            actualFileSize = Files.size(file);
+        } catch (java.io.IOException unavailable) {
+            throw new IllegalStateException("verified render output file size could not be read", unavailable);
+        }
+        if (expectedSizeBytes < 1 || expectedSizeBytes > config.maximumArtifactBytes()
+                || expectedSizeBytes != actualFileSize) {
+            throw new IllegalArgumentException("verified render output exceeds the configured artifact ceiling");
+        }
+        String uploadKey = companion
+                ? com.ghatana.media.runtime.MediaRecorderRenderContracts.renderCompanionUploadIdempotencyKey(
+                        job.tenantId(), job.jobId(), job.requestId(), job.requestFingerprint(), 1,
+                        attempt.fencingToken(), snapshot.outputSlotId(),
+                        Objects.requireNonNull(kind, "companion kind"))
+                : com.ghatana.media.runtime.MediaRecorderRenderContracts.renderOutputUploadIdempotencyKey(
+                        job.tenantId(), job.jobId(), job.requestId(), job.requestFingerprint(), 1,
+                        attempt.fencingToken(), snapshot.outputSlotId());
+        UploadRequest upload = new UploadRequest(
+                job.tenantId(), job.principalId(), fileName, contentType, expectedSizeBytes,
+                expectedSha256, policy.classification().name(), policy.retention(), metadata, policy.expiresAt());
+        UploadSession session = beginUploadInternal(upload, uploadKey, job.requestId());
+        if (!session.tenantId().equals(job.tenantId()) || !session.principalId().equals(job.principalId())
+                || !session.expectedSha256().equals(expectedSha256)
+                || session.expectedSizeBytes() != expectedSizeBytes
+                || !session.classification().equals(policy.classification().name())
+                || !session.expiresAt().equals(policy.expiresAt())
+                || !session.fileName().equals(fileName) || !session.contentType().equals(contentType)
+                || !session.metadata().equals(upload.metadata())) {
+            throw new IllegalStateException("existing render upload session does not match the exact verified output");
+        }
+        if (session.status() != UploadStatus.COMPLETED) {
+            streamVerifiedRenderFile(job, session, file, expectedSha256, expectedSizeBytes, currentRenderFence);
+            requireCurrentRenderFence(currentRenderFence);
+            completeUploadInternal(job.tenantId(), job.principalId(), session.uploadId());
+        }
+        requireCurrentRenderFence(currentRenderFence);
+        var receipt = artifactStore.findUploadReceipt(job.tenantId(), job.principalId(), uploadKey)
+                .orElseThrow(() -> new IllegalStateException("completed render upload receipt is unavailable"));
+        MediaArtifact artifact = receipt.artifact().orElseThrow(
+                () -> new IllegalStateException("completed render upload receipt has no artifact readback"));
+        if (!receipt.idempotencyKey().equals(uploadKey)
+                || !receipt.session().uploadId().equals(session.uploadId())
+                || receipt.session().status() != UploadStatus.COMPLETED
+                || !receipt.requestFingerprint().matches("sha256:[a-f0-9]{64}")
+                || !artifact.tenantId().equals(job.tenantId())
+                || !artifact.principalId().equals(job.principalId())
+                || !artifact.sha256().equals(expectedSha256)
+                || artifact.sizeBytes() != expectedSizeBytes
+                || !artifact.classification().equals(policy.classification().name())
+                || !artifact.expiresAt().equals(policy.expiresAt())
+                || !artifact.metadata().equals(upload.metadata())) {
+            throw new IllegalStateException("completed render upload receipt is not joined to the exact output artifact");
+        }
+        MediaArtifact exactReadback = artifactStore.artifact(
+                        job.tenantId(), MediaArtifactVersionReference.from(artifact))
+                .filter(value -> value.principalId().equals(job.principalId()))
+                .orElseThrow(() -> new IllegalStateException("registered render artifact version is no longer current"));
+        if (!exactReadback.equals(artifact)) {
+            throw new IllegalStateException("registered render artifact exact-version readback changed");
+        }
+        return new RegisteredRenderArtifact(artifact,
+                new UploadReceiptIdentity(session.uploadId(), uploadKey, receipt.requestFingerprint()));
+    }
+
+    private void streamVerifiedRenderFile(
+            ProcessingJob job, UploadSession session, Path file, String expectedSha256, long expectedSizeBytes,
+            java.util.function.BooleanSupplier currentRenderFence) {
+        try (InputStream input = Files.newInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[Math.max(1, config.maximumChunkBytes())];
+            long total = 0;
+            int index = 0;
+            int read;
+            while ((read = input.read(buffer)) >= 0) {
+                requireCurrentRenderFence(currentRenderFence);
+                if (read == 0) continue;
+                if (total > expectedSizeBytes - read) {
+                    throw new IllegalArgumentException("verified render output changed size during upload");
+                }
+                digest.update(buffer, 0, read);
+                total += read;
+                byte[] chunk = java.util.Arrays.copyOf(buffer, read);
+                appendChunkInternal(job.tenantId(), job.principalId(), session.uploadId(), index++, chunk);
+            }
+            requireCurrentRenderFence(currentRenderFence);
+            String actual = java.util.HexFormat.of().formatHex(digest.digest());
+            if (total != expectedSizeBytes || !actual.equals(expectedSha256)) {
+                throw new IllegalArgumentException("verified render output changed digest during upload");
+            }
+        } catch (java.io.IOException | java.security.NoSuchAlgorithmException failure) {
+            throw new IllegalStateException("verified render output could not be streamed to the artifact store", failure);
+        }
+    }
+
+    private static void requireCurrentRenderFence(java.util.function.BooleanSupplier currentRenderFence) {
+        if (currentRenderFence == null || !currentRenderFence.getAsBoolean()) {
+            throw new IllegalStateException("recorder render lease or maximum-duration fence is no longer current");
+        }
+    }
+
+    private static String safeArtifactName(String value) {
+        String safe = value.replaceAll("[^A-Za-z0-9._-]", "_");
+        return safe.length() <= 96 ? safe : safe.substring(0, 96);
+    }
+
+    private Map<String, Object> canonicalRenderRejection(
+            MediaCanonicalJobSubmitRequest request, String requestFingerprint, String code, String message) {
         return Map.of(
                 "outcome", "REJECTED",
                 "operationRef", "media.operation.job.submit.v1",
@@ -1193,14 +3044,77 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 "requestFingerprint", requestFingerprint,
                 "observedAt", clock.instant().toString(),
                 "error", Map.of(
-                        "code", "NOT_ADMITTED",
-                        "message", "The exact recorder render plan and profile are not currently resolvable by their canonical owners."));
+                        "code", code,
+                        "message", message));
+    }
+
+    /** Submit a render only after its admission permit and durable snapshot have been secured. */
+    private <T> CompletableFuture<T> executeRecorderRender(
+            MediaDevRenderAdmission.Permit permit, java.util.function.Supplier<T> work) {
+        Objects.requireNonNull(permit, "permit");
+        Objects.requireNonNull(work, "work");
+        RecorderWorkerFuture<T> completion = new RecorderWorkerFuture<>(permit);
+        FutureTask<Void> task = new FutureTask<>(() -> {
+            if (completion.isCancelled()) {
+                permit.close();
+                return null;
+            }
+            try {
+                completion.complete(permit.run(work));
+            } catch (RuntimeException | Error failure) {
+                completion.completeExceptionally(failure);
+                throw failure;
+            }
+            return null;
+        });
+        completion.attach(task);
+        try {
+            recorderRenderExecutor.execute(task);
+        } catch (RejectedExecutionException failure) {
+            permit.close();
+            completion.completeExceptionally(failure);
+        }
+        return completion;
     }
 
     static String canonicalRenderSubmissionFingerprint(
             Map<String, Object> canonicalRequest,
             Map<String, Object> directRequestFields,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        return canonicalRenderSubmissionFingerprint(
+                canonicalRequest, directRequestFields, authenticated, List.of());
+    }
+
+    /** Effect confirmation's immutable input digest excludes explicitConfirmation to avoid a digest cycle. */
+    static String canonicalRenderImmutableInputFingerprint(
+            Map<String, Object> canonicalRequest,
+            Map<String, Object> directRequestFields,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            List<Map<String, Object>> requiredCompanionArtifacts) {
+        return canonicalRenderFingerprint(canonicalRequest, directRequestFields, authenticated,
+                requiredCompanionArtifacts, false, true);
+    }
+
+    static String canonicalRenderSubmissionFingerprint(
+            Map<String, Object> canonicalRequest,
+            Map<String, Object> directRequestFields,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            List<Map<String, Object>> requiredCompanionArtifacts) {
+        // The durable idempotency fingerprint is over the exact validated transport payload, including the
+        // caller's explicit confirmation. Host-derived companion requirements belong to the immutable effect
+        // digest below and are not caller fields in job.submit.v1.
+        return canonicalRenderFingerprint(canonicalRequest, directRequestFields, authenticated,
+                List.of(), true, false);
+    }
+
+    private static String canonicalRenderFingerprint(
+            Map<String, Object> canonicalRequest,
+            Map<String, Object> directRequestFields,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            List<Map<String, Object>> requiredCompanionArtifacts,
+            boolean includeExplicitConfirmation,
+            boolean includeHostDerivedCompanionRequirements) {
+        Objects.requireNonNull(requiredCompanionArtifacts, "requiredCompanionArtifacts");
         Object rawSnapshot = directRequestFields.get("sourceSnapshot");
         if (!(rawSnapshot instanceof Map<?, ?> snapshot)
                 || !(snapshot.get("artifactVersionRefs") instanceof List<?> sourceRefs)
@@ -1237,8 +3151,90 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         fingerprintMaterial.put("resourceBudget", canonicalRequest.get("resourceBudget"));
         fingerprintMaterial.put("purpose", canonicalRequest.get("purpose"));
         fingerprintMaterial.put("purposeRef", canonicalRequest.get("purposeRef"));
-        fingerprintMaterial.put("directRequestFields", directRequestFields);
+        Map<String, Object> immutableDirectInputs = new LinkedHashMap<>(directRequestFields);
+        if (!includeExplicitConfirmation) immutableDirectInputs.remove("explicitConfirmation");
+        if (includeHostDerivedCompanionRequirements) {
+            fingerprintMaterial.put("requiredCompanionArtifacts", List.copyOf(requiredCompanionArtifacts));
+        }
+        fingerprintMaterial.put("directRequestFields", immutableDirectInputs);
         return "sha256:" + sha256Hex(MediaJobRequestFingerprint.canonicalJson(fingerprintMaterial));
+    }
+
+    /**
+     * Recomputes the host-observed submit-render effect digest from trusted identity and the
+     * exact owner-resolved plan. The request's effectDigest is only compared with this value;
+     * it never establishes confirmation or actor authority.
+     */
+    static String canonicalRenderEffectDigest(
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String requestId,
+            RenderPlanVersionRef resolvedPlan,
+            String immutableInputFingerprint) {
+        Objects.requireNonNull(authenticated, "authenticated");
+        Objects.requireNonNull(resolvedPlan, "resolvedPlan");
+        if (!authenticated.tenantId().equals(resolvedPlan.tenantId())) {
+            throw new SecurityException("resolved plan tenant does not match the authenticated principal");
+        }
+        if (requestId == null || requestId.isBlank() || requestId.length() > 128
+                || immutableInputFingerprint == null
+                || !immutableInputFingerprint.matches("sha256:[a-f0-9]{64}")) {
+            throw new IllegalArgumentException("canonical confirmation request and immutable input fingerprint are required");
+        }
+        Map<String, Object> planIdentity = Map.of(
+                "tenantId", resolvedPlan.tenantId(), "planId", resolvedPlan.planId());
+        Map<String, Object> planVersion = Map.of(
+                "planId", resolvedPlan.planId(), "fingerprint", resolvedPlan.fingerprint());
+        List<Object> material = List.of(
+                authenticated.tenantId(), authenticated.principalId(), requestId,
+                "media.operation.action.submit-render", 1,
+                planIdentity, planVersion, immutableInputFingerprint);
+        return "sha256:" + sha256Hex(MediaJobRequestFingerprint.canonicalJson(material));
+    }
+
+    /**
+     * Builds the immutable host receipt for the authenticated submit-render intent after the plan owner has
+     * resolved its exact identity and version. Caller confirmation is intent only: its actor/time are ignored,
+     * and its target/digest must agree with this exact effect.
+     */
+    static Map<String, Object> canonicalRenderConfirmationReceipt(
+            Map<String, Object> callerConfirmation,
+            AuthenticatedPrincipal authenticated,
+            String requestId,
+            RenderPlanVersionRef resolvedPlan,
+            String immutableInputFingerprint,
+            Instant observedAt) {
+        Objects.requireNonNull(callerConfirmation, "callerConfirmation");
+        Objects.requireNonNull(observedAt, "observedAt");
+        if (!Boolean.TRUE.equals(callerConfirmation.get("confirmed"))) {
+            throw new SecurityException("submit-render intent must explicitly confirm the resolved effect");
+        }
+        Map<String, Object> planIdentity = Map.of(
+                "tenantId", resolvedPlan.tenantId(), "planId", resolvedPlan.planId());
+        Map<String, Object> expectedTarget = Map.of(
+                "objectType", "media.domain.resolved-plan", "identity", planIdentity);
+        if (!expectedTarget.equals(callerConfirmation.get("targetRef"))) {
+            throw new SecurityException("submit-render confirmation target does not match the owner-resolved plan");
+        }
+        String effectDigest = canonicalRenderEffectDigest(
+                authenticated, requestId, resolvedPlan, immutableInputFingerprint);
+        if (!effectDigest.equals(callerConfirmation.get("effectDigest"))) {
+            throw new SecurityException("submit-render confirmation digest does not match the resolved effect");
+        }
+
+        Map<String, Object> planVersion = Map.of(
+                "planId", resolvedPlan.planId(), "fingerprint", resolvedPlan.fingerprint());
+        Map<String, Object> receipt = new LinkedHashMap<>();
+        receipt.put("schemaId", "media.operation.action.submit-render.confirmation-receipt.v1");
+        receipt.put("actorPrincipalId", authenticated.principalId());
+        receipt.put("requestId", requestId);
+        receipt.put("operationRef", "media.operation.action.submit-render");
+        receipt.put("operationVersion", 1);
+        receipt.put("planIdentity", planIdentity);
+        receipt.put("planVersion", planVersion);
+        receipt.put("immutableInputFingerprint", immutableInputFingerprint);
+        receipt.put("effectDigest", effectDigest);
+        receipt.put("observedAt", observedAt.toString());
+        return java.util.Collections.unmodifiableMap(receipt);
     }
 
     /**
@@ -1310,6 +3306,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw new SecurityException(
                     "Media job request does not match the authenticated principal");
         }
+        rejectGenericRenderSubmission(request);
         if (request.jobType() == com.ghatana.media.runtime.MediaRuntimeContracts.JobType.VISION
                 && request.canonicalTargetOperationRef() != null) {
             // VISION target-operation bindings are not admitted until the exact canonical
@@ -2031,6 +4028,207 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 view.jobType(), view.providerId(), view.status(), view.logicalStatus(), view.createdAt(),
                 view.startedAt(), view.completedAt(), Map.of(), view.failureCode(), view.version(),
                 view.expectedArtifactVersion(), view.requestFingerprint());
+    }
+
+    public enum RecorderRenderReadbackDisposition {
+        PUBLISHED, OUTPUT_REGISTRATION_UNVERIFIED, UNKNOWN, NOT_TERMINAL
+    }
+
+    /** Internal owner-verified readback outcome; this is not an HTTP response envelope. */
+    public record RecorderRenderReadback(
+            RecorderRenderReadbackDisposition disposition,
+            Optional<RecorderRenderResult> result,
+            Instant observedAt,
+            Optional<ProcessingJob> currentJob) {
+        public RecorderRenderReadback {
+            disposition = java.util.Objects.requireNonNull(disposition, "disposition");
+            result = java.util.Objects.requireNonNull(result, "result");
+            observedAt = java.util.Objects.requireNonNull(observedAt, "observedAt");
+            currentJob = java.util.Objects.requireNonNull(currentJob, "currentJob");
+            if ((disposition == RecorderRenderReadbackDisposition.PUBLISHED) != result.isPresent()) {
+                throw new IllegalArgumentException("PUBLISHED requires one verified recorder result only");
+            }
+        }
+    }
+
+    /**
+     * Reads one completed recorder result under the authenticated tenant and principal. The job store proves the
+     * exact terminal result, attempt/output fence and artifact registration; each persisted source-rights decision
+     * is then revalidated by its issuing owner before the typed result can be returned.
+     */
+    public RecorderRenderReadback readRecorderRenderResult(String jobId, AuthenticatedPrincipal authenticated) {
+        if (authenticated == null || jobId == null || jobId.isBlank()) {
+            return recorderRenderReadback(RecorderRenderReadbackDisposition.UNKNOWN, Optional.empty());
+        }
+        try {
+            ensureOpen();
+        } catch (RuntimeException unavailable) {
+            return recorderRenderReadback(RecorderRenderReadbackDisposition.UNKNOWN, Optional.empty());
+        }
+
+        final ProcessingJob job;
+        try {
+            job = jobStore.find(authenticated.tenantId(), jobId).orElse(null);
+        } catch (RuntimeException unavailable) {
+            return recorderRenderReadback(RecorderRenderReadbackDisposition.UNKNOWN, Optional.empty());
+        }
+        if (job == null || !authenticated.tenantId().equals(job.tenantId())
+                || !authenticated.principalId().equals(job.principalId()) || job.jobType() != JobType.RENDER) {
+            return recorderRenderReadback(
+                    RecorderRenderReadbackDisposition.OUTPUT_REGISTRATION_UNVERIFIED, Optional.empty());
+        }
+        if (job.status() != JobStatus.COMPLETED || job.completedAt() == null) {
+            return recorderRenderReadback(
+                    RecorderRenderReadbackDisposition.NOT_TERMINAL, Optional.empty(), Optional.of(job));
+        }
+
+        final Optional<RecorderRenderResult> storedResult;
+        try {
+            storedResult = jobStore.findRecorderRenderResult(authenticated.tenantId(), job.jobId());
+        } catch (RuntimeException unavailable) {
+            return recorderRenderReadback(RecorderRenderReadbackDisposition.UNKNOWN, Optional.empty());
+        }
+        if (storedResult == null) {
+            return recorderRenderReadback(
+                    RecorderRenderReadbackDisposition.UNKNOWN, Optional.empty(), Optional.of(job));
+        }
+        if (storedResult.isEmpty() || !recorderResultMatchesJob(job, storedResult.get())) {
+            return recorderRenderReadback(
+                    RecorderRenderReadbackDisposition.OUTPUT_REGISTRATION_UNVERIFIED,
+                    Optional.empty(), Optional.of(job));
+        }
+
+        if (sourceAuthorizationAuthority == null) {
+            return recorderRenderReadback(RecorderRenderReadbackDisposition.UNKNOWN, Optional.empty());
+        }
+        try {
+            if (!sourceAuthorizationAuthority.ready()
+                    || config.productionLike() && !sourceAuthorizationAuthority.productionEligible()
+                    || config.productionLike() && !authenticated.idpVerified()) {
+                return recorderRenderReadback(RecorderRenderReadbackDisposition.UNKNOWN, Optional.empty());
+            }
+        } catch (RuntimeException unavailable) {
+            return recorderRenderReadback(RecorderRenderReadbackDisposition.UNKNOWN, Optional.empty());
+        }
+
+        RecorderRenderResult result = storedResult.get();
+        List<SourceRightsDecisionRef> references = result.sourceRightsDecisionRefs();
+        List<Evidence> revalidated = new ArrayList<>(references.size());
+        boolean deniedOrMismatched = false;
+        boolean unavailable = false;
+        // Revalidate every persisted source-rights decision first, then timestamp the complete read observation.
+        // The returned observation time must not predate any currentness check used to disclose the result.
+        for (SourceRightsDecisionRef reference : references) {
+            final MediaSourceAuthorizationContracts.Decision decision;
+            try {
+                decision = sourceAuthorizationAuthority.revalidatePersistedDecision(reference, authenticated);
+            } catch (RuntimeException failure) {
+                unavailable = true;
+                continue;
+            }
+            if (decision == null) {
+                unavailable = true;
+                continue;
+            }
+            if (decision.status() == MediaSourceAuthorizationContracts.Status.UNAVAILABLE) {
+                unavailable = true;
+                continue;
+            }
+            if (decision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || decision.evidence() == null) {
+                deniedOrMismatched = true;
+                continue;
+            }
+            revalidated.add(decision.evidence());
+        }
+
+        Instant observedAt = clock.instant();
+        if (unavailable) {
+            return new RecorderRenderReadback(
+                    RecorderRenderReadbackDisposition.UNKNOWN, Optional.empty(), observedAt, Optional.of(job));
+        }
+        if (deniedOrMismatched || revalidated.size() != references.size()) {
+            return new RecorderRenderReadback(
+                    RecorderRenderReadbackDisposition.OUTPUT_REGISTRATION_UNVERIFIED,
+                    Optional.empty(), observedAt, Optional.of(job));
+        }
+        for (int index = 0; index < references.size(); index++) {
+            if (!persistedDecisionMatches(
+                    references.get(index), revalidated.get(index), authenticated, observedAt)) {
+                return new RecorderRenderReadback(
+                        RecorderRenderReadbackDisposition.OUTPUT_REGISTRATION_UNVERIFIED,
+                        Optional.empty(), observedAt, Optional.of(job));
+            }
+        }
+        return new RecorderRenderReadback(
+                RecorderRenderReadbackDisposition.PUBLISHED, Optional.of(result), observedAt, Optional.of(job));
+    }
+
+    private RecorderRenderReadback recorderRenderReadback(
+            RecorderRenderReadbackDisposition disposition, Optional<RecorderRenderResult> result) {
+        return new RecorderRenderReadback(disposition, result, clock.instant(), Optional.empty());
+    }
+
+    private RecorderRenderReadback recorderRenderReadback(
+            RecorderRenderReadbackDisposition disposition,
+            Optional<RecorderRenderResult> result,
+            Optional<ProcessingJob> currentJob) {
+        return new RecorderRenderReadback(disposition, result, clock.instant(), currentJob);
+    }
+
+    private static boolean recorderResultMatchesJob(ProcessingJob job, RecorderRenderResult result) {
+        if (!RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                || !Long.valueOf(1L).equals(job.canonicalTargetOperationVersion())
+                || !job.requestId().equals(result.requestId())
+                || !job.requestFingerprint().equals(result.requestFingerprint())
+                || !job.jobId().equals(result.logicalJobId())
+                || !job.tenantId().equals(result.jobRevisionRef().tenantId())
+                || !job.jobId().equals(result.jobRevisionRef().jobId())
+                || job.version() != result.jobRevisionRef().revision()
+                || !job.tenantId().equals(result.resultAuthorityRef().tenantId())
+                || !job.jobId().equals(result.resultAuthorityRef().jobId())
+                || job.version() != result.resultAuthorityRef().revision()
+                || result.registrationReceiptRef().attemptNumber()
+                        != result.resultAuthorityRef().attemptNumber()
+                || !job.tenantId().equals(result.registrationReceiptRef().tenantId())
+                || !job.jobId().equals(result.registrationReceiptRef().jobId())
+                || !result.artifactVersionRef().equals(result.registrationReceiptRef().artifactVersionRef())) {
+            return false;
+        }
+        List<com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef> sources =
+                result.exactSourceVersionRefs();
+        List<SourceRightsDecisionRef> rights = result.sourceRightsDecisionRefs();
+        if (sources.isEmpty() || sources.size() != rights.size()) return false;
+        for (int index = 0; index < sources.size(); index++) {
+            if (!job.tenantId().equals(sources.get(index).tenantId())
+                    || !sources.get(index).equals(rights.get(index).exactSourceArtifactVersionRef())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean persistedDecisionMatches(
+            SourceRightsDecisionRef reference,
+            Evidence evidence,
+            AuthenticatedPrincipal authenticated,
+            Instant observedAt) {
+        var source = reference.exactSourceArtifactVersionRef();
+        return reference.currentAt(observedAt)
+                && evidence.authorityId().equals(reference.authorityId())
+                && evidence.decisionId().equals(reference.decisionId())
+                && evidence.tenantId().equals(authenticated.tenantId())
+                && evidence.principalId().equals(authenticated.principalId())
+                && evidence.tenantId().equals(source.tenantId())
+                && evidence.artifactId().equals(source.artifactId())
+                && evidence.sourceVersionId().equals(source.versionId())
+                && evidence.operation().equals(RenderSubmissionSnapshot.OPERATION_REF)
+                && evidence.purpose().equals(reference.purpose())
+                && evidence.revocationEpoch() == reference.revocationEpoch()
+                && evidence.verifiedAt().equals(reference.verifiedAt())
+                && evidence.expiresAt().equals(reference.expiresAt())
+                && !evidence.verifiedAt().isAfter(observedAt)
+                && evidence.expiresAt().isAfter(observedAt);
     }
 
     public enum JobCancellationState { CANCEL_REQUESTED, ALREADY_TERMINAL, UNKNOWN_OUTCOME }
@@ -3900,6 +6098,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         recoveryScheduler.shutdownNow();
         if (lifecycleBridgeScheduler != null) lifecycleBridgeScheduler.shutdownNow();
+        recorderRenderExecutor.shutdownNow();
         activeJobs.values().forEach(control -> {
             control.cancellation().cancel();
             control.future().cancel(true);
@@ -5297,6 +7496,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             for (ProcessingJob job : batch) {
                 processed++;
                 try {
+                    if (job.status() == JobStatus.ACCEPTED
+                            && job.jobType() == JobType.RENDER
+                            && RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                            && preserveAcceptedCanonicalRenderForAuthenticatedReplay(job)) {
+                        continue;
+                    }
                     // A multimodal parent mid-dispatch at crash time may be fully
                     // reconstructible: its outcome is a pure function of the persisted
                     // operation spec and the durable child terminal states.
@@ -5305,6 +7510,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                                     == com.ghatana.media.runtime.MediaRuntimeContracts
                                             .JobType.MULTIMODAL
                             && reconcileMultimodalParent(job)) {
+                        continue;
+                    }
+                    if (job.status() == JobStatus.RUNNING
+                            && job.jobType() == JobType.RENDER
+                            && RenderSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                            && classifyExpiredUnmarkedCanonicalRenderNoEffect(job)) {
                         continue;
                     }
                     if (job.status() == JobStatus.RUNNING && resolveExpiredAttemptFromProvider(job)) {
@@ -5348,6 +7559,102 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             }
         }
         audit.warn("MEDIA_JOB_RECONCILIATION_PASS_LIMIT reached={}", maximumJobsPerPass);
+    }
+
+    /**
+     * Resolves only the host-owned pre-dispatch gap for an expired canonical local render. The PostgreSQL owner
+     * classifies it as no effect only when its dispatch marker is still absent and every exact output receipt is
+     * absent; all other attempts continue through the ordinary UNKNOWN/reconciliation path.
+     */
+    private boolean classifyExpiredUnmarkedCanonicalRenderNoEffect(ProcessingJob running) {
+        if (!RenderSubmissionSnapshot.OPERATION_REF.equals(running.canonicalTargetOperationRef())
+                || !Long.valueOf(1L).equals(running.canonicalTargetOperationVersion())) {
+            return false;
+        }
+        final ProcessingAttempt staleAttempt;
+        try {
+            staleAttempt = jobStore.findProcessingAttempt(running.tenantId(), running.jobId(), 1).orElse(null);
+        } catch (RuntimeException unavailable) {
+            audit.warn("MEDIA_CANONICAL_RENDER_NO_EFFECT_CLASSIFICATION_UNAVAILABLE tenantId={} jobId={} failureType={}",
+                    running.tenantId(), running.jobId(), unavailable.getClass().getSimpleName());
+            return false;
+        }
+        if (staleAttempt == null || staleAttempt.executionKind() != AttemptExecutionKind.LOCAL_RENDER
+                || staleAttempt.finality() != AttemptFinality.UNKNOWN
+                || !staleAttempt.tenantId().equals(running.tenantId())
+                || !staleAttempt.jobId().equals(running.jobId())
+                || !staleAttempt.requestId().equals(running.requestId())
+                || !staleAttempt.requestFingerprint().equals(running.requestFingerprint())) {
+            return false;
+        }
+
+        Instant classifiedAt = clock.instant();
+        ProcessingJob failed = new ProcessingJob(
+                running.jobId(), running.requestId(), running.tenantId(), running.principalId(), "",
+                JobType.RENDER, "", JobStatus.FAILED, running.createdAt(), running.startedAt(), classifiedAt,
+                Map.of(), "RENDER_NO_EFFECT_PROVEN", running.version() + 1, "", running.requestFingerprint(),
+                running.canonicalTargetOperationRef(), running.canonicalTargetOperationVersion());
+        try {
+            Optional<ProcessingJob> classified = jobStore.classifyExpiredUnmarkedRenderNoEffect(
+                    running, staleAttempt, failed, lifecycleEvent(running, failed, "INTERNAL"));
+            if (classified.isEmpty()) return false;
+            ProcessingJob result = classified.orElseThrow();
+            if (!result.jobId().equals(running.jobId()) || !result.requestId().equals(running.requestId())
+                    || !result.requestFingerprint().equals(running.requestFingerprint())
+                    || result.status() != JobStatus.FAILED
+                    || !"RENDER_NO_EFFECT_PROVEN".equals(result.failureCode())) {
+                audit.error("MEDIA_CANONICAL_RENDER_NO_EFFECT_CLASSIFICATION_INVALID tenantId={} jobId={}",
+                        running.tenantId(), running.jobId());
+                return false;
+            }
+            audit.warn("MEDIA_CANONICAL_RENDER_NO_EFFECT_PROVEN_AFTER_RESTART tenantId={} jobId={} attemptNumber={} fencingToken={}",
+                    running.tenantId(), running.jobId(), staleAttempt.attemptNumber(), staleAttempt.fencingToken());
+            return true;
+        } catch (RuntimeException unavailable) {
+            // A missing classifier, failed receipt query, or uncertain transaction retains the existing UNKNOWN path.
+            audit.warn("MEDIA_CANONICAL_RENDER_NO_EFFECT_CLASSIFICATION_UNAVAILABLE tenantId={} jobId={} failureType={}",
+                    running.tenantId(), running.jobId(), unavailable.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /**
+     * A durable accepted recorder render may have crashed after admission and before its first fenced attempt.
+     * Startup lacks an authenticated principal and the compose-time render owners, so it preserves only a complete,
+     * untouched canonical snapshot for an exact authenticated submit replay to resume later.
+     */
+    private boolean preserveAcceptedCanonicalRenderForAuthenticatedReplay(ProcessingJob job) {
+        try {
+            if (jobStore.findProcessingAttempt(job.tenantId(), job.jobId(), 1).isPresent()) return false;
+            RenderSubmissionSnapshot snapshot = jobStore.findRenderSubmissionSnapshot(
+                    job.tenantId(), job.jobId()).orElse(null);
+            if (snapshot == null) return false;
+            Map<String, Object> authority = snapshot.resolvedPurposeAndRightsDecisionRefs();
+            Object rawBounds = authority.get("renderExecutionBounds");
+            Object rawProcessingBinding = authority.get("renderProcessingBinding");
+            Object rawRights = authority.get("sourceRightsDecisionRefs");
+            return snapshot.requestId().equals(job.requestId())
+                    && snapshot.requestFingerprint().equals(job.requestFingerprint())
+                    && RenderSubmissionSnapshot.OPERATION_REF.equals(snapshot.targetOperationRef())
+                    && snapshot.targetOperationVersion() == 1L
+                    && job.tenantId().equals(snapshot.resolvedPlan().tenantId())
+                    && job.canonicalTargetOperationVersion() != null
+                    && job.canonicalTargetOperationVersion() == 1L
+                    && rawBounds instanceof Map<?, ?> bounds
+                    && bounds.keySet().containsAll(Set.of(
+                            "maximumDurationMs", "maximumInputBytes", "maximumOutputBytes",
+                            "maximumAttempts", "maximumCostUnits", "effectiveMaximumInputBytes",
+                            "effectiveMaximumOutputBytes", "effectiveMaximumDurationFrames",
+                            "effectiveMaximumSourceBytes", "effectiveMaximumClips"))
+                    && rawProcessingBinding instanceof Map<?, ?> binding
+                    && binding.keySet().equals(Set.of(
+                            "providerId", "providerVersion", "processingBoundary", "processingRegion", "providerRetention"))
+                    && rawRights instanceof List<?> rights
+                    && rights.size() == snapshot.sourceSnapshot().artifactVersionRefs().size();
+        } catch (RuntimeException unreadable) {
+            // Unverifiable accepted work is not preserved as a resumable render.
+            return false;
+        }
     }
 
     /**
@@ -6383,6 +8690,35 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private record JobControl(
             Cancellation cancellation,
             CompletableFuture<?> future) { }
+
+    private static final class RecorderWorkerFuture<T> extends CompletableFuture<T> {
+        private final MediaDevRenderAdmission.Permit permit;
+        private final AtomicReference<Future<?>> worker = new AtomicReference<>();
+
+        private RecorderWorkerFuture(MediaDevRenderAdmission.Permit permit) {
+            this.permit = Objects.requireNonNull(permit, "permit");
+        }
+
+        private void attach(Future<?> task) {
+            if (!worker.compareAndSet(null, Objects.requireNonNull(task, "task"))) {
+                throw new IllegalStateException("recorder render worker was already attached");
+            }
+            if (isCancelled()) {
+                task.cancel(true);
+                permit.close();
+            }
+        }
+
+        @Override public boolean cancel(boolean mayInterruptIfRunning) {
+            boolean cancelled = super.cancel(mayInterruptIfRunning);
+            if (cancelled) {
+                Future<?> task = worker.get();
+                if (task != null) task.cancel(mayInterruptIfRunning);
+                permit.close();
+            }
+            return cancelled;
+        }
+    }
 
     private record ProcessingOutcome(
             MediaProcessingProvider provider,

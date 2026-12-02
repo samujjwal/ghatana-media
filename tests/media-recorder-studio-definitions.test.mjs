@@ -94,6 +94,7 @@ test('native YAML grammar and duplicate-key checks cover Recorder Studio changed
     '.product-experience/pdp-0-product-truth/journey-catalog.yaml',
     '.product-experience/pdp-0-product-truth/recorder-studio-extension.yaml',
     '.product-experience/pdp-1-domain-data/domain-objects.yaml',
+    '.product-experience/pdp-1-domain-data/operations.yaml',
     '.product-experience/pdp-1-domain-data/versioning.yaml',
     '.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml',
     '.product-experience/pdp-2-design-interface-system/interface-grammar.yaml',
@@ -255,6 +256,148 @@ test('rejects a valid but incorrect PDP2 operation mapping', () => {
     'pdp1OperationRefs: [media.recorder.operation.quality.assess.v1, media.recorder.operation.run.submit.v1]');
   const result = verifyRecorderStudioDefinitions({overrides:{p2:changed}});
   assert.ok(result.errors.some(s => s.includes('PDP1/PDP2 operation selection mismatch')), result.errors.join('\n'));
+});
+test('resolves PXD-288 through the existing PDP1 owner operation and keeps it PIPE-only', () => {
+  const result = verifyRecorderStudioDefinitions();
+  assert.deepEqual(result.errors, [], result.errors.join('\n'));
+  assert.equal(result.stats.capabilityLeaves, 470);
+  assert.ok(!result.errors.some(error => error.includes('missing PDP1 proposed operation media.operation.action.submit-render')),
+    result.errors.join('\n'));
+  const population = parseDocument(read('.product-experience/pdp-0-product-truth/campaign-extensions.yaml'))
+    .toJS().currentDefinitionPopulation;
+  assert.equal(population.historicalCapabilityLeavesPreserved, 462);
+  assert.equal(population.currentCapabilityDefinitions, 469);
+  assert.equal(population.definitionExtensionCapabilityLeaves, 7);
+  assert.equal(population.pdp0SourceSuccessors.successorCapabilityCount, 1);
+  assert.equal(population.pdp0SourceSuccessors.records[0].capabilityId, 'media.job.reconcile-outcome');
+
+  const p1Operations = parseDocument(read('.product-experience/pdp-1-domain-data/operations.yaml')).toJS();
+  const submitRenderIndex = p1Operations.ownerDefinedOperationContracts.records
+    .findIndex(operation => operation.id === 'media.operation.action.submit-render');
+  assert.notEqual(submitRenderIndex, -1, 'PXD-288 operation is owned by canonical PDP1 operations');
+  p1Operations.ownerDefinedOperationContracts.records.splice(submitRenderIndex, 1);
+  const missingOwnerOperation = verifyRecorderStudioDefinitions({overrides:{p1Operations:stringify(p1Operations)}});
+  assert.ok(missingOwnerOperation.errors.some(error =>
+    error === 'PIPE: missing PDP1 proposed operation media.operation.action.submit-render'),
+  missingOwnerOperation.errors.join('\n'));
+
+  const p1WithUnrelatedOperation = parseDocument(read('.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml')).toJS();
+  const p2WithUnrelatedOperation = parseDocument(read('.product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml')).toJS();
+  const p1OperationsWithUnrelatedOperation = parseDocument(read('.product-experience/pdp-1-domain-data/operations.yaml')).toJS();
+  const unrelatedOperationId = 'media.operation.unrelated.v1';
+  p1OperationsWithUnrelatedOperation.ownerDefinedOperationContracts.records.push({id: unrelatedOperationId});
+  p1WithUnrelatedOperation.pdp0CaseOperationCrosswalk.groups.find(group => group.groupId === 'PIPE')
+    .proposedPdp1OperationRefs.push(unrelatedOperationId);
+  p2WithUnrelatedOperation.pdp0AcceptanceCaseProjection.groups.find(group => group.id === 'media.recorder.p2.group.pipe.v1')
+    .pdp1OperationRefs.push(unrelatedOperationId);
+  const unrelatedOwnerOperation = verifyRecorderStudioDefinitions({overrides:{
+    p1:stringify(p1WithUnrelatedOperation),
+    p1Operations:stringify(p1OperationsWithUnrelatedOperation),
+    p2:stringify(p2WithUnrelatedOperation),
+  }});
+  assert.ok(unrelatedOwnerOperation.errors.includes(
+    'PIPE: missing PDP1 proposed operation media.operation.unrelated.v1'), unrelatedOwnerOperation.errors.join('\n'));
+
+  const p1 = parseDocument(read('.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml')).toJS();
+  const p2 = parseDocument(read('.product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml')).toJS();
+  p1.pdp0CaseOperationCrosswalk.groups.find(group => group.groupId === 'CROSSPLATFORM')
+    .proposedPdp1OperationRefs.push('media.operation.action.submit-render');
+  p2.pdp0AcceptanceCaseProjection.groups.find(group => group.id === 'media.recorder.p2.group.crossplatform.v1')
+    .pdp1OperationRefs.push('media.operation.action.submit-render');
+  const wrongCrossplatformBinding = verifyRecorderStudioDefinitions({overrides:{p1:stringify(p1),p2:stringify(p2)}});
+  assert.ok(wrongCrossplatformBinding.errors.includes(
+    'CROSSPLATFORM: PXD-288 submit-render binding is limited to PIPE'), wrongCrossplatformBinding.errors.join('\n'));
+});
+test('requires PXD-288 host confirmation to bind the authenticated actor and exact effect', () => {
+  const p1 = parseDocument(read('.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml')).toJS();
+  const binding = p1.objects.find(row => row.id === 'media.recorder.production-run').finalRenderPlanBinding;
+  const receipt = binding.durableJobSnapshot.hostObservedConfirmationReceipt;
+  assert.equal(receipt.confirmationAction,
+    'the-authorized-submit-render-request-itself-when-explicitConfirmation.confirmed-is-true; no-separate-confirmation-route-or-operation');
+  assert.equal(receipt.mutability, 'immutable-after-persistence-in-the-acceptedRequestSnapshot');
+  assert.deepEqual(receipt.untrustedCallerFields, ['timestamp', 'principalId', 'explicitConfirmation.effectDigest']);
+  assert.ok(receipt.effectDigest.callerValue.includes('must-match-or-be-denied'));
+  assert.equal(receipt.immutableInputFingerprint.material.includes('exclude-the-entire-explicitConfirmation-object'), true);
+  assert.deepEqual(receipt.effectDigest.material, [
+    'trustedContext.tenantId', 'authenticated-trustedContext.principalId', 'requestId',
+    'operationRef', 'operationVersion', 'planIdentity', 'planVersion', 'immutableInputFingerprint',
+  ]);
+
+  receipt.effectDigest.material = receipt.effectDigest.material.filter(field => field !== 'authenticated-trustedContext.principalId');
+  const missingActorBinding = verifyRecorderStudioDefinitions({overrides:{p1:stringify(p1)}});
+  assert.ok(missingActorBinding.errors.includes(
+    'PXD-288 requires a host-observed, exact-effect confirmation receipt in the existing acceptedRequestSnapshot'),
+  missingActorBinding.errors.join('\n'));
+});
+test('requires PXD-288 exact plan, ordered source, profile and existing job bindings', () => {
+  const p1 = parseDocument(read('.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml')).toJS();
+  const binding = p1.objects.find(row => row.id === 'media.recorder.production-run').finalRenderPlanBinding;
+  binding.exactTargetIdentity.exactVersionTuple = ['fingerprint', 'planId'];
+  binding.sourceSnapshot.canonicalization = 'unordered source versions with caller digest';
+  binding.renderProfileVersion.configurationDigest = 'caller-provided';
+  const domain = parseDocument(read('.product-experience/pdp-1-domain-data/domain-objects.yaml')).toJS();
+  const resolvedPlanBinding = domain.objects.find(row => row.id === 'media.domain.resolved-plan').recorderFinalRenderBinding;
+  resolvedPlanBinding.exactPlanIdentity.issuance = 'caller supplied plan identity and digest';
+  resolvedPlanBinding.exactPlanIdentity.planIdAlgorithm = 'caller-supplied-planId';
+  resolvedPlanBinding.nonClaims = [];
+  binding.renderProfileVersion.issuance = 'caller-supplied-profile-reference';
+  const devOnlyProfile = p1.derivedValueObjects.find(row => row.id === 'media.recorder.value.render-profile.v1').devOnlyCandidate;
+  devOnlyProfile.configuration.captionTreatmentRef = 'VTT-sidecar-only';
+  const p2 = parseDocument(read('.product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml')).toJS();
+  p2.pdp0AcceptanceCaseProjection.groups.find(row => row.id === 'media.recorder.p2.group.pipe.v1')
+    .finalRenderInteraction.renderProfileDisclosure = 'production-qualified';
+  const p1Operations = parseDocument(read('.product-experience/pdp-1-domain-data/operations.yaml')).toJS();
+  const operation = p1Operations.ownerDefinedOperationContracts.records
+    .find(row => row.id === 'media.operation.action.submit-render');
+  operation.recorderFinalRenderBinding.transportBinding.canonicalHttpOperation.path = '/api/v1/jobs';
+  const result = verifyRecorderStudioDefinitions({overrides:{
+    p1: stringify(p1),
+    domain: stringify(domain),
+    p2: stringify(p2),
+    p1Operations: stringify(p1Operations),
+  }});
+  assert.ok(result.errors.includes(
+    'PXD-288 requires the exact owner-resolved plan, ordered source manifest and immutable profile versions in the existing job snapshot'),
+  result.errors.join('\n'));
+  assert.ok(result.errors.includes(
+    'PXD-288 must preserve the closed submit-render v1 request and bind it through the existing job-submit transport'),
+  result.errors.join('\n'));
+});
+test('requires host-derived output classification and source/right-bounded artifact expiry', () => {
+  const p1 = parseDocument(read('.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml')).toJS();
+  const profile = p1.derivedValueObjects.find(row => row.id === 'media.recorder.value.render-profile.v1').devOnlyCandidate;
+  profile.output.artifactRegistrationPolicy.classification.rule = 'INTERNAL-only';
+  let result = verifyRecorderStudioDefinitions({overrides:{p1:stringify(p1)}});
+  assert.ok(result.errors.includes(
+    'PXD-288 development profile must bind host-derived output classification and source/right-bounded expiry'),
+  result.errors.join('\n'));
+
+  profile.output.artifactRegistrationPolicy.classification.rule =
+    'maximum-of-INTERNAL-and-every-exact-source-artifact-classification';
+  profile.output.artifactRegistrationPolicy.expiresAt.rule = 'registration-time-plus-30-days-only';
+  result = verifyRecorderStudioDefinitions({overrides:{p1:stringify(p1)}});
+  assert.ok(result.errors.includes(
+    'PXD-288 development profile must bind host-derived output classification and source/right-bounded expiry'),
+  result.errors.join('\n'));
+
+  profile.output.artifactRegistrationPolicy.expiresAt.rule =
+    'minimum-of-registration-time-plus-30-days-every-exact-source-artifact-expiresAt-and-every-accepted-current-source-rights-decision-expiresAt';
+  profile.configuration.durationPolicyRef = 'exact-final-STORY-endpoint-including-required-credit-slate';
+  result = verifyRecorderStudioDefinitions({overrides:{p1:stringify(p1)}});
+  assert.ok(result.errors.includes(
+    'PXD-288 development profile duration must end with the VIDEO sequence while CREDIT stays within its final five seconds'),
+  result.errors.join('\n'));
+});
+test('requires the caption sidecar as a durable companion without a second playable slot', () => {
+  const p1Operations = parseDocument(read('.product-experience/pdp-1-domain-data/operations.yaml')).toJS();
+  const owner = p1Operations.ownerDefinedOperationContracts.records
+    .find(row => row.id === 'media.operation.action.submit-render');
+  owner.recorderOutputResultSpecialization.exactResultBindings.required =
+    owner.recorderOutputResultSpecialization.exactResultBindings.required.filter(field => field !== 'companionArtifacts');
+  const result = verifyRecorderStudioDefinitions({overrides:{p1Operations:stringify(p1Operations)}});
+  assert.ok(result.errors.includes(
+    'PXD-288 requires the conditional VTT artifact to be durably joined as a companion without adding a playable output slot'),
+  result.errors.join('\n'));
 });
 test('rejects a Studio manual edit with the wrong CLI/API intent', () => {
   const source = read('.product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml');

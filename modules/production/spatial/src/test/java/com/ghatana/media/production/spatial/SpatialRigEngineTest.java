@@ -573,6 +573,37 @@ class SpatialRigEngineTest {
     }
 
     @Test
+    void publicGlbArtifactRejectsCoordinateLabelsOutsideTheSupportedLocalProfile() throws Exception {
+        var source = new SpatialRigEngine.SourceVersionRef("tenant-a", "artifact-rig", "version-4");
+        var rig = new SpatialRigEngine.Rig("rig-coordinate-profile", glbFrame(), "UNIT_QUATERNION_XYZW",
+                List.of(source), List.of(bone("root", null, SpatialRigEngine.LocalTransform.identity(), Math.PI)),
+                Map.of(), "project:edit:revision-8");
+        var artifact = engine.exportGlb(rig, ignored -> SpatialRigEngine.RightsOutcome.ELIGIBLE);
+        String json = readGlbJson(artifact.bytes());
+
+        List<String> invalidProfiles = List.of(
+                json.replace("\"handedness\":\"RIGHT_HANDED\"", "\"handedness\":\"LEFT_HANDED\""),
+                json.replace("\"axisDirections\":[\"POS_X\",\"POS_Y\",\"POS_Z\"]",
+                        "\"axisDirections\":[\"POS_X\",\"POS_X\",\"POS_Z\"]"),
+                json.replace("\"positionUnitRef\":\"urn:media:spatial:unit:metre:v1\"",
+                        "\"positionUnitRef\":\"urn:media:spatial:unit:unknown:v1\""),
+                json.replace("\"orientationUnitRef\":\"urn:media:spatial:orientation:unit-quaternion-xyzw:v1\"",
+                        "\"orientationUnitRef\":\"urn:media:spatial:orientation:unknown:v1\""));
+
+        for (String invalidJson : invalidProfiles) {
+            assertThat(invalidJson).isNotEqualTo(json);
+            byte[] invalidBytes = replaceGlbJson(artifact.bytes(), invalidJson);
+            String matchingDigest = HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(invalidBytes));
+            assertThatIllegalArgumentException().isThrownBy(() -> new SpatialRigEngine.GlbArtifact(
+                    artifact.rigId(), artifact.sourceProjectRevisionRef(), artifact.frameRef(),
+                    artifact.frameVersionRef(), artifact.sourceVersions(), artifact.mimeType(),
+                    artifact.timeEncoding(), artifact.lossDisposition(), matchingDigest, invalidBytes))
+                    .withMessageContaining("coordinate metadata");
+        }
+    }
+
+    @Test
     void publicGlbArtifactRejectsExactTimeManifestThatDisagreesWithEncodedAnimation() throws Exception {
         var source = new SpatialRigEngine.SourceVersionRef("tenant-a", "artifact-rig", "version-4");
         var rig = new SpatialRigEngine.Rig("rig-exact-times", glbFrame(), "UNIT_QUATERNION_XYZW", List.of(source),

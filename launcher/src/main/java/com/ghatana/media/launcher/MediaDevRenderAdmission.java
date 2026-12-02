@@ -52,6 +52,57 @@ final class MediaDevRenderAdmission {
     private final ConcurrentHashMap<String, Integer> tenantInFlight = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> inFlight = new ConcurrentHashMap<>();
 
+    /** A slot reserved before durable admission and released after the scheduled work finishes. */
+    final class Permit implements AutoCloseable {
+        private final String lane;
+        private final String format;
+        private final String tenantId;
+        private final AtomicInteger gauge;
+        private final Timer.Sample sample;
+        /** 0=reserved, 1=running, 2=released. */
+        private final AtomicInteger state = new AtomicInteger();
+
+        private Permit(String lane, String format, String tenantId, AtomicInteger gauge, Timer.Sample sample) {
+            this.lane = lane;
+            this.format = format;
+            this.tenantId = tenantId;
+            this.gauge = gauge;
+            this.sample = sample;
+        }
+
+        <T> T run(Supplier<T> work) {
+            Objects.requireNonNull(work, "work");
+            if (!state.compareAndSet(0, 1)) {
+                throw new IllegalStateException("DEV_ONLY render admission permit can run only once");
+            }
+            String outcome = "error";
+            try {
+                T result = work.get();
+                outcome = result instanceof ReplayAware aware && aware.replayedResult() ? "replayed" : "success";
+                return result;
+            } catch (RuntimeException failure) {
+                outcome = outcomeOf(failure);
+                throw failure;
+            } finally {
+                if (state.compareAndSet(1, 2)) finish(outcome);
+            }
+        }
+
+        @Override public void close() {
+            if (state.compareAndSet(0, 2)) finish("not_started");
+        }
+
+        private void finish(String outcome) {
+            sample.stop(Timer.builder("media.dev.output.duration")
+                    .description("DEV_ONLY render/creative operation duration while holding an admission permit")
+                    .tag("lane", lane).tag("format", format).tag("outcome", outcome).register(registry));
+            gauge.decrementAndGet();
+            global.release();
+            releaseTenant(tenantId);
+            count(lane, format, outcome);
+        }
+    }
+
     MediaDevRenderAdmission(MeterRegistry registry, int globalLimit, int perTenantLimit) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.global = new Semaphore(globalLimit);
@@ -67,6 +118,17 @@ final class MediaDevRenderAdmission {
 
     /** Runs {@code work} under a global and per-tenant permit; the format label must be a fixed token. */
     <T> T run(String lane, String format, String tenantId, Supplier<T> work) {
+        Objects.requireNonNull(work, "work");
+        return acquire(lane, format, tenantId).run(work);
+    }
+
+    /** Reserves capacity before a durable job is created or a worker is scheduled. */
+    Permit acquire(String lane, String format, String tenantId) {
+        Objects.requireNonNull(lane, "lane");
+        Objects.requireNonNull(format, "format");
+        Objects.requireNonNull(tenantId, "tenantId");
+        AtomicInteger gauge = inFlight.get(lane);
+        if (gauge == null) throw new IllegalArgumentException("unsupported DEV_ONLY admission lane");
         if (!acquireTenant(tenantId)) {
             count(lane, format, OUTCOME_CAPACITY);
             throw new CapacityExhaustedException("tenant");
@@ -76,26 +138,8 @@ final class MediaDevRenderAdmission {
             count(lane, format, OUTCOME_CAPACITY);
             throw new CapacityExhaustedException("global");
         }
-        AtomicInteger gauge = inFlight.get(lane);
         gauge.incrementAndGet();
-        Timer.Sample sample = Timer.start(registry);
-        String outcome = "error";
-        try {
-            T result = work.get();
-            outcome = result instanceof ReplayAware aware && aware.replayedResult() ? "replayed" : "success";
-            return result;
-        } catch (RuntimeException failure) {
-            outcome = outcomeOf(failure);
-            throw failure;
-        } finally {
-            sample.stop(Timer.builder("media.dev.output.duration")
-                    .description("DEV_ONLY render/creative operation duration while holding a permit")
-                    .tag("lane", lane).tag("format", format).tag("outcome", outcome).register(registry));
-            gauge.decrementAndGet();
-            global.release();
-            releaseTenant(tenantId);
-            count(lane, format, outcome);
-        }
+        return new Permit(lane, format, tenantId, gauge, Timer.start(registry));
     }
 
     /** Records one outcome for a lane that is not permit-bounded (for example hosted export). */

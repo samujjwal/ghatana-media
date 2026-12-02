@@ -749,6 +749,7 @@ public final class SpatialRigEngine {
                 || !lossDisposition.equals(metadata.path("lossDisposition").asString())) {
             throw new IllegalArgumentException("GLB spatial export profile disagrees with artifact metadata");
         }
+        validateGlbCoordinateProfile(metadata);
         boolean hasAnimation = document.path("animations").isArray()
                 && document.path("animations").size() > 0;
         JsonNode lossFields = metadata.path("float32LossFields");
@@ -784,6 +785,20 @@ public final class SpatialRigEngine {
         }
         if (embedded.size() != embeddedSources.size() || !embedded.equals(new HashSet<>(sourceVersions))) {
             throw new IllegalArgumentException("GLB spatial source versions do not match artifact lineage");
+        }
+    }
+
+    /** The current local GLB exporter admits one explicit coordinate profile; embedded labels must match it. */
+    private static void validateGlbCoordinateProfile(JsonNode metadata) {
+        JsonNode axes = metadata.path("axisDirections");
+        if (!"RIGHT_HANDED".equals(metadata.path("handedness").asString())
+                || !axes.isArray() || axes.size() != 3
+                || !"POS_X".equals(axes.get(0).asString())
+                || !"POS_Y".equals(axes.get(1).asString())
+                || !"POS_Z".equals(axes.get(2).asString())
+                || !GLB_METRE_UNIT_REF.equals(metadata.path("positionUnitRef").asString())
+                || !GLB_QUATERNION_UNIT_REF.equals(metadata.path("orientationUnitRef").asString())) {
+            throw new IllegalArgumentException("GLB spatial coordinate metadata does not match the supported local profile");
         }
     }
 

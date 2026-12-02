@@ -89,7 +89,7 @@ test('development artifact-only profile pins staged source artifacts for isolate
   assert.match(launcherBuild, /implementation\(project\(":platform:java:launcher-support"\)\)/u);
   assert.match(providerBuild, /implementation\(project\(":platform:java:launcher-support"\)\)/u);
   assert.match(gradleProperties, /ghatana\.media\.dev\.shared\.version=0\.1\.0-dev\.025fd9b403699a1960143d8fd139d60525698a40/u);
-  assert.match(gradleProperties, /ghatana\.media\.dev\.tools\.version=0\.1\.0-rc\.1-dev\.d20ceed3d6bbe4b43637a674e13d3704c1a2d2fa/u);
+  assert.match(gradleProperties, /ghatana\.media\.dev\.tools\.version=0\.1\.0-rc\.1-dev\.c8d8ada2d8c35f9ca1cf13651774e85a6748b3c8/u);
   assert.match(gradleProperties, /^ghatana\.shared\.version=0\.1\.0-SNAPSHOT$/mu);
   assert.match(gradleProperties, /^ghatana\.tools\.version=0\.1\.0-rc\.1$/mu);
   assert.match(gradleProperties, /^ghatana\.media\.dev\.launcherSupport\.version=0\.0\.1-dev\.f6b59a8bc421a96ae538d6c4b4504e3291d77ce3$/mu);

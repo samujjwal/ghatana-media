@@ -16,6 +16,12 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderSubmission;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -23,12 +29,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.regex.Pattern;
 
 /** Test-only ServiceLoader fixtures. Descriptors are installed on the child JVM classpath only. */
 public final class MediaLauncherProcessFixtures {
@@ -39,11 +47,18 @@ public final class MediaLauncherProcessFixtures {
     public static final String FALLBACK_PROVIDER_ID = "launcher-fallback-transcode-fixture";
     public static final String PROFILE_ID = "launcher-synthetic-profile";
     public static final String PROFILE_DIGEST = "sha256:" + "b".repeat(64);
+    public static final String CANONICAL_RENDER_POLICY_BINDING_ENV =
+            "MEDIA_FIXTURE_CANONICAL_RENDER_BINDING_JSON";
 
     private MediaLauncherProcessFixtures() { }
 
     /** ALLOW is limited to the one synthetic source test identity and source-processing action. */
     public static final class Policy implements PolicyEngine {
+        private static final ObjectMapper RENDER_BINDING_JSON = JsonMapper.builder(JsonFactory.builder()
+                .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .build();
+
         @Override public CompletionStage<PolicyDecisionRecord> evaluate(PolicyEvaluationRequest request) {
             String fixtureArtifactId = System.getenv("MEDIA_FIXTURE_ARTIFACT_ID");
             String fixtureSourceVersion = System.getenv("MEDIA_FIXTURE_SOURCE_VERSION");
@@ -82,7 +97,10 @@ public final class MediaLauncherProcessFixtures {
                     && "transcription".equals(request.attributes().get("purpose"))
                     && "NOT_APPLICABLE_HUMAN_CONSENT".equals(request.attributes().get("consentDisposition"))
                     && "fixture:launcher-synthetic-nonhuman".equals(request.attributes().get("provenanceRef"));
-            boolean allowed = nativeLifecycleAllowed || nativeTerminalReadbackAllowed || sourceProcessingAllowed;
+            boolean canonicalRenderAllowed = CanonicalRenderBinding.fromEnvironment()
+                    .map(binding -> binding.allows(request)).orElse(false);
+            boolean allowed = nativeLifecycleAllowed || nativeTerminalReadbackAllowed || sourceProcessingAllowed
+                    || canonicalRenderAllowed;
             PolicyDecisionOutcome outcome = allowed ? PolicyDecisionOutcome.ALLOW : PolicyDecisionOutcome.DENY;
             PolicyEvaluationContext context = new PolicyEvaluationContext(
                     request.principalId(), request.tenantId(), request.actionClass(), request.targetType(),
@@ -111,6 +129,108 @@ public final class MediaLauncherProcessFixtures {
         }
         @Override public PolicyEngineLifecycle.Result close(Duration timeout) {
             return new PolicyEngineLifecycle.Result(PolicyEngineLifecycle.State.CLOSED, 0);
+        }
+
+        private record SourceVersionBinding(String artifactId, String sourceVersionId, String sha256) { }
+
+        /** Optional exact allowlist for one DEV-only canonical recorder render integration journey. */
+        private record CanonicalRenderBinding(
+                String tenantId,
+                String principalId,
+                String operation,
+                String purpose,
+                String provenanceRef,
+                String consentDisposition,
+                Set<SourceVersionBinding> sourceVersions) {
+            private static final int MAX_BINDING_BYTES = 1_048_576;
+            private static final Pattern OPAQUE_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
+            private static final Pattern VERSION_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$");
+            private static final Pattern SHA256 = Pattern.compile("^[a-f0-9]{64}$");
+            private static final Pattern PROVENANCE = Pattern.compile("^fixture:[A-Za-z0-9][A-Za-z0-9._:/-]{0,250}$");
+            private static final String RENDER_OPERATION = "media.operation.action.submit-render";
+            private static final String RENDER_PURPOSE = "media.recording.render";
+            private static final String NOT_APPLICABLE_HUMAN_CONSENT = "NOT_APPLICABLE_HUMAN_CONSENT";
+
+            private CanonicalRenderBinding {
+                sourceVersions = Set.copyOf(sourceVersions);
+            }
+
+            private static Optional<CanonicalRenderBinding> fromEnvironment() {
+                String json = System.getenv(CANONICAL_RENDER_POLICY_BINDING_ENV);
+                if (json == null || json.isEmpty() || json.length() > MAX_BINDING_BYTES) return Optional.empty();
+                try {
+                    Object parsed = RENDER_BINDING_JSON.readValue(json, new TypeReference<Object>() { });
+                    if (!(parsed instanceof Map<?, ?> binding)) return Optional.empty();
+                    requireExactKeys(binding, Set.of("schemaId", "tenantId", "principalId", "operation",
+                            "purpose", "provenanceRef", "consentDisposition", "sourceVersions"));
+                    if (!"media.test.canonical-render-policy-binding.v1".equals(binding.get("schemaId"))) {
+                        return Optional.empty();
+                    }
+                    String tenantId = text(binding.get("tenantId"), OPAQUE_ID);
+                    String principalId = text(binding.get("principalId"), OPAQUE_ID);
+                    String operation = text(binding.get("operation"), null);
+                    String purpose = text(binding.get("purpose"), null);
+                    String provenanceRef = text(binding.get("provenanceRef"), PROVENANCE);
+                    String consentDisposition = text(binding.get("consentDisposition"), null);
+                    if (!RENDER_OPERATION.equals(operation) || !RENDER_PURPOSE.equals(purpose)
+                            || !NOT_APPLICABLE_HUMAN_CONSENT.equals(consentDisposition)) {
+                        return Optional.empty();
+                    }
+                    if (!(binding.get("sourceVersions") instanceof List<?> sourceValues)
+                            || sourceValues.isEmpty() || sourceValues.size() > 256) {
+                        return Optional.empty();
+                    }
+                    Set<SourceVersionBinding> sourceVersions = new HashSet<>();
+                    for (Object sourceValue : sourceValues) {
+                        if (!(sourceValue instanceof Map<?, ?> source)) return Optional.empty();
+                        requireExactKeys(source, Set.of("artifactId", "versionId", "sha256"));
+                        SourceVersionBinding exact = new SourceVersionBinding(
+                                text(source.get("artifactId"), OPAQUE_ID),
+                                text(source.get("versionId"), VERSION_ID),
+                                text(source.get("sha256"), SHA256));
+                        if (!sourceVersions.add(exact)) return Optional.empty();
+                    }
+                    return Optional.of(new CanonicalRenderBinding(tenantId, principalId, operation, purpose,
+                            provenanceRef, consentDisposition, sourceVersions));
+                } catch (Exception malformedBinding) {
+                    // Misconfiguration disables this opt-in ALLOW; it never broadens the policy.
+                    return Optional.empty();
+                }
+            }
+
+            private boolean allows(PolicyEvaluationRequest request) {
+                if (!tenantId.equals(request.tenantId()) || !principalId.equals(request.principalId())
+                        || !"CALL_EXTERNAL".equals(request.actionClass())
+                        || !"MEDIA_SOURCE_ARTIFACT".equals(request.targetType())
+                        || !"HIGH".equals(request.criticality())
+                        || !"IRREVERSIBLE".equals(request.reversibility())) {
+                    return false;
+                }
+                Map<String, String> attributes = request.attributes();
+                if (!operation.equals(attributes.get("operation"))
+                        || !purpose.equals(attributes.get("purpose"))
+                        || !provenanceRef.equals(attributes.get("provenanceRef"))
+                        || !consentDisposition.equals(attributes.get("consentDisposition"))
+                        || attributes.containsKey("consentReference")) {
+                    return false;
+                }
+                return sourceVersions.contains(new SourceVersionBinding(
+                        request.targetId(), attributes.get("sourceVersion"), attributes.get("sourceSha256")));
+            }
+
+            private static String text(Object value, Pattern pattern) {
+                if (!(value instanceof String text) || text.isEmpty() || !text.equals(text.strip())
+                        || pattern != null && !pattern.matcher(text).matches()) {
+                    throw new IllegalArgumentException("Invalid canonical render fixture policy binding text");
+                }
+                return text;
+            }
+
+            private static void requireExactKeys(Map<?, ?> object, Set<String> expected) {
+                if (object.size() != expected.size() || !object.keySet().equals(expected)) {
+                    throw new IllegalArgumentException("Canonical render fixture policy binding has unknown fields");
+                }
+            }
         }
     }
 

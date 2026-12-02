@@ -835,7 +835,10 @@ describe("final render canonical job submission", () => {
       ],
       snapshotDigest: digest("c"),
       projectBacked: true,
-      projectRevisionRef: "project-revision:demo-v1",
+      projectRevisionRef: {
+        objectType: "media.domain.project-revision" as const,
+        identity: { tenantId: "tenant-render", projectId: "project-demo", revisionId: "revision-demo-v1" },
+      },
     },
     profile: {
       profileRef: "media.render-profile.final.v1",
@@ -899,7 +902,6 @@ describe("final render canonical job submission", () => {
       targetOperationVersion: 1,
       requestId: "render-intent:demo-v1",
       parameters: {},
-      typedInputs: [],
       fallbackPolicy: { mode: "DENY", alternatives: [] },
       profile: {
         profileRef: "media.render-profile.final.v1",
@@ -919,6 +921,10 @@ describe("final render canonical job submission", () => {
     }]);
     expect(first.directRequestFields.sourceSnapshot.artifactVersionRefs.map((reference) => reference.identity.artifactId))
       .toEqual(["artifact-a", "artifact-b"]);
+    expect(first.typedInputs).toEqual(first.directRequestFields.sourceSnapshot.artifactVersionRefs);
+    expect(first.typedInputs.map((reference) => reference.identity.versionId))
+      .toEqual(["version-a", "version-b"]);
+    expect(first.typedInputs).toBe(first.directRequestFields.sourceSnapshot.artifactVersionRefs);
     expect(first.directRequestFields.explicitConfirmation.targetRef.identity)
       .toEqual(first.directRequestFields.exactTargetRefs[0]!.identity);
     expect(first.directRequestFields.destinationOptions).toEqual([]);
@@ -927,6 +933,30 @@ describe("final render canonical job submission", () => {
     expect(Object.hasOwn(first, "canonicalPayloadDigest")).toBe(false);
     expect(Object.isFrozen(first)).toBe(true);
     expect(Object.isFrozen(first.directRequestFields.sourceSnapshot.artifactVersionRefs)).toBe(true);
+  });
+
+  it("preserves caller source order in both typedInputs and the source snapshot", () => {
+    const sourceSnapshot = input().sourceSnapshot;
+    const artifactVersionRefs = [...sourceSnapshot.artifactVersionRefs].reverse();
+
+    const submission = createFinalRenderJobSubmission(input({
+      sourceSnapshot: { ...sourceSnapshot, artifactVersionRefs },
+    }));
+
+    expect(submission.typedInputs).toEqual(artifactVersionRefs);
+    expect(submission.directRequestFields.sourceSnapshot.artifactVersionRefs).toEqual(artifactVersionRefs);
+    expect(submission.typedInputs.map((reference) => reference.identity.artifactId))
+      .toEqual(["artifact-b", "artifact-a"]);
+  });
+
+  it("rejects mutation that could make typedInputs differ from the source snapshot", () => {
+    const submission = createFinalRenderJobSubmission(input());
+
+    expect(Object.isFrozen(submission.typedInputs)).toBe(true);
+    expect(Object.isFrozen(submission.typedInputs[0])).toBe(true);
+    expect(Object.isFrozen(submission.typedInputs[0]!.identity)).toBe(true);
+    expect(() => (submission.typedInputs as unknown as unknown[]).reverse()).toThrow(TypeError);
+    expect(submission.typedInputs).toEqual(submission.directRequestFields.sourceSnapshot.artifactVersionRefs);
   });
 
   it.each([
@@ -943,6 +973,15 @@ describe("final render canonical job submission", () => {
         artifactVersionRefs: [{ objectType: "media.domain.artifact-version", identity: {
           tenantId: "tenant-other", artifactId: "artifact-a", versionId: "version-a",
         } }],
+      },
+    }],
+    ["cross-tenant project revision", {
+      sourceSnapshot: {
+        ...input().sourceSnapshot,
+        projectRevisionRef: {
+          objectType: "media.domain.project-revision",
+          identity: { tenantId: "tenant-other", projectId: "project-demo", revisionId: "revision-demo-v1" },
+        },
       },
     }],
     ["unbacked project revision", {
