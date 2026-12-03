@@ -268,8 +268,10 @@ class MediaDevQualityOptimizationIT {
             HttpResponse<String> staleUndoResponse = send(port, tenant, token, "POST", LINEAGES + "lin-" + run + "/undo",
                     JSON.writeValueAsString(staleUndo));
             assertThat(staleUndoResponse.statusCode()).as(staleUndoResponse.body()).isEqualTo(409);
-            JsonNode undone = post(port, tenant, token, LINEAGES + "lin-" + run + "/undo",
-                    Map.of("requestId", "undo-" + run, "expectedHeadArtifactVersionId", chosenVersion), 201);
+            String undoPath = LINEAGES + "lin-" + run + "/undo";
+            Map<String, Object> undoRequest = Map.of("requestId", "undo-" + run,
+                    "expectedHeadArtifactVersionId", chosenVersion);
+            JsonNode undone = post(port, tenant, token, undoPath, undoRequest, 201);
             assertThat(undone.path("head").path("artifactId").asString()).isEqualTo(sourceId);
             assertThat(undone.path("head").path("artifactVersionId").asString()).isEqualTo(sourceVersion);
             assertThat(headKinds(tenant, "lin-" + run)).containsExactly("BASE", "APPLY", "UNDO");
@@ -344,6 +346,18 @@ class MediaDevQualityOptimizationIT {
             JsonNode lineageAfter = get(port, tenant, token, LINEAGES + "lin-" + run, 200);
             assertThat(lineageAfter.path("head").path("artifactVersionId").asString()).isEqualTo(sourceVersion);
             assertThat(lineageAfter.path("events").size()).isEqualTo(3);
+            JsonNode recoveredUndo = post(port, tenant, token, undoPath, undoRequest, 200);
+            assertThat(recoveredUndo.path("replayed").asBoolean()).isTrue();
+            assertThat(recoveredUndo.path("head")).isEqualTo(undone.path("head"));
+            assertThat(recoveredUndo.path("undone")).isEqualTo(undone.path("undone"));
+            Map<String, Object> reboundUndo = Map.of("requestId", "undo-" + run,
+                    "expectedHeadArtifactVersionId", sourceVersion);
+            HttpResponse<String> rebound = send(port, tenant, token, "POST", undoPath,
+                    JSON.writeValueAsString(reboundUndo));
+            assertThat(rebound.statusCode()).as(rebound.body()).isEqualTo(409);
+            assertThat(JSON.readTree(rebound.body()).path("error").path("code").asString())
+                    .isEqualTo("QUALITY_REQUEST_ID_REUSED");
+            assertThat(headKinds(tenant, "lin-" + run)).containsExactly("BASE", "APPLY", "UNDO");
             JsonNode reopened = get(port, tenant, token, OPTIMIZATIONS + "/" + reportId, 200);
             assertThat(reopened.path("report")).isEqualTo(report);
             assertThat(reopened.path("chosen")).isEqualTo(created.path("chosen"));
