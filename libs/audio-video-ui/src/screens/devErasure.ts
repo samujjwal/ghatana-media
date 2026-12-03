@@ -121,7 +121,9 @@ export function parseErasurePlanView(body: unknown, expected: { readonly rootArt
       derivedFrom: list(node.derivedFrom, "derivedFrom").map((id) => text(id, "parent id", 255)),
     };
   });
-  if (!artifacts.some((node) => node.artifactId === rootArtifactId)) bad("the plan does not contain its own root.");
+  const artifactIds = new Set(artifacts.map((node) => node.artifactId));
+  if (artifactIds.has("") || artifactIds.size !== artifacts.length) bad("the plan contains invalid or repeated artifact identities.");
+  if (!artifactIds.has(rootArtifactId)) bad("the plan does not contain its own root.");
   if (count(root.artifactCount, "artifact count") !== artifacts.length) bad("the artifact count disagrees with the tree.");
   const dependentRecords: Record<string, number> = {};
   for (const [kind, value] of Object.entries(record(root.dependentRecords, "dependent records"))) dependentRecords[text(kind, "record kind", 64)] = count(value, "record count");
@@ -141,6 +143,16 @@ export function parseErasureReceiptView(body: unknown, expected: { readonly eras
   if (expected.rootArtifactId !== undefined && expected.rootArtifactId !== rootArtifactId) bad("the receipt is for another artifact.");
   const phase = text(root.phase, "phase", 16);
   if (phase !== "DB_ERASED" && phase !== "OBJECTS_ERASED" && phase !== "COMPLETED") bad("phase is not recognised.");
+  const complete = phase === "COMPLETED";
+  const requestedAt = text(root.requestedAt, "requested at", 64);
+  const completedAt = optionalText(root.completedAt, "completed at");
+  const requestedTime = Date.parse(requestedAt);
+  const completedTime = completedAt === null ? null : Date.parse(completedAt);
+  if (root.complete !== complete || complete !== (completedAt !== null)
+    || !Number.isFinite(requestedTime)
+    || (completedTime !== null && (!Number.isFinite(completedTime) || completedTime < requestedTime))) {
+    bad("receipt completion disagrees with its phase or timestamps.");
+  }
   const items = list(root.items, "items", 200).map((raw): ErasureReceiptItemView => {
     const item = record(raw, "receipt item");
     return { kind: text(item.kind, "kind", 64), count: count(item.count, "count"), digests: list(item.digests, "digests").map((d) => digest(d, "removed object digest")) };
@@ -149,8 +161,8 @@ export function parseErasureReceiptView(body: unknown, expected: { readonly eras
   if (items.reduce((sum, item) => sum + item.count, 0) !== totalRemoved) bad("the total disagrees with the items.");
   return {
     erasureId, rootArtifactId, phase: phase as ErasureReceiptView["phase"],
-    complete: root.complete === true && phase === "COMPLETED", requestedBy: text(root.requestedBy, "requesting principal", 255),
-    requestedAt: text(root.requestedAt, "requested at", 64), completedAt: optionalText(root.completedAt, "completed at"), items, totalRemoved,
+    complete, requestedBy: text(root.requestedBy, "requesting principal", 255),
+    requestedAt, completedAt, items, totalRemoved,
   };
 }
 

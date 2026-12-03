@@ -121,9 +121,9 @@ class MediaDevErasureJourneyIT {
             String projectId = project.path("project").path("projectId").asString();
             String head = project.path("initialRevision").path("revisionId").asString();
             head = host.ownerPost("/dev/v1/projects/" + projectId + "/timelines", Map.of("expectedHeadRevisionId", head,
-                    "timelineId", "timeline-main"), 201).path("revision").path("revisionId").asString();
+                    "timelineId", "timeline-main", "requestId", "j26-create-timeline-" + host.run), 201).path("revision").path("revisionId").asString();
             head = host.ownerPost("/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
-                    "expectedHeadRevisionId", head, "edits", List.of(
+                    "expectedHeadRevisionId", head, "requestId", "j26-edit-timeline-" + host.run, "edits", List.of(
                     Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                     Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main", "trackKind", "VIDEO", "order", 0),
                     Map.of("type", "putClip", "clip", clip("clip-still", "video-main", pngId, pngVersion, 264)),
@@ -222,7 +222,6 @@ class MediaDevErasureJourneyIT {
             HttpResponse<String> stillReadable = host.owner("GET", "/dev/v1/artifacts/" + rootId
                     + "/content?versionId=" + rootVersion, null, Map.of("If-Match", "sha256:" + rootSha));
             assertThat(stillReadable.statusCode()).as("revoked rights do not erase the bytes").isEqualTo(200);
-
             // 10. Erase. The receipt names kinds, counts and digests - never content.
             HttpResponse<String> erasedResponse = host.owner("POST", "/dev/v1/erasures", eraseBody);
             assertThat(erasedResponse.statusCode()).as(erasedResponse.body()).isEqualTo(201);
@@ -298,7 +297,9 @@ class MediaDevErasureJourneyIT {
         assertThat(delivered).doesNotExist();
         // HTTP: every artifact-bearing route answers a typed 410 (or 404), never bytes.
         for (String id : tree) {
-            HttpResponse<String> content = host.owner("GET", "/dev/v1/artifacts/" + id + "/content", null, Map.of("If-Match", "\"sha256:" + before.sha256.get(id) + "\""));
+            HttpResponse<String> content = host.owner("GET", "/dev/v1/artifacts/" + id
+                    + "/content?versionId=" + before.versionIds.get(id), null,
+                    Map.of("If-Match", "sha256:" + before.sha256.get(id)));
             assertThat(content.statusCode()).as(id).isEqualTo(410);
             assertThat(content.body()).contains("ARTIFACT_ERASED");
         }
@@ -343,7 +344,11 @@ class MediaDevErasureJourneyIT {
             String firstSha = synth.path("artifact").path("sha256").asString();
             Inventory before = host.inventory(List.of(firstId));
             assertThat(before.objectKeys).hasSize(1);
-            assertThat(host.spoolFilesWithDigest(sha256Of(firstSha))).isNotEmpty();
+            Path ownedSpool = host.spoolFilesWithDigest(sha256Of(firstSha)).getFirst();
+            String foreignSpoolKey = sha256(("foreign-tenant" + "\u0000" + host.owner + "\u0000"
+                    + "tts-crash-a-" + host.run).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            Path foreignSpool = ownedSpool.resolveSibling(foreignSpoolKey + ".wav");
+            Files.copy(ownedSpool, foreignSpool);
             try {
                 host.owner("POST", "/dev/v1/erasures", erase("crash-a-" + host.run, firstId, 1));
             } catch (java.io.IOException expectedConnectionLoss) {
@@ -366,11 +371,14 @@ class MediaDevErasureJourneyIT {
             assertThat(receipt.path("phase").asString()).isEqualTo("COMPLETED");
             assertThat(host.operationState("crash-a-" + host.run)).isEqualTo("COMPLETED");
             assertThat(host.s3Exists(before.objectKeys.get(firstId))).isFalse();
-            assertThat(host.spoolFilesWithDigest(sha256Of(firstSha))).isEmpty();
+            assertThat(ownedSpool).doesNotExist();
+            assertThat(host.spoolFilesWithDigest(sha256Of(firstSha))).containsExactly(foreignSpool);
             Set<String> kinds = new java.util.TreeSet<>();
             for (JsonNode item : receipt.path("items")) kinds.add(item.path("kind").asString());
             assertThat(kinds).contains("SYNTHESIZED_AUDIO", "S3_OBJECT", "LOCAL_SPOOL_ENTRY", "REQUEST_LEDGER_ROW");
-            assertThat(host.owner("GET", "/dev/v1/artifacts/" + firstId + "/content", null, Map.of("If-Match", "\"sha256:" + firstSha + "\"")).statusCode()).isEqualTo(410);
+            assertThat(host.owner("GET", "/dev/v1/artifacts/" + firstId + "/content?versionId="
+                    + before.versionIds.get(firstId), null,
+                    Map.of("If-Match", "sha256:" + firstSha)).statusCode()).isEqualTo(410);
             HttpResponse<String> replay = host.owner("POST", "/dev/v1/speech/syntheses", Map.of("requestId", "tts-crash-a-" + host.run,
                     "text", "Crash test sentence one.", "voice", "af_heart", "locale", "en"));
             assertThat(replay.statusCode()).as(replay.body()).isEqualTo(410);
@@ -454,6 +462,7 @@ class MediaDevErasureJourneyIT {
     private static final class Inventory {
         final Map<String, String> objectKeys = new LinkedHashMap<>();
         final Map<String, String> sha256 = new LinkedHashMap<>();
+        final Map<String, String> versionIds = new LinkedHashMap<>();
         int artifactRows, lineageRows, deliveryRows, reviewRows, uploadSessionRows, tombstones;
         int completedLedgerRows, erasedLedgerRows, completedLedgerRowsReferencing;
     }
@@ -622,12 +631,13 @@ class MediaDevErasureJourneyIT {
             Inventory inventory = new Inventory();
             String in = ids.stream().map(id -> "'" + id + "'").collect(Collectors.joining(","));
             try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
-                try (var rows = connection.createStatement().executeQuery("SELECT artifact_id,object_reference,sha256 FROM media_artifacts WHERE tenant_id='"
+                try (var rows = connection.createStatement().executeQuery("SELECT artifact_id,object_reference,sha256,version_id FROM media_artifacts WHERE tenant_id='"
                         + tenant + "' AND artifact_id IN (" + in + ")")) {
                     while (rows.next()) {
                         inventory.artifactRows++;
                         inventory.objectKeys.put(rows.getString(1), rows.getString(2).substring(("s3://" + bucket + "/").length()));
                         inventory.sha256.put(rows.getString(1), rows.getString(3));
+                        inventory.versionIds.put(rows.getString(1), rows.getString(4));
                     }
                 }
                 inventory.lineageRows = scalar(connection, "SELECT count(*) FROM media_artifact_lineage WHERE tenant_id='" + tenant

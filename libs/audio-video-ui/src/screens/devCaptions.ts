@@ -96,7 +96,7 @@ export function isOpaqueArtifactVersionId(value: string): boolean {
 }
 
 /** Strictly validates the host's caption view; never trusts shape. */
-export function parseCaptionVersion(body: unknown): DevCaptionVersion {
+export function parseCaptionVersion(body: unknown, correction?: DevCaptionCorrectionRequest): DevCaptionVersion {
   const view = record(body, "body");
   if (view.scope !== "DEV_ONLY" || view.schema !== "media.dev.caption-version.v1") throw invalid("schema");
   const artifact = record(view.artifact, "artifact");
@@ -121,8 +121,15 @@ export function parseCaptionVersion(body: unknown): DevCaptionVersion {
     return { startMillis, endMillis, text: text(cue.text, `cues[${index}].text`) };
   });
   const lineage = record(view.lineage, "lineage");
+  if (correction && (lineage.requestId !== correction.requestId || !sameCues(cues, correction.cues))) {
+    throw invalid("correction request identity or cues");
+  }
   const review = record(view.review, "review");
   if (review.establishesApproval !== false) throw invalid("review.establishesApproval");
+  const reviewCaseId = typeof review.reviewCaseId === "string" ? review.reviewCaseId : null;
+  const latestDecision = typeof review.latestDecision === "string" ? review.latestDecision : null;
+  const currentness = typeof review.currentness === "string" ? review.currentness : null;
+  const reviewAvailable = review.available === true;
   const edit = lineage.edit === undefined ? null : record(lineage.edit, "lineage.edit");
   const num = (value: unknown): number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
   const source = lineage.source === undefined ? null : record(lineage.source, "lineage.source");
@@ -135,11 +142,13 @@ export function parseCaptionVersion(body: unknown): DevCaptionVersion {
     edit: edit ? { textChanged: num(edit.textChanged), timingChanged: num(edit.timingChanged), added: num(edit.added), removed: num(edit.removed) } : null,
     sourceArtifactId: source && typeof source.artifactId === "string" ? source.artifactId : null,
     review: {
-      available: review.available === true,
-      reviewCaseId: typeof review.reviewCaseId === "string" ? review.reviewCaseId : null,
-      latestDecision: typeof review.latestDecision === "string" ? review.latestDecision : null,
-      currentness: typeof review.currentness === "string" ? review.currentness : null,
-      acceptedByAssignedReviewer: review.acceptedByAssignedReviewer === true,
+      available: reviewAvailable,
+      reviewCaseId,
+      latestDecision,
+      currentness,
+      acceptedByAssignedReviewer: reviewAvailable && review.caseExists === true
+        && reviewCaseId !== null && isOpaqueId(reviewCaseId) && latestDecision === "ACCEPT"
+        && currentness === "CURRENT" && review.acceptedByAssignedReviewer === true,
     },
     replayed: view.replayed === true,
   };

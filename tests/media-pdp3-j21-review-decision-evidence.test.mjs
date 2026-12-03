@@ -112,3 +112,41 @@ test("J21 keeps exact-version review request receipt separate from current appro
   assert.match(journey.terminalSuccess, /request receipt alone is not approval/u);
   assert.match(journey.terminalSuccess, /no owner approval, runtime result, or delivery is asserted/u);
 });
+
+
+test("J21 serializes a project-backed output decision with its producing project head", () => {
+  const binding = decisionRequest.projectBackedOutputReviewBinding;
+  assert.equal(binding.runtimeAdmission, "NOT_ADMITTED");
+  assert.deepEqual(binding.lineageAuthority.exactOutputTuple, ["tenantId", "artifactId", "versionId"]);
+  assert.deepEqual(binding.lineageAuthority.exactProducingRevisionTuple, ["tenantId", "projectId", "revisionId"]);
+  const domain = parse(readFileSync(".product-experience/pdp-1-domain-data/domain-objects.yaml", "utf8"));
+  const jobPlan = domain.ownerTypedIdentityContracts.relationshipBindings.find(({ id }) => id === "media.identity-link.job-plan");
+  assert.equal(jobPlan.sourceRefField, "ProcessingJob.resolvedPlanRef");
+  assert.match(binding.lineageAuthority.jobPlanLinkRef, new RegExp(`${jobPlan.id}$`, "u"));
+  assert.match(binding.lineageAuthority.rule, /single producing job.*?immutable accepted plan reference/su);
+  assert.match(binding.transaction.rule, /one atomic boundary/u);
+  assert.match(binding.transaction.rule, /must not advance the project head/u);
+  assert.equal(binding.transaction.expectedHeadRevision, "producing ProjectRevision.revisionId");
+  assert.match(binding.transaction.headMoved, /^STALE;/u);
+  assert.match(binding.transaction.unavailable, /^UNKNOWN;/u);
+  assert.ok(binding.requestRecovery.fingerprintMaterial.includes("expectedCaseRevision"));
+  assert.match(binding.requestRecovery.rule, /original receipt without a second\s+append/u);
+  assert.match(binding.requestRecovery.rule, /A changed fingerprint conflicts/u);
+  assert.ok(binding.negativeAcceptanceCases.includes("missing-ambiguous-or-cross-tenant-producing-lineage"));
+  assert.ok(binding.negativeAcceptanceCases.includes("replay-after-authority-loss-must-not-disclose"));
+  assert.match(binding.approvalBoundary, /independent exact-version observation remains required/u);
+  const reviewer = binding.reviewerAuthority;
+  assert.deepEqual(reviewer.exactScope, [
+    "trustedTenantId", "authenticatedReviewerPrincipalId", "reviewCaseId", "declaredScopeRef",
+    "exactOutputTuple", "exactProducingRevisionTuple",
+  ]);
+  assert.match(reviewer.appendBoundary, /currentAuthorityDecision for the actual authenticated reviewer/u);
+  assert.match(reviewer.appendBoundary, /perform no append/u);
+  assert.match(reviewer.lineageReadBoundary, /cannot satisfy the reviewer's current\s+authority/u);
+  assert.match(reviewer.receiptDisclosure, /response excludes the producing tuple/u);
+  assert.equal(reviewer.unresolvedAuthority, "UNKNOWN");
+  assert.ok(reviewer.negativeAcceptanceCases.includes("producer-principal-or-source-use-decision-substituted-for-reviewer"));
+
+  assert.equal(evidence.operationResultBindings[0].projectBackedOutputReviewBindingRef,
+    evidence.operationResultBindings[0].operationContractRef + "/projectBackedOutputReviewBinding");
+});

@@ -163,6 +163,16 @@ class PcmStemMixerTest {
     }
 
     @Test
+    void optimized_peak_scan_preserves_exact_edge_measurements_and_master_bytes() {
+        short[] samples = {16_000, -15_000, 19_000, 7_000, -19_000, 22_000, 9_000, -18_000};
+        MixResult result = mix(List.of(synthetic("mixed-edges-v1", pcm(samples), 4, 1.5f, 0.0f)), 4, 0.55f);
+
+        assertThat(result.estimatedTruePeakBeforeCeiling()).isEqualTo(0x1.16c38ebb2098ap0);
+        assertThat(result.estimatedTruePeakAfterCeiling()).isEqualTo(0x1.e6e01816c28aep-2);
+        assertThat(result.wavSha256()).isEqualTo("14fc7b0a412f97ea474e7bdcd85929c416f9730a538ecacc91d70149033452eb");
+    }
+
+    @Test
     void limits_phase_shifted_inter_sample_overshoot_without_claiming_certified_true_peak() {
         // A phase-shifted quarter-cycle tone has sample values below its reconstructed
         // inter-sample crest. This exercises the bounded 4x estimate, not a standards

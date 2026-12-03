@@ -14,7 +14,6 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Standalone gRPC server for Speech-to-Text.
@@ -65,11 +64,10 @@ public final class SttGrpcServer extends AudioVideoGrpcServerBase {
     }
 
     static AudioVideoHealthService readinessService(ProductionSttGrpcService service) {
-        AudioVideoHealthService readiness = new AudioVideoHealthService(
+        AudioVideoHealthService readiness = AudioVideoHealthService.withRequiredChecks(
                 "stt-service",
                 MetricsCollectorFactory.create(new SimpleMeterRegistry()),
-                Set.of("provider"));
-        readiness.registerCheck("provider", service::isProviderReady);
+                Map.of("provider", service::isProviderReady));
         service.setReadinessProbe(readiness::isServing);
         return readiness;
     }
@@ -102,17 +100,6 @@ public final class SttGrpcServer extends AudioVideoGrpcServerBase {
     }
 
     static int parsePort(String configured) {
-        int port;
-        try {
-            port = configured == null || configured.isBlank()
-                    ? DEFAULT_PORT
-                    : Integer.parseInt(configured.trim());
-        } catch (NumberFormatException failure) {
-            throw new IllegalArgumentException("STT_GRPC_PORT must be an integer", failure);
-        }
-        if (port < 1 || port > 65_535) {
-            throw new IllegalArgumentException("STT_GRPC_PORT must be between 1 and 65535");
-        }
-        return port;
+        return parseConfiguredPort(configured, "STT_GRPC_PORT", DEFAULT_PORT);
     }
 }

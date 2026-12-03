@@ -585,7 +585,7 @@ class MediaDeliveryEngineTest {
 
         f.destination.omitFinalReceipt = false;
         MediaDeliveryEngine restarted = new MediaDeliveryEngine(f.authorization, f.destination, () -> NOW, f.operations);
-        DeliveryResult reconciled = restarted.reconcileAndResume(request);
+        DeliveryResult reconciled = restarted.reconcileOnly(request);
 
         assertThat(reconciled.status()).isEqualTo(Status.DESTINATION_CONFIRMED);
         assertThat(reconciled.acknowledgedBytes()).isEqualTo(request.artifact().size());
@@ -807,6 +807,31 @@ class MediaDeliveryEngineTest {
                 .isEqualTo(DeliveryException.Code.AUTHORIZATION_DENIED);
         assertThat(f.engine.find(request.tenantId(), request.requestId()).orElseThrow().status()).isEqualTo(Status.REVOKED);
         assertThat(f.destination.sendCount).isZero();
+    }
+
+    @Test
+    void readOnlyReconciliationNeverDispatchesQueuedOrResumesAnIncompleteTransfer() {
+        Fixture queuedFixture = new Fixture();
+        ExportRequest queued = queuedFixture.request(bytes(32));
+        assertThat(queuedFixture.engine.enqueue(queued).status()).isEqualTo(Status.QUEUED);
+        assertThat(queuedFixture.engine.reconcileOnly(queued).status()).isEqualTo(Status.QUEUED);
+        assertThat(queuedFixture.destination.sendCount).isZero();
+
+        Fixture partial = new Fixture();
+        partial.destination.loseFirstAckAfterAccept = true;
+        ExportRequest request = partial.request(bytes(CHUNK_BYTES + 7));
+        assertThat(partial.engine.export(request).status()).isEqualTo(Status.OUTCOME_UNKNOWN);
+        assertThat(partial.destination.offsets).containsExactly(0);
+
+        DeliveryResult observed = partial.engine.reconcileOnly(request);
+        assertThat(observed.status()).isEqualTo(Status.OUTCOME_UNKNOWN);
+        assertThat(observed.acknowledgedBytes()).isEqualTo(CHUNK_BYTES);
+        assertThat(observed.destinationReceiptRef()).isEmpty();
+        assertThat(partial.destination.offsets).containsExactly(0);
+        assertThat(partial.engine.find(request.tenantId(), request.requestId())).contains(observed);
+
+        assertThat(partial.engine.reconcileAndResume(request).status()).isEqualTo(Status.DESTINATION_CONFIRMED);
+        assertThat(partial.destination.offsets).containsExactly(0, CHUNK_BYTES);
     }
 
     @Test

@@ -142,7 +142,7 @@ class MediaDevSpatialInteractiveIT {
             assertThat(schemaRows(host, "media.dev.spatial-export.v1")).isZero();
 
             // ---- the real export, with a declared initial view (a fractional pose)
-            Map<String, Object> view = Map.of("yawDegrees", 30.5, "pitchDegrees", -15.25, "rollDegrees", 0);
+            Map<String, Object> view = Map.of("yawDegrees", 179.999999, "pitchDegrees", -15.25, "rollDegrees", 0);
             Map<String, Object> body = exportBody("j28-export", source, version, "EQUIRECTANGULAR", "MONO", view);
             HttpResponse<String> created = host.owner("POST", "/dev/v1/spatial/exports", body);
             assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
@@ -167,7 +167,7 @@ class MediaDevSpatialInteractiveIT {
             }
             assertThat(spherical).as("Spherical Mapping side data").isNotNull();
             assertThat(spherical.path("projection").asString()).isEqualTo("equirectangular");
-            assertThat(spherical.path("yaw").asInt()).as("whole degrees as ffprobe prints them").isEqualTo(30);
+            assertThat(Math.abs(spherical.path("yaw").asInt())).as("FFprobe reports the yaw seam").isEqualTo(180);
             assertThat(spherical.path("pitch").asInt()).isEqualTo(-15);
             assertThat(spherical.path("roll").asInt()).isZero();
             assertThat(stereoSide).as("Stereo 3D side data").isNotNull();
@@ -175,7 +175,7 @@ class MediaDevSpatialInteractiveIT {
             // an independent walk of the raw boxes: exact 16.16 pose, full-sphere bounds, mono
             int prhd = indexOf(exportBytes, "prhd");
             ByteBuffer pose = ByteBuffer.wrap(exportBytes, prhd + 8, 12);
-            assertThat(pose.getInt()).isEqualTo((int) Math.round(30.5 * 65536));
+            assertThat(pose.getInt()).isEqualTo(180 * 65536);
             assertThat(pose.getInt()).isEqualTo((int) Math.round(-15.25 * 65536));
             assertThat(pose.getInt()).isZero();
             int equi = indexOf(exportBytes, "equi");
@@ -196,7 +196,7 @@ class MediaDevSpatialInteractiveIT {
             assertThat(lineage.path("source").path("artifactId").asString()).isEqualTo(source);
             assertThat(lineage.path("rightsDecision").path("verdict").asString()).isEqualTo("ADMITTED");
             assertThat(lineage.path("declaration").path("declaredBy").asString()).isEqualTo(host.owner);
-            assertThat(lineage.path("verification").path("sideData").path("yawFixed1616").asInt()).isEqualTo((int) Math.round(30.5 * 65536));
+            assertThat(lineage.path("verification").path("sideData").path("yawFixed1616").asInt()).isEqualTo(180 * 65536);
             assertThat(lineage.path("verification").path("timeline").path("ptsEqualInstants").asBoolean()).isTrue();
             assertThat(lineage.path("claims").path("spatialMetadata").asString()).isEqualTo("USER_DECLARED_EQUIRECTANGULAR_GEOMETRY_CHECKED");
 
@@ -218,7 +218,7 @@ class MediaDevSpatialInteractiveIT {
                 BufferedImage awayPng = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode(away.path("pngBase64").asString())));
                 assertThat(near(awayPng.getRGB(100, 100), marker.rgb(), 40)).as(marker.name() + " is NOT at the centre 40 degrees away").isFalse();
                 assertThat(shown.path("fileMetadata").path("projection").asString()).isEqualTo("equirectangular");
-                assertThat(shown.path("fileMetadata").path("yawDegrees").asDouble()).isEqualTo(30.5);
+                assertThat(shown.path("fileMetadata").path("yawDegrees").asDouble()).isEqualTo(180.0);
             }
             // timestamps: the red marker exists only from frame 10
             Marker red = MARKERS.get(0);
@@ -253,7 +253,7 @@ class MediaDevSpatialInteractiveIT {
             assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
             assertThat(JSON.readTree(replay.body()).path("exportId").asString()).isEqualTo(exportId);
             assertThat(JSON.readTree(replay.body()).path("lineage").path("verification").path("sideData").path("yawFixed1616").asInt())
-                    .isEqualTo((int) Math.round(30.5 * 65536));
+                    .isEqualTo(180 * 65536);
             HttpResponse<String> conflict = host.owner("POST", "/dev/v1/spatial/exports", exportBody("j28-export", source, version,
                     "EQUIRECTANGULAR", "MONO", Map.of("yawDegrees", 1)));
             assertThat(conflict.statusCode()).as(conflict.body()).isEqualTo(409);
@@ -281,6 +281,20 @@ class MediaDevSpatialInteractiveIT {
             assertThat(host.other("GET", "/dev/v1/spatial/exports/" + exportId, null).statusCode()).isEqualTo(404);
             assertThat(host.foreignTenant("GET", "/dev/v1/spatial/exports/" + exportId, null).statusCode()).isEqualTo(404);
 
+            Path browserConfig = host.work.resolve("spatial-browser-config.json");
+            Files.writeString(browserConfig, JSON.writeValueAsString(Map.of(
+                    "hostPort", host.port, "token", host.ownerToken(), "exportId", exportId,
+                    "version", exportVersion, "sha256", digest, "expectedYaw", 180,
+                    "frameTime", Double.parseDouble(sourcePts.get(15)) + 0.01,
+                    "markers", MARKERS.stream().map(marker -> Map.of("name", marker.name(),
+                            "yaw", marker.yaw(), "pitch", marker.pitch(), "rgb", marker.rgb())).toList())));
+            JsonNode browser = runBrowser(browserConfig, host.work.resolve("spatial-browser.log"),
+                    "dev-spatial-preview-live-browser.mjs", "MEDIA_DEV_SPATIAL_CONFIG");
+            Files.deleteIfExists(browserConfig);
+            assertThat(browser.path("orientationMarkers").asInt()).isEqualTo(MARKERS.size());
+            assertThat(browser.path("exactVersion").asString()).isEqualTo(exportVersion);
+            System.out.println("J28_360_BROWSER_EVENT " + browser);
+
             // ---- revocation: the source loses its rights, the replay, the readback and the viewer all refuse
             host.ownerPost("/dev/v1/rights/attestations/" + attestation + "/revoke", Map.of("reason", "TEST: revoked"), 200);
             HttpResponse<String> revokedReplay = host.owner("POST", "/dev/v1/spatial/exports", body);
@@ -288,6 +302,25 @@ class MediaDevSpatialInteractiveIT {
             assertThat(revokedReplay.body()).contains("RIGHTS_REVOKED");
             assertThat(host.owner("GET", "/dev/v1/spatial/exports/" + exportId, null).statusCode()).isEqualTo(403);
             assertThat(viewportResponse(host, exportId, exportVersion, 0, 0, 0, 90, 64, 64).statusCode()).isEqualTo(403);
+
+            // Physical erasure must also remove the exact content URL that the player obtained before revocation.
+            JsonNode erasurePlan = host.ownerGet("/dev/v1/erasure-plans/" + source, 200);
+            List<String> erasedIds = new ArrayList<>();
+            erasurePlan.path("artifacts").forEach(artifact -> erasedIds.add(artifact.path("artifactId").asString()));
+            assertThat(erasedIds).contains(source, exportId);
+            host.ownerPost("/dev/v1/erasures", Map.of("erasureId", "j28-erase-" + host.run,
+                    "artifactId", source, "confirm", true,
+                    "expectedArtifactCount", erasurePlan.path("artifacts").size()), 201);
+            host.restart();
+            HttpResponse<byte[]> erasedDownload = downloadExactSpatialExport(host, downloadPath, digest, host.ownerToken());
+            assertThat(erasedDownload.statusCode()).isEqualTo(410);
+            assertThat(JSON.readTree(erasedDownload.body()).path("error").path("code").asString())
+                    .isEqualTo("ARTIFACT_ERASED");
+            assertThat(host.owner("GET", "/dev/v1/spatial/exports/" + exportId, null).statusCode()).isEqualTo(404);
+            HttpResponse<String> erasedReplay = host.owner("POST", "/dev/v1/spatial/exports", body);
+            assertThat(erasedReplay.statusCode()).as(erasedReplay.body()).isEqualTo(404);
+            assertThat(erasedReplay.body()).contains("SOURCE_VERSION_NOT_FOUND");
+            assertThat(schemaRows(host, "media.dev.spatial-export.v1")).isZero();
             host.passed = true;
         }
     }
@@ -342,6 +375,31 @@ class MediaDevSpatialInteractiveIT {
             Map<String, Object> nodeEnd = node("end", "The end", ids.get("end"), versions.get("end"), null, null);
             Map<String, Object> curated = Map.of("kind", "CURATED", "curationNote", "Assembled by the test author for the browser journey");
             Map<String, Object> request = demo("j28-demo", "Branching demo", "intro", curated, nodeIntro, nodeLeft, nodeRight, nodeEnd);
+
+            // A valid primary track cannot hide a corrupt alternate track in the exported original bytes.
+            Path multiAudio = gen.resolve("two-audio-tracks.mp4");
+            run(ffmpeg(), "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=32x32:r=5:d=1",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                    "-f", "lavfi", "-i", "sine=frequency=880:duration=1",
+                    "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-c:a", "aac", multiAudio.toString());
+            Path corruptAlternate = gen.resolve("corrupt-alternate-audio.mp4");
+            run(ffmpeg(), "-nostdin", "-v", "error", "-i", multiAudio.toString(), "-map", "0",
+                    "-c", "copy", "-bsf:a:1", "noise=amount=1", corruptAlternate.toString());
+            // FFmpeg's default mapping succeeds because it selects the undamaged default audio stream.
+            run(ffmpeg(), "-nostdin", "-v", "error", "-xerror", "-i", corruptAlternate.toString(), "-f", "null", "-");
+            byte[] corruptBytes = Files.readAllBytes(corruptAlternate);
+            String corruptId = host.upload("corrupt-alternate-audio.mp4", "video/mp4", corruptBytes);
+            host.attest(corruptId, corruptBytes);
+            String corruptVersion = storedArtifact(POSTGRES, host.tenant, host.owner, corruptId).versionId();
+            long beforeCorrupt = schemaRows(host, "media.dev.interactive-demo.v1");
+            HttpResponse<String> corrupt = host.owner("POST", "/dev/v1/interactive-demos",
+                    demo("j28-corrupt-alternate", "Corrupt alternate track", "intro", curated,
+                            node("intro", "Intro", corruptId, corruptVersion, null, null)));
+            assertThat(corrupt.statusCode()).as(corrupt.body()).isIn(422, 503);
+            // FFmpeg builds expose fatal decoder errors through different exit codes.
+            assertThat(JSON.readTree(corrupt.body()).path("error").path("code").asString())
+                    .isIn("SOURCE_VIDEO_UNDECODABLE", "VIDEO_OUTCOME_UNKNOWN");
+            assertThat(schemaRows(host, "media.dev.interactive-demo.v1")).isEqualTo(beforeCorrupt);
 
             // ---- status; invalid graphs are 422 with a path, before anything else is looked up
             assertThat(host.ownerGet("/dev/v1/interactive-demos/status", 200).path("graph").path("maxNodes").asInt()).isEqualTo(32);
@@ -489,6 +547,9 @@ class MediaDevSpatialInteractiveIT {
             Files.write(rightAsset, tampered);
             Path staleCaption = copyTree(good, host.work.resolve("pkg-stale-caption"));
             replaceInFiles(staleCaption, List.of("index.html", "manifest.json"), "\"forVideoSha256\":\"" + introSha + "\"", "\"forVideoSha256\":\"" + rightSha + "\"");
+            Path duplicateChoice = copyTree(good, host.work.resolve("pkg-duplicate-choice"));
+            replaceInFiles(duplicateChoice, List.of("index.html", "manifest.json"),
+                    "\"id\":\"right\",\"label\":\"Take the right path\"", "\"id\":\"left\",\"label\":\"Take the right path\"");
             Path offPackage = copyTree(good, host.work.resolve("pkg-off-package"));
             replaceInFiles(offPackage, List.of("index.html", "manifest.json"), "\"path\":\"assets/" + leftSha + ".webm\"",
                     "\"path\":\"ATTACKER_ORIGIN/assets/" + leftSha + ".webm\"");
@@ -501,6 +562,7 @@ class MediaDevSpatialInteractiveIT {
             packages.put("good", good.toString());
             packages.put("staleAsset", staleAsset.toString());
             packages.put("staleCaption", staleCaption.toString());
+            packages.put("duplicateChoice", duplicateChoice.toString());
             packages.put("offPackage", offPackage.toString());
             packages.put("live", livePkg.toString());
             packages.put("liveClaimTampered", liveClaimTampered.toString());
@@ -735,12 +797,16 @@ class MediaDevSpatialInteractiveIT {
     }
 
     private static JsonNode runBrowser(Path config, Path log) throws Exception {
+        return runBrowser(config, log, "dev-interactive-demo-live-browser.mjs", "MEDIA_DEV_DEMO_CONFIG");
+    }
+
+    private static JsonNode runBrowser(Path config, Path log, String scriptName, String configKey) throws Exception {
         Path repoRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         while (!Files.isRegularFile(repoRoot.resolve("scripts/media-dev-identity-token.mjs"))) {
             repoRoot = repoRoot.getParent();
             if (repoRoot == null) throw new AssertionError("Could not locate the Media repository root");
         }
-        Path script = repoRoot.resolve("apps/media-experience-explorer/test/dev-interactive-demo-live-browser.mjs");
+        Path script = repoRoot.resolve("apps/media-experience-explorer/test").resolve(scriptName);
         assertThat(script).isRegularFile();
         Path playwright = null;
         for (String candidate : List.of("node_modules/playwright/index.mjs", "apps/media-experience-explorer/node_modules/playwright/index.mjs")) {
@@ -750,7 +816,7 @@ class MediaDevSpatialInteractiveIT {
         ProcessBuilder builder = new ProcessBuilder("node", script.toString());
         builder.directory(repoRoot.toFile());
         builder.redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()));
-        builder.environment().put("MEDIA_DEV_DEMO_CONFIG", config.toString());
+        builder.environment().put(configKey, config.toString());
         builder.environment().put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwright.toString());
         Process process = builder.start();
         try {

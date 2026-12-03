@@ -43,20 +43,26 @@ export function JobRecoveryScreen({ job, canonicalJobReadClient, ...flow }: JobR
   React.useEffect(() => {
     dispatchGuard.observeReconciliations(flow.data.actionReconciliations ?? []);
   }, [dispatchGuard, flow.data.actionReconciliations]);
-  const guardedActions = flow.actions?.map((action) => dispatchGuard.isInFlight(action.id)
-    ? { ...action, enabled: false, disabledReason: "This request has not been reconciled by the owner; check the same job before retrying." }
-    : action);
   const initialReadState: CanonicalJobReadState = canonicalJobReadClient ? { state: "READY" } : { state: "NOT_ADMITTED" };
   const [readStateRecord, setReadStateRecord] = React.useState<{
     readonly jobId: string;
     readonly reader: CanonicalJobReadClient | undefined;
     readonly value: CanonicalJobReadState;
+    readonly lastObserved?: CanonicalProcessingJob;
   }>({ jobId: job.jobId, reader: canonicalJobReadClient, value: initialReadState });
   const activeRead = React.useRef<AbortController | undefined>(undefined);
-  const readState = readStateRecord.jobId === job.jobId && readStateRecord.reader === canonicalJobReadClient
-    ? readStateRecord.value
-    : initialReadState;
-  const setReadState = (value: CanonicalJobReadState): void => setReadStateRecord({ jobId: job.jobId, reader: canonicalJobReadClient, value });
+  const sameReadScope = (record: typeof readStateRecord): boolean =>
+    record.jobId === job.jobId && record.reader === canonicalJobReadClient;
+  const readState = sameReadScope(readStateRecord) ? readStateRecord.value : initialReadState;
+  const lastObserved = sameReadScope(readStateRecord) ? readStateRecord.lastObserved : undefined;
+  const setReadState = (value: CanonicalJobReadState): void => setReadStateRecord((prior) => {
+    const observed = value.state === "OBSERVED" ? value.job : sameReadScope(prior) ? prior.lastObserved : undefined;
+    return { jobId: job.jobId, reader: canonicalJobReadClient, value, ...(observed ? { lastObserved: observed } : {}) };
+  });
+  const guardedActions = flow.actions?.map((action) => dispatchGuard.isInFlight(action.id)
+    || (action.id === "media.action.retry-job" && lastObserved?.status === "OUTCOME_UNKNOWN")
+    ? { ...action, enabled: false, disabledReason: "This request has not been reconciled by the owner; check the same job before retrying." }
+    : action);
   React.useEffect(() => {
     activeRead.current?.abort();
     activeRead.current = undefined;
@@ -86,6 +92,11 @@ export function JobRecoveryScreen({ job, canonicalJobReadClient, ...flow }: JobR
         "ACCEPTED", "RUNNING", "OUTCOME_UNKNOWN", "COMPLETED", "FAILED", "CANCELLED",
       ].includes(snapshot.status) || !Number.isSafeInteger(snapshot.version) || snapshot.version < 1) {
         setReadState({ state: "UNKNOWN" });
+        return;
+      }
+      if (lastObserved && (snapshot.version < lastObserved.version
+          || (snapshot.version === lastObserved.version && snapshot.status !== lastObserved.status))) {
+        setReadState({ state: "OBSERVED", job: lastObserved });
         return;
       }
       setReadState({ state: "OBSERVED", job: snapshot });

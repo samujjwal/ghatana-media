@@ -16,22 +16,41 @@ export interface OfflineWorkspacePointer {
 export const OFFLINE_WORKSPACE_KEY = "ghatana-media-dev-offline-workspace-v1";
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 400;
+const id = (value: unknown): value is string => typeof value === "string" && ID.test(value);
+
+function workspacePointer(value: Partial<OfflineWorkspacePointer>): OfflineWorkspacePointer | null {
+  const { principalId, project, timelineIds } = value;
+  if (value.v !== 1 || !text(principalId) || !project || !text(project.tenantId) || !id(project.projectId)
+    || !text(project.workspaceId) || !text(project.ownerPrincipalId) || typeof project.title !== "string"
+    || !id(project.headRevisionId) || !Array.isArray(timelineIds) || !timelineIds.every(id)
+    || new Set(timelineIds).size !== timelineIds.length) return null;
+  return {
+    v: 1, principalId, timelineIds,
+    project: { tenantId: project.tenantId, projectId: project.projectId, workspaceId: project.workspaceId,
+      ownerPrincipalId: project.ownerPrincipalId, title: project.title, headRevisionId: project.headRevisionId },
+  };
+}
 
 export function readOfflineWorkspacePointer(storage: Pick<Storage, "getItem"> | undefined = safeStorage()): OfflineWorkspacePointer | null {
   try {
     const raw = storage?.getItem(OFFLINE_WORKSPACE_KEY);
     if (!raw) return null;
-    const value = JSON.parse(raw) as Partial<OfflineWorkspacePointer>;
-    const project = value.project as Partial<DevProject> | undefined;
-    if (value.v !== 1 || !text(value.principalId) || !project || !text(project.tenantId) || !ID.test(String(project.projectId))
-      || !text(project.workspaceId) || !text(project.ownerPrincipalId) || typeof project.title !== "string"
-      || !ID.test(String(project.headRevisionId)) || !Array.isArray(value.timelineIds) || !value.timelineIds.every((id) => ID.test(String(id)))) return null;
-    return value as OfflineWorkspacePointer;
+    return workspacePointer(JSON.parse(raw) as Partial<OfflineWorkspacePointer>);
   } catch { return null; }
 }
 
 export function writeOfflineWorkspacePointer(pointer: OfflineWorkspacePointer, storage: Pick<Storage, "setItem"> | undefined = safeStorage()): void {
-  try { storage?.setItem(OFFLINE_WORKSPACE_KEY, JSON.stringify(pointer)); } catch { /* storage unavailable: the pointer is a convenience */ }
+  try {
+    const metadata = workspacePointer(pointer);
+    if (metadata) storage?.setItem(OFFLINE_WORKSPACE_KEY, JSON.stringify(metadata));
+  } catch { /* storage unavailable: the pointer is a convenience */ }
+}
+
+/** A mutation receipt can be replayed after the project head has advanced. */
+export function observesOfflineHead(project: DevProject, revision: DevProjectRevision, currentRead: boolean): boolean {
+  return project.tenantId === revision.tenantId && project.projectId === revision.projectId
+    && (currentRead || project.headRevisionId === revision.revisionId
+      || project.headRevisionId === revision.parentRevisionId);
 }
 
 /** The revision stub the offline panel needs (timeline choices and the base head). Contains no timeline content. */

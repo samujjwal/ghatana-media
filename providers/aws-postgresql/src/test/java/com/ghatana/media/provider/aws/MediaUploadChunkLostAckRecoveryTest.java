@@ -88,6 +88,24 @@ class MediaUploadChunkLostAckRecoveryTest {
                 assertThat(objectExists(bucket, chunkKey)).isTrue();
                 assertThat(chunkRowCount(tenant, uploadId)).isEqualTo(1);
                 assertThat(store.upload(tenant, uploadId).orElseThrow().bytesReceived()).isEqualTo(bytes.length);
+                assertThat(store.append(tenant, principal, uploadId, 0, bytes).nextChunkIndex()).isEqualTo(1);
+
+                // Simulate conflicting durable checkpoint evidence without changing the exact chunk manifest.
+                try (var connection = DriverManager.getConnection(
+                             POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                     var update = connection.prepareStatement("""
+                             UPDATE media_upload_sessions SET next_chunk_index=0
+                             WHERE tenant_id=? AND upload_id=?
+                             """)) {
+                    update.setString(1, tenant);
+                    update.setString(2, uploadId);
+                    assertThat(update.executeUpdate()).isEqualTo(1);
+                }
+                assertThatThrownBy(() -> store.append(tenant, principal, uploadId, 0, bytes))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("checkpoint does not cover the exact chunk");
+                assertThat(chunkRowCount(tenant, uploadId)).isEqualTo(1);
+                assertThat(objectExists(bucket, chunkKey)).isTrue();
             }
         } finally {
             deleteBucket(bucket);

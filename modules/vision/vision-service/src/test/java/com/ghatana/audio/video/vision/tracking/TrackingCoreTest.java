@@ -47,6 +47,20 @@ class TrackingCoreTest {
         assertThatThrownBy(() -> VideoTimeline.parse("{\"frames\":[],\"streams\":[{\"width\":1,\"height\":1,"
                 + "\"time_base\":\"1/25\"}]}")).isInstanceOf(VideoTimeline.TimelineException.class);
         assertThatThrownBy(() -> VideoTimeline.parse("not json")).isInstanceOf(VideoTimeline.TimelineException.class);
+        assertThatThrownBy(() -> VideoTimeline.parse(probe("", 10).replace("\"pts\":10", "\"pts\":10.5")))
+                .isInstanceOf(VideoTimeline.TimelineException.class).hasMessageContaining("integer");
+        assertThatThrownBy(() -> VideoTimeline.parse(
+                probe("", 10).replace("\"pts\":10", "\"pts\":9223372036854775808")))
+                .isInstanceOf(VideoTimeline.TimelineException.class).hasMessageContaining("integer");
+    }
+
+    @Test
+    void convertsExactPresentationTimesWithoutIntermediateOverflow() {
+        VideoTimeline largeBase = new VideoTimeline(1, 1, Long.MAX_VALUE, Long.MAX_VALUE, List.of(), false);
+        assertThat(largeBase.ptsMicros(2)).isEqualTo(2_000_000L);
+        assertThatThrownBy(() -> largeBase.ptsMicros(Long.MAX_VALUE))
+                .isInstanceOf(VideoTimeline.TimelineException.class).hasMessageContaining("microsecond range");
+        assertThat(VideoTimeline.parse(probe("", -1)).ptsMicros(-1)).isEqualTo(-98);
     }
 
     @Test

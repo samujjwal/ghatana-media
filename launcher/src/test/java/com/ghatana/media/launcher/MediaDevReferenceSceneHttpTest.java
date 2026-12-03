@@ -320,6 +320,21 @@ class MediaDevReferenceSceneHttpTest {
             assertThat(changed.statusCode()).isEqualTo(409);
             assertThat(object(read(changed.body()).get("error"))).containsEntry("code", "REFERENCE_SCENE_REQUEST_ID_REUSED");
             assertThat(send(base, "GET", RUNS + "/" + runId, null, OWNER, PERMISSIONS).statusCode()).isEqualTo(200);
+            var storedManifest = runtime.artifact(TENANT, OWNER, runId).orElseThrow();
+            var crossedManifest = new LinkedHashMap<>(manifest);
+            var crossedScenes = new ArrayList<Object>(scenesDoc);
+            var crossedScene = new LinkedHashMap<>(object(crossedScenes.getFirst()));
+            crossedScene.put("artifact", object(crossedScenes.get(1)).get("artifact"));
+            crossedScenes.set(0, crossedScene);
+            crossedManifest.put("scenes", crossedScenes);
+            byte[] crossedBytes = JSON.writeValueAsBytes(crossedManifest);
+            var crossedUpload = new UploadRequest(TENANT, OWNER, "crossed-reference-scene.json", "application/json",
+                    crossedBytes.length, MediaDevReferenceSceneImaging.sha256(crossedBytes), "INTERNAL",
+                    Duration.ofMinutes(30), storedManifest.metadata());
+            var crossed = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime)
+                    .register(TENANT, OWNER, crossedUpload, "fixture-crossed-reference-scene", crossedBytes).artifact();
+            assertThat(send(base, "GET", RUNS + "/" + crossed.artifactId(), null, OWNER, PERMISSIONS).statusCode())
+                    .isEqualTo(404);
             assertThat(send(base, "GET", RUNS + "/" + runId, null, OTHER, PERMISSIONS).statusCode()).isEqualTo(404);
             assertThat(send(base, "POST", RUNS + "/" + runId + "/regenerations", "{}", OTHER, PERMISSIONS).statusCode()).isEqualTo(404);
 

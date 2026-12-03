@@ -2,7 +2,7 @@
 // and tampered artifacts. Uses a synthetic set (tiny fake jars); a real set is checked when MEDIA_INSTALL_SET is set.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, cpSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, cpSync, renameSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -77,6 +77,27 @@ test('missing manifest is refused', () => {
 });
 test('missing artifact file is refused', () => {
   const r = build(); rmSync(jarOf(r)); assert.match(verifyInstallSet(r).errors.join('\n'), /missing file/);
+});
+test('source-free verification refuses artifact files and directories linked out of the install set', (t) => {
+  const root = build();
+  const external = mkdtempSync(path.join(tmpdir(), 'media-set-external-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(external, { recursive: true, force: true });
+  });
+  const jar = jarOf(root);
+  const outsideJar = path.join(external, 'copied.jar');
+  renameSync(jar, outsideJar);
+  symlinkSync(outsideJar, jar, 'file');
+  assert.match(verifyInstallSet(root).errors.join('\n'), /jar must name a regular file without symlinks/u);
+
+  rmSync(jar);
+  cpSync(outsideJar, jar);
+  const mavenVersionDirectory = path.dirname(jar);
+  const outsideVersionDirectory = path.join(external, 'version');
+  renameSync(mavenVersionDirectory, outsideVersionDirectory);
+  symlinkSync(outsideVersionDirectory, mavenVersionDirectory, 'junction');
+  assert.match(verifyInstallSet(root).errors.join('\n'), /jar must name a regular file without symlinks/u);
 });
 test('missing required coordinate is refused', () => {
   const r = build(); rewrite(r, (m) => { m.mavenArtifacts.pop(); }); assert.match(verifyInstallSet(r).errors.join('\n'), /missing required artifact/);

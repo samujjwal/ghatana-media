@@ -40,6 +40,36 @@ class MediaRuntimePostgresqlMultimodalRestartTest {
     private record Identity(String tenantId, String parentJobId, String childJobId, String parentRequestId) { }
 
     @Test
+    void restartedLocalSingleChildProvesNoEffectOnlyFromExactCleanup(@TempDir Path tempDir) throws Exception {
+        String runId = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-mm-no-dispatch-" + runId;
+        createBucket(bucket);
+        Identity identity = new Identity("tenant-mm-cleanup-" + runId, "job-mm-cleanup-" + runId,
+                "job-mm-cleanup-child-" + runId, "request-mm-cleanup-" + runId);
+        Map<String, String> environment = environment(bucket);
+        Path seedMarker = tempDir.resolve("no-dispatch-seed.marker");
+        Path seedLog = tempDir.resolve("no-dispatch-seed.log");
+        Process seed = startWorker(environment, "seed-no-dispatch", seedMarker, identity, seedLog);
+        try {
+            awaitMarker(seed, seedMarker, "CHILD_NO_DISPATCH_COMMITTED", seedLog);
+            seed.destroyForcibly();
+            assertThat(seed.waitFor(15, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            if (seed.isAlive()) seed.destroyForcibly().waitFor(15, TimeUnit.SECONDS);
+        }
+        Path observed = tempDir.resolve("no-dispatch-recovery.marker");
+        Path recoveryLog = tempDir.resolve("no-dispatch-recovery.log");
+        Process recovery = startWorker(environment, "recover-no-dispatch", observed, identity, recoveryLog);
+        try {
+            awaitMarker(recovery, observed, "PARENT_NO_EFFECT_PROVEN", recoveryLog);
+            assertThat(recovery.waitFor(15, TimeUnit.SECONDS)).isTrue();
+            assertThat(recovery.exitValue()).isZero();
+        } finally {
+            if (recovery.isAlive()) recovery.destroyForcibly().waitFor(15, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void restartedRuntimeKeepsParentUnknownAndDoesNotReplaySyntheticUnknownChild(@TempDir Path tempDir)
             throws Exception {
         String runId = UUID.randomUUID().toString().replace("-", "");

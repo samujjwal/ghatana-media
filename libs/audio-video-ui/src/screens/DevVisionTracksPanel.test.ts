@@ -19,9 +19,10 @@ beforeEach(() => {
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, writable: true, value: vi.fn((url: string) => { revoked.push(url); }) });
 });
 
-async function fixture(overrides: { sourceSha?: string; lineageSha?: string; documentVersion?: string; outputSha?: string } = {}) {
+async function fixture(overrides: { sourceSha?: string; lineageSha?: string; documentVersion?: string; outputSha?: string; requestId?: string } = {}) {
   const videoSha = await sha256Hex(videoBytes);
   const document = sampleDocument() as Record<string, any>;
+  document.requestId = overrides.requestId ?? document.requestId;
   document.source = { ...document.source, sha256: overrides.sourceSha ?? videoSha, artifactVersionId: overrides.documentVersion ?? VERSION };
   const documentBytes = encode(document);
   const outputSha = await sha256Hex(documentBytes);
@@ -53,7 +54,7 @@ const submit = (): void => { fireEvent.click(screen.getByRole("button", { name: 
 
 describe("DevVisionTracksPanel", () => {
   it("tracks an exact version, verifies both byte streams and shows the overlay with the track list", async () => {
-    const f = await fixture();
+    const f = await fixture({ requestId: "req-fixed" });
     const vision = port(f);
     render(React.createElement(DevVisionTracksPanel, { vision, newRequestId: () => "req-fixed" }));
     fillTrackForm();
@@ -133,7 +134,7 @@ describe("DevVisionTracksPanel", () => {
 
   it("shows nothing when the tracks bytes do not match the registered digest", async () => {
     const f = await fixture({ outputSha: "f".repeat(64) });
-    render(React.createElement(DevVisionTracksPanel, { vision: port(f) }));
+    render(React.createElement(DevVisionTracksPanel, { vision: port(f), newRequestId: () => "req-1" }));
     fillTrackForm();
     submit();
     await waitFor(() => expect(document.getElementById("vision-track-status")!.getAttribute("data-failure")).toBe("CONTENT_DIGEST_MISMATCH"));
@@ -143,7 +144,7 @@ describe("DevVisionTracksPanel", () => {
 
   it("shows nothing when the source video bytes do not match the document's source digest", async () => {
     const f = await fixture({ sourceSha: "c".repeat(64), lineageSha: "c".repeat(64) });
-    render(React.createElement(DevVisionTracksPanel, { vision: port(f) }));
+    render(React.createElement(DevVisionTracksPanel, { vision: port(f), newRequestId: () => "req-1" }));
     fillTrackForm();
     submit();
     await waitFor(() => expect(document.getElementById("vision-track-status")!.getAttribute("data-failure")).toBe("CONTENT_DIGEST_MISMATCH"));
@@ -161,6 +162,26 @@ describe("DevVisionTracksPanel", () => {
     await waitFor(() => expect(document.getElementById("vision-track-status")!.getAttribute("data-failure")).toBe("TRACKS_LINEAGE_MISMATCH"));
     expect(document.getElementById("vision-result")).toBeNull();
     expect(vision.readArtifactContent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { requestId: "req-other", maxFrames: "16" },
+    { requestId: "req-1", maxFrames: "2" },
+  ])("withholds tracking overlays for a different request or frame limit %j", async ({ requestId, maxFrames }) => {
+    const vision = port(await fixture({ requestId }));
+    render(React.createElement(DevVisionTracksPanel, { vision, newRequestId: () => "req-1" }));
+    fillTrackForm();
+    fireEvent.change(screen.getByLabelText("Frames to sample (1 to 64)"), { target: { value: maxFrames } });
+    submit();
+
+    await waitFor(() => expect(document.getElementById("vision-track-status")?.getAttribute("data-failure")).toBe("TRACKS_REQUEST_MISMATCH"));
+    expect(vision.readArtifactContent).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("video")).toBeNull();
+    expect(document.querySelector("svg.vto-overlay")).toBeNull();
+    submit();
+    await waitFor(() => expect(vision.track).toHaveBeenCalledTimes(2));
+    expect(vision.track.mock.calls[1]![0]).toEqual(vision.track.mock.calls[0]![0]);
+    await waitFor(() => expect(document.getElementById("vision-track-status")?.getAttribute("data-failure")).toBe("TRACKS_REQUEST_MISMATCH"));
   });
 
   it("rejects a different reopened output before requesting content", async () => {
@@ -211,7 +232,7 @@ describe("DevVisionTracksPanel", () => {
     submit();
     await waitFor(() => expect(document.getElementById("vision-track-status")!.getAttribute("data-failure")).toBe("CONTENT_UNAVAILABLE"));
     first.unmount();
-    render(React.createElement(DevVisionTracksPanel, { vision: port(f) }));
+    render(React.createElement(DevVisionTracksPanel, { vision: port(f), newRequestId: () => "req-1" }));
     fillTrackForm();
     submit();
     await waitFor(() => expect(created).toHaveLength(1));

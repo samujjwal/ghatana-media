@@ -56,6 +56,9 @@ import java.util.stream.Stream;
  */
 final class MediaDevSimulationRuntime {
     static final String SCHEMA = "media.dev.simulation.v1";
+    private static final List<String> TRACE_COLUMNS = List.of("timeSeconds", "positionXMeters", "positionYMeters",
+            "velocityXMetersPerSecond", "velocityYMetersPerSecond", "accelerationXMetersPerSecondSquared",
+            "accelerationYMetersPerSecondSquared", "speedMetersPerSecond", "totalEnergyJoules");
     static final String RESULT_SCHEMA = "media.dev.simulation-result.v1";
     static final String KIND_RESULT = "SIMULATION_RESULT";
     static final String KIND_PLOT = "SIMULATION_PLOT";
@@ -197,7 +200,8 @@ final class MediaDevSimulationRuntime {
         if (document == null || !RESULT_SCHEMA.equals(document.get("schema"))
                 || !Objects.equals(lineage.get("requestId"), document.get("requestId"))
                 || !Objects.equals(lineage.get("scenarioSha256"), document.get("scenarioSha256"))
-                || !Objects.equals(lineage.get("outcome"), document.get("outcome"))) {
+                || !Objects.equals(lineage.get("outcome"), document.get("outcome"))
+                || !hasExactTraceSummary(document)) {
             throw invalidStoredResult();
         }
         Object storedSiblings = lineage.get("siblings");
@@ -224,9 +228,26 @@ final class MediaDevSimulationRuntime {
         return Optional.of(new Run(resultArtifact, document, plot, video, lineage, true));
     }
 
+    private static boolean hasExactTraceSummary(Map<String, Object> document) {
+        if ("ABSTAINED".equals(document.get("outcome"))) {
+            return !document.containsKey("trace") && !document.containsKey("observables");
+        }
+        if (!"COMPLETED".equals(document.get("outcome")) || !(document.get("trace") instanceof Map<?, ?> trace)
+                || !"SI".equals(trace.get("units")) || !TRACE_COLUMNS.equals(trace.get("columns"))
+                || !(trace.get("rows") instanceof List<?> rows) || rows.isEmpty()
+                || !(rows.getLast() instanceof List<?> last) || last.size() != TRACE_COLUMNS.size()
+                || !(document.get("observables") instanceof Map<?, ?> observables)
+                || observables.size() != TRACE_COLUMNS.size()) return false;
+        for (int index = 0; index < TRACE_COLUMNS.size(); index++) {
+            if (!(last.get(index) instanceof Number value) || !Double.isFinite(value.doubleValue())
+                    || !value.equals(observables.get(TRACE_COLUMNS.get(index)))) return false;
+        }
+        return true;
+    }
+
     private static SimulationRefusedException invalidStoredResult() {
         return new SimulationRefusedException(422, "SIMULATION_RESULT_INVALID",
-                "the stored result does not bind its exact request and output versions", Map.of());
+                "the stored result does not match its request, trace or output versions", Map.of());
     }
 
     private MediaArtifact sibling(String tenantId, String principalId, Map<?, ?> ref, String kind) {
@@ -403,9 +424,7 @@ final class MediaDevSimulationRuntime {
             rows.add(new double[] {s.t(), s.x(), s.y(), s.vx(), s.vy(), s.ax(), s.ay(), s.speed(), s.energy()});
         }
         Map<String, Object> trace = new LinkedHashMap<>();
-        trace.put("columns", List.of("timeSeconds", "positionXMeters", "positionYMeters", "velocityXMetersPerSecond",
-                "velocityYMetersPerSecond", "accelerationXMetersPerSecondSquared", "accelerationYMetersPerSecondSquared",
-                "speedMetersPerSecond", "totalEnergyJoules"));
+        trace.put("columns", TRACE_COLUMNS);
         trace.put("units", "SI");
         trace.put("rows", rows);
         return trace;

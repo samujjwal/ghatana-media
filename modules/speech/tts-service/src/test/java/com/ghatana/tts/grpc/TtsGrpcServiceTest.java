@@ -261,6 +261,25 @@ class TtsGrpcServiceTest {
     }
 
     @Test
+    void unarySynthesisKeepsProviderDeadlineCodeAndWithholdsProviderDetails() {
+        TtsGrpcService admitted = admittedService(() -> true, () -> false);
+        var trailers = new io.grpc.Metadata();
+        var privateKey = io.grpc.Metadata.Key.of("provider-private", io.grpc.Metadata.ASCII_STRING_MARSHALLER);
+        trailers.put(privateKey, "fixture-provider-secret");
+        when(engine.synthesize(anyString(), any())).thenThrow(Status.DEADLINE_EXCEEDED
+                .withDescription("fixture-private-provider-message").asRuntimeException(trailers));
+        CapturingObserver<SynthesizeResponse> observer = new CapturingObserver<>();
+
+        admitted.synthesize(SynthesizeRequest.newBuilder().setText("deadline test").build(), observer);
+
+        assertStatus(observer, Status.Code.DEADLINE_EXCEEDED);
+        assertThat(observer.value).isNull();
+        assertThat(observer.completed).isFalse();
+        assertThat(Status.fromThrowable(observer.error).getDescription()).isEqualTo("TTS synthesis deadline exceeded");
+        assertThat(Status.trailersFromThrowable(observer.error)).isNull();
+    }
+
+    @Test
     void synthesisRejectsEncodedAudioLabeledAsPcmBeforeResponse() {
         TtsGrpcService admitted = admittedService(() -> true, () -> false);
         when(engine.synthesize(anyString(), any())).thenReturn(new AudioData(

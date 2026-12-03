@@ -14,6 +14,9 @@ import {
   type MediaTransportConfig,
 } from "./http-core.js";
 
+import type { CanonicalFinalRenderJobReadback, CanonicalRecorderRenderResult } from "./canonical-operations.js";
+import { MediaDevArtifactMetadataClient } from "./dev-artifact-metadata.js";
+
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const SHA256 = /^[0-9a-f]{64}$/u;
@@ -291,6 +294,8 @@ function parseExport(input: unknown, expected: Partial<DevExportRequest>, httpSt
 /** Loopback-only adapter; keeps these DEV_ONLY operations out of the canonical production client. */
 export class MediaDevOnlyRenderExportClient {
   private readonly transport: MediaHttpTransport;
+  private readonly principalId: string;
+  private readonly metadata: MediaDevArtifactMetadataClient;
 
   public constructor(config: MediaTransportConfig) {
     const endpoint = new URL(config.baseUrl);
@@ -300,9 +305,12 @@ export class MediaDevOnlyRenderExportClient {
     this.transport = new MediaHttpTransport(config);
     const principal = Object.entries(this.transport.callerDefaultHeaders())
       .find(([name]) => name.toLowerCase() === "x-principal-id")?.[1];
-    if (!safeIdentityHeader("principalId", principal)) {
+    const principalId = safeIdentityHeader("principalId", principal);
+    if (!principalId) {
       throw new Error("DEV_ONLY render and export require the caller's X-Principal-Id scope header.");
     }
+    this.principalId = principalId;
+    this.metadata = new MediaDevArtifactMetadataClient(config);
   }
 
   private async mutate<T>(path: string, body: unknown, requestId: string,
@@ -341,16 +349,74 @@ export class MediaDevOnlyRenderExportClient {
   }
 
   /** Reads the exact registered render version, then verifies its byte count, MIME type and SHA-256. */
-  public async readRenderContent(render: DevRenderResult, maxBytes = 64 * 1024 * 1024,
-    signal?: AbortSignal): Promise<Uint8Array> {
+  public async readRenderContent(render: DevRenderResult, maxBytes?: number, signal?: AbortSignal): Promise<Uint8Array> {
+    if (!render?.artifact || render.renderId !== render.artifact.artifactId
+      || !Object.values(RENDER_CONTENT_TYPES).includes(render.artifact.contentType)) {
+      throw new TypeError("Canonical Media DEV_ONLY render artifact identity is invalid.");
+    }
+    return this.readRegisteredContent(render.artifact, maxBytes, signal);
+  }
+
+  public async readRecorderPlayback(
+    readback: CanonicalFinalRenderJobReadback, maxBytes?: number, signal?: AbortSignal,
+  ): Promise<Uint8Array> {
+    return this.readRecorderArtifact(this.requirePublishedRecorderResult(readback), "video/mp4", maxBytes, signal);
+  }
+
+  public async readRecorderCaption(
+    readback: CanonicalFinalRenderJobReadback, maxBytes?: number, signal?: AbortSignal,
+  ): Promise<Uint8Array | undefined> {
+    const companions = this.requirePublishedRecorderResult(readback).companionArtifacts ?? [];
+    if (companions.length === 0) return undefined;
+    const [caption] = companions;
+    if (companions.length !== 1 || caption?.kind !== "CAPTION_WEBVTT_SIDECAR"
+      || caption.tenantId !== this.transport.tenantId || caption.artifactVersionRef.tenantId !== this.transport.tenantId) {
+      throw new TypeError("DEV_ONLY recorder playback requires an exact published caption companion in the caller's scope.");
+    }
+    return this.readRecorderArtifact(caption, "text/vtt", maxBytes, signal);
+  }
+
+  private requirePublishedRecorderResult(readback: CanonicalFinalRenderJobReadback): CanonicalRecorderRenderResult {
+    if (readback?.outcome !== "OBSERVED" || !readback.recorderRenderResult
+      || readback.readObservation.effectFinality !== "PUBLISHED"
+      || readback.readObservation.tenantId !== this.transport.tenantId
+      || readback.readObservation.principalId !== this.principalId) {
+      throw new TypeError("DEV_ONLY recorder playback requires a published render in the caller's scope.");
+    }
+    return readback.recorderRenderResult;
+  }
+
+  private async readRecorderArtifact(
+    output: Pick<CanonicalRecorderRenderResult, "artifactVersionRef" | "contentDigest">,
+    contentType: "video/mp4" | "text/vtt", maxBytes?: number, signal?: AbortSignal,
+  ): Promise<Uint8Array> {
+    const { artifactVersionRef: { artifactId, versionId }, contentDigest } = output;
+    if (!OPAQUE_ID.test(artifactId) || !isOpaqueArtifactVersionId(versionId) || !SHA256.test(contentDigest)) {
+      throw new TypeError("DEV_ONLY recorder playback requires an exact artifact version and content digest.");
+    }
+    const inspection = await this.metadata.inspectArtifactVersion(artifactId, versionId, signal);
+    const { declaredMediaType, declaredByteLength } = inspection.outputs[0].payload;
+    if (declaredMediaType !== contentType) {
+      throw new TypeError(`DEV_ONLY recorder playback requires a published ${contentType} artifact.`);
+    }
+    return this.readRegisteredContent({
+      artifactId, artifactVersionId: versionId, sha256: contentDigest,
+      contentType, sizeBytes: declaredByteLength,
+    }, maxBytes, signal);
+  }
+
+  private async readRegisteredContent(
+    registered: Omit<DevRenderResult["artifact"], "artifactPath">, maxBytes = 64 * 1024 * 1024,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array> {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 512 * 1024 * 1024) {
       throw new TypeError("Render content maxBytes must be within [1, 536870912].");
     }
-    const artifact = render?.artifact;
-    if (!artifact || render.renderId !== artifact.artifactId || !OPAQUE_ID.test(artifact.artifactId)
+    // Snapshot the receipt so the URL, precondition and digest use the same identity.
+    const artifact = { ...registered };
+    if (!OPAQUE_ID.test(artifact.artifactId)
       || !isOpaqueArtifactVersionId(artifact.artifactVersionId) || !SHA256.test(artifact.sha256)
-      || !Number.isSafeInteger(artifact.sizeBytes) || artifact.sizeBytes < 1
-      || !Object.values(RENDER_CONTENT_TYPES).includes(artifact.contentType)) {
+      || !Number.isSafeInteger(artifact.sizeBytes) || artifact.sizeBytes < 1) {
       throw new TypeError("Canonical Media DEV_ONLY render artifact identity is invalid.");
     }
     if (artifact.sizeBytes > maxBytes) {

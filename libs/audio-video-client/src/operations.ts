@@ -222,7 +222,23 @@ const UPLOAD_SESSION_FIELDS = new Set([
 /** PDP-1's owner-accepted begin-upload request bound; a lower deployment cap may apply. */
 const MAX_ARTIFACT_SIZE_BYTES = 2_147_483_648;
 
-function parseCanonicalMediaUploadSession(input: unknown): CanonicalMediaUploadSessionObservation {
+const INVALID_UPLOAD_CHECKPOINT = "Canonical Media upload checkpoint has inconsistent byte and chunk positions.";
+
+/** A scoped begin response identified its upload, but did not establish a usable resume checkpoint. */
+export class MediaUploadCheckpointError extends TypeError {
+  constructor(readonly uploadId: string) {
+    super(INVALID_UPLOAD_CHECKPOINT);
+    this.name = "MediaUploadCheckpointError";
+  }
+}
+
+function uploadCheckpointMatches(session: CanonicalMediaUploadSessionObservation): boolean {
+  // Each accepted chunk contains at least one byte, and the cursor starts at (0, 0).
+  return session.nextChunkIndex <= session.bytesReceived
+    && ((session.nextChunkIndex === 0) === (session.bytesReceived === 0));
+}
+
+function parseCanonicalMediaUploadSession(input: unknown, validateCheckpoint = true): CanonicalMediaUploadSessionObservation {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new TypeError("Canonical Media upload response must be an object.");
   }
@@ -269,12 +285,14 @@ function parseCanonicalMediaUploadSession(input: unknown): CanonicalMediaUploadS
   if (!isLaterUtcInstant(expiresAt, createdAt)) throw new TypeError("Canonical Media upload expiry must follow creation.");
   mediaRetentionMilliseconds(value.retention);
   const retention = value.retention as string;
-  return {
+  const session = {
     uploadId: requiredText("uploadId"), tenantId: requiredText("tenantId"), principalId: requiredText("principalId"),
     fileName: requiredText("fileName"), contentType: requiredText("contentType"), expectedSizeBytes,
     expectedSha256, classification, retention, createdAt: createdAt.value, expiresAt: expiresAt.value, bytesReceived, nextChunkIndex, status,
     metadata: metadata as Readonly<Record<string, unknown>>,
-  };
+  } satisfies CanonicalMediaUploadSessionObservation;
+  if (validateCheckpoint && !uploadCheckpointMatches(session)) throw new TypeError(INVALID_UPLOAD_CHECKPOINT);
+  return session;
 }
 
 const ARTIFACT_OBSERVATION_FIELDS = new Set([
@@ -487,7 +505,7 @@ export class MediaOperationClient {
     const requestSnapshot = JSON.parse(JSON.stringify(uploadRequest)) as typeof uploadRequest;
     return this.requestMutation(
       "/api/v1/artifacts/uploads", requestSnapshot,
-      { parse: parseCanonicalMediaUploadSession }, signal,
+      { parse: (input) => parseCanonicalMediaUploadSession(input, false) }, signal,
       { "Idempotency-Key": idempotencyKey },
       (created) => {
         this.assertUploadScope(created, principalId);
@@ -499,6 +517,7 @@ export class MediaOperationClient {
           || !sameJson(created.metadata, requestSnapshot.metadata)) {
           throw new TypeError("Canonical Media upload response does not bind the submitted immutable request fields.");
         }
+        if (!uploadCheckpointMatches(created)) throw new MediaUploadCheckpointError(created.uploadId);
         return created;
       },
     );
@@ -630,8 +649,9 @@ export class MediaOperationClient {
     const principalId = this.requirePrincipalId("upload operations");
     if (session) {
       this.assertUploadScope(session, principalId);
-      if (session.status !== "OPEN" || session.bytesReceived !== session.expectedSizeBytes) {
-        throw new Error("Session-based completion requires an OPEN, complete upload session.");
+      if ((session.status !== "OPEN" && session.status !== "FINALIZING" && session.status !== "COMPLETED")
+        || session.bytesReceived !== session.expectedSizeBytes) {
+        throw new Error("Session-based completion requires a fully received upload in a completable state.");
       }
     }
     return this.requestMutation(

@@ -17,13 +17,20 @@ export interface DevExportView {
 }
 
 export class DevDeliveryHostError extends Error {
-  constructor(readonly code: string, readonly httpStatus: number, message: string) {
+  readonly code: string;
+  readonly httpStatus: number;
+
+  constructor(code: string, httpStatus: number, message: string) {
     super(message);
     this.name = "DevDeliveryHostError";
+    this.code = code;
+    this.httpStatus = httpStatus;
   }
 }
 
 type ExportIdentity = Pick<DevExportView, "requestId" | "artifactId" | "artifactVersionId" | "destinationId">;
+type SelectedExport = Partial<Omit<ExportIdentity, "requestId">>;
+type ExpectedExport = Pick<ExportIdentity, "requestId"> & SelectedExport & Partial<Pick<DevExportView, "artifactDigest">>;
 
 const STATUS = new Set(["QUEUED", "SENT", "DESTINATION_CONFIRMED", "OUTCOME_UNKNOWN", "REVOKED", "UNAVAILABLE"]);
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
@@ -31,7 +38,7 @@ const SHA256 = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const count = (value: unknown): boolean => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const text = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 
-function matchesDeliveryResponse(value: unknown, expected: Pick<ExportIdentity, "requestId"> & Partial<ExportIdentity>): value is DevExportView {
+function matchesDeliveryResponse(value: unknown, expected: ExpectedExport): value is DevExportView {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const view = value as Record<string, unknown>;
   if (view.scope !== "DEV_ONLY" || view.requestId !== expected.requestId
@@ -41,6 +48,7 @@ function matchesDeliveryResponse(value: unknown, expected: Pick<ExportIdentity, 
     || (expected.artifactId !== undefined && view.artifactId !== expected.artifactId)
     || (expected.artifactVersionId !== undefined && view.artifactVersionId !== expected.artifactVersionId)
     || (expected.destinationId !== undefined && view.destinationId !== expected.destinationId)
+    || (expected.artifactDigest !== undefined && view.artifactDigest !== expected.artifactDigest)
     || typeof view.status !== "string" || !STATUS.has(view.status)
     || !count(view.acknowledgedBytes) || (view.destinationReceivedBytes !== null && !count(view.destinationReceivedBytes))
     || (view.failure !== null && !text(view.failure))
@@ -59,8 +67,8 @@ function matchesDeliveryResponse(value: unknown, expected: Pick<ExportIdentity, 
 
 export interface DevDeliveryClient {
   exportArtifact(request: { requestId: string; artifactId: string; artifactVersionId: string; destinationId: string }): Promise<{ status: number; view: DevExportView }>;
-  read(requestId: string): Promise<{ status: number; view: DevExportView }>;
-  reconcile(requestId: string, resume: boolean): Promise<{ status: number; view: DevExportView }>;
+  read(requestId: string, selected?: SelectedExport): Promise<{ status: number; view: DevExportView }>;
+  reconcile(requestId: string, resume: boolean, selected?: SelectedExport): Promise<{ status: number; view: DevExportView }>;
 }
 
 /**
@@ -68,14 +76,14 @@ export interface DevDeliveryClient {
  * A mutation whose outcome cannot be observed rejects as OUTCOME_UNKNOWN so the page tells the owner to reconcile the
  * same request id rather than to export again.
  */
-export function createDevDeliveryClient(options: { readonly origin: string; readonly bearerToken: () => string }): DevDeliveryClient {
-  async function call(method: "GET" | "POST", path: string, body: unknown, mutating: boolean, expected: Pick<ExportIdentity, "requestId"> & Partial<ExportIdentity>): Promise<{ status: number; view: DevExportView }> {
+export function createDevDeliveryClient(options: { readonly origin: string; readonly bearerToken: () => string; readonly signal?: AbortSignal }): DevDeliveryClient {
+  async function call(method: "GET" | "POST", path: string, body: unknown, mutating: boolean, expected: ExpectedExport): Promise<{ status: number; view: DevExportView }> {
     const token = options.bearerToken();
     if (!token || token.startsWith("Bearer ")) throw new DevDeliveryHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
     let response: Response;
     try {
       response = await fetch(`${options.origin}${path}`, {
-        method, credentials: "omit", redirect: "error", cache: "no-store",
+        method, credentials: "omit", redirect: "error", cache: "no-store", signal: options.signal,
         headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
@@ -102,7 +110,16 @@ export function createDevDeliveryClient(options: { readonly origin: string; read
   }
   return {
     exportArtifact: (request) => call("POST", "/dev/v1/exports", request, true, request),
-    read: (requestId) => call("GET", `/dev/v1/exports/${encodeURIComponent(requestId)}`, undefined, false, { requestId }),
-    reconcile: (requestId, resume) => call("POST", `/dev/v1/exports/${encodeURIComponent(requestId)}/reconcile`, { resume }, true, { requestId }),
+    read: (requestId, selected) => call("GET", `/dev/v1/exports/${encodeURIComponent(requestId)}`, undefined, false, { ...selected, requestId }),
+    async reconcile(requestId, resume, selected) {
+      const path = `/dev/v1/exports/${encodeURIComponent(requestId)}`;
+      let expected: ExpectedExport = { ...selected, requestId };
+      if (resume) {
+        const { view } = await call("GET", path, undefined, false, expected);
+        expected = { requestId, artifactId: view.artifactId, artifactVersionId: view.artifactVersionId,
+          artifactDigest: view.artifactDigest, destinationId: view.destinationId };
+      }
+      return call("POST", `${path}/reconcile`, { resume }, true, expected);
+    },
   };
 }

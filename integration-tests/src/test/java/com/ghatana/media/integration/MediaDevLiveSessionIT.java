@@ -11,6 +11,7 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.net.URI;
 import java.net.Socket;
@@ -21,7 +22,9 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.DriverManager;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -519,6 +522,7 @@ class MediaDevLiveSessionIT {
         rigBucket = rig.bucket;
         String tenant = rig.tenant;
         boolean passed = false;
+        ExecutorService one = Executors.newSingleThreadExecutor();
         try {
             rig.start();
             String principal = "media-dev-live-" + rig.run;
@@ -529,35 +533,65 @@ class MediaDevLiveSessionIT {
             Client client = new Client(rig.port, tenant, token);
             client.open("restart-" + rig.run, consent.artifactId(), consent.versionId(), "PROCESSING", 16, 120, 0);
 
-            // sessions that will meet other fates: one never resumes (its lease then ends it), one loses its spool
+            // An idle session retains its current lease. A different session loses its spool.
             byte[] idlePcm = generatePcm(6, 40);
             Consent idleConsent = consent(rig, tenant, principal, token, "idle", "PROCESSING", null);
             Client idle = new Client(rig.port, tenant, token);
-            idle.open("idle-" + rig.run, idleConsent.artifactId(), idleConsent.versionId(), "PROCESSING", 16, 4, 0);
+            idle.open("idle-" + rig.run, idleConsent.artifactId(), idleConsent.versionId(), "PROCESSING", 16, 120, 0);
             assertThat(idle.post(idle.body(idlePcm, 0, 0, 30, 1)).statusCode()).isEqualTo(200);
+            Instant idleObservedDeadline = Instant.parse(idle.state().path("leaseExpiresAt").asText());
             Consent lostConsent = consent(rig, tenant, principal, token, "lost", "PROCESSING", null);
             Client lost = new Client(rig.port, tenant, token);
             lost.open("lost-" + rig.run, lostConsent.artifactId(), lostConsent.versionId(), "PROCESSING", 16, 120, 0);
             assertThat(lost.post(lost.body(idlePcm, 0, 0, 30, 1)).statusCode()).isEqualTo(200);
             int wavsBefore = countArtifacts(POSTGRES, tenant, principal, "audio/wav");
 
-            ExecutorService one = Executors.newSingleThreadExecutor();
+            Client damaged = new Client(rig.port, tenant, token);
+            damaged.open("damaged-" + rig.run, lostConsent.artifactId(), lostConsent.versionId(),
+                    "PROCESSING", 16, 120, 0);
+            // Ingest checkpoints at most once a second. Let the initial checkpoint age while the main client streams.
+            long damagedCheckpoint = System.nanoTime() + Duration.ofMillis(1_050).toNanos();
             Future<HttpResponse<String>> streaming = one.submit(() -> client.stream(pcm, 0, 10, 20, 11, Duration.ofMinutes(3)));
             long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
             while (client.state().path("ackedThroughSequence").asInt() < 200) {
                 assertThat(System.nanoTime()).isLessThan(deadline);
                 Thread.sleep(50);
             }
+            long checkpointWait = damagedCheckpoint - System.nanoTime();
+            if (checkpointWait > 0) java.util.concurrent.TimeUnit.NANOSECONDS.sleep(checkpointWait);
+            assertThat(damaged.post(damaged.body(idlePcm, 0, 0, 30, 1)).statusCode()).isEqualTo(200);
+            Path damagedManifest = rig.spool.resolve(damaged.sessionId).resolve("manifest.json");
+            assertThat(JSON.readTree(Files.readString(damagedManifest)).path("framesStored").asLong()).isEqualTo(30);
+            assertThat(damaged.state().path("ackedThroughSequence").asInt()).isEqualTo(29);
+            Client expiring = new Client(rig.port, tenant, token);
+            expiring.open("expiring-" + rig.run, idleConsent.artifactId(), idleConsent.versionId(),
+                    "PROCESSING", 16, 2, 0);
+            assertThat(expiring.post(expiring.body(idlePcm, 0, 0, 30, 1)).statusCode()).isEqualTo(200);
+            JsonNode expiringBefore = expiring.state();
+            assertThat(expiringBefore.path("state").asText()).isEqualTo("OPEN");
+            Instant expiringObservedDeadline = Instant.parse(expiringBefore.path("leaseExpiresAt").asText());
+
             int ackedAtKill = client.state().path("ackedThroughSequence").asInt();
             rig.kill(); // kill -9 in the middle of the stream
-            Thread.sleep(600); // the client keeps trying against a dead launcher
+            Instant idleDeadline = persistedLeaseDeadline(rig, idle);
+            Instant expiringDeadline = persistedLeaseDeadline(rig, expiring);
+            assertThat(idleDeadline).isBeforeOrEqualTo(idleObservedDeadline);
+            assertThat(expiringDeadline).isBeforeOrEqualTo(expiringObservedDeadline);
+            assertThat(Instant.now()).isBefore(expiringDeadline);
+            long downtimeMillis = Math.max(600L, Duration.between(Instant.now(), expiringDeadline).toMillis() + 100L);
+            Thread.sleep(downtimeMillis); // the client keeps trying while the expired lease stays offline
+            assertThat(Instant.now()).isAfter(expiringDeadline);
             assertThat(client.networkErrors.get()).as("the client observed the outage as typed network errors").isGreaterThan(0);
             deleteTree(rig.spool.resolve(lost.sessionId)); // this session's state is gone while the launcher is down
+            Path damagedSpool = rig.spool.resolve(damaged.sessionId).resolve("frames.spool");
+            try (var channel = java.nio.channels.FileChannel.open(damagedSpool,
+                    java.nio.file.StandardOpenOption.WRITE)) {
+                channel.truncate(channel.size() - 1);
+            }
             rig.start(); // restart on the same port, same database, same spool directory
 
             HttpResponse<String> result = streaming.get(3, java.util.concurrent.TimeUnit.MINUTES);
             assertThat(result).as("the client resumed and streamed to the end").isNull();
-            one.shutdownNow();
             JsonNode resumed = client.state();
             System.out.printf("J29-IT-RESTART killed at ack>=%d of %d; after restart recovered=%s recoveries=%d duplicatesAbsorbed=%d networkErrors=%d%n",
                     ackedAtKill, frames, resumed.path("recovered").asBoolean(), resumed.path("recoveries").asInt(),
@@ -567,26 +601,94 @@ class MediaDevLiveSessionIT {
             assertThat(resumed.path("state").asString()).as("not completed until end-of-stream").isEqualTo("OPEN");
             verifyStored(rig, tenant, principal, JSON.readTree(client.eos(frames - 1).body()), pcm, 0, "restart");
             assertThat(countArtifacts(POSTGRES, tenant, principal, "audio/wav")).isEqualTo(wavsBefore + 1);
+            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                    POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var query = connection.prepareStatement("""
+                         SELECT upload_id FROM media_upload_sessions
+                         WHERE tenant_id=? AND principal_id=? AND idempotency_key IN (?,?)
+                         """)) {
+                query.setString(1, tenant);
+                query.setString(2, principal);
+                query.setString(3, "dev-live:" + client.sessionId + ":wav");
+                query.setString(4, "dev-live:" + client.sessionId + ":index");
+                List<String> privateIds = new ArrayList<>();
+                try (var rows = query.executeQuery()) {
+                    while (rows.next()) privateIds.add(rows.getString("upload_id"));
+                }
+                assertThat(privateIds).hasSize(2);
+                for (String uploadId : privateIds) {
+                    String upload = "/api/v1/artifacts/uploads/" + uploadId;
+                    assertThat(send(rig.port, tenant, token, "GET", upload, "").statusCode()).isEqualTo(404);
+                    assertThat(send(rig.port, tenant, token, "POST", upload + "/complete", "").statusCode())
+                            .isEqualTo(404);
+                }
+            }
 
             // the session whose spool vanished is a typed unknown session: honestly terminated, never "completed"
             HttpResponse<String> gone = lost.call("GET", SESSIONS + "/" + lost.sessionId, null, null);
             assertThat(gone.statusCode()).isEqualTo(404);
             assertThat(JSON.readTree(gone.body()).path("error").path("code").asString()).isEqualTo("SESSION_NOT_FOUND");
             assertThat(lost.eos(29).statusCode()).isEqualTo(404);
-            // the idle one survived the kill (frames intact) and then, never resumed, ends by its lease
+            JsonNode incomplete = damaged.state();
+            assertThat(incomplete.path("state").asString()).isEqualTo("FAILED");
+            assertThat(incomplete.path("terminalCode").asString()).isEqualTo("SPOOL_INCOMPLETE_AFTER_RESTART");
+            HttpResponse<String> refusedRepair = damaged.post(damaged.body(idlePcm, 0, 29, 30, 1));
+            assertThat(refusedRepair.statusCode()).as(refusedRepair.body()).isEqualTo(410);
+            assertThat(JSON.readTree(refusedRepair.body()).path("error").path("code").asString())
+                    .isEqualTo("SESSION_FAILED");
+            assertThat(damaged.eos(29).statusCode()).isEqualTo(410);
+            assertThat(damagedSpool).doesNotExist();
+
             JsonNode idleAfter = idle.state();
+            assertThat(idleAfter.path("state").asText()).isEqualTo("OPEN");
             assertThat(idleAfter.path("recovered").asBoolean()).isTrue();
             assertThat(idleAfter.path("ackedThroughSequence").asInt()).isEqualTo(29);
-            long idleStart = System.nanoTime();
-            JsonNode idleState;
-            do { Thread.sleep(200); idleState = idle.state(); }
-            while (!"EXPIRED".equals(idleState.path("state").asString()) && System.nanoTime() - idleStart < Duration.ofSeconds(15).toNanos());
-            assertThat(idleState.path("state").asString()).isEqualTo("EXPIRED");
+            assertThat(Instant.parse(idleAfter.path("leaseExpiresAt").asText())).isEqualTo(idleDeadline);
+
+            JsonNode expired = expiring.state();
+            assertThat(expired.path("state").asText()).isEqualTo("EXPIRED");
+            assertThat(expired.path("terminalCode").asText()).isEqualTo("LEASE_EXPIRED");
+            assertThat(Instant.parse(expired.path("leaseExpiresAt").asText())).isEqualTo(expiringDeadline);
+            HttpResponse<String> lateFrame = expiring.post(expiring.body(idlePcm, 0, 30, 40, 1));
+            assertThat(lateFrame.statusCode()).isEqualTo(410);
+            assertThat(JSON.readTree(lateFrame.body()).path("error").path("code").asText())
+                    .isEqualTo("SESSION_EXPIRED");
+            assertThat(expiring.eos(29).statusCode()).isEqualTo(410);
+            assertThat(Files.exists(rig.spool.resolve(expiring.sessionId).resolve("frames.spool"))).isFalse();
+
+            // A valid retained cursor after restart cannot authorize new frames once consent is revoked.
+            JsonNode idleRevocation = post(rig.port, tenant, token,
+                    "/dev/v1/rights/attestations/" + idleConsent.attestationId() + "/revoke",
+                    Map.of("reason", "TEST: owner revoked consent before resuming the recovered stream"), 200);
+            assertThat(idleRevocation.path("status").asString()).isEqualTo("REVOKED");
+            long revocationDeadline = System.nanoTime() + Duration.ofMillis(2 * POLL_MS + 800).toNanos();
+            JsonNode revokedIdle = idle.state();
+            while (!"REVOKED".equals(revokedIdle.path("state").asString())) {
+                assertThat(System.nanoTime()).as("recovered stream observes revocation within the poll bound")
+                        .isLessThan(revocationDeadline);
+                Thread.sleep(20);
+                revokedIdle = idle.state();
+            }
+            HttpResponse<String> refusedResume = idle.post(idle.body(idlePcm, 0, 30, 40, 1));
+            assertThat(refusedResume.statusCode()).as(refusedResume.body()).isEqualTo(410);
+            assertThat(JSON.readTree(refusedResume.body()).path("error").path("code").asString())
+                    .isEqualTo("SESSION_REVOKED");
+            assertThat(idle.state().path("ackedThroughSequence").asInt()).isEqualTo(29);
             assertThat(idle.eos(29).statusCode()).isEqualTo(410);
-            assertThat(countArtifacts(POSTGRES, tenant, principal, "audio/wav")).as("neither the lost nor the expired session stored anything").isEqualTo(wavsBefore + 1);
+            assertThat(Files.exists(rig.spool.resolve(idle.sessionId).resolve("frames.spool"))).isFalse();
+            assertThat(countArtifacts(POSTGRES, tenant, principal, "audio/wav"))
+                    .as("only the explicitly finalized session published output").isEqualTo(wavsBefore + 1);
             passed = true;
         } finally {
+            one.shutdownNow();
             cleanup(rig, passed);
         }
+    }
+
+    private static Instant persistedLeaseDeadline(Rig rig, Client client) throws IOException {
+        Path manifest = rig.spool.resolve(client.sessionId).resolve("manifest.json");
+        JsonNode expiresAt = JSON.readTree(Files.readString(manifest)).path("leaseExpiresAtMs");
+        assertThat(expiresAt.isIntegralNumber()).as("persisted lease deadline for %s", client.sessionId).isTrue();
+        return Instant.ofEpochMilli(expiresAt.longValue());
     }
 }

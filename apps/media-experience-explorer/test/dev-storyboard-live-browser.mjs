@@ -324,12 +324,27 @@ try {
   assert.equal(registered.digest, created.artifact.sha256);
 
   // 6. Review handoff of this exact render.
-  const reviewPost = page.waitForResponse(isPost(`/dev/v1/storyboards/${storyboardId}/versions/2/review`), { timeout: 30_000 });
+  const reviewPath = `/dev/v1/storyboards/${storyboardId}/versions/2/review`;
+  await page.route((url) => url.pathname === reviewPath, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, renderArtifactVersionId: "av1_wrong_render_version" } });
+  }, { times: 1 });
+  const reviewPost = page.waitForResponse(isPost(reviewPath), { timeout: 30_000 });
   await page.getByRole("button", { name: "Open render for review" }).click();
   assert.equal((await reviewPost).status(), 201);
+  await page.locator("[data-failure-code]").getByText("OUTCOME_UNKNOWN").waitFor();
+  assert.equal(await page.locator("[data-review-link]").count(), 0);
+  assert.equal(await page.locator("[data-review-case]").count(), 0);
+  await page.getByRole("button", { name: "Refresh review state" }).click();
   await page.locator("[data-review-currentness]").getByText("CURRENT").waitFor({ timeout: 15_000 });
+  const exactHandoff = await api("GET", reviewPath);
+  assert.equal(exactHandoff.status, 200);
+  assert.equal(exactHandoff.body.renderId, created.artifact.artifactId);
+  assert.equal(exactHandoff.body.renderArtifactVersionId, created.artifact.artifactVersionId);
   const reviewCaseId = (await page.locator("[data-review-case]").textContent()).trim();
   assert.ok(reviewCaseId.length > 0 && reviewCaseId !== "none yet");
+  assert.equal(reviewCaseId, exactHandoff.body.review.reviewCaseId);
   assert.equal(await page.locator("[data-review-approval]").textContent(), "false");
   assert.equal(await page.locator("[data-review-stale]").count(), 0);
 
@@ -380,7 +395,7 @@ try {
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");
   process.stdout.write(`${JSON.stringify({
-    event: "storyboarded", storyboardId, renderId: created.renderId, artifactSha256: created.artifact.sha256, sizeBytes: created.artifact.sizeBytes,
+    event: "storyboarded", storyboardId, renderId: created.renderId, artifactVersionId: created.artifact.artifactVersionId, artifactSha256: created.artifact.sha256, sizeBytes: created.artifact.sizeBytes,
     frameCount: created.lineage.frameCount, playbackDurationSeconds: playback.duration, playbackAdvancedSeconds: playback.advanced,
     sampled, reviewCaseId, headVersion: 3,
   })}\n`);

@@ -205,6 +205,12 @@ final class MediaDevArtifactContentRoutes {
             }
             throw failure;
         }
+        // The verified bytes are still private. Recheck recorder publication rights at disclosure time.
+        if (MediaRuntime.isRecorderOutput(artifact)
+                && !runtime.recorderOutputReadable(artifact, MediaSecurityFilter.authenticatedPrincipal(exchange))) {
+            notFound(exchange, out);
+            return;
+        }
         byte[] bytes = buffer.toByteArray();
         var headers = exchange.getResponseHeaders();
         headers.set("Content-Type", artifact.contentType());

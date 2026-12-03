@@ -13,6 +13,8 @@ import com.google.protobuf.ByteString;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.MetadataUtils;
 import io.grpc.health.v1.HealthCheckRequest;
 import io.grpc.health.v1.HealthCheckResponse;
@@ -30,7 +32,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.never;
@@ -38,11 +39,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 class VisionGrpcServerCompositionTest {
+    private static final String INITIAL_SECRET = "composition-test-only-secret-for-root-tests";
+    private static final String REPLACEMENT_SECRET = "composition-test-only-replacement-secret-for-root-tests";
     private String previousSecret;
 
     @BeforeEach void configureLocalAuth() {
         previousSecret = System.getProperty("AV_JWT_SECRET");
-        System.setProperty("AV_JWT_SECRET", "composition-test-only-secret-for-root-tests");
+        System.setProperty("AV_JWT_SECRET", INITIAL_SECRET);
     }
 
     @AfterEach void restoreLocalAuth() {
@@ -66,6 +69,8 @@ class VisionGrpcServerCompositionTest {
         service.setReadinessProbe(readiness::isServing);
         int port = freePort();
         var server = new VisionGrpcServer(port, AudioVideoGrpcServerBase.TransportSecurity.plaintext(), service, readiness);
+        var request = DetectRequest.newBuilder().setImageData(ByteString.copyFrom(new byte[] {1})).build();
+        Metadata previousAuthorization = authenticatedHeaders(INITIAL_SECRET, "av:user");
         ManagedChannel channel = null;
         try {
             server.start();
@@ -84,9 +89,8 @@ class VisionGrpcServerCompositionTest {
             String method = "com.ghatana.audio.video.vision.grpc.VisionService/DetectObjects";
             long before = handledCount(scrape, method, "UNAVAILABLE");
             var stub = VisionServiceGrpc.newBlockingStub(channel)
-                    .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(authenticatedHeaders()));
-            assertThatThrownBy(() -> stub.detectObjects(DetectRequest.newBuilder()
-                            .setImageData(ByteString.copyFrom(new byte[] {1})).build()))
+                    .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(previousAuthorization));
+            assertThatThrownBy(() -> stub.withDeadlineAfter(3, TimeUnit.SECONDS).detectObjects(request))
                     .isInstanceOf(io.grpc.StatusRuntimeException.class)
                     .hasMessageContaining("PROVIDER_NOT_ADMITTED");
             verify(detector, never()).detectObjects(org.mockito.ArgumentMatchers.any(byte[].class),
@@ -113,12 +117,27 @@ class VisionGrpcServerCompositionTest {
         var replacementReadiness = VisionGrpcServer.createReadinessLifecycle(
                 replacementMetrics, replacementService::isProviderReady);
         replacementService.setReadinessProbe(replacementReadiness::isServing);
+        System.setProperty("AV_JWT_SECRET", REPLACEMENT_SECRET);
         var replacement = new VisionGrpcServer(port, AudioVideoGrpcServerBase.TransportSecurity.plaintext(),
                 replacementService, replacementReadiness);
-        replacement.start();
-        assertThat(replacement.isShutdown()).isFalse();
-        assertThat(replacement.isReady()).isFalse();
-        replacement.close();
+        ManagedChannel restartedChannel = null;
+        try {
+            replacement.start();
+            assertThat(replacement.isShutdown()).isFalse();
+            assertThat(replacement.isReady()).isFalse();
+            restartedChannel = ManagedChannelBuilder.forAddress("127.0.0.1", port).usePlaintext().build();
+            var restarted = VisionServiceGrpc.newBlockingStub(restartedChannel);
+            assertDetectStatus(restarted, request, previousAuthorization, Status.Code.UNAUTHENTICATED, "Invalid token");
+            assertDetectStatus(restarted, request, authenticatedHeaders(REPLACEMENT_SECRET, "av:unbound-test-role"),
+                    Status.Code.PERMISSION_DENIED, null);
+            assertDetectStatus(restarted, request, authenticatedHeaders(REPLACEMENT_SECRET, "av:user"),
+                    Status.Code.UNAVAILABLE, "PROVIDER_NOT_ADMITTED");
+            verify(replacementDetector, never()).detectObjects(org.mockito.ArgumentMatchers.any(byte[].class),
+                    org.mockito.ArgumentMatchers.any());
+        } finally {
+            if (restartedChannel != null) restartedChannel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+            replacement.close();
+        }
         assertThat(replacement.isShutdown()).isTrue();
     }
 
@@ -158,12 +177,21 @@ class VisionGrpcServerCompositionTest {
         try (ServerSocket socket = new ServerSocket(0)) { return socket.getLocalPort(); }
     }
 
-    private static Metadata authenticatedHeaders() throws Exception {
-        String secret = "composition-test-only-secret-for-root-tests";
+    private static void assertDetectStatus(VisionServiceGrpc.VisionServiceBlockingStub stub, DetectRequest request,
+                                           Metadata auth, Status.Code code, String description) {
+        var authorized = stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(auth));
+        assertThatThrownBy(() -> authorized.withDeadlineAfter(3, TimeUnit.SECONDS).detectObjects(request))
+                .isInstanceOfSatisfying(StatusRuntimeException.class, error -> {
+                    assertThat(error.getStatus().getCode()).isEqualTo(code);
+                    if (description != null) assertThat(error.getStatus().getDescription()).contains(description);
+                });
+    }
+
+    private static Metadata authenticatedHeaders(String secret, String role) throws Exception {
         String header = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
                 "{\"alg\":\"HS256\",\"typ\":\"JWT\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         String payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
-                ("{\"sub\":\"00000000-0000-0000-0000-000000000001\",\"tenantId\":\"tenant-vision-root\",\"roles\":[\"av:user\"],\"exp\":"
+                ("{\"sub\":\"00000000-0000-0000-0000-000000000001\",\"tenantId\":\"tenant-vision-root\",\"roles\":[\"" + role + "\"],\"exp\":"
                         + (System.currentTimeMillis() / 1000 + 3600) + "}")
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         String unsigned = header + "." + payload;

@@ -30,10 +30,10 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class RuntimeMediaJobSubmissionPort implements MediaJobSubmissionPort {
 
-    private record Known(String principalId, String jobId) { }
+    private record RequestKey(String tenantId, String principalId, String requestId) { }
 
     private final MediaProcessingRuntimePort runtime;
-    private final Map<String, Known> observed = new ConcurrentHashMap<>();
+    private final Map<RequestKey, String> observed = new ConcurrentHashMap<>();
 
     public RuntimeMediaJobSubmissionPort(MediaProcessingRuntimePort runtime) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
@@ -48,8 +48,7 @@ public final class RuntimeMediaJobSubmissionPort implements MediaJobSubmissionPo
                 && authenticated.tenantId().equals(job.tenantId())
                 && authenticated.principalId().equals(job.principalId())
                 && request.requestId().equals(job.requestId())) {
-            observed.put(key(authenticated.tenantId(), request.requestId()),
-                    new Known(authenticated.principalId(), job.jobId()));
+            observed.put(key(authenticated, request.requestId()), job.jobId());
         }
         return job;
     }
@@ -61,9 +60,9 @@ public final class RuntimeMediaJobSubmissionPort implements MediaJobSubmissionPo
         if (durable == null) return Optional.empty();
         if (durable.isPresent()) return owned(durable.get(), authenticated, requestId) ? durable : Optional.empty();
 
-        Known known = observed.get(key(authenticated.tenantId(), requestId));
-        if (known == null || !known.principalId().equals(authenticated.principalId())) return Optional.empty();
-        return runtime.job(authenticated.tenantId(), authenticated.principalId(), known.jobId())
+        String jobId = observed.get(key(authenticated, requestId));
+        if (jobId == null) return Optional.empty();
+        return runtime.job(authenticated.tenantId(), authenticated.principalId(), jobId)
                 .filter(job -> owned(job, authenticated, requestId));
     }
 
@@ -73,7 +72,7 @@ public final class RuntimeMediaJobSubmissionPort implements MediaJobSubmissionPo
                 && job.principalId().equals(authenticated.principalId());
     }
 
-    private static String key(String tenantId, String requestId) {
-        return tenantId + "\u0000" + requestId;
+    private static RequestKey key(AuthenticatedPrincipal authenticated, String requestId) {
+        return new RequestKey(authenticated.tenantId(), authenticated.principalId(), requestId);
     }
 }

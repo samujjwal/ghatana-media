@@ -441,11 +441,11 @@ function parseCanonicalMediaArtifact(input: unknown): CanonicalMediaArtifact {
   };
 }
 
-function requiredDateTime(value: unknown, label: string): string {
+function requiredDateTime(value: unknown, label: string, dto = "Canonical Media job"): string {
   const match = typeof value === "string"
     ? /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$/u.exec(value)
     : null;
-  if (!match) throw new TypeError(`Canonical Media job ${label} must be an RFC 3339 date-time.`);
+  if (!match) throw new TypeError(`${dto} ${label} must be an RFC 3339 date-time.`);
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
@@ -460,7 +460,7 @@ function requiredDateTime(value: unknown, label: string): string {
   if (month < 1 || month > 12 || day < 1 || day > (daysPerMonth[month - 1] ?? 0)
     || hour > 23 || minute > 59 || second > 60
     || offsetHour > 23 || offsetMinute > 59) {
-    throw new TypeError(`Canonical Media job ${label} must be an RFC 3339 date-time.`);
+    throw new TypeError(`${dto} ${label} must be an RFC 3339 date-time.`);
   }
   if (second === 60) {
     // RFC 3339 leap seconds occur at the end of a UTC month. Convert the
@@ -483,7 +483,7 @@ function requiredDateTime(value: unknown, label: string): string {
     if (localSecond.getUTCHours() !== 23 || localSecond.getUTCMinutes() !== 59
       || localSecond.getUTCSeconds() !== 59
       || localSecond.getUTCDate() !== utcDaysPerMonth[utcMonth]) {
-      throw new TypeError(`Canonical Media job ${label} must be an RFC 3339 date-time.`);
+      throw new TypeError(`${dto} ${label} must be an RFC 3339 date-time.`);
     }
   }
   return value as string;
@@ -1533,7 +1533,13 @@ export function parseCanonicalStreamSession(input: unknown): CanonicalStreamSess
   if (!STREAM_STATES.has(state)) throw new TypeError("Canonical Media stream session state is outside the runtime enum.");
   const finality = requiredText(value, "finality", "Canonical Media stream session");
   if (!FINALITIES.has(finality)) throw new TypeError("Canonical Media stream session finality is outside the runtime enum.");
-  const closedAt = nullableText(value, "closedAt", "Canonical Media stream session");
+  const dto = "Canonical Media stream session";
+  const closedAt = value.closedAt === null ? null : requiredDateTime(value.closedAt, "closedAt", dto);
+  const bufferedBytes = requiredInt(value, "bufferedBytes", 0, "Canonical Media stream session");
+  const maximumBufferedBytes = requiredInt(value, "maximumBufferedBytes", 1, "Canonical Media stream session", 1_073_741_824);
+  if (bufferedBytes > maximumBufferedBytes) {
+    throw new TypeError("Canonical Media stream checkpoint exceeds the session buffer limit.");
+  }
   return {
     tenantId: requiredText(value, "tenantId", "Canonical Media stream session"),
     sessionId: requiredText(value, "sessionId", "Canonical Media stream session"),
@@ -1542,12 +1548,11 @@ export function parseCanonicalStreamSession(input: unknown): CanonicalStreamSess
     providerId: requiredText(value, "providerId", "Canonical Media stream session"),
     state: state as CanonicalStreamState,
     lastSequence: requiredInt(value, "lastSequence", -1, "Canonical Media stream session"),
-    bufferedBytes: requiredInt(value, "bufferedBytes", 0, "Canonical Media stream session"),
-    maximumBufferedBytes: requiredInt(value, "maximumBufferedBytes", 1, "Canonical Media stream session", 1_073_741_824),
+    bufferedBytes, maximumBufferedBytes,
     reconnectCount: requiredInt(value, "reconnectCount", 0, "Canonical Media stream session"),
-    leaseExpiresAt: requiredText(value, "leaseExpiresAt", "Canonical Media stream session"),
-    createdAt: requiredText(value, "createdAt", "Canonical Media stream session"),
-    updatedAt: requiredText(value, "updatedAt", "Canonical Media stream session"),
+    leaseExpiresAt: requiredDateTime(value.leaseExpiresAt, "leaseExpiresAt", dto),
+    createdAt: requiredDateTime(value.createdAt, "createdAt", dto),
+    updatedAt: requiredDateTime(value.updatedAt, "updatedAt", dto),
     closedAt,
     metadata: requiredObject(value, "metadata", "Canonical Media stream session"),
     version: requiredInt(value, "version", 1, "Canonical Media stream session"),
@@ -1970,16 +1975,25 @@ export class MediaCanonicalClient {
       throw new Error("Lifecycle checkpoint ACK must contain an incrementable safe expectedVersion.");
     }
     const deliveryReceipt = requiredOpaqueToken(request.deliveryReceipt, "Lifecycle delivery receipt");
-    return this.transport.request("PUT", canonicalMediaHttpRoutes.acknowledgeLifecycleEvents,
-      { expectedVersion, deliveryReceipt },
-      { parse: (input: unknown) => {
-        const checkpoint = parseCanonicalLifecycleCheckpoint(input);
-        // An exact replay can return the current checkpoint after additional ranges have been acknowledged.
-        if (checkpoint.version <= expectedVersion) {
-          throw new TypeError("Lifecycle checkpoint ACK did not advance beyond its expectedVersion.");
-        }
-        return checkpoint;
-      } }, signal);
+    const path = canonicalMediaHttpRoutes.acknowledgeLifecycleEvents;
+    let transportRequestId: string | undefined;
+    try {
+      return await this.transport.request("PUT", path,
+        { expectedVersion, deliveryReceipt },
+        { parse: (input: unknown) => {
+          const checkpoint = parseCanonicalLifecycleCheckpoint(input);
+          // An exact replay can return the current checkpoint after additional ranges have been acknowledged.
+          if (checkpoint.version <= expectedVersion) {
+            throw new TypeError("Lifecycle checkpoint ACK did not advance beyond its expectedVersion.");
+          }
+          return checkpoint;
+        } }, signal, undefined, (id) => { transportRequestId = id; });
+    } catch (failure) {
+      if (transportRequestId !== undefined && !isDefinitiveClientRejection(failure)) {
+        throw new MediaOperationAmbiguousError(path, failure, { requestId: transportRequestId });
+      }
+      throw failure;
+    }
   }
 
   /** GET /api/v1/jobs/by-lifecycle-ref/{aggregateRef}; returns no raw canonical job identifier. */
@@ -2102,7 +2116,12 @@ export class MediaCanonicalClient {
         "POST", "/api/v1/streams", body, parser, signal, {},
         (id) => { dispatched = true; requestId = id; },
       );
-      this.assertSessionScope(registration.session, principalId);
+      const opened = this.assertSessionScope(registration.session, principalId);
+      if (opened.streamKind !== body.streamKind || opened.maximumBufferedBytes !== body.maximumBufferedBytes
+        || opened.state !== "OPEN" || opened.lastSequence !== -1 || opened.bufferedBytes !== 0
+        || opened.acknowledgementRevision !== 0 || opened.finality !== "NONE") {
+        throw new TypeError("Canonical Media stream registration does not bind the requested stream and initial checkpoint.");
+      }
     } catch (failure) {
       if (dispatched && !isDefinitiveClientRejection(failure)) {
         throw new MediaOperationAmbiguousError("/api/v1/streams", failure, { requestId });
@@ -2154,6 +2173,9 @@ export class MediaCanonicalClient {
       if (session.sessionId !== requested) {
         throw new TypeError("Canonical Media stream connect response identity does not match the request.");
       }
+      if (session.state !== "CONNECTED" || session.finality !== "NONE" || session.closedAt !== null) {
+        throw new TypeError("Canonical Media stream connect response does not confirm an active resumable session.");
+      }
     } catch (failure) {
       if (dispatched && !isDefinitiveClientRejection(failure)) {
         throw new MediaOperationAmbiguousError(`/api/v1/streams/${requested}/connect`, failure, { requestId });
@@ -2199,7 +2221,11 @@ export class MediaCanonicalClient {
         headers,
         async (response) => {
           if (!response.ok) throw await this.transport.errorFromResponse(response);
-          return parseCanonicalStreamAck(await response.json());
+          const ack = parseCanonicalStreamAck(await response.json());
+          if (ack.acceptedSequence !== sequence) {
+            throw new TypeError("Canonical Media stream acknowledgement did not match the submitted sequence.");
+          }
+          return ack;
         },
         options.signal,
         (id) => { dispatched = true; requestId = id; },
@@ -2234,6 +2260,9 @@ export class MediaCanonicalClient {
       this.assertSessionScope(session, principalId);
       if (session.sessionId !== requested) {
         throw new TypeError("Canonical Media stream close response identity does not match the request.");
+      }
+      if ((session.state !== "CLOSED" && session.state !== "FAILED") || session.closedAt === null) {
+        throw new TypeError("Canonical Media stream close response did not confirm a terminal session.");
       }
     } catch (failure) {
       if (dispatched && !isDefinitiveClientRejection(failure)) {

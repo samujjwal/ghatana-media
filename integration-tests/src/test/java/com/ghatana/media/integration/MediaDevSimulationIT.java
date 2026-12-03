@@ -99,6 +99,7 @@ class MediaDevSimulationIT {
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
             token = issueDevToken(tenant, principal);
+            Path sdkConsumer = installSimulationConsumer(work);
 
             JsonNode status = get(port, tenant, token, SIMS + "/status", 200);
             assertThat(status.path("ready").asBoolean()).isTrue();
@@ -108,7 +109,7 @@ class MediaDevSimulationIT {
 
             // ---------------------------------------------------------------- Newton vector (mixed units)
             String newtonRequestId = "j14-sdk-newton-" + run;
-            JsonNode newton = solveThroughInstalledClient(newtonRequestId,
+            JsonNode newton = solveThroughInstalledClient(sdkConsumer, newtonRequestId,
                     scenario(m("type", "NEWTON_CONSTANT_FORCE", "mass", q(2000, "g"), "force", q(6000, "mN")),
                             m("position", q(0, "m"), "velocity", q(0, "m/s")), solverPolicy(2000, "ms", 0.5, 1e-4, 1000, "ADAPTIVE")));
             JsonNode newtonDoc = stored(newton);
@@ -331,7 +332,7 @@ class MediaDevSimulationIT {
             satisfied.put("constraints", List.of(m("id", "amplitude", "observable", "POSITION_X", "aggregate", "MAX", "op", "LE", "limit", q(0.2, "m")),
                     m("id", "energy", "observable", "TOTAL_ENERGY", "aggregate", "FINAL", "op", "GE", "limit", q(0.01, "J"))));
             String passed15RequestId = "validated-" + run;
-            JsonNode passed15 = solveThroughInstalledClient(passed15RequestId, satisfied);
+            JsonNode passed15 = solveThroughInstalledClient(sdkConsumer, passed15RequestId, satisfied);
             assertThat(passed15.path("outcome").asString()).isEqualTo("COMPLETED");
             String passed15SimulationId = passed15.path("simulationId").asString();
             String passed15ArtifactSha = passed15.path("resultArtifact").path("sha256").asString();
@@ -612,23 +613,28 @@ class MediaDevSimulationIT {
     }
 
     /** Drives the exact PXD-252 request through the built public SDK and reads it back from the real launcher. */
-    private JsonNode solveThroughInstalledClient(String requestId, Map<String, Object> scenario) throws Exception {
+    private static Path installSimulationConsumer(Path work) throws Exception {
         Path repoRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
         while (!Files.isRegularFile(repoRoot.resolve("settings.gradle.kts"))) {
             repoRoot = repoRoot.getParent();
             assertThat(repoRoot).as("Media standalone repository root").isNotNull();
         }
-        Path clientPackage = repoRoot.resolve("libs/audio-video-client");
-        Path consumer = clientPackage.resolve("scripts/j14-simulation-sdk-consumer.mjs");
-        assertThat(Files.isRegularFile(clientPackage.resolve("dist/dev-simulation.js")))
-                .as("built public SDK; run pnpm --filter @audio-video/client build before the host selector")
-                .isTrue();
-        assertThat(Files.isRegularFile(consumer)).as("source-free SDK integration consumer").isTrue();
+        MediaDevLiveFixtures.installPackedCli(repoRoot, work);
+        String script = "j14-simulation-sdk-consumer.mjs";
+        Path consumer = work.resolve("packed-cli/consumer").resolve(script);
+        Files.copy(repoRoot.resolve("libs/audio-video-client/scripts").resolve(script), consumer);
+        return consumer;
+    }
+
+    private JsonNode solveThroughInstalledClient(Path consumer, String requestId, Map<String, Object> scenario)
+            throws Exception {
         Path output = Files.createTempFile("media-j14-sdk-consumer-", ".json");
         Process process = null;
         try {
             ProcessBuilder builder = new ProcessBuilder("node", consumer.toString());
-            builder.directory(clientPackage.toFile());
+            builder.directory(consumer.getParent().toFile());
+            builder.environment().remove("NODE_PATH");
+            builder.environment().remove("NODE_OPTIONS");
             builder.redirectErrorStream(true);
             builder.redirectOutput(output.toFile());
             builder.environment().put("MEDIA_DEV_SIMULATION_BASE_URL", "http://127.0.0.1:" + port);

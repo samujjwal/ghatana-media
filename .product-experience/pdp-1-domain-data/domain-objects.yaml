@@ -434,6 +434,41 @@ objects:
         producer: The existing Media job acceptance owner validates the closed typed target request. Preserve the exact artifact-or-composition identity and version, selected delivery profile identity and version, destination reference, ordered source version references, and accepted purpose in the same acceptance transaction.
         legacyDisposition: A generic TRANSCODE job, digest precondition, provider flag, or provider receipt cannot establish the canonical target or recreate a missing accepted snapshot. Historical jobs without a qualifying snapshot remain ineligible for this reconciliation command.
         dispatchBoundary: Saved destination and profile describe original intent only. Reconciliation cannot dispatch a provider, deliver to a destination, or infer current authority from saved inputs.
+        devIdentityPairDraft:
+          decisionRef: .product-experience/decision-log.md#PXD-291
+          status: TECHNICAL_PROPOSAL_ONLY
+          ownerApproval: PENDING
+          qualificationState: NOT_EVALUATED
+          runtimeAdmission: NOT_ADMITTED
+          sourceEvidenceRef: integration-tests/src/test/java/com/ghatana/media/integration/MediaDevJobRestartRecoveryIT.java
+          sourceInput:
+            kind: accepted-media-artifact
+            contentType: audio/wav
+            identity: [trustedTenantId, artifactId, versionId]
+            rule: Select exactly one owner-resolved immutable source version with verified digest and current purpose-scoped source authority; retained source version references must contain only that version.
+          profile:
+            profileId: media.dev.transcode.flac-8khz-mono
+            profileVersion: "1"
+            deliveryProfileRef: delivery-profile:media.dev.transcode.flac-8khz-mono:1
+            output: {container: flac, codec: flac, contentType: audio/flac, sampleRateHz: 8000, channels: 1}
+            rule: Require explicit equality of the typed profile identity/version and the versioned profile reference. Derive exact encoder options from the selected immutable profile and require decoded output to match it.
+          destination:
+            destinationRef: delivery-destination:media.dev.private-artifact-registration:1
+            classification: PRIVATE_MEDIA_IMMUTABLE_ARTIFACT_REGISTRATION
+            owner: existing Media artifact registration owner
+            rule: >-
+              Stage bytes privately under the exact job and attempt. After authoritative finality and fresh
+              source, profile and destination checks, register only the exact same-tenant output with a new opaque
+              artifact version and verified content digest. On reconciliation, registration obeys the existing
+              atomic T05 boundary and does not invoke the encoder. This destination has no external recipient,
+              publication, distribution URL or implied delivery acknowledgement.
+          negativeAcceptanceCases:
+            - unsupported-source-or-composition
+            - absent-stale-foreign-or-substituted-exact-source-version
+            - missing-mismatched-or-defaulted-profile-version
+            - encoder-output-profile-or-content-digest-mismatch
+            - caller-supplied-storage-locator-or-external-destination
+            - registration-before-authoritative-finality-or-with-stale-authority
         runtimeAdmission: NOT_ADMITTED
       reconciliationRequest:
         fields: [reconciliationRequestId, reconciliationRequestFingerprint, expectedJobVersion, acceptedRequestSnapshotRef, originalSubmissionFingerprint, resolvedAttemptId]
@@ -896,6 +931,22 @@ objects:
           captionClockJoin: [sourceClockId, ticksPerSecond, sourceDurationTicks]
           requiredFacts: [zero-origin, no-offset, no-discontinuities]
           refusal: Missing, stale, opaque-only or contradictory evidence blocks derivation. A mappingEvidenceRef without resolved owner facts, a probe start timestamp, and a first sample index of zero cannot establish this map on their own.
+          captureEncodedClockProjection:
+            appliesWhen: The caption source is the exact encoded output of a finalized PXD-289 capture attempt.
+            captureOwnerEvidenceRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.capture-source/finalizationBinding
+            authority: The capture owner attests the encoded output clock from verified capture and encoding records, bound to its exact completed-attempt receipt. The artifact owner resolves and verifies that attestation together with current exact-version artifact readback under the authenticated tenant, principal and purpose.
+            receiptJoin: [tenantId, captureFinalizationReceiptRef, artifactRegistrationReceiptRef, sourceArtifactId, sourceArtifactVersionId, sourceContentSha256]
+            clockJoin: [encodedClockId, encodedTicksPerSecond, encodedDurationTicks]
+            facts:
+              encodedOriginTicks: 0
+              encodedInterval: "[0, encodedDurationTicks)"
+              encodedOffsetTicks: 0
+              encodedDiscontinuities: []
+              mappingExactness: EXACT
+            exactJoin: The encoded clock identity identifies the registered output clock separately from the original capture clock. Require a positive integral encoded ticks-per-second rate and positive duration. The caption source clock ID, ticks-per-second rate and duration must match the encoded clock tuple exactly. The capture owner must account for encoder padding, edit lists, retiming or rounding that could invalidate these facts.
+            currentness: Re-read the exact capture finalization receipt and artifact registration. Require current readable encoded output and authoritative clock evidence for that same immutable version and digest, and recheck existing source-read and caption-derivation authority. Receipt validity and exact clock facts do not establish authorization to materialize or register WebVTT.
+            refusal: Reject missing or stale attestation, substituted clock or artifact identities, fractional encoded rates, offset, discontinuities, unresolved uncertainty, inexact mappings, and unavailable owner verification. Capture or upload completion alone supplies no attestation.
+            runtimeAdmission: NOT_ADMITTED
         conversion: For every cue start and end, compute tick times 1000 divided by ticksPerSecond using exact integer arithmetic. Refuse a nonintegral or unrepresentable millisecond timestamp, an unordered or overlapping interval, or a missing clock map. No rounding, clamping, reordering, or wall-clock conversion.
         storyPlacement: WebVTT cue timestamps remain source-relative. The existing recorder resolved plan applies the exact clip source range and STORY placement and checks its own timebase requirements.
       encoding: Deterministic UTF-8 WebVTT with WEBVTT signature, LF line endings, no byte-order mark, cue identifiers or settings, exact HH:MM:SS.mmm timestamps, and ordered unchanged cue text. Use a blank line after the signature and each cue. Refuse blank cues, blank-line delimiters inside cue text, unsupported markup, timing arrows, disallowed control characters, and output beyond the recorder reader limits. Confirm that the recorder reader recovers the exact cue text, ordering, and timings before registration.

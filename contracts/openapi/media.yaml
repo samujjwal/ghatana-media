@@ -403,7 +403,11 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
-        "503": { $ref: "#/components/responses/Error" }
+        "503":
+          description: Upload status is unavailable. Scoped absence is reported separately as 404.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
       x-ghatana-routeId: GET /api/v1/artifacts/uploads/{uploadId}
       x-ghatana-operationId: getMediaUpload
       x-ghatana-security:
@@ -1087,7 +1091,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:stream:write],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-idempotency:
@@ -1161,7 +1165,7 @@ paths:
           requiredAccess: OPERATOR,
           requiresAuth: true,
           requiresTenant: true,
-          requiredPermissions: [],
+          requiredPermissions: [media:stream:write],
         }
       x-ghatana-governance: { requiresPolicy: true, requiresAudit: true }
       x-ghatana-long-running-operation:
@@ -1186,7 +1190,7 @@ paths:
       responses:
         "200":
           {
-            description: Closed stream session,
+            description: Terminal stream session. Repeated close can return FAILED with UNKNOWN finality when the provider outcome is unconfirmed.,
             content:
               {
                 application/json:

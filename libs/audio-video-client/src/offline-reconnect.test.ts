@@ -108,6 +108,45 @@ describe("OfflineReconnectCoordinator", () => {
     });
   });
 
+  it("keeps the reviewed edit pending when the replay snapshot cannot be read", async () => {
+    let readsUntilFailure = Number.POSITIVE_INFINITY;
+    const flakyStore: OfflineEditStore = {
+      list: async (query) => {
+        if (--readsUntilFailure === 0) throw new Error("private storage detail");
+        return store.list(query);
+      },
+      insert: (record, maximumEntries) => store.insert(record, maximumEntries),
+      put: (record) => store.put(record),
+      compareAndSet: (expected, replacement) => store.compareAndSet(expected, replacement),
+      remove: (query, editId) => store.remove(query, editId),
+    };
+    const q = await queue(flakyStore);
+    await q.enqueue(edit);
+    const reviewedQueue = await q.readEdits<typeof edit.payload>(scope);
+    readsUntilFailure = 2;
+    let authorizations = 0;
+    let dispatches = 0;
+    const coordinator = new OfflineReconnectCoordinator(q, scope, operations({
+      reauthorize: async () => { authorizations++; return { ...scope, disposition: "AUTHORIZED" }; },
+      applyEdit: async (queued) => {
+        dispatches++;
+        return { ...scope, editId: queued.editId, idempotencyKey: queued.idempotencyKey,
+          expectedVersion: queued.expectedVersion, outcome: "APPLIED", receipt: "persisted-receipt", replayed: false };
+      },
+    }));
+
+    await expect(coordinator.reconnect(true, { reviewedQueue })).resolves.toEqual({
+      status: "UNAVAILABLE", reason: "OFFLINE_EDIT_STORE_UNAVAILABLE", dirty: true,
+    });
+    expect({ authorizations, dispatches }).toEqual({ authorizations: 0, dispatches: 0 });
+    expect(await q.readEdits(scope)).toMatchObject([{ edit, state: "PENDING" }]);
+
+    await expect(coordinator.reconnect(true, { reviewedQueue })).resolves.toMatchObject({
+      status: "RECONNECTED", dirty: false, results: [{ editId: edit.editId, state: "APPLIED" }],
+    });
+    expect(dispatches).toBe(1);
+  });
+
   it("reports a failed post-replay dirty read as unavailable while preserving the applied result", async () => {
     let listReads = 0;
     let failOnListRead = Number.POSITIVE_INFINITY;

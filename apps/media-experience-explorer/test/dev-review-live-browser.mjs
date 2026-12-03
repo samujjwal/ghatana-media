@@ -297,11 +297,33 @@ try {
   assert.equal((await unconfirmed).status(), 422);
   await alertOf(reviewerPage, "REVIEW_CONFIRMATION_REQUIRED");
   await reviewerPage.locator("#review-confirm").check();
-  const accepted = post(reviewerPage, `/dev/v1/reviews/${caseId1}/decisions`);
+  const decisionPath = `/dev/v1/reviews/${caseId1}/decisions`;
+  let committedReceipt;
+  let committedRequest;
+  const committedWithLostResponse = async (route) => {
+    committedRequest = route.request().postDataJSON();
+    const response = await route.fetch();
+    assert.equal(response.status(), 201);
+    committedReceipt = await response.json();
+    await route.fulfill({ status: 503, json: { error: { code: "UNAVAILABLE", message: "TEST: response lost after commit" } } });
+  };
+  await reviewerPage.route(`**${decisionPath}`, committedWithLostResponse, { times: 1 });
+  await reviewerPage.getByRole("button", { name: "Record decision", exact: true }).click();
+  await alertOf(reviewerPage, "OUTCOME_UNKNOWN");
+  assert.ok(committedReceipt.appendRecordId);
+  emit({ event: "decision-response-lost", caseId1 });
+  await nextLine("HOST-RESTARTED");
+
+  const accepted = post(reviewerPage, decisionPath);
   await reviewerPage.getByRole("button", { name: "Record decision", exact: true }).click();
   const acceptedResponse = await accepted;
-  assert.equal(acceptedResponse.status(), 201, await acceptedResponse.text());
-  assert.equal((await acceptedResponse.json()).establishesApproval, false);
+  assert.deepEqual(acceptedResponse.request().postDataJSON(), committedRequest);
+  assert.equal(acceptedResponse.status(), 200, await acceptedResponse.text());
+  const recoveredReceipt = await acceptedResponse.json();
+  assert.equal(recoveredReceipt.establishesApproval, false);
+  assert.equal(recoveredReceipt.replayed, true);
+  assert.equal(recoveredReceipt.appendRecordId, committedReceipt.appendRecordId);
+  assert.equal(recoveredReceipt.caseRevision, committedReceipt.caseRevision);
   const acceptedRow = await expectRow(reviewerPage, 1, "ACCEPT_CURRENT", true);
   assert.equal(await acceptedRow.getAttribute("data-accepted-for-head"), "true");
   assert.ok((await reviewerPage.locator("[data-latest-status]").textContent()).includes("DEV_ASSIGNED_REVIEWER_ACCEPT_CURRENT"));
@@ -395,7 +417,9 @@ try {
   assert.deepEqual(smallTargets, [], "touch targets are at least 40px tall");
 
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
-  assert.deepEqual(consoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}`);
+  assert.deepEqual(consoleErrors, [
+    "reviewer: Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+  ], "only the injected decision response may produce a browser console error");
   const expectedBearer = { uploader: `Bearer ${uploaderToken}`, reviewer: `Bearer ${reviewerToken}` };
   assert.ok(apiRequests.every((entry) => entry.headers.authorization === expectedBearer[entry.who]), "each context sends only its own bearer, as a header");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(uploaderToken) && !entry.path.includes(reviewerToken)), "token never appears in a URL");

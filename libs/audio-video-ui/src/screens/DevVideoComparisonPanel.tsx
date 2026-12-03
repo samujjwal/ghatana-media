@@ -1,7 +1,7 @@
 import React from "react";
 import {
   DevVideoHostError, describeVideoFailure, formatDb, formatSigned, formatSsim, parseVideoComparisonDocument,
-  type DevVideoHostResponse, type DevVideoPort, type VideoComparisonDocument,
+  type DevVideoCompareRequest, type DevVideoHostResponse, type DevVideoPort, type VideoComparisonDocument,
 } from "./devVideoComparison";
 import { DevContentError, describeContentFailure, readVerifiedContent, type DevArtifactContentReader } from "./devArtifactContent";
 import { isOpaqueArtifactVersionId } from "./devAudioRestoration";
@@ -21,6 +21,7 @@ interface Loaded {
   readonly outputId: string;
   readonly sha256: string;
   readonly document: VideoComparisonDocument;
+  readonly documentUrl: string;
   readonly urls: Readonly<Record<string, string>>;
   readonly via: "created" | "replayed" | "reopened";
 }
@@ -79,9 +80,11 @@ export function DevVideoComparisonPanel({ video, locked = false, newRequestId = 
   React.useEffect(() => () => { for (const url of urlsRef.current) URL.revokeObjectURL(url); }, []);
   const setLane = (lane: Lane, next: Phase): void => setPhase((current) => ({ ...current, [lane]: next }));
 
-  async function load(response: DevVideoHostResponse, via: Loaded["via"], lane: Lane, expectedOutputId?: string): Promise<void> {
+  async function load(
+    response: DevVideoHostResponse, via: Loaded["via"], lane: Lane, expected: string | DevVideoCompareRequest,
+  ): Promise<void> {
     const view = parseOutputView(response.body);
-    if (expectedOutputId !== undefined && view.outputId !== expectedOutputId) {
+    if (typeof expected === "string" && view.outputId !== expected) {
       throw new DevVideoHostError("INVALID_RESPONSE", response.status, "The host returned a different comparison output.");
     }
     if (!reader) throw new DevContentError("CONTENT_UNAVAILABLE", 0, "This host exposes no DEV_ONLY content route to this page, so the comparison and the videos cannot be verified or shown.");
@@ -98,8 +101,21 @@ export function DevVideoComparisonPanel({ video, locked = false, newRequestId = 
       || (document.reference ? !matchesSource(view.reference, document.reference) : view.reference !== undefined)) {
       throw new DevVideoHostError("COMPARISON_LINEAGE_MISMATCH", 200, "The comparison document names different source versions or digests than its registered lineage.");
     }
+    if (typeof expected !== "string") {
+      const matchesRequestedSource = (
+        actual: VideoComparisonDocument["reference"], requested: DevVideoCompareRequest["reference"],
+      ): boolean => actual?.artifactId === requested?.artifactId && actual?.artifactVersionId === requested?.artifactVersionId;
+      if (document.requestId !== expected.requestId || document.subjects.length !== expected.subjects.length || document.subjects.some((subject, index) => {
+        const requested = expected.subjects[index];
+        return subject.label !== requested?.label || !matchesRequestedSource(subject.source, requested);
+      }) || !matchesRequestedSource(document.reference, expected.reference)) {
+        throw new DevVideoHostError("COMPARISON_REQUEST_MISMATCH", response.status,
+          "The verified comparison does not match the submitted request identity or source versions. Retry with the same request identity.");
+      }
+    }
     const urls: Record<string, string> = {};
     const created: string[] = [];
+    let documentUrl: string;
     try {
       for (const subject of document.subjects.slice(0, 2)) {
         setLane(lane, { kind: "busy", text: `Verifying the exact bytes of ${subject.label}…` });
@@ -110,13 +126,15 @@ export function DevVideoComparisonPanel({ video, locked = false, newRequestId = 
         created.push(url);
         urls[subject.label] = url;
       }
+      documentUrl = URL.createObjectURL(new Blob([new Uint8Array(output.bytes)], { type: view.artifact.contentType }));
+      created.push(documentUrl);
     } catch (error) {
       for (const url of created) URL.revokeObjectURL(url);
       throw error;
     }
     for (const url of urlsRef.current) URL.revokeObjectURL(url);
     urlsRef.current = created;
-    setLoaded({ outputId: view.outputId, sha256: view.artifact.sha256, document, urls, via });
+    setLoaded({ outputId: view.outputId, sha256: view.artifact.sha256, document, documentUrl, urls, via });
     setLane(lane, { kind: "done", text: `${via === "created" ? "Measured (HTTP 201)" : via === "replayed" ? "Replayed (HTTP 200)" : `Reopened comparison ${view.outputId}`}: comparison and videos verified against their registered SHA-256.` });
   }
 
@@ -145,12 +163,13 @@ export function DevVideoComparisonPanel({ video, locked = false, newRequestId = 
     setPending(true);
     setLane("compare", { kind: "busy", text: "Measuring every frame of the exact versions…" });
     try {
-      const response = await video.compare({
+      const request: DevVideoCompareRequest = {
         requestId: attempt.current.requestId,
         ...(hasReference ? { reference: { artifactId: t(form.referenceId), artifactVersionId: t(form.referenceVersion) } } : {}),
         subjects: subjects.map((s) => ({ label: s.label, artifactId: s.id, artifactVersionId: s.version })),
-      });
-      await load(response, response.status === 200 ? "replayed" : "created", "compare");
+      };
+      const response = await video.compare(request);
+      await load(response, response.status === 200 ? "replayed" : "created", "compare", request);
     } catch (error) {
       fail("compare", error);
     } finally {
@@ -216,6 +235,7 @@ export function DevVideoComparisonPanel({ video, locked = false, newRequestId = 
         <dt>SHA-256</dt><dd>{loaded.sha256}</dd>
         <dt>Reference</dt><dd>{loaded.document.reference ? `${loaded.document.reference.artifactId} (${loaded.document.reference.sha256})` : "none (no-reference estimates only)"}</dd>
       </dl>
+      <a href={loaded.documentUrl} download={`${loaded.outputId}.json`}>Download verified comparison JSON</a>
       <table aria-label="Measured aggregates">
         <thead><tr><th scope="col">Subject</th><th scope="col">Aligned frames</th><th scope="col">Mean PSNR</th><th scope="col">Mean SSIM</th><th scope="col">Noise sigma</th><th scope="col">Laplacian variance</th></tr></thead>
         <tbody>{loaded.document.subjects.map((subject) => <tr key={subject.label} data-subject={subject.label}>

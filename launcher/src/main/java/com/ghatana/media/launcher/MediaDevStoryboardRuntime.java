@@ -14,7 +14,9 @@ import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddScene;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddTrack;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.Edit;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.PutClip;
+import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.ExpectedHead;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.LineageOwnershipException;
+import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.StaleHeadException;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.Version;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.VersionLedger;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.VersionLedgerFactory;
@@ -266,17 +268,9 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         try {
             List<Version> existing = versions.versions(tenantId, principalId, lineage);
             int head = existing.isEmpty() ? 0 : existing.getLast().versionNumber();
-            if (expectedHead == 0 && head != 0) {
-                throw new SpeechRefusedException(409, "STORYBOARD_EXISTS", "a storyboard with this id already exists",
-                        Map.of("headVersion", head));
-            }
-            if (expectedHead != 0 && head == 0) throw notFound();
-            if (head != expectedHead) {
-                throw new SpeechRefusedException(409, "STORYBOARD_VERSION_STALE",
-                        "the storyboard was edited against version " + expectedHead + " but its head is version " + head
-                                + "; nothing was written",
-                        Map.of("expectedVersion", expectedHead, "headVersion", head));
-            }
+            if (expectedHead != head) throw staleEdit(expectedHead, head);
+            ExpectedHead parent = new ExpectedHead(head,
+                    existing.isEmpty() ? null : existing.getLast().artifactVersionId());
             int number = head + 1;
             Map<String, Object> document = new LinkedHashMap<>();
             document.put("schema", MediaDevStoryboardSpec.SCHEMA);
@@ -298,9 +292,10 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                     "storyboard-" + id + "-v" + number, "storyboard-version", metadata);
             MediaArtifact artifact = output.artifact();
             try {
-                Version registered = versions.register(tenantId, principalId, lineage, artifact.artifactId(),
-                        artifact.versionId(), artifact.sha256(), artifact.sizeBytes(), "{}").version();
-                if (registered.versionNumber() != number) throw new IllegalStateException("storyboard version ledger skew");
+                versions.registerAtHead(tenantId, principalId, lineage, artifact.artifactId(),
+                        artifact.versionId(), artifact.sha256(), artifact.sizeBytes(), "{}", parent);
+            } catch (StaleHeadException stale) {
+                throw staleEdit(expectedHead, stale.currentVersionNumber());
             } catch (LineageOwnershipException concealed) {
                 throw notFound();
             }
@@ -308,6 +303,18 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         } finally {
             lock.unlock();
         }
+    }
+
+    private static SpeechRefusedException staleEdit(int expected, int current) {
+        if (expected == 0) {
+            return new SpeechRefusedException(409, "STORYBOARD_EXISTS", "a storyboard with this id already exists",
+                    Map.of("headVersion", current));
+        }
+        if (current == 0) return notFound();
+        return new SpeechRefusedException(409, "STORYBOARD_VERSION_STALE",
+                "the storyboard was edited against version " + expected + " but its head is version " + current
+                        + "; no version was appended",
+                Map.of("expectedVersion", expected, "headVersion", current));
     }
 
     static SpeechRefusedException notFound() {
@@ -626,12 +633,25 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
     }
 
     private Rendered replayRender(String tenantId, String principalId, StoryboardVersion version, List<OutputRef> outputs) {
-        OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("render")).findFirst()
-                .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_RENDER));
-        return composite.reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
+        return reopenExactRender(tenantId, principalId, version.storyboardId(), version.versionNumber(),
+                version.artifact().artifactId(), version.artifact().versionId(), outputs)
                 .map(found -> new Rendered(version, found.artifact(), found.lineage(), true))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_RENDER));
+    }
+
+    private Optional<MediaDevCompositeRenderRuntime.Result> reopenExactRender(
+            String tenantId, String principalId, String id, int number, String storyboardArtifactId,
+            String storyboardArtifactVersionId, List<OutputRef> outputs) {
+        if (outputs.size() != 1 || !"render".equals(outputs.getFirst().role())) return Optional.empty();
+        OutputRef ref = outputs.getFirst();
+        return composite.reopen(tenantId, principalId, ref.artifactId())
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref)
+                        && innerRequestId(id, number).equals(found.lineage().get("requestId"))
+                        && found.lineage().get("annotations") instanceof Map<?, ?> annotations
+                        && id.equals(annotations.get("storyboardId"))
+                        && Integer.valueOf(number).equals(annotations.get("storyboardVersion"))
+                        && storyboardArtifactId.equals(annotations.get("storyboardArtifactId"))
+                        && storyboardArtifactVersionId.equals(annotations.get("storyboardArtifactVersionId")));
     }
 
     private Rendered produce(String tenantId, String principalId, StoryboardVersion version, Readiness readiness) {
@@ -823,9 +843,9 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         if (composite == null) return Optional.empty();
         var entry = ledger.find(tenantId, principalId, MediaDevCompositeRenderRuntime.LANE, innerRequestId(id, number));
         if (entry.isEmpty() || entry.get().state() != State.COMPLETED) return Optional.empty();
-        return entry.get().outputs().stream().filter(ref -> ref.role().equals("render")).findFirst()
-                .flatMap(ref -> composite.reopen(tenantId, principalId, ref.artifactId())
-                        .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref)));
+        return history(tenantId, principalId, id).stream().filter(candidate -> candidate.versionNumber() == number)
+                .findFirst().flatMap(stored -> reopenExactRender(tenantId, principalId, id, number, stored.artifactId(),
+                        stored.artifactVersionId(), entry.get().outputs()));
     }
 
     // ================================================================== review handoff

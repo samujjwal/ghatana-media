@@ -385,11 +385,24 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
             var allowed = fixture.authority().resolve(request("tenant-rev", "principal-a", "artifact-a"),
                     authenticated("tenant-rev", "principal-a"));
             assertThat(allowed.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            var scope = request("tenant-rev", "principal-a", "artifact-a");
+            try (Connection connection = fixture.state().connection()) {
+                connection.setAutoCommit(false);
+                assertThat(fixture.authority().lockCurrentEvidence(connection, scope, allowed.evidence()))
+                        .isEqualTo(allowed.evidence().expiresAt());
+                connection.rollback();
+            }
             var revoked = fixture.administration().revoke(
                     "tenant-rev", "artifact-a", versionId(DIGEST),
                     authenticated("tenant-rev", "principal-a"), "corr-1");
             assertThat(revoked).isPresent();
             assertThat(revoked.get().revocationEpoch()).isEqualTo(1);
+            try (Connection connection = fixture.state().connection()) {
+                connection.setAutoCommit(false);
+                assertThatThrownBy(() -> fixture.authority().lockCurrentEvidence(connection, scope, allowed.evidence()))
+                        .isInstanceOf(SecurityException.class);
+                connection.rollback();
+            }
             assertThat(fixture.authority().resolve(
                     request("tenant-rev", "principal-a", "artifact-a"),
                     authenticated("tenant-rev", "principal-a")).status())
@@ -398,6 +411,41 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     request("tenant-rev", "principal-a", "artifact-a"), allowed.evidence(),
                     authenticated("tenant-rev", "principal-a")).status())
                     .isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+
+            var foreign = fixture.authority().revalidate(request("tenant-rev", "principal-b", "artifact-a"),
+                    allowed.evidence(), authenticated("tenant-rev", "principal-b"));
+            assertThat(foreign.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+            assertThat(foreign.evidence()).isNull();
+            var altered = fixture.authority().revalidate(scope, tamper(allowed.evidence(), EvidenceTampering.EXPIRES_AT),
+                    authenticated("tenant-rev", "principal-a"));
+            assertThat(altered.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.DENIED);
+            assertThat(altered.evidence()).isNull();
+        }
+    }
+
+    @Test
+    void revocationCommittedWhileSharedPolicyEvaluatesWithholdsRevalidatedEvidence() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            String tenant = "tenant-revoke-during-policy";
+            String principal = "principal-a";
+            String artifact = "artifact-a";
+            var actor = authenticated(tenant, principal);
+            var exact = request(tenant, principal, artifact);
+            fixture.administration().register(register(tenant, principal, artifact), actor);
+            var original = fixture.authority().resolve(exact, actor);
+            assertThat(original.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+
+            fixture.engine().beforeNextDecision.set(() -> {
+                var revoked = fixture.administration().revoke(tenant, artifact, versionId(DIGEST),
+                        actor, "revoked-during-policy-evaluation");
+                assertThat(revoked).isPresent();
+            });
+            var checked = fixture.authority().revalidate(exact, original.evidence(), actor);
+
+            assertThat(fixture.engine().beforeNextDecision.get()).isNull();
+            assertThat(checked.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.REVOKED);
+            assertThat(checked.evidence()).isNull();
+            assertThat(decisionCount(fixture.state(), tenant)).isEqualTo(1);
         }
     }
 
@@ -1024,6 +1072,7 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
         private final AtomicReference<PolicyDecisionOutcome> outcome = new AtomicReference<>(PolicyDecisionOutcome.ALLOW);
         private final AtomicReference<Boolean> throwOnEvaluate = new AtomicReference<>(false);
         private final AtomicReference<String> targetIdOverride = new AtomicReference<>();
+        private final AtomicReference<Runnable> beforeNextDecision = new AtomicReference<>();
 
         @Override public CompletionStage<PolicyDecisionRecord> evaluate(PolicyEvaluationRequest request) {
             if (throwOnEvaluate.get()) throw new IllegalStateException("policy engine unavailable");
@@ -1039,6 +1088,8 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
                     List.of("fixture policy evaluation"), context, Instant.now(), null, "policy-v1",
                     List.of(actual == PolicyDecisionOutcome.ALLOW
                             ? PolicyReasonCode.POLICY_ALLOWED : PolicyReasonCode.POLICY_DENIED));
+            Runnable beforeDecision = beforeNextDecision.getAndSet(null);
+            if (beforeDecision != null) beforeDecision.run();
             return CompletableFuture.completedFuture(decision);
         }
 

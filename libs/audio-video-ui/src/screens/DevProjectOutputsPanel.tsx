@@ -3,7 +3,7 @@ import type { DevProject, DevProjectRevision } from "@audio-video/client/dev-pro
 import {
   DevOutputsHostError, describeExportFailure, describeRenderFailure, describeReviewFailure, parseExportView, parseRenderView,
   parseReviewReceipt, parseReviewView,
-  type DevCommentDisposition, type ExportView, type DevProjectOutputsPort, type DevRenderFormat, type DevReviewDecision,
+  type DevCommentDisposition, type DevExportRequest, type ExportView, type DevProjectOutputsPort, type DevRenderFormat, type DevReviewDecision,
   type DevReviewSubject, type Outcome, type RenderView, type ReviewView,
 } from "./devProjectOutputs";
 import { DevReviewSection } from "./DevReviewSection";
@@ -53,7 +53,7 @@ function DevExportControls({ outputs, view, locked, newRequestId }: {
   const [result, setResult] = React.useState<ExportView | null>(null);
   const [outcome, setOutcome] = React.useState<Outcome | null>(null);
   const [message, setMessage] = React.useState("No export requested.");
-  const attempt = React.useRef<Attempt | null>(null);
+  const attempt = React.useRef<DevExportRequest | null>(null);
   const [requested, setRequested] = React.useState(false);
 
   const destinationOk = OPAQUE_ID.test(destination.trim());
@@ -83,24 +83,30 @@ function DevExportControls({ outputs, view, locked, newRequestId }: {
       : `NOT CONFIRMED (${exported.status}): no destination receipt exists yet, so this artifact is not delivered. Check again, or retry with the same request identity.`);
   };
 
-  const exportNow = async (): Promise<void> => {
-    if (locked || busy || !destinationOk) return;
-    const destinationId = destination.trim();
-    const fp = `${view.artifactId}|${view.artifactVersionId}|${destinationId}`;
-    if (!attempt.current || attempt.current.fingerprint !== fp) attempt.current = { fingerprint: fp, requestId: newRequestId() };
-    const requestId = attempt.current.requestId;
+  const exportNow = async (retry: boolean): Promise<void> => {
+    if (locked || busy) return;
+    let request = attempt.current;
+    if (!retry) {
+      if (!destinationOk) return;
+      const destinationId = destination.trim();
+      if (!request || request.destinationId !== destinationId) {
+        request = { requestId: newRequestId(), artifactId: view.artifactId, artifactVersionId: view.artifactVersionId, destinationId };
+      }
+    }
+    if (!request) return;
+    attempt.current = request;
+    const { requestId, destinationId } = request;
     setPending("export"); setOutcome(null); setRequested(true);
     setMessage(`Exporting ${view.artifactVersionId} to destination ${destinationId}…`);
     try {
-      const response = await outputs.requestExport({ requestId, artifactId: view.artifactId, artifactVersionId: view.artifactVersionId, destinationId });
+      const response = await outputs.requestExport(request);
       show(accept(response.status, response.body, destinationId, requestId, [200, 201, 202]), response.status);
     } catch (error) { fail(error); } finally { setPending(null); }
   };
 
   const checkAgain = async (): Promise<void> => {
     if (busy || !attempt.current) return;
-    const requestId = attempt.current.requestId;
-    const destinationId = attempt.current.fingerprint.split("|")[2] ?? "";
+    const { requestId, destinationId } = attempt.current;
     setPending("check"); setOutcome(null);
     setMessage(`Checking export ${requestId}…`);
     try {
@@ -113,12 +119,12 @@ function DevExportControls({ outputs, view, locked, newRequestId }: {
   return <section aria-labelledby="export-title" id="dev-export" data-export-state={confirmed ? "confirmed" : result ? "unconfirmed" : outcome ? outcome.tone : "idle"}>
     <h6 id="export-title">Export this render artifact</h6>
     <p>Exports exactly <code>{view.artifactVersionId}</code> to a configured DEV_ONLY destination. Delivery is claimed only after the destination returns a readback receipt.</p>
-    <form id="export-form" onSubmit={(event) => { event.preventDefault(); void exportNow(); }}>
+    <form id="export-form" onSubmit={(event) => { event.preventDefault(); void exportNow(false); }}>
       <label htmlFor="export-destination">Destination ID</label>
       <input id="export-destination" value={destination} onChange={(event) => setDestination(event.currentTarget.value)} disabled={locked || busy} autoComplete="off" spellCheck={false} />
       {!destinationOk && destination !== "" && <p id="export-destination-help">A destination id is 1-128 letters, digits or . _ : -, starting with a letter or digit.</p>}
       <button type="submit" disabled={locked || busy || !destinationOk}>Export render artifact</button>
-      {outcome?.retrySameRequest && requested && <button type="button" onClick={() => void exportNow()} disabled={locked || busy}>Retry export with the same request identity</button>}
+      {outcome?.retrySameRequest && requested && <button type="button" onClick={() => void exportNow(true)} disabled={locked || busy}>Retry export with the same request identity</button>}
       {requested && !confirmed && <button type="button" onClick={() => void checkAgain()} disabled={busy}>Check again</button>}
     </form>
     <p id="export-status" role="status" aria-live="polite" aria-atomic="true" aria-busy={busy}

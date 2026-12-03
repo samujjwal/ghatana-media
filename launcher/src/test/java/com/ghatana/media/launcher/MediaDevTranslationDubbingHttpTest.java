@@ -1,5 +1,8 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.runtime.InMemoryMediaRequestLedger;
+import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
+import com.ghatana.media.runtime.MediaRequestLedgerContracts.Replay;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Reason;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
@@ -23,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.InMemoryManagedStore;
@@ -33,6 +37,10 @@ import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.read;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.runtime;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.send;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 /**
  * DEV_ONLY translation and dubbing over the real HTTP host, filter, request ledger and artifact store with a programmable
@@ -280,7 +288,22 @@ class MediaDevTranslationDubbingHttpTest {
         Path root = Files.createTempDirectory("media-dev-dub-http-");
         MediaRuntime runtime = runtime(root, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
                 MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT);
-        HttpServer server = server(runtime);
+        var storedLedger = spy(new InMemoryMediaRequestLedger());
+        var mismatchedAudio = new AtomicBoolean();
+        doAnswer(invocation -> {
+            Object claim = invocation.callRealMethod();
+            if (mismatchedAudio.get() && claim instanceof Replay replay) {
+                return new Replay(replay.outputs().stream()
+                        .map(ref -> ref.role().equals("audio")
+                                ? new OutputRef(
+                                        ref.role(), ref.artifactId(), "av1_00000000000000000000000000000000")
+                                : ref)
+                        .toList());
+            }
+            return claim;
+        }).when(storedLedger).claim(any(), anyString(), anyString(), any());
+        HttpServer server = server(runtime, new MediaDevRequestLedger(storedLedger,
+                Duration.ofSeconds(10), Duration.ofSeconds(2), false));
         try {
             String base = base(server);
             // Windows: 4000 ms (fits: 10 chars = 1000 ms), 2000 ms (24 chars = 2400 ms: tempo), then a window we vary.
@@ -342,6 +365,11 @@ class MediaDevTranslationDubbingHttpTest {
             HttpResponse<String> replay = dub(base, "dub-1", tid, tversion, null, null);
             assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
             assertThat(read(replay.body())).containsEntry("replayed", true).containsEntry("dubId", dubId);
+            int registeredBeforeMismatch = registrations.get();
+            mismatchedAudio.set(true);
+            assertCode(dub(base, "dub-1", tid, tversion, null, null), 409, "REQUEST_OUTPUT_UNAVAILABLE");
+            mismatchedAudio.set(false);
+            assertThat(registrations.get()).isEqualTo(registeredBeforeMismatch);
             assertThat(synthCalls.get()).isEqualTo(synthBefore);
             assertThat(send(base, "GET", "/dev/v1/dubs/" + dubId, null, OTHER, READ_ONLY).statusCode()).isEqualTo(404);
             assertCode(dub(base, "dub-1", tid, tversion, "em_alex", null), 409, "REQUEST_ID_REUSED");
@@ -509,10 +537,13 @@ class MediaDevTranslationDubbingHttpTest {
     private record Fixture(MediaArtifact source, MediaArtifact transcript) { }
 
     private HttpServer server(MediaRuntime runtime) throws Exception {
+        return server(runtime, MediaDevRequestLedger.inMemory());
+    }
+
+    private HttpServer server(MediaRuntime runtime, MediaDevRequestLedger ledger) throws Exception {
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
-        MediaDevRequestLedger ledger = MediaDevRequestLedger.inMemory();
         MediaDevProjectRenderRuntime.OutputRegistrar canonical = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
         MediaDevProjectRenderRuntime.OutputRegistrar counting = (tenant, principal, request, key, bytes) -> {
             var registered = canonical.register(tenant, principal, request, key, bytes);

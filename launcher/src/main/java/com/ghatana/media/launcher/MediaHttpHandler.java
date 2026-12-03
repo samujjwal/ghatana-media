@@ -8,6 +8,7 @@ import com.ghatana.media.runtime.MediaConsentAdministration;
 import com.ghatana.media.runtime.MediaMetadataSanitizer;
 import com.ghatana.audiovideo.observability.MediaWorkflowMetrics;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
+import com.ghatana.media.runtime.MediaJobView;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RecorderRenderResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
@@ -66,6 +67,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -454,7 +456,7 @@ public final class MediaHttpHandler implements HttpHandler {
                     var result = runtime.nativeLifecycleFeed().acknowledge(
                             new MediaNativeLifecycleFeedContracts.Scope(authenticated),
                             new MediaNativeLifecycleFeedContracts.CheckpointAck(
-                                    integral(body.get("expectedVersion")), stringValue(body.get("deliveryReceipt"))));
+                                    integral(body.get("expectedVersion"), "expectedVersion"), stringValue(body.get("deliveryReceipt"))));
                     json(exchange, 200, nativeLifecycleCheckpoint(result));
                 } else methodNotAllowed(exchange, "GET, PUT");
                 return;
@@ -618,7 +620,7 @@ public final class MediaHttpHandler implements HttpHandler {
             admissionFailure(exchange, failure);
         } catch (MediaStreamOutcomeUnknownException failure) {
             error(exchange, 503, "UNKNOWN_OUTCOME",
-                    "Media stream frame outcome is uncertain; inspect the session before retrying",
+                    "Media stream operation outcome is uncertain; inspect the session before retrying",
                     false, Map.of());
         } catch (MediaRuntime.JobCancellationNotFoundException failure) {
             error(exchange, 404, "JOB_NOT_FOUND", "Media job not found");
@@ -710,7 +712,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 return;
             }
             // A read of an erased artifact id answers a typed 410 on every artifact-bearing DEV route.
-            if (devErasure.refuseIfErased(exchange, path, method, tenantId, erasureOut)) return;
+            if (devErasure.refuseIfErased(exchange, path, method, tenantId, principalId, erasureOut)) return;
         }
         if (devProviderCatalog != null && MediaDevProviderCatalogRoutes.handles(path)) {
             devProviderCatalog.handle(exchange, path, method, new MediaDevCreativeOutputRoutes.Responder() {
@@ -1125,10 +1127,15 @@ public final class MediaHttpHandler implements HttpHandler {
                     return;
                 }
                 if (!"POST".equals(method)) { methodNotAllowed(exchange, "GET, POST"); return; }
-                DevCreateProjectBody body = mapper.readValue(
-                        boundedBody(exchange, runtime.config().maximumBodyBytes()), DevCreateProjectBody.class);
+                rejectQuery(exchange);
+                Map<String, Object> body = mapper.readValue(
+                        boundedBody(exchange, runtime.config().maximumBodyBytes()), new TypeReference<>() { });
+                if (body == null) throw new IllegalArgumentException("project create request is required");
+                requireExactKeys(body, Set.of("selectedAuthorizedWorkspaceId", "title", "requestId"),
+                        "project create request");
                 var created = devProjectTimeline.createProject(tenantId, principalId,
-                        body.selectedAuthorizedWorkspaceId(), body.title(), body.requestId());
+                        requiredString(body.get("selectedAuthorizedWorkspaceId"), "selectedAuthorizedWorkspaceId"),
+                        requiredString(body.get("title"), "title"), requiredString(body.get("requestId"), "requestId"));
                 json(exchange, created.createdNow() ? 201 : 200, Map.of(
                         "project", created.project(),
                         "initialRevision", devRevisionView(created.initialRevision()),
@@ -1217,6 +1224,7 @@ public final class MediaHttpHandler implements HttpHandler {
                     .matcher(path);
             if (timelineEdits.matches()) {
                 if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
+                rejectQuery(exchange);
                 Map<String, Object> body = mapper.readValue(
                         boundedBody(exchange, runtime.config().maximumBodyBytes()), new TypeReference<>() { });
                 if (body == null) throw new IllegalArgumentException("timeline edit request is required");
@@ -1230,14 +1238,7 @@ public final class MediaHttpHandler implements HttpHandler {
                                 "A DEV_ONLY artifact read permission is required to reference a source version");
                         return;
                     }
-                    for (Clip clip : putClips) {
-                        MediaArtifact artifact = runtime.artifact(tenantId, principalId, clip.source().artifactId()).orElse(null);
-                        if (artifact == null || !artifact.versionId().equals(clip.source().artifactVersionId())) {
-                            error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
-                                    "The exact source artifact version is not available to this DEV_ONLY principal");
-                            return;
-                        }
-                    }
+                    requireCurrentTimelineSources(tenantId, principalId, putClips.stream());
                 }
                 Revision revision = devProjectTimeline.editTimeline(tenantId, principalId,
                         decodePathSegment(timelineEdits.group(1)), decodePathSegment(timelineEdits.group(2)),
@@ -1257,7 +1258,9 @@ public final class MediaHttpHandler implements HttpHandler {
                         decodePathSegment(restoreProject.group(1)),
                         requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"),
                         requiredString(body.get("targetRevisionId"), "targetRevisionId"),
-                        requiredString(body.get("requestId"), "requestId"));
+                        requiredString(body.get("requestId"), "requestId"),
+                        target -> requireCurrentTimelineSources(tenantId, principalId, target.timelines().stream()
+                                .flatMap(timeline -> timeline.graph().clips().stream())));
                 json(exchange, 201, Map.of("revision", devRevisionView(revision), "scope", "DEV_ONLY"));
                 return;
             }
@@ -1434,8 +1437,22 @@ public final class MediaHttpHandler implements HttpHandler {
         rejectQuery(exchange);
         UploadRequest request;
         try {
-            request = mapper.readValue(
-                    boundedBody(exchange, runtime.config().maximumBodyBytes()), UploadRequest.class);
+            Map<String, Object> body = mapper.readValue(
+                    boundedBody(exchange, runtime.config().maximumBodyBytes()), new TypeReference<>() { });
+            requireExactKeys(body, Set.of("tenantId", "principalId", "fileName", "contentType",
+                    "expectedSizeBytes", "expectedSha256", "classification", "retention", "metadata"),
+                    "upload request");
+            Map<String, Object> metadata = stringMap(body.get("metadata"), "metadata");
+            if (metadata.size() > 64) throw new IllegalArgumentException("metadata exceeds 64 properties");
+            request = new UploadRequest(
+                    requiredString(body.get("tenantId"), "tenantId"),
+                    requiredString(body.get("principalId"), "principalId"),
+                    requiredString(body.get("fileName"), "fileName"),
+                    requiredString(body.get("contentType"), "contentType"),
+                    integral(body.get("expectedSizeBytes"), "expectedSizeBytes"),
+                    requiredString(body.get("expectedSha256"), "expectedSha256"),
+                    requiredString(body.get("classification"), "classification"),
+                    Duration.parse(requiredString(body.get("retention"), "retention")), metadata);
         } catch (Exception invalidBody) {
             throw new IllegalArgumentException("Upload request body is invalid", invalidBody);
         }
@@ -1502,7 +1519,13 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private void upload(HttpExchange exchange, String tenantId, String principalId, String uploadId) throws IOException {
         rejectQuery(exchange);
-        UploadSession session = runtime.upload(tenantId, principalId, uploadId).orElse(null);
+        final UploadSession session;
+        try {
+            session = runtime.upload(tenantId, principalId, uploadId).orElse(null);
+        } catch (IllegalStateException | UnsupportedOperationException unavailable) {
+            error(exchange, 503, "UNAVAILABLE", "Media upload status is unavailable");
+            return;
+        }
         if (session == null) {
             error(exchange, 404, "UPLOAD_NOT_FOUND", "Upload session not found"); return;
         }
@@ -1812,7 +1835,7 @@ public final class MediaHttpHandler implements HttpHandler {
             return Map.of("outputVersionRefs", List.of(outputRef), "recorderRenderResult", resultProjection);
         }
 
-        Object raw = job.result();
+        Object raw = MediaJobView.externalResult(job);
         if (raw instanceof Map<?, ?> map
                 && ("UNVALIDATED_LEGACY_RESULT".equals(map.get("disposition"))
                     || "TARGET_SCHEMA_VALIDATED".equals(map.get("disposition")))) {
@@ -2232,10 +2255,16 @@ public final class MediaHttpHandler implements HttpHandler {
         json(exchange, 200, Map.of("captionVersions", versions, "count", versions.size()));
     }
 
+    private static final int MAX_LIFECYCLE_CURSOR_LENGTH = 16_384;
+    // The signed cursor is ASCII and each character may use three URI characters.
+    private static final int MAX_LIFECYCLE_QUERY_LENGTH = 3 * MAX_LIFECYCLE_CURSOR_LENGTH + 64;
+
     private static NativeLifecycleQuery nativeLifecycleQuery(HttpExchange exchange) {
         String raw = exchange.getRequestURI().getRawQuery();
         if (raw == null || raw.isEmpty()) return new NativeLifecycleQuery(50, "");
-        if (raw.length() > 8192) throw new IllegalArgumentException("lifecycle query is too long");
+        if (raw.length() > MAX_LIFECYCLE_QUERY_LENGTH) {
+            throw new IllegalArgumentException("lifecycle query is too long");
+        }
         Integer limit = null;
         String cursor = "";
         boolean cursorSeen = false;
@@ -2254,7 +2283,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 limit = Integer.parseInt(value);
                 if (limit < 1 || limit > 100) throw new IllegalArgumentException("limit must be between 1 and 100");
             } else if ("cursor".equals(name)) {
-                if (cursorSeen || value.length() > 16_384) throw new IllegalArgumentException("cursor is invalid");
+                if (cursorSeen || value.length() > MAX_LIFECYCLE_CURSOR_LENGTH) throw new IllegalArgumentException("cursor is invalid");
                 cursorSeen = true;
                 cursor = value;
             } else {
@@ -2284,17 +2313,17 @@ public final class MediaHttpHandler implements HttpHandler {
         return Map.of("expectedVersion", values.get("expectedVersion"), "deliveryReceipt", values.get("deliveryReceipt"));
     }
 
-    private static long integral(Object value) {
+    private static long integral(Object value, String field) {
         if (!(value instanceof Byte || value instanceof Short || value instanceof Integer
                 || value instanceof Long || value instanceof java.math.BigInteger || value instanceof java.math.BigDecimal)) {
-            throw new IllegalArgumentException("expectedVersion must be an integer");
+            throw new IllegalArgumentException(field + " must be an integer");
         }
         try {
             long result = value instanceof java.math.BigDecimal decimal ? decimal.longValueExact()
                     : value instanceof java.math.BigInteger integer ? integer.longValueExact() : ((Number) value).longValue();
-            if (result < 0) throw new IllegalArgumentException("expectedVersion must not be negative");
+            if (result < 0) throw new IllegalArgumentException(field + " must not be negative");
             return result;
-        } catch (ArithmeticException invalid) { throw new IllegalArgumentException("expectedVersion is out of range", invalid); }
+        } catch (ArithmeticException invalid) { throw new IllegalArgumentException(field + " is out of range", invalid); }
     }
 
     private static String stringValue(Object value) {
@@ -2919,7 +2948,6 @@ public final class MediaHttpHandler implements HttpHandler {
         }
     }
 
-    private record DevCreateProjectBody(String selectedAuthorizedWorkspaceId, String title, String requestId) { }
     private static int boundedInt(Object value, String name) {
         if (!(value instanceof Integer || value instanceof Long || value instanceof Short)) {
             throw new IllegalArgumentException(name + " must be an integer");
@@ -3065,6 +3093,14 @@ public final class MediaHttpHandler implements HttpHandler {
         } catch (ArithmeticException invalid) {
             throw new IllegalArgumentException(field + " must be a non-negative 32-bit integer", invalid);
         }
+    }
+
+    private void requireCurrentTimelineSources(String tenantId, String principalId,
+                                               java.util.stream.Stream<Clip> clips) {
+        boolean unavailable = clips.map(clip -> new MediaArtifactVersionReference(
+                        clip.source().artifactId(), clip.source().artifactVersionId()))
+                .distinct().anyMatch(ref -> runtime.artifact(tenantId, principalId, ref).isEmpty());
+        if (unavailable) throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
     }
 
     private static DevRevisionView devRevisionView(Revision revision) {

@@ -138,6 +138,13 @@ public final class LocalMediaRuntimeSupport {
         }
 
         @Override
+        public UploadBeginResult beginDeliveryPackage(
+                UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {
+            // The file store already publishes independently by upload ID.
+            return beginWithDisposition(request, idempotencyKey);
+        }
+
+        @Override
         public UploadBeginResult beginWithDisposition(UploadRequest request, String idempotencyKey) {
             ensureActive();
             java.util.Objects.requireNonNull(request, "request");

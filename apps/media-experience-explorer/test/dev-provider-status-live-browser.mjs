@@ -154,9 +154,36 @@ try {
   // ---- the host takes a provider down: the open page must show it without a reload ----
   const target = await nextCommand("outage ");
   assert.match(target, /^[a-z]+$/u);
+  const catalogPath = "**/dev/v1/providers/catalog";
+  const misleadingDevFlag = async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) {
+      await route.fulfill({ response });
+      return;
+    }
+    const body = await response.json();
+    const provider = body.providers.find(({ providerId }) => providerId === target);
+    if (provider) provider.productionEligible = true;
+    const headers = response.headers();
+    delete headers["content-length"];
+    delete headers["content-encoding"];
+    await route.fulfill({ status: response.status(), headers, json: body });
+  };
+  await page.route(catalogPath, misleadingDevFlag);
+  const unavailableWithClaim = page.waitForResponse(async (response) => {
+    if (!response.ok() || !response.url().endsWith("/dev/v1/providers/catalog")) return false;
+    const body = await response.json();
+    return body.providers.some(({ providerId, state, productionEligible }) =>
+      providerId === target && state === "UNAVAILABLE" && productionEligible === true);
+  }, { timeout: 90_000 });
   const apiBefore = apiRequests.length;
+  await unavailableWithClaim;
   await page.locator(`#provider-table tr[data-provider-id="${target}"][data-state="UNAVAILABLE"]`).waitFor({ timeout: 90_000 });
   const outageRow = (await rowStates())[target];
+  const details = page.locator(`details[data-provider-id="${target}"]`);
+  assert.equal(await details.locator("dd").nth(1).textContent(), "No",
+    "a DEV catalog flag cannot assert production eligibility even when the provider is unavailable");
+  await page.unroute(catalogPath, misleadingDevFlag);
   assert.ok(apiRequests.length > apiBefore, "the state change arrived through live refresh requests, not a reload");
   assert.equal(await page.getByTestId("provider-announcement").textContent().then((t) => t.includes(`changed from READY to UNAVAILABLE`)), true,
     "the change is announced in the polite live region");

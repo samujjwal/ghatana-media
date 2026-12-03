@@ -76,13 +76,13 @@ final class MediaDevErasureRoutes {
     }
 
     /** A read of an erased artifact id answers 410 {@code ARTIFACT_ERASED} (never bytes). True when it answered. */
-    boolean refuseIfErased(HttpExchange exchange, String path, String method, String tenantId,
+    boolean refuseIfErased(HttpExchange exchange, String path, String method, String tenantId, String principalId,
                            MediaDevCreativeOutputRoutes.Responder out) throws IOException {
         if (!"GET".equals(method)) return false;
         for (Pattern pattern : ERASED_READS) {
             Matcher matcher = pattern.matcher(path);
             if (!matcher.matches()) continue;
-            Optional<Tombstone> tombstone = erasure.tombstone(tenantId, pathSegment(matcher.group(1)));
+            Optional<Tombstone> tombstone = erasure.tombstone(tenantId, principalId, pathSegment(matcher.group(1)));
             if (tombstone.isEmpty()) return false;
             out.error(exchange, 410, "ARTIFACT_ERASED",
                     "This artifact was erased on request; its content is no longer available",

@@ -57,6 +57,44 @@ describe("DevOfflineDraftsPanel", () => {
     await screen.findByText(/APPLIED \(201\)/);
   });
 
+  it("requires fresh review after a reviewed draft disconnects", async () => {
+    const { client, setHead } = setup();
+    await save("scene-reconnect");
+    await clickEnabled("Review and replay");
+    await screen.findByRole("button", { name: "Confirm replay" });
+
+    await act(async () => { window.dispatchEvent(new Event("offline")); });
+    expect(screen.queryByRole("button", { name: "Confirm replay" })).toBeNull();
+    setHead("rev-7");
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(screen.queryByRole("button", { name: "Confirm replay" })).toBeNull();
+    expect(client.getProject).toHaveBeenCalledTimes(1);
+    expect(client.editTimeline).not.toHaveBeenCalled();
+
+    await clickEnabled("Review and replay");
+    await screen.findByTestId("offline-conflict");
+    expect(client.getProject).toHaveBeenCalledTimes(2);
+    expect(client.editTimeline).not.toHaveBeenCalled();
+  });
+
+  it("ignores a review response started before an offline and online transition", async () => {
+    const { client } = setup();
+    await save("scene-in-flight");
+    let resolveReview!: (read: DevProjectRead) => void;
+    client.getProject.mockReturnValueOnce(new Promise((resolve) => { resolveReview = resolve; }));
+    await clickEnabled("Review and replay");
+    await waitFor(() => expect(client.getProject).toHaveBeenCalledTimes(1));
+    await act(async () => { window.dispatchEvent(new Event("offline")); });
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    await act(async () => { resolveReview(readOf("rev-1")); });
+
+    expect(screen.queryByLabelText("Draft review")).toBeNull();
+    expect(client.editTimeline).not.toHaveBeenCalled();
+    await clickEnabled("Review and replay");
+    await screen.findByRole("button", { name: "Confirm replay" });
+    expect(client.getProject).toHaveBeenCalledTimes(2);
+  });
+
   it("shows both versions on a stale review; keep-mine rebases without sending, take-theirs discards", async () => {
     const { client, setHead } = setup();
     await save("scene-stale");

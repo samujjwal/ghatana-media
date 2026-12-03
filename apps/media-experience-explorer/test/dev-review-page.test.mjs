@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { artifactProxyGuard, isAllowedDevProjectProxyRequest } from "../artifact-proxy-guard.mjs";
@@ -65,4 +66,60 @@ test("the review page is DEV_ONLY, memory-token only, same-origin and states it 
   assert.match(adapter, /redirect: "error"/u);
   assert.match(adapter, /OUTCOME_UNKNOWN/u);
   assert.ok(!/https?:\/\//u.test(adapter), "the adapter never names another origin");
+});
+
+test("decision success requires an exact immutable subject, append receipt and durable record", async () => {
+  const adapter = stripTypeScriptTypes(await read("src/dev-review-client.ts"), { mode: "transform" });
+  const { requireDevReviewDecisionReadback } = await import(`data:text/javascript,${encodeURIComponent(adapter)}`);
+  const expected = {
+    caseId: "case-one", subjectReference: "artifact_version:artifact-one@av1_one",
+    expectedCaseRevision: 2, requestId: "decision-one", principalId: "reviewer",
+    decision: "ACCEPT", scope: "APPROVAL", reason: "reviewed exact version",
+  };
+  const subject = { reference: expected.subjectReference };
+  const receipt = { scope: "DEV_ONLY", establishesApproval: false, reviewCaseId: expected.caseId, subject,
+    requestId: expected.requestId, appendRecordId: "append-one", caseRevision: 3, replayed: false };
+  const record = { kind: "DECISION", appendRecordId: receipt.appendRecordId, requestId: expected.requestId,
+    caseRevision: 3, principalId: expected.principalId, decision: expected.decision, scope: expected.scope, reason: expected.reason };
+  const observed = { reviewCaseId: expected.caseId, subject, caseRevision: 4, records: [record] };
+
+  requireDevReviewDecisionReadback({ status: 201, body: receipt }, { status: 200, body: observed }, expected);
+  requireDevReviewDecisionReadback({ status: 200, body: { ...receipt, replayed: true } }, { status: 200, body: observed }, expected);
+  for (const [modifiedReceipt, modifiedReadback] of [
+    [{ ...receipt, requestId: "different-request" }, observed],
+    [receipt, { ...observed, subject: { reference: "artifact_version:artifact-one@av1_other" } }],
+    [receipt, { ...observed, records: [] }],
+    [receipt, { ...observed, records: [{ ...record, principalId: "different-reviewer" }] }],
+  ]) {
+    assert.throws(() => requireDevReviewDecisionReadback(
+      { status: 201, body: modifiedReceipt }, { status: 200, body: modifiedReadback }, expected,
+    ), { code: "OUTCOME_UNKNOWN" });
+  }
+  const source = await read("src/dev-review.tsx");
+  assert.match(source, /await loadCase\(intent\.caseId, intent\.subjectReference, \(readback\) => \{\s*requireDevReviewDecisionReadback/u);
+});
+
+
+test("a review mutation receiving a server failure remains ambiguous without an automatic retry", async () => {
+  const adapter = stripTypeScriptTypes(await read("src/dev-review-client.ts"), { mode: "transform" });
+  const { createDevReviewClient } = await import(`data:text/javascript,${encodeURIComponent(adapter)}`);
+  const visits = [];
+  let status = 503;
+  const client = createDevReviewClient({
+    origin: "http://127.0.0.1:8090",
+    bearerToken: () => "fixture-token",
+    fetch: async (url, init) => {
+      visits.push([new URL(url).pathname, init.method, init.body]);
+      return Response.json({ error: { code: status === 403 ? "RIGHTS_DENIED" : "UPSTREAM_UNAVAILABLE" } }, { status });
+    },
+  });
+  const command = { requestId: "decision-one", expectedCaseRevision: 2 };
+  await assert.rejects(client.decide("case-one", command), { code: "OUTCOME_UNKNOWN", status: 503 });
+  assert.deepEqual(visits, [["/dev/v1/reviews/case-one/decisions", "POST", JSON.stringify(command)]]);
+
+  status = 403;
+  await assert.rejects(client.decide("case-one", command), { code: "RIGHTS_DENIED", status: 403 });
+  status = 503;
+  await assert.rejects(client.getCase("case-one"), { code: "UPSTREAM_UNAVAILABLE", status: 503 });
+  assert.equal(visits.length, 3);
 });

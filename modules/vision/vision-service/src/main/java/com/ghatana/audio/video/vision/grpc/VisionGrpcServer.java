@@ -19,7 +19,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
-import java.util.Set;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -165,10 +164,9 @@ public final class VisionGrpcServer extends AudioVideoGrpcServerBase {
 
     static AudioVideoHealthService createReadinessLifecycle(
             MeterRegistry metrics, BooleanSupplier providerReadiness) {
-        AudioVideoHealthService readiness = new AudioVideoHealthService(
-                "vision-service", MetricsCollectorFactory.create(metrics), Set.of("provider"));
-        readiness.registerCheck("provider", providerReadiness::getAsBoolean);
-        return readiness;
+        return AudioVideoHealthService.withRequiredChecks(
+                "vision-service", MetricsCollectorFactory.create(metrics),
+                Map.of("provider", providerReadiness::getAsBoolean));
     }
 
     private record ServerRuntime(ProductionVisionGrpcService service, AudioVideoHealthService readiness) { }
@@ -228,17 +226,6 @@ public final class VisionGrpcServer extends AudioVideoGrpcServerBase {
     }
 
     static int parsePort(String configured) {
-        int port;
-        try {
-            port = configured == null || configured.isBlank()
-                    ? DEFAULT_PORT
-                    : Integer.parseInt(configured.trim());
-        } catch (NumberFormatException failure) {
-            throw new IllegalArgumentException("VISION_GRPC_PORT must be an integer", failure);
-        }
-        if (port < 1 || port > 65_535) {
-            throw new IllegalArgumentException("VISION_GRPC_PORT must be between 1 and 65535");
-        }
-        return port;
+        return parseConfiguredPort(configured, "VISION_GRPC_PORT", DEFAULT_PORT);
     }
 }

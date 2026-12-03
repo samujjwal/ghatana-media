@@ -765,12 +765,13 @@ pdp0AcceptanceCaseProjection:
         producerReceiptConsumption:
           decisionRef: .product-experience/decision-log.md#pxd-289--bind-recorder-capture-and-caption-source-receipts
           captureFinalizationRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.capture-source/finalizationBinding
+          capturePlanConsumptionRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.capture-source/finalizationBinding/renderPlanConsumption
           captionMaterializationRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#objects/@id=media.domain.caption-version/recorderWebVttSourceBinding
           captionPreparationRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#canonicalOperationProposals/records/@id=media.recorder.operation.scene.compile.v1/captionCandidatePreparation
           captionPreparationProfileCandidateRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#canonicalOperationProposals/records/@id=media.recorder.operation.scene.compile.v1/captionCandidatePreparation/devOnlyCandidate
           captionPreparationDisposition: Present a prepared candidate as private and pending artifact registration. Expose the exact artifact version as a ready timeline source only after the separate authorized registration has a matching durable receipt.
           projection: >-
-            For VIDEO produced by a recorder capture attempt, require the durable capture finalization receipt and exact registered encoded artifact version.
+            For a committed VIDEO occurrence classified as RECORDER_CAPTURE by the revision owner, read the selected capture finalization receipt and exact registered encoded artifact version through the capture owner. Owner-classified OTHER_REGISTERED_VIDEO retains its existing source readiness checks.
             For CAPTION derived from a canonical caption version, require the durable WebVTT binding and exact registered artifact version.
             Join each receipt to its exact same-tenant timeline clip source through the existing owners and verify current source-use authority.
             The submit request continues to carry the existing exact artifact-version identities in timeline occurrence order.

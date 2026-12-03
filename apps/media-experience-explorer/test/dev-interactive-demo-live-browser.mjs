@@ -118,6 +118,11 @@ try {
     });
     await page.waitForSelector("#demo[data-state=ready]");
     assert.equal(await page.locator("#fault").isHidden(), true, "the abandoned play request cannot refuse the restarted scene");
+    await page.evaluate(() => {
+      document.getElementById("video").dispatchEvent(new Event("ended"));
+    });
+    assert.equal(await page.locator("#choices button:not([disabled])").count(), 0,
+      "an old end event cannot unlock choices while the current scene has not ended");
 
     // seek within the node with the keyboard: End reaches the end (choices open), Home leaves it (choices close again)
     const slider = page.getByRole("slider", { name: `Seek within ${config.labels.intro}` });
@@ -222,6 +227,33 @@ try {
     await context.close();
   }
 
+  // The same verified package must stay unplayable when the native metadata cannot establish a bounded scene.
+  {
+    const context = await browser.newContext();
+    await context.addInitScript(() => {
+      const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "duration");
+      Object.defineProperty(HTMLMediaElement.prototype, "duration", {
+        ...descriptor,
+        get() {
+          const duration = descriptor.get.call(this);
+          if (this.id !== "video" || !Number.isFinite(duration)) return duration;
+          return Infinity;
+        },
+      });
+    });
+    const page = await context.newPage();
+    await page.goto(`${servers.good.origin}/index.html`);
+    await page.waitForSelector("#demo[data-state=refused]", { timeout: 20000 });
+    assert.equal(await page.locator("#fault").getAttribute("data-code"), "MEDIA_PLAYBACK_FAILED");
+    assert.match(await page.getByRole("alert").innerText(), /decoded video duration cannot cover the recorded scene/u);
+    assert.equal(await page.locator("#play").isDisabled(), true);
+    assert.equal(await page.locator("#seek").isDisabled(), true);
+    assert.equal(await page.locator("#choices button:not([disabled])").count(), 0);
+    assert.equal(await page.locator("#video").evaluate((video) => video.paused), true);
+    emit({ step: "unbounded-decoded-duration", code: "MEDIA_PLAYBACK_FAILED" });
+    await context.close();
+  }
+
   // ------------------------------------------------------------------ stale asset (digest mismatch)
   {
     const { page, context } = await open("staleAsset");
@@ -256,6 +288,17 @@ try {
     assert.equal(await page.locator("#video").getAttribute("src"), null);
     assert.equal(requests.some((url) => /\/(assets|captions)\//.test(url)), false, "nothing was fetched for the refused scene");
     emit({ step: "stale-caption", code: "CAPTION_VERSION_MISMATCH" });
+    await context.close();
+  }
+
+  // The same choice ID cannot address two different branches in a reopened package.
+  {
+    const { page, requests, context } = await open("duplicateChoice");
+    await page.waitForSelector("#demo[data-state=refused]");
+    assert.equal(await page.locator("#fault").getAttribute("data-code"), "MANIFEST_INVALID");
+    assert.match(await page.getByRole("alert").innerText(), /intro repeats choice ID left/);
+    assert.equal(await page.locator("#choices button").count(), 0);
+    assert.equal(requests.some((url) => /\/(assets|captions)\//.test(url)), false);
     await context.close();
   }
 

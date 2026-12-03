@@ -4,6 +4,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -46,7 +47,15 @@ public record VideoTimeline(int width, int height, long timeBaseNum, long timeBa
 
     /** PTS of a frame in whole microseconds, rounded toward negative infinity (derived, for display only). */
     public long ptsMicros(long pts) {
-        return Math.floorDiv(Math.multiplyExact(pts, timeBaseNum * 1_000_000L), timeBaseDen);
+        BigInteger numerator = BigInteger.valueOf(pts).multiply(BigInteger.valueOf(timeBaseNum))
+                .multiply(BigInteger.valueOf(1_000_000L));
+        BigInteger[] result = numerator.divideAndRemainder(BigInteger.valueOf(timeBaseDen));
+        BigInteger rounded = result[1].signum() < 0 ? result[0].subtract(BigInteger.ONE) : result[0];
+        try {
+            return rounded.longValueExact();
+        } catch (ArithmeticException overflow) {
+            throw new TimelineException("frame timestamp is outside the microsecond range");
+        }
     }
 
     /** Parses {@code ffprobe -of json -show_entries frame=pts,best_effort_timestamp:stream=width,height,time_base}. */
@@ -81,8 +90,10 @@ public record VideoTimeline(int width, int height, long timeBaseNum, long timeBa
             JsonNode pts = frame.has("pts") && frame.path("pts").isNumber() ? frame.get("pts")
                     : frame.has("best_effort_timestamp") && frame.path("best_effort_timestamp").isNumber()
                     ? frame.get("best_effort_timestamp") : null;
-            if (pts == null) throw new TimelineException("a frame has no presentation timestamp");
-            stamps.add(pts.asLong());
+            if (pts == null || !pts.isIntegralNumber() || !pts.canConvertToLong()) {
+                throw new TimelineException("a frame has no valid integer presentation timestamp");
+            }
+            stamps.add(pts.longValue());
         }
         stamps.sort(Comparator.naturalOrder());
         Set<Long> unique = new HashSet<>(stamps);

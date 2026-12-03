@@ -1,5 +1,6 @@
 package com.ghatana.media.runtime;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
@@ -78,6 +79,46 @@ public record MediaTranscodeSubmissionSnapshot(
             }
             expectedSourceVersionRefs = List.copyOf(expectedSourceVersionRefs);
             expectedSourceVersionRefs.forEach(ref -> bounded(ref, 384, "expectedSourceVersionRef"));
+        }
+    }
+
+    /** Acceptance facts for a pre-worker reservation. Retained decision references are historical. */
+    public record ReservationFacts(String profileConfigurationDigest, long maximumInputBytes, long maximumOutputBytes,
+                                   int maximumAttempts, long maximumCostUnits, List<String> acceptanceAuthorityDecisionRefs) {
+        public ReservationFacts {
+            if (profileConfigurationDigest == null || !profileConfigurationDigest.matches("sha256:[a-f0-9]{64}")) {
+                throw new IllegalArgumentException("Transcode reservation requires an exact profile configuration digest");
+            }
+            if (maximumInputBytes < 1 || maximumOutputBytes < 1 || maximumAttempts < 1 || maximumCostUnits < 0) {
+                throw new IllegalArgumentException("Transcode reservation requires a validated resource budget");
+            }
+            acceptanceAuthorityDecisionRefs = List.copyOf(acceptanceAuthorityDecisionRefs);
+            if (acceptanceAuthorityDecisionRefs.isEmpty()) {
+                throw new IllegalArgumentException("Transcode reservation requires acceptance authority evidence");
+            }
+            acceptanceAuthorityDecisionRefs.forEach(ref -> bounded(ref, 384, "acceptanceAuthorityDecisionRef"));
+        }
+    }
+
+    /** Fresh trusted host decisions for one exact activation or pre-crossing fence. */
+    public record DispatchAuthority(String tenantId, String principalId, String jobId, String requestFingerprint,
+                                    String dispatchIntentId, long jobVersion, long executionFence,
+                                    Instant checkedAt, Instant validUntil, List<String> decisionRefs) {
+        public DispatchAuthority {
+            bounded(tenantId, 128, "tenantId");
+            bounded(principalId, 128, "principalId");
+            bounded(jobId, 128, "jobId");
+            requireDigest(requestFingerprint, "requestFingerprint");
+            if (dispatchIntentId == null || !dispatchIntentId.matches("media-dispatch-intent-v1:[a-f0-9]{64}")) {
+                throw new IllegalArgumentException("Invalid exact transcode dispatch intent");
+            }
+            if (jobVersion < 1 || executionFence < 1 || checkedAt == null || validUntil == null
+                    || !validUntil.isAfter(checkedAt)) {
+                throw new IllegalArgumentException("Invalid transcode dispatch authority fence or validity");
+            }
+            decisionRefs = List.copyOf(decisionRefs);
+            if (decisionRefs.isEmpty()) throw new IllegalArgumentException("Current transcode dispatch evidence required");
+            decisionRefs.forEach(ref -> bounded(ref, 384, "decisionRef"));
         }
     }
 

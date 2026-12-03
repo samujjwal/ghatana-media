@@ -332,11 +332,17 @@ class MediaDevReviewHttpTest {
 
         HttpResponse<byte[]> unassignedContent = getBytes("/dev/v1/reviews/" + view.get("reviewCaseId") + "/content",
                 OTHER);
-        assertThat(unassignedContent.statusCode()).isEqualTo(403);
-        assertThat(new String(unassignedContent.body(), StandardCharsets.UTF_8)).contains("REVIEW_ACCESS_DENIED");
+        assertThat(unassignedContent.statusCode()).isEqualTo(404);
+        assertThat(new String(unassignedContent.body(), StandardCharsets.UTF_8)).contains("REVIEW_CASE_NOT_FOUND");
 
-        // Artifact review additionally needs artifact read permission.
+        // Assigned artifact review index and individual review both require artifact read permission.
+        HttpResponse<String> assignedIndex = get("/dev/v1/reviews", REVIEWER);
+        assertThat(assignedIndex.statusCode()).isEqualTo(200);
+        assertThat(assignedIndex.body()).contains(artifactId, versionId);
         Set<String> projectOnly = Set.of("media:project:dev:read", "media:project:dev:write");
+        HttpResponse<String> deniedIndex = send("GET", "/dev/v1/reviews", null, REVIEWER, projectOnly);
+        assertThat(deniedIndex.statusCode()).isEqualTo(403);
+        assertThat(deniedIndex.body()).contains("ARTIFACT_PERMISSION_REQUIRED").doesNotContain(artifactId, versionId);
         HttpResponse<String> noPermission = send("GET", "/dev/v1/reviews/" + view.get("reviewCaseId"), null,
                 PRINCIPAL, projectOnly);
         assertThat(noPermission.statusCode()).isEqualTo(403);

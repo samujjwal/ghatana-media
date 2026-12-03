@@ -718,6 +718,19 @@ class MediaCanonicalOperationExecutorTest {
     }
 
     @Test
+    void terminalReadbackForAnotherJobDoesNotReachFusion() {
+        var port = new FixturePort() {
+            @Override public Optional<ProcessingJob> job(String tenantId, String principalId, String jobId) {
+                return super.job(tenantId, principalId, "different-job");
+            }
+        }.withSource(Map.of()).thenStatuses(JobStatus.COMPLETED);
+        var executor = executor(port, Duration.ofSeconds(5), Duration.ofMillis(5));
+        assertThatThrownBy(() -> executor.execute(binding(), MULTIMODAL_OPERATION_REF, operation(), AUTH))
+                .isInstanceOfSatisfying(CanonicalOperationUnknownException.class,
+                        error -> assertThat(error.jobId()).isEqualTo("job-1"));
+    }
+
+    @Test
     void failedParentReachesFusionAsTypedFailedOutcome() {
         var port = new FixturePort().withSource(Map.of())
                 .thenStatuses(JobStatus.FAILED);
@@ -1356,7 +1369,8 @@ class MediaCanonicalOperationExecutorTest {
                             "observations", Map.of("text", "grounded"))))
                     : Map.of();
             String failureCode = status == JobStatus.FAILED ? "CHILD_FAILED" : "";
-            return Optional.of(job(jobId, "req-mm-1", status, result, failureCode));
+            ProcessingJobRequest request = submitted.peekLast();
+            return Optional.of(job(jobId, request.requestId(), status, result, failureCode));
         }
 
         private static ProcessingJob job(String jobId, String requestId, JobStatus status,

@@ -17,6 +17,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 
 class VersionedReviewEngineTest {
@@ -224,6 +225,65 @@ class VersionedReviewEngineTest {
 
         assertThat(revoked).isTrue();
         assertThat(backingStore.read(REVIEWER, CASE)).hasSize(1);
+    }
+
+    @Test
+    void currentExactRetryRechecksFreshAuthorityAndCurrentnessAfterStoreReplay() {
+        var backingStore = new InMemoryReviewStore(List.of(CASE));
+        var revoked = new AtomicBoolean();
+        var currentVersion = new AtomicReference<>(V1.reference());
+        var afterReplay = new AtomicReference<Runnable>();
+        var ids = new AtomicInteger();
+        ReviewStore store = new ReviewStore() {
+            @Override public ReviewRecord append(Actor actor, ReviewCaseRef reviewCase, long expectedCaseRevision,
+                    String requestId, String fingerprint, String appendRecordId, String authorityVersion,
+                    Payload payload, Instant createdAt) {
+                throw new AssertionError("the engine must use the atomic replay path");
+            }
+
+            @Override public StoreAppendResult appendWithReplayAndLazyId(Actor actor, ReviewCaseRef reviewCase,
+                    long expectedCaseRevision, String requestId, String fingerprint, Supplier<String> appendRecordId,
+                    String authorityVersion, Payload payload, Instant createdAt) {
+                var result = backingStore.appendWithReplayAndLazyId(actor, reviewCase, expectedCaseRevision,
+                        requestId, fingerprint, appendRecordId, authorityVersion, payload, createdAt);
+                if (result.idempotentReplay()) afterReplay.getAndSet(null).run();
+                return result;
+            }
+
+            @Override public List<ReviewRecord> read(Actor actor, ReviewCaseRef reviewCase) {
+                throw new AssertionError("the request began against the current version");
+            }
+        };
+        var engine = new VersionedReviewEngine(store,
+                (actor, reviewCase, operation, now) -> new AuthorizationDecision(
+                        revoked.get() ? AuthorizationStatus.DENY : AuthorizationStatus.ALLOW,
+                        actor.tenantId(), actor.principalId(), reviewCase.reviewCaseId(),
+                        reviewCase.exactTargetRef(), reviewCase.scopeRef(), "authority-v1",
+                        NOW.plusSeconds(60), currentVersion.get(), RetentionStatus.ACTIVE),
+                value -> value, Clock.fixed(NOW, ZoneOffset.UTC), () -> "record-current-replay-" + ids.incrementAndGet());
+        var request = new AppendRequest(CASE, 0, "authority-v1", "req-current-replay-auth",
+                new Confirmation("media.operation.action.record-version-review-decision", V1.reference(), true),
+                new DecisionRecord(Decision.ACCEPT, "reviewed"));
+        var committed = engine.append(REVIEWER, request);
+        assertThat(committed.currentness()).isEqualTo(Currentness.CURRENT);
+        var originalRecords = backingStore.read(REVIEWER, CASE);
+        assertThat(originalRecords).hasSize(1);
+
+        afterReplay.set(() -> currentVersion.set(V2.reference()));
+        var staleReplay = engine.append(REVIEWER, request);
+        assertThat(staleReplay.appendRecordId()).isEqualTo(committed.appendRecordId());
+        assertThat(staleReplay.caseRevision()).isEqualTo(committed.caseRevision());
+        assertThat(staleReplay.currentness()).isEqualTo(Currentness.STALE);
+
+        currentVersion.set(V1.reference());
+        afterReplay.set(() -> revoked.set(true));
+        assertThatThrownBy(() -> engine.append(REVIEWER, request))
+                .isInstanceOf(ReviewDeniedException.class)
+                .hasMessage("review action is not authorized for the exact target")
+                .hasNoCause();
+        assertThat(revoked).isTrue();
+        assertThat(ids).hasValue(1);
+        assertThat(backingStore.read(REVIEWER, CASE)).containsExactlyElementsOf(originalRecords);
     }
 
     @Test

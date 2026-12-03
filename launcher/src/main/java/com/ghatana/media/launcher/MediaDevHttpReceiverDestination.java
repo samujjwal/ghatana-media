@@ -238,13 +238,19 @@ final class MediaDevHttpReceiverDestination implements MediaDeliveryEngine.Fence
                 .header("X-Object-Sha256", hex(request.artifact().digest()))
                 .PUT(HttpRequest.BodyPublishers.ofByteArray(chunk)).build();
         JsonNode ack = signedBody(request, send(request, put), nonce, key, "PART");
-        if (ack.path("offset").asLong(-1) != offset || ack.path("nextOffset").asLong(-1) != offset + chunk.length
-                || !hex(chunkDigest).equals(ack.path("partSha256").asString())) {
+        JsonNode acknowledgedOffset = ack.path("offset");
+        JsonNode nextOffset = ack.path("nextOffset");
+        JsonNode ackId = ack.path("ackId");
+        JsonNode partDigest = ack.path("partSha256");
+        if (!exactLong(acknowledgedOffset) || acknowledgedOffset.asLong() != offset
+                || !exactLong(nextOffset) || nextOffset.asLong() != offset + chunk.length
+                || !ackId.isTextual() || ackId.asString().isBlank()
+                || !partDigest.isTextual() || !hex(chunkDigest).equals(partDigest.asString())) {
             observe(request, Finding.DESTINATION_REJECTED, offset);
             throw new ReceiverException(Finding.DESTINATION_REJECTED, "part ACK does not bind the exact part");
         }
         observe(request, Finding.PARTIAL, offset + chunk.length);
-        ChunkReceipt receipt = new ChunkReceipt("dev-http-receiver-part:" + ack.path("ackId").asString(),
+        ChunkReceipt receipt = new ChunkReceipt("dev-http-receiver-part:" + ackId.asString(),
                 request.tenantId(), request.principalId(), request.requestId(), request.artifact().artifactId(),
                 request.artifact().versionRef(), request.destinationRef(), request.artifact().digest(),
                 offset, chunkDigest, chunk.length, offset + chunk.length);
@@ -295,12 +301,27 @@ final class MediaDevHttpReceiverDestination implements MediaDeliveryEngine.Fence
             throw new ReceiverException(Finding.DESTINATION_REJECTED, "receiver status state is unknown");
         }
         String sha = body.path("sha256").asString();
-        if ("COMPLETE".equals(state) && !KEY.matcher(sha).matches()) {
+        JsonNode received = body.path("receivedBytes");
+        JsonNode size = body.path("size");
+        JsonNode ack = body.path("ackId");
+        if ("PARTIAL".equals(state) && (!exactLong(received) || !exactLong(size)
+                || received.asLong() < 0 || received.asLong() >= size.asLong())) {
             observe(request, Finding.DESTINATION_REJECTED, 0);
-            throw new ReceiverException(Finding.DESTINATION_REJECTED, "COMPLETE status carries no object checksum");
+            throw new ReceiverException(Finding.DESTINATION_REJECTED,
+                    "PARTIAL status does not establish an exact received offset");
         }
-        return new Status(state, body.path("receivedBytes").asLong(0), body.path("size").asLong(0), sha,
-                body.path("ackId").asString());
+        if ("COMPLETE".equals(state) && (!KEY.matcher(sha).matches() || !ack.isTextual()
+                || ack.asString().isBlank() || !exactLong(received) || !exactLong(size)
+                || size.asLong() <= 0 || received.asLong() != size.asLong())) {
+            observe(request, Finding.DESTINATION_REJECTED, 0);
+            throw new ReceiverException(Finding.DESTINATION_REJECTED,
+                    "COMPLETE status does not establish a full object receipt");
+        }
+        return new Status(state, received.asLong(0), size.asLong(0), sha, ack.asString());
+    }
+
+    private static boolean exactLong(JsonNode value) {
+        return value.isIntegralNumber() && value.canConvertToLong();
     }
 
     private HttpResponse<byte[]> send(ExportRequest request, HttpRequest http) {

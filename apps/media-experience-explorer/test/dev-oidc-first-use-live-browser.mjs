@@ -245,16 +245,38 @@ try {
   assert.equal((await jsonFrom(page.locator("#project-json"))).createdNow, false);
   assert.equal((await jsonFrom(page.locator("#project-json"))).project.projectId, projectId);
 
-  // Sign out: the in-memory token is dropped and no further call carries it.
+  // Hold a genuine exact owner response until after disconnect to exercise the connection boundary.
+  const projectRoute = `**/dev/v1/projects/${projectId}`;
+  const { promise: hostRead, resolve: markHostRead, reject: failHostRead } = Promise.withResolvers();
+  const { promise: releaseRead, resolve: releaseHostRead } = Promise.withResolvers();
+  await page.route(projectRoute, async (route) => {
+    try {
+      const response = await route.fetch();
+      markHostRead(response.status());
+      await releaseRead;
+      await route.fulfill({ response });
+    } catch (error) { failHostRead(error); }
+  }, { times: 1 });
+  const finishingRead = page.waitForResponse((response) => response.url().endsWith(`/dev/v1/projects/${projectId}`));
+  await page.locator("#open-project-id").fill(projectId);
+  await page.getByRole("button", { name: "Open existing project" }).click();
+  assert.equal(await hostRead, 200, "the old session had a successful, genuine owner read in flight");
+
+  // Sign out drops the token even though the old request delivered to the host.
   const callsBeforeSignOut = seen.apiRequests.length;
   const signOutClickAt = Date.now();
   await page.getByRole("button", { name: "Forget token and disconnect" }).click();
   await page.getByText(/Disconnected\. The in-memory token and current project context were cleared\./u).waitFor();
+  releaseHostRead();
+  assert.equal(await (await finishingRead).finished(), null);
+  await page.waitForTimeout(500);
+  assert.match(await page.locator("#status").textContent(), /^Disconnected\./u);
   assert.equal(await page.getByRole("button", { name: "Create project", exact: true }).isDisabled(), true);
   assert.equal(await page.getByRole("button", { name: "Open existing project" }).isDisabled(), true);
   assert.equal(await page.locator("#timeline-workspace-panel").isHidden(), true);
   assert.equal(await page.locator("#context-fields").isHidden(), true);
-  await page.waitForTimeout(500);
+  assert.equal(await page.locator("#project-result").isHidden(), true);
+  assert.equal(await page.locator("#project-json").textContent(), "");
   const callsAfterSignOut = seen.apiRequests.slice(callsBeforeSignOut)
     .map(({ method, url, authorizationPresent, observedAt }) => ({ method, url, authorizationPresent, observedAt,
       afterSignOutClick: observedAt > signOutClickAt }));

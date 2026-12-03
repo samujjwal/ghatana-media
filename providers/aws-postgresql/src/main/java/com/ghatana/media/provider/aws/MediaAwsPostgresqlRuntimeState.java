@@ -229,6 +229,20 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     }
 
     boolean configured() { return configured && !closed.get(); }
+    String recorderCreditTimelineSchema() {
+        String artifactDatabase = environment.getOrDefault("MEDIA_POSTGRES_JDBC_URL", "").trim();
+        String timelineDatabase = environment.getOrDefault("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", "").trim();
+        String schema = environment.getOrDefault("MEDIA_PROJECT_TIMELINE_SCHEMA", "");
+        if (!"dev".equals(environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT", environment.get("MEDIA_PROFILE")))
+                || !"true".equals(environment.get("MEDIA_DEV_IDENTITY_ENABLED"))
+                || !"true".equals(environment.get("MEDIA_PROJECT_TIMELINE_DEV_ENABLED"))
+                || !artifactDatabase.startsWith("jdbc:postgresql://") || !artifactDatabase.equals(timelineDatabase)
+                || !schema.matches("media_dev_[a-z0-9_]{1,48}")) {
+            throw new SecurityException("Recorder credit registration requires the exact co-located DEV timeline owner");
+        }
+        return schema;
+    }
+
     boolean productionEligible() { return configured() && productionEligible; }
     @Override public ObjectMapper mapper() { return mapper; }
 

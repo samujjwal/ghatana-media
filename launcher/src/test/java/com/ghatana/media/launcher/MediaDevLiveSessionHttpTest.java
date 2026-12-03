@@ -258,6 +258,32 @@ class MediaDevLiveSessionHttpTest {
     }
 
     @Test
+    void openReplayRechecksExactConsentBeforeOfferingAnOpenResumeCursor() throws Exception {
+        Rig rig = rig(Duration.ofSeconds(10), 16L << 20);
+        MediaArtifact consent = rig.consent();
+        String request = rig.openBody("replay-consent", consent, 4, 30, 0);
+        var opened = rig.post("", OWNER, request);
+        assertThat(opened.statusCode()).isEqualTo(201);
+        String id = (String) read(opened.body()).get("sessionId");
+        assertThat(rig.frames(id, OWNER, List.of(0), 0, 0).statusCode()).isEqualTo(200);
+
+        unavailable.set(true);
+        var unknown = rig.post("", OWNER, request);
+        assertThat(unknown.statusCode()).isEqualTo(503);
+        assertThat(unknown.body()).contains("RIGHTS_AUTHORITY_UNAVAILABLE").doesNotContain("ackedThroughSequence");
+        unavailable.set(false);
+        revokedIds.add(consent.artifactId());
+
+        var replayed = rig.post("", OWNER, request);
+        assertThat(replayed.statusCode()).isEqualTo(200);
+        assertThat(read(replayed.body())).containsEntry("sessionId", id).containsEntry("replayed", true)
+                .containsEntry("state", "REVOKED").containsEntry("terminalCode", "CONSENT_REVOKED");
+        assertThat(rig.frames(id, OWNER, List.of(1), 0, 0).statusCode()).isEqualTo(410);
+        assertThat(rig.dir.resolve(id).resolve("frames.spool")).doesNotExist();
+        assertThat(rig.registrationAttempts).isEmpty();
+    }
+
+    @Test
     void revocationBetweenTheLastFrameAndEndOfStreamIsCaughtByTheFreshDecision() throws Exception {
         Rig rig = rig(Duration.ofSeconds(30), 16L << 20); // the poll is too slow to matter: only the EOS decision can catch it
         MediaArtifact consent = rig.consent();
@@ -353,12 +379,30 @@ class MediaDevLiveSessionHttpTest {
     }
 
     @Test
+    void aSpoolFailureWhileDrainingBufferedFramesReleasesTheirSharedCapacity() throws Exception {
+        Rig rig = rig(Duration.ofMillis(100), 64L * 1024);
+        String id = (String) rig.open("failed-drain", rig.consent(), 64, 30, 0).get("sessionId");
+        assertThat(rig.frames(id, OWNER, List.of(1, 2), 0, 0).statusCode()).isEqualTo(200);
+        AtomicInteger writes = new AtomicInteger();
+        rig.live.beforeSpoolWrite = spool -> {
+            if (writes.incrementAndGet() == 2) spool.close();
+        };
+
+        HttpResponse<String> failed = rig.frames(id, OWNER, List.of(0), 0, 0);
+        assertThat(failed.statusCode()).as(failed.body()).isEqualTo(503);
+        assertThat(failed.body()).contains("LIVE_STORAGE_UNAVAILABLE");
+        assertThat(object(read(rig.get(id, OWNER).body()))).containsEntry("state", "FAILED");
+        Map<String, Object> status = read(send(rig.base, "GET", SESSIONS + "/status", null, OWNER, PERMISSIONS).body());
+        assertThat(((Number) status.get("reorderBufferBytesInUse")).longValue()).isZero();
+    }
+
+    @Test
     void aSlowSpoolIsATypedSlowConsumerOutcomeForAConcurrentRequest() throws Exception {
         Rig rig = rig(Duration.ofMillis(100), 16L << 20);
         String id = (String) rig.open("slow-1", rig.consent(), 4, 30, 0).get("sessionId");
         AtomicBoolean slow = new AtomicBoolean(true);
         java.util.concurrent.CountDownLatch inside = new java.util.concurrent.CountDownLatch(1);
-        rig.live.beforeSpoolWrite = () -> {
+        rig.live.beforeSpoolWrite = spool -> {
             if (slow.compareAndSet(true, false)) {
                 inside.countDown();
                 try { Thread.sleep(3_500); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
@@ -379,6 +423,61 @@ class MediaDevLiveSessionHttpTest {
     }
 
     // ---------------------------------------------------------------------------------------------- restart
+
+    @Test
+    void recoveredAcknowledgedSequenceRejectsDifferentPcmWithTheSameCrc() throws Exception {
+        Rig rig = rig(Duration.ofMillis(100), 16L << 20);
+        String id = (String) rig.open("same-crc-restart", rig.consent(), 8, 30, 480).get("sessionId");
+        int frameBytes = rig.payload(0).length;
+        byte[] original = Arrays.copyOf(HexFormat.of().parseHex("2c8c5150b7faf5a6"), frameBytes);
+        byte[] different = Arrays.copyOf(HexFormat.of().parseHex("02fd1e931de0a7c6"), frameBytes);
+        byte[] storedRecord = rig.record(0, 480, original, 0, true);
+        byte[] conflictingRecord = rig.record(0, 480, different, 0, true);
+        assertThat(different).isNotEqualTo(original);
+        assertThat(ByteBuffer.wrap(conflictingRecord).getInt(20)).isEqualTo(ByteBuffer.wrap(storedRecord).getInt(20));
+        assertThat(rig.rawFrames(id, OWNER, List.of(storedRecord)).statusCode()).isEqualTo(200);
+
+        rig.stop();
+        Rig recovered = rig(Duration.ofMillis(100), 16L << 20, rig.dir, rig.runtime);
+        assertThat(read(recovered.get(id, OWNER).body())).containsEntry("ackedThroughSequence", 0)
+                .containsEntry("recovered", true);
+        HttpResponse<String> conflict = recovered.rawFrames(id, OWNER, List.of(conflictingRecord));
+        assertThat(conflict.statusCode()).as(conflict.body()).isEqualTo(409);
+        assertThat(conflict.body()).contains("DUPLICATE_SEQUENCE_CONFLICT");
+        HttpResponse<String> replay = recovered.rawFrames(id, OWNER, List.of(storedRecord));
+        assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+        assertThat(read(replay.body())).containsEntry("duplicates", 1);
+        assertThat(Files.readAllBytes(rig.dir.resolve(id).resolve("frames.spool"))).containsExactly(storedRecord);
+    }
+
+    @Test
+    void aRestartRefusesSpoolLossBelowThePersistedAcknowledgementWatermark() throws Exception {
+        Rig rig = rig(Duration.ofMillis(100), 16L << 20);
+        String id = (String) rig.open("restart-lost-ack", rig.consent(), 8, 30, 480).get("sessionId");
+        Path directory = rig.dir.resolve(id);
+        Path spool = directory.resolve("frames.spool");
+        // The next ingest checkpoints after the one-second manifest write throttle.
+        Thread.sleep(1_050);
+        HttpResponse<String> first = rig.frames(id, OWNER, List.of(0, 1), 480, 0);
+        assertThat(first.statusCode()).as(first.body()).isEqualTo(200);
+        assertThat(object(read(first.body()).get("session"))).containsEntry("ackedThroughSequence", 1);
+        assertThat(JSON.readTree(Files.readString(directory.resolve("manifest.json"))).path("framesStored").asLong())
+                .isEqualTo(2);
+
+        rig.stop();
+        try (var damaged = java.nio.channels.FileChannel.open(spool, java.nio.file.StandardOpenOption.WRITE)) {
+            damaged.truncate(damaged.size() - 1);
+        }
+        Rig recovered = rig(Duration.ofMillis(100), 16L << 20, rig.dir, rig.runtime);
+        assertThat(read(recovered.get(id, OWNER).body())).containsEntry("state", "FAILED")
+                .containsEntry("terminalCode", "SPOOL_INCOMPLETE_AFTER_RESTART");
+        HttpResponse<String> frames = recovered.frames(id, OWNER, List.of(1), 480, 0);
+        assertThat(frames.statusCode()).as(frames.body()).isEqualTo(410);
+        assertThat(frames.body()).contains("SESSION_FAILED");
+        assertThat(recovered.post(id + "/eos", OWNER, "{\"finalSequence\":1}").statusCode()).isEqualTo(410);
+        assertThat(recovered.registrationAttempts).isEmpty();
+        assertThat(spool).doesNotExist();
+    }
 
     @Test
     void aRestartResumesFromTheAcknowledgedPrefixWithoutDuplicatesAndCutsATornTail() throws Exception {
@@ -581,7 +680,15 @@ class MediaDevLiveSessionHttpTest {
             if (key.endsWith(":index") && failIndexRegistration.compareAndSet(true, false)) {
                 throw new IllegalStateException("injected index registration failure");
             }
-            MediaDevProjectRenderRuntime.Registered registered = delegate.register(tenant, principal, request, key, bytes);
+            // This failure-injection fixture uses the ordinary file store, outside paired publication.
+            Map<String, Object> fixtureMetadata = new java.util.LinkedHashMap<>(request.metadata());
+            fixtureMetadata.remove("purpose");
+            fixtureMetadata.remove("liveSessionSchema");
+            var fixtureUpload = new UploadRequest(tenant, principal, request.fileName(), request.contentType(),
+                    request.expectedSizeBytes(), request.expectedSha256(), request.classification(), request.retention(),
+                    fixtureMetadata, request.absoluteExpiresAt());
+            MediaDevProjectRenderRuntime.Registered registered =
+                    delegate.register(tenant, principal, fixtureUpload, "test-fixture-" + key, bytes);
             registrationSuccesses.add(new RegistrationSuccess(key, registered.artifact().artifactId(), registered.replayed()));
             return registered;
         };

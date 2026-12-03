@@ -651,7 +651,8 @@ class MediaRuntimeMultimodalAdmissionTest {
                         "rights-1", "policy-1", "policy-v1",
                         MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                         MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                        "", "fixture-clock", 0, now.minusSeconds(1), now.plusSeconds(300));
+                        "", "fixture-clock", 0, now.minusSeconds(1), now.plusSeconds(300),
+                        request.sourceVersionId());
                 return new MediaSourceAuthorizationContracts.Decision(
                         MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
             }

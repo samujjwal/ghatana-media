@@ -5,7 +5,13 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.CurrentRegisteredCreditAuthority;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureFinalizationReceipt;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBinding;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
@@ -34,6 +40,10 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -44,6 +54,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -93,6 +104,24 @@ class MediaDevCompositeRenderHttpTest {
 
     private String ffmpeg;
     private String ffprobe;
+
+    @Test
+    void finishedMasterProbeRejectsUnplannedAndDuplicateStreams() {
+        var planned = JSON.readTree("""
+                [{"codec_type":"video"},{"codec_type":"audio"},{"codec_type":"subtitle"}]
+                """);
+        assertThat(MediaDevCompositeRenderRuntime.exactOutputStreams(planned))
+                .containsOnlyKeys("video", "audio", "subtitle");
+
+        for (String extra : List.of("data", "attachment", "audio")) {
+            var observed = JSON.readTree("""
+                    [{"codec_type":"video"},{"codec_type":"audio"},{"codec_type":"subtitle"},{"codec_type":"%s"}]
+                    """.formatted(extra));
+            assertThatThrownBy(() -> MediaDevCompositeRenderRuntime.exactOutputStreams(observed))
+                    .isInstanceOfSatisfying(MediaDevProjectRenderRuntime.RenderExecutionFailedException.class,
+                            failure -> assertThat(failure.reason()).isEqualTo("OUTPUT_VERIFICATION_FAILED"));
+        }
+    }
 
     @Test
     void canonicalOutputBudgetClampsCallerPersistedProfileAndHostBounds() {
@@ -882,6 +911,63 @@ class MediaDevCompositeRenderHttpTest {
         }
     }
 
+    @Test
+    void refusesRegistrationWhenExactSourceRightsAreRevokedDuringEncoding() throws Exception {
+        tools();
+        Path root = Files.createTempDirectory("media-dev-composite-rights-revoked-");
+        Path temp = Files.createDirectories(root.resolve("work"));
+        Path encoderEntered = root.resolve("encoder-entered");
+        Path encoderReleased = root.resolve("encoder-released");
+        Path gatedEncoder = root.resolve("gated-ffmpeg");
+        Files.writeString(gatedEncoder, """
+                #!/bin/sh
+                case "$*" in
+                    */out.mp4)
+                        touch '%s'
+                        while [ ! -e '%s' ]; do sleep 0.05; done
+                        ;;
+                esac
+                exec '%s' "$@"
+                """.formatted(encoderEntered, encoderReleased, ffmpeg.replace("'", "'\\''")), StandardCharsets.UTF_8);
+        assertThat(gatedEncoder.toFile().setExecutable(true)).isTrue();
+        MediaRuntime runtime = runtime(root.resolve("store"), 4, 4);
+        var baseConfig = config(temp, "ultrafast", 120, 64L << 20, 0);
+        var gatedConfig = new MediaDevCompositeRenderRuntime.Config(
+                gatedEncoder, baseConfig.ffprobe(), temp, baseConfig.timeout(), baseConfig.maxSourceBytes(),
+                baseConfig.maxTotalSourceBytes(), baseConfig.maxOutputBytes(), baseConfig.spaceReserveBytes(),
+                baseConfig.maxClips(), baseConfig.maxSeconds(), baseConfig.preset());
+        HttpServer server = server(runtime, gatedConfig);
+        try {
+            String base = base(server);
+            Fixture fx = fixture(base, runtime, root);
+            var request = spec(fx.revisionId(), "revoke-during-encoding", "BOTH", null);
+            int before = registrations.get();
+            var pending = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return post(base, request);
+                } catch (Exception failure) {
+                    throw new IllegalStateException(failure);
+                }
+            });
+
+            long waitUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (!Files.exists(encoderEntered) && System.nanoTime() < waitUntil) Thread.sleep(10);
+            assertThat(Files.exists(encoderEntered)).as("FFmpeg entered the output encoder").isTrue();
+            verdicts.put(fx.narration().artifactId(), Verdict.REVOKED);
+            Files.createFile(encoderReleased);
+
+            HttpResponse<String> refused = pending.get(30, TimeUnit.SECONDS);
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+            assertThat(refused.body()).contains("RIGHTS_DECISION_REVOKED").contains(fx.narration().artifactId());
+            assertThat(registrations.get()).isEqualTo(before);
+            assertNoRenderWorkspace(temp);
+        } finally {
+            if (Files.notExists(encoderReleased)) Files.createFile(encoderReleased);
+            server.stop(0);
+            deleteTree(root);
+        }
+    }
+
     // ---------------------------------------------------------------- harness
 
     private MediaDevCompositeRenderRuntime composite;
@@ -890,6 +976,22 @@ class MediaDevCompositeRenderHttpTest {
     private MediaDevRequestLedger ledger;
 
     // ---------------------------------------------------------------- audio peak policy
+
+    @Test
+    void audioMixEndsAtTheExactWholeSampleBeforeAFractionalFrameBoundary() throws Exception {
+        tools();
+        Path temp = Files.createTempDirectory("media-dev-composite-exact-audio-end-");
+        try {
+            Path raw = temp.resolve("mix.f32");
+            run(ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=0.01",
+                    "-af", MediaDevCompositeRenderRuntime.audioTimelineLengthFilter(4, 7),
+                    "-f", "f32le", raw.toString());
+            // The planner's authored end is floor(4 × 48000 / 7), not rounded to the nearest sample.
+            assertThat(Files.size(raw)).isEqualTo(27_428L * 2 * Float.BYTES);
+        } finally {
+            deleteTree(temp);
+        }
+    }
 
     @Test
     void hotAudioSumIsLimitedByDefaultRefusedOnRequestAndTheOptionsAreInTheFingerprint() throws Exception {
@@ -1100,14 +1202,434 @@ class MediaDevCompositeRenderHttpTest {
         return new Fixture(fx.projectId(), head, fx.a(), fx.b(), fx.narration(), fx.music(), fx.graphic(), fx.vtt(), fx.credit());
     }
 
+    enum RecorderPublication { PUBLISH, ROLLBACK, REVOKE }
+
+    /** Reuses the recorder fixture with the real artifact owner leased by the registration test. */
+    static void verifyRegisteredCreditPlayback(MediaArtifactStore artifacts, MediaDevProjectTimelineRuntime projects,
+            AuthenticatedPrincipal actor, MediaCanonicalJobSubmitRequest.ProjectRevisionRef successor,
+            CurrentRegisteredCreditAuthority authority,
+            MediaCanonicalRecorderRenderPlanResolver.CurrentCaptureReceiptReader captureReader,
+            CaptureFinalizationReceipt capture, byte[] expectedPng,
+            MediaRecorderCaptionFixture.Binding caption, MediaRecorderFileNarrationAuthority narrationAuthority,
+            Map<String, String> environment, RecorderPublication publication) throws Exception {
+        var fixture = new MediaDevCompositeRenderHttpTest();
+        fixture.tools();
+        Path root = Files.createTempDirectory("media-dev-registered-credit-playback-");
+        var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerWithRecorderNarration(
+                successor, actor, projects, "fixture-purpose", captureReader, authority, narrationAuthority);
+        if (publication != RecorderPublication.PUBLISH) {
+            try {
+                verifyRecorderPublicationFault(root, fixture, artifacts, projects, actor, owner,
+                        captureReader, authority, narrationAuthority, caption, environment, publication);
+            } finally {
+                deleteTree(root);
+            }
+            return;
+        }
+        var sourceRights = new MediaRecorderHostRightsFixture(artifacts, actor, owner.sourceSnapshot().artifactVersionRefs());
+        MediaJobStore jobs = recorderJobStore();
+        try (var runtime = recorderRuntime(root, artifacts, jobs, sourceRights, environment)) {
+            assertThat(runtime.ready()).as("%s", runtime.readinessSnapshot()).isTrue();
+            var renderer = recorderRenderer(root, fixture, runtime, projects);
+            assertThat(owner.plan().canonicalMaterial()).containsEntry("videoProducerBindings", List.of(Map.of(
+                    "clipId", "video-clip", "provenanceClass", "RECORDER_CAPTURE", "captureReceiptRef", capture.receiptRef(),
+                    "exactArtifactVersionRef", capture.exactArtifactVersionRef().canonicalRef())));
+            var server = MediaDevProjectRenderHttpTest.recorderHostServer(runtime, projects, renderer);
+            try (var client = HttpClient.newHttpClient()) {
+                var host = recorderHttp(client, server, actor);
+                String requestId = "render-registered-credit-playback";
+                var request = MediaCanonicalRecorderRenderPlanResolverTest.validRequest(owner, actor, requestId, "fixture-purpose");
+                byte[] requestBody = JSON.writeValueAsBytes(request.canonicalRequest());
+                MediaCanonicalJobSubmitRequest.parse(requestBody, JSON, actor.tenantId());
+                assertThat(recorderJson(host, "POST", "/api/v2/jobs", requestBody, 422))
+                        .containsEntry("outcome", "REJECTED").doesNotContainKey("logicalJobId");
+                assertThat(jobs.findByRequest(actor.tenantId(), requestId)).isEmpty();
+                var captureCurrent = new AtomicBoolean(true);
+                renderer.bindRecorderSourceOwners(
+                        (attempt, receipt, artifact, reader, purpose) -> captureCurrent.get()
+                                ? captureReader.find(attempt, receipt, artifact, reader, purpose) : java.util.Optional.empty(),
+                        authority, narrationAuthority, caption.currentGate(artifacts, actor));
+                var sdk = verifyPackedRecorderSdkWhenConfigured(root, host, actor, requestBody);
+                var accepted = sdk == null ? recorderJson(host, "POST", "/api/v2/jobs", requestBody, 202)
+                        : object(sdk.transcript().get("accepted"));
+                assertThat(accepted).containsEntry("outcome", "REQUEST_ACKNOWLEDGED");
+                String jobId = (String) accepted.get("logicalJobId");
+                assertThat(jobId).isNotBlank();
+                MediaRuntime.RecorderRenderReadback readback = awaitRecorderResult(runtime, jobId, actor);
+                var result = readback.result().orElseThrow();
+                assertThat(result.resolvedPlanVersionRef()).isEqualTo(owner.planVersion());
+                assertThat(result.exactSourceVersionRefs()).containsExactlyElementsOf(owner.sourceSnapshot().artifactVersionRefs());
+                assertThat(result.companionArtifacts()).hasSize(1);
+                assertThat(result.companionArtifacts().getFirst().verifiedCompanion().exactOrderedCaptionSourceVersionRefs())
+                        .extracting(RenderSourceArtifactVersionRef::versionId).containsExactly(caption.artifact().versionId());
+
+                var replay = sdk == null ? recorderJson(host, "POST", "/api/v2/jobs", requestBody, 202)
+                        : object(sdk.transcript().get("replay"));
+                assertThat(replay).containsEntry("outcome", "REQUEST_ACKNOWLEDGED").containsEntry("logicalJobId", jobId);
+                var replayReceipt = object(replay.get("durableAdmissionReceipt"));
+                var initialReceipt = object(accepted.get("durableAdmissionReceipt"));
+                assertThat(replayReceipt).containsEntry("replayDisposition", "SAME_REQUEST_REPLAY")
+                        .containsEntry("acceptedAt", initialReceipt.get("acceptedAt"))
+                        .containsEntry("requestFingerprint", initialReceipt.get("requestFingerprint"));
+                assertThat(jobs.findProcessingAttempt(actor.tenantId(), jobId, 1)).isPresent();
+                assertThat(jobs.findProcessingAttempt(actor.tenantId(), jobId, 2)).isEmpty();
+                assertThat(runtime.readRecorderRenderResult(jobId, actor).result()).contains(result);
+                var observation = recorderJson(host, "GET", "/api/v2/jobs/" + jobId, null, 200);
+                assertThat(observation).containsEntry("outcome", "OBSERVED");
+                var observedResult = object(object(observation.get("job")).get("result"));
+                assertThat(observedResult).containsKey("recorderRenderResult")
+                        .containsEntry("outputVersionRefs", List.of(result.artifactVersionRef().canonicalRef()));
+                captureCurrent.set(false);
+                assertThat(recorderJson(host, "POST", "/api/v2/jobs", requestBody, 503))
+                        .containsEntry("outcome", "UNKNOWN_OUTCOME").doesNotContainKey("durableAdmissionReceipt");
+                assertThat(jobs.findProcessingAttempt(actor.tenantId(), jobId, 2)).isEmpty();
+
+                if (sdk != null) {
+                    assertThat(object(sdk.transcript().get("result")))
+                            .containsEntry("contentDigest", result.contentDigest())
+                            .containsEntry("sourceSnapshotDigest", result.sourceSnapshotDigest());
+                }
+                byte[] playable = sdk == null ? loadExactRecorderArtifact(host, artifacts, actor, result.artifactVersionRef())
+                        : Files.readAllBytes(sdk.playableFile());
+                assertThat(HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(playable)))
+                        .isEqualTo(result.contentDigest());
+                Path file = Files.write(root.resolve("owner-registered.mp4"), playable);
+                byte[] exactSidecar = sdk == null ? loadExactRecorderArtifact(
+                        host, artifacts, actor, result.companionArtifacts().getFirst().artifactVersionRef())
+                        : Files.readAllBytes(sdk.captionFile());
+                assertThat(MediaDevWebVtt.parse(exactSidecar))
+                        .containsExactlyElementsOf(MediaDevWebVtt.parse(caption.candidate().bytes()));
+                assertThat(fixture.subtitleCues(file)).containsExactly(
+                        "00:00:01,000 --> 00:00:02,000 " + MediaRecorderCaptionFixture.TEXT);
+                short[] decoded = fixture.audio(file);
+                assertThat(maxAmplitude(decoded, 0, 48_000)).isGreaterThan(100);
+                assertThat(maxAmplitude(decoded, 144_000, 192_000)).isLessThan(10);
+                assertThat(nearly(fixture.frame(file, 149), 0, 0, 0, 0, 255)).isTrue();
+                var reference = ImageIO.read(new ByteArrayInputStream(expectedPng));
+                assertCreditPixels(reference, fixture.frame(file, 150));
+                assertCreditPixels(reference, fixture.frame(file, 299));
+
+                sourceRights.revokeSource(caption.artifact());
+                for (var output : List.of(result.artifactVersionRef(),
+                        result.companionArtifacts().getFirst().artifactVersionRef())) {
+                    var artifact = artifacts.artifact(actor.tenantId(), output).orElseThrow();
+                    String path = recorderContentPath(artifact);
+                    var denied = host.send("GET", path, null);
+                    assertThat(denied.statusCode()).isEqualTo(404);
+                    assertThat(read(new String(denied.body(), StandardCharsets.UTF_8))).containsKey("error");
+
+                    var rangeRequest = HttpRequest.newBuilder(URI.create(host.base() + path))
+                            .timeout(Duration.ofSeconds(15)).header("Authorization", "Bearer " + host.token())
+                            .header("X-Tenant-Id", host.tenantId()).header("Range", "bytes=0-31").GET().build();
+                    var rangeDenied = client.send(rangeRequest, HttpResponse.BodyHandlers.ofByteArray());
+                    assertThat(rangeDenied.statusCode()).isEqualTo(404);
+                    assertThat(rangeDenied.headers().firstValue("Content-Range")).isEmpty();
+                }
+                assertThat(loadExactRecorderArtifact(host, artifacts, actor, capture.exactArtifactVersionRef())).isNotEmpty();
+            } finally {
+                server.stop(0);
+            }
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    private static MediaRuntime recorderRuntime(Path root, MediaArtifactStore artifacts, MediaJobStore jobs,
+            MediaRecorderHostRightsFixture rights, Map<String, String> environment) {
+        return new MediaRuntime(new MediaRuntimeConfig(true, "dev", 8093,
+                1_048_576, 131_072, 32L << 20, Duration.ofSeconds(60), 2, "", "", true, false, root, 0, 4, 4),
+                artifacts, jobs, new LocalMediaRuntimeSupport.StreamStore(), null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)), MediaLifecyclePublisher.disabled(),
+                List.of(new MediaDevProjectRenderHttpTest.NoEffectProvider()),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()),
+                List.of(), rights, null, java.time.Clock.systemUTC(), null,
+                MediaRecorderHostRightsFixture.nativeFeed(environment));
+    }
+
+    private static MediaJobStore recorderJobStore() {
+        return ServiceLoader.load(MediaJobStore.class).stream()
+                .filter(provider -> provider.type().getSimpleName().equals("PostgresqlMediaJobStore"))
+                .findFirst().orElseThrow().get();
+    }
+
+    private static MediaArtifactStore recorderArtifactStore() {
+        return ServiceLoader.load(MediaArtifactStore.class).stream()
+                .filter(provider -> provider.type().getSimpleName().equals("S3PostgresqlMediaArtifactStore"))
+                .findFirst().orElseThrow().get();
+    }
+
+    private static MediaDevCompositeRenderRuntime recorderRenderer(Path root, MediaDevCompositeRenderHttpTest fixture,
+            MediaRuntime runtime, MediaDevProjectTimelineRuntime projects) {
+        var support = new MediaDevDubSupport(runtime, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime),
+                fixture.resolver);
+        return new MediaDevCompositeRenderRuntime(runtime, projects, support, MediaDevRequestLedger.inMemory(),
+                config(root, "ultrafast", 120, 64L << 20, 0), () -> Long.MAX_VALUE);
+    }
+
+    private static void verifyRecorderPublicationFault(Path root, MediaDevCompositeRenderHttpTest fixture,
+            MediaArtifactStore ownerArtifacts, MediaDevProjectTimelineRuntime projects, AuthenticatedPrincipal actor,
+            MediaCanonicalRecorderRenderPlanResolver.OwnerResolved owner,
+            MediaCanonicalRecorderRenderPlanResolver.CurrentCaptureReceiptReader captureReader,
+            CurrentRegisteredCreditAuthority creditAuthority, MediaRecorderFileNarrationAuthority narrationAuthority,
+            MediaRecorderCaptionFixture.Binding caption, Map<String, String> environment,
+            RecorderPublication publication) throws Exception {
+        boolean revoke = publication == RecorderPublication.REVOKE;
+        String requestId = revoke ? "recorder-revoked-source-publication" : "recorder-rollback-publication";
+        var request = MediaCanonicalRecorderRenderPlanResolverTest.validRequest(owner, actor, requestId, "fixture-purpose");
+        byte[] requestBody = JSON.writeValueAsBytes(request.canonicalRequest());
+        String jobId;
+        Map<String, Object> originalReceipt;
+        List<MediaArtifact> staged;
+        try (var fault = new MediaRecorderRollbackFixture(environment); var client = HttpClient.newHttpClient()) {
+            var sourceRights = new MediaRecorderHostRightsFixture(
+                    ownerArtifacts, actor, owner.sourceSnapshot().artifactVersionRefs(), revoke ? fault : null);
+            if (revoke) {
+                fault.registerSources(ownerArtifacts, actor, owner.sourceSnapshot().artifactVersionRefs());
+                fault.pauseCompletion();
+            } else {
+                fault.interruptCompletion();
+            }
+            var firstJobs = recorderJobStore();
+            try (var runtime = recorderRuntime(root, recorderArtifactStore(), firstJobs, sourceRights, environment)) {
+                var renderer = recorderRenderer(root, fixture, runtime, projects);
+                renderer.bindRecorderSourceOwners(captureReader, creditAuthority, narrationAuthority,
+                        caption.currentGate(ownerArtifacts, actor));
+                var server = MediaDevProjectRenderHttpTest.recorderHostServer(runtime, projects, renderer);
+                try {
+                    var host = recorderHttp(client, server, actor);
+                    var accepted = recorderJson(host, "POST", "/api/v2/jobs", requestBody, 202);
+                    originalReceipt = object(accepted.get("durableAdmissionReceipt"));
+                    jobId = (String) accepted.get("logicalJobId");
+                    if (revoke) {
+                        fault.awaitPausedCompletion();
+                        assertThat(fault.finalizedOutputs(actor.tenantId(), jobId)).isZero();
+                        assertThat(fault.completedEvents(actor.tenantId(), jobId)).isZero();
+                        fault.revokeExactSource(actor, owner.sourceSnapshot().artifactVersionRefs().getFirst());
+                        fault.releaseBarrier();
+                    }
+                    var job = awaitRecorderState(runtime, jobId, actor, JobStatus.OUTCOME_UNKNOWN);
+                    var attempt = firstJobs.findProcessingAttempt(actor.tenantId(), jobId, 1).orElseThrow();
+                    assertThat(attempt.finality()).isEqualTo(AttemptFinality.UNKNOWN);
+                    assertThat(firstJobs.findProcessingAttempt(actor.tenantId(), jobId, 2)).isEmpty();
+                    assertThat(firstJobs.findRecorderRenderResult(actor.tenantId(), jobId)).isEmpty();
+                    assertThat(fault.finalizedOutputs(actor.tenantId(), jobId)).isZero();
+                    assertThat(fault.completedEvents(actor.tenantId(), jobId)).isZero();
+
+                    String primaryKey = MediaRecorderRenderContracts.renderOutputUploadIdempotencyKey(
+                            actor.tenantId(), jobId, requestId, job.requestFingerprint(), attempt.attemptNumber(),
+                            attempt.fencingToken(), attempt.outputSlotId());
+                    String companionKey = MediaRecorderRenderContracts.renderCompanionUploadIdempotencyKey(
+                            actor.tenantId(), jobId, requestId, job.requestFingerprint(), attempt.attemptNumber(),
+                            attempt.fencingToken(), attempt.outputSlotId(),
+                            com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifactKind.CAPTION_WEBVTT_SIDECAR);
+                    var stagedReceipts = List.of(stagedRecorderReceipt(ownerArtifacts, actor, primaryKey),
+                            stagedRecorderReceipt(ownerArtifacts, actor, companionKey));
+                    staged = stagedReceipts.stream().map(receipt -> receipt.artifact().orElseThrow()).toList();
+                    assertThat(staged).extracting(MediaArtifact::contentType).containsExactly("video/mp4", "text/vtt");
+                    var observation = recorderJson(host, "GET", "/api/v2/jobs/" + jobId, null, 200);
+                    assertThat(observation.toString()).doesNotContain("recorderRenderResult", staged.getFirst().artifactId(),
+                            staged.getLast().artifactId());
+                    for (var receipt : stagedReceipts) {
+                        MediaArtifact artifact = receipt.artifact().orElseThrow();
+                        String uploadId = receipt.session().uploadId();
+                        String uploadPath = "/api/v1/artifacts/uploads/" + uploadId;
+                        assertThat(host.send("GET", uploadPath, null).statusCode()).as("staged recorder upload").isEqualTo(404);
+                        assertThat(host.send("POST", uploadPath + "/complete", null).statusCode())
+                                .as("staged recorder upload completion").isEqualTo(404);
+                        fault.requireNoUploadStarted(actor.tenantId(), uploadId);
+                        assertThat(host.send("GET", "/api/v1/artifacts/" + artifact.artifactId(), null).statusCode())
+                                .as("staged recorder metadata").isEqualTo(404);
+                        assertThat(host.send("GET", recorderContentPath(artifact), null).statusCode())
+                                .as("staged recorder bytes").isEqualTo(404);
+                        fault.requireNoArtifactCompletion(artifact);
+                    }
+                } finally {
+                    server.stop(0);
+                }
+            }
+            fault.permitCompletion();
+            if (revoke) return;
+            var restartedJobs = recorderJobStore();
+            try (var restarted = recorderRuntime(root, recorderArtifactStore(), restartedJobs, sourceRights, environment)) {
+                var renderer = recorderRenderer(root, fixture, restarted, projects);
+                renderer.bindRecorderSourceOwners(captureReader, creditAuthority, narrationAuthority,
+                        caption.currentGate(ownerArtifacts, actor));
+                var server = MediaDevProjectRenderHttpTest.recorderHostServer(restarted, projects, renderer);
+                try {
+                    var host = recorderHttp(client, server, actor);
+                    var replay = recorderJson(host, "POST", "/api/v2/jobs", requestBody, 202);
+                    assertThat(replay).containsEntry("logicalJobId", jobId);
+                    assertThat(object(replay.get("durableAdmissionReceipt")))
+                            .containsEntry("replayDisposition", "SAME_REQUEST_REPLAY")
+                            .containsEntry("acceptedAt", originalReceipt.get("acceptedAt"))
+                            .containsEntry("requestFingerprint", originalReceipt.get("requestFingerprint"));
+                    var result = awaitRecorderResult(restarted, jobId, actor).result().orElseThrow();
+                    assertThat(result.artifactVersionRef()).isEqualTo(MediaArtifactVersionReference.from(staged.getFirst()));
+                    assertThat(result.companionArtifacts().getFirst().artifactVersionRef())
+                            .isEqualTo(MediaArtifactVersionReference.from(staged.getLast()));
+                    assertThat(result.resultAuthorityRef().attemptNumber()).isEqualTo(1);
+                    assertThat(restartedJobs.findProcessingAttempt(actor.tenantId(), jobId, 2)).isEmpty();
+                    assertThat(fault.finalizedOutputs(actor.tenantId(), jobId)).isEqualTo(2);
+                    assertThat(fault.completedEvents(actor.tenantId(), jobId)).isEqualTo(1);
+                    for (MediaArtifact artifact : staged) {
+                        byte[] bytes = loadExactRecorderArtifact(host, ownerArtifacts, actor,
+                                MediaArtifactVersionReference.from(artifact));
+                        assertThat(HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)))
+                                .isEqualTo(artifact.sha256());
+                    }
+                } finally {
+                    server.stop(0);
+                }
+            }
+        }
+    }
+
+    private static com.ghatana.media.runtime.MediaRuntimeContracts.UploadReceipt stagedRecorderReceipt(
+            MediaArtifactStore owner, AuthenticatedPrincipal actor, String key) {
+        return owner.findUploadReceipt(actor.tenantId(), actor.principalId(), key).orElseThrow();
+    }
+
+    private record PackedRecorderSdkReadback(Map<String, Object> transcript, Path playableFile, Path captionFile) { }
+
+    private static PackedRecorderSdkReadback verifyPackedRecorderSdkWhenConfigured(
+            Path work, RecorderHttp host, AuthenticatedPrincipal actor, byte[] requestBody) throws Exception {
+        String installedHelper = System.getenv("MEDIA_RECORDER_PACKED_SDK_INSTALLER");
+        if (installedHelper == null || installedHelper.isBlank()) return null;
+
+        Path installer = Path.of(installedHelper).toAbsolutePath();
+        assertThat(Files.isRegularFile(installer)).as("existing offline SDK package installer").isTrue();
+        Path stage = work.resolve("packed-recorder-sdk");
+        runRecorderSdkProcess(new ProcessBuilder("node", installer.toString(), "--install-only", stage.toString())
+                .directory(work.toFile()), work.resolve("sdk-install.log"), 90);
+
+        Path consumer = stage.resolve("consumer");
+        Path script = consumer.resolve("recorder-live.mjs");
+        try (var resource = MediaDevCompositeRenderHttpTest.class.getResourceAsStream("/media-recorder-packed-sdk.mjs")) {
+            Files.copy(java.util.Objects.requireNonNull(resource, "recorder SDK fixture"), script);
+        }
+        Path request = Files.write(work.resolve("sdk-request.json"), requestBody);
+        Path playable = work.resolve("sdk-recording.mp4");
+        Path caption = work.resolve("sdk-caption.vtt");
+        Path transcript = work.resolve("sdk-transcript.json");
+        var consumerProcess = new ProcessBuilder("node", script.toString(), host.base(), host.tenantId(),
+                actor.principalId(), playable.toString(), caption.toString()).directory(consumer.toFile())
+                .redirectInput(request.toFile());
+        consumerProcess.environment().put("MEDIA_RECORDER_FIXTURE_TOKEN", host.token());
+        runRecorderSdkProcess(consumerProcess, transcript, 60);
+        return new PackedRecorderSdkReadback(read(Files.readString(transcript)), playable, caption);
+    }
+
+    private static void runRecorderSdkProcess(ProcessBuilder builder, Path output, int timeoutSeconds) throws Exception {
+        Process process = builder.redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        try {
+            assertThat(process.waitFor(timeoutSeconds, TimeUnit.SECONDS)).as("recorder SDK fixture timeout").isTrue();
+            assertThat(process.exitValue()).as("recorder SDK fixture: %s", Files.readString(output)).isZero();
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    private static MediaRuntime.RecorderRenderReadback awaitRecorderResult(
+            MediaRuntime runtime, String jobId, AuthenticatedPrincipal actor) throws InterruptedException {
+        awaitRecorderState(runtime, jobId, actor, JobStatus.COMPLETED);
+        var readback = runtime.readRecorderRenderResult(jobId, actor);
+        assertThat(readback.disposition()).isEqualTo(MediaRuntime.RecorderRenderReadbackDisposition.PUBLISHED);
+        return readback;
+    }
+
+    private static ProcessingJob awaitRecorderState(
+            MediaRuntime runtime, String jobId, AuthenticatedPrincipal actor, JobStatus expected) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        do {
+            var job = runtime.job(actor.tenantId(), actor.principalId(), jobId).orElseThrow();
+            if (job.status() == expected) return job;
+            if (job.status() != JobStatus.ACCEPTED && job.status() != JobStatus.RUNNING
+                    && !(expected == JobStatus.COMPLETED && job.status() == JobStatus.OUTCOME_UNKNOWN)) {
+                assertThat(job.status()).as("durable recorder job: %s", job.failureCode()).isEqualTo(expected);
+            }
+            Thread.sleep(100);
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("The durable recorder job did not reach " + expected);
+    }
+
+    private static RecorderHttp recorderHttp(HttpClient client, HttpServer server, AuthenticatedPrincipal actor)
+            throws Exception {
+        return new RecorderHttp(client, base(server), actor.tenantId(),
+                MediaDevProjectRenderHttpTest.token(actor.tenantId(), actor.principalId(),
+                        Set.of("media:job:create", "media:job:read", "media:project:dev:read",
+                                "media:artifact:read", "media:artifact:write")));
+    }
+
+    private record RecorderHttp(HttpClient client, String base, String tenantId, String token) {
+        HttpResponse<byte[]> send(String method, String path, byte[] body) throws Exception {
+            var request = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(15))
+                    .header("Authorization", "Bearer " + token).header("X-Tenant-Id", tenantId);
+            if (body != null) request.header("Content-Type", "application/json");
+            return client.send(request.method(method,
+                    body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body)).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+        }
+    }
+
+    private static Map<String, Object> recorderJson(
+            RecorderHttp host, String method, String path, byte[] body, int expectedStatus) throws Exception {
+        var response = host.send(method, path, body);
+        String payload = new String(response.body(), StandardCharsets.UTF_8);
+        assertThat(response.statusCode()).as(payload).isEqualTo(expectedStatus);
+        return read(payload);
+    }
+
+    private static byte[] loadExactRecorderArtifact(RecorderHttp host, MediaArtifactStore artifacts,
+            AuthenticatedPrincipal actor, MediaArtifactVersionReference exact) throws Exception {
+        var artifact = artifacts.artifact(actor.tenantId(), exact).orElseThrow();
+        var response = host.send("GET", recorderContentPath(artifact), null);
+        assertThat(response.statusCode()).as("exact artifact download").isEqualTo(200);
+        assertThat(response.headers().firstValue("ETag")).contains("\"" + artifact.version().value() + "\"");
+        assertThat(response.body()).hasSize((int) artifact.sizeBytes());
+        return response.body();
+    }
+
+    private static String recorderContentPath(MediaArtifact artifact) {
+        return "/dev/v1/artifacts/" + artifact.artifactId()
+                + "/content?versionId=" + URLEncoder.encode(artifact.versionId(), StandardCharsets.UTF_8)
+                + "&version=" + URLEncoder.encode(artifact.version().value(), StandardCharsets.UTF_8);
+    }
+
+    private static int maxAmplitude(short[] samples, int start, int end) {
+        int peak = 0;
+        for (int index = start; index < end; index++) peak = Math.max(peak, Math.abs((int) samples[index]));
+        return peak;
+    }
+
+    private static void assertCreditPixels(BufferedImage reference, BufferedImage frame) {
+        assertThat(frame.getWidth()).isEqualTo(reference.getWidth());
+        assertThat(frame.getHeight()).isEqualTo(reference.getHeight());
+        assertThat(nearly(frame, 0, 0, 0, 0, 0)).isTrue();
+        int whiteTextPixels = 0;
+        int matchingTextPixels = 0;
+        for (int y = 0; y < reference.getHeight(); y++) {
+            for (int x = 0; x < reference.getWidth(); x++) {
+                if ((reference.getRGB(x, y) & 0xffffff) != 0xffffff) continue;
+                whiteTextPixels++;
+                if (nearly(frame, x, y, 255, 255, 255)) matchingTextPixels++;
+            }
+        }
+        assertThat(whiteTextPixels).isPositive();
+        assertThat((double) matchingTextPixels / whiteTextPixels).isGreaterThan(0.90);
+    }
+
     private OwnerRenderSetup ownerRenderSetup(String requestId, Fixture fx) {
-        var authenticated = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
-                TENANT, OWNER, Instant.EPOCH);
-        var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwner(
-                new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(TENANT, fx.projectId(), fx.revisionId()),
-                authenticated, projects);
+        var authenticated = new AuthenticatedPrincipal(TENANT, OWNER, Instant.EPOCH);
+        var revision = new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(TENANT, fx.projectId(), fx.revisionId());
+        var owner = MediaCanonicalRecorderRenderPlanResolver.resolveOwner(revision, authenticated, projects);
+        return ownerRenderSetup(requestId, revision, owner);
+    }
+
+    private static OwnerRenderSetup ownerRenderSetup(String requestId,
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef revision,
+            MediaCanonicalRecorderRenderPlanResolver.OwnerResolved owner) {
         var rendererRequest = new MediaCanonicalRecorderRenderPlanResolver.RendererRequest(
-                requestId, fx.projectId(), fx.revisionId(), "timeline-main",
+                requestId, revision.projectId(), revision.revisionId(), owner.plan().timelineSnapshot().timelineId(),
                 owner.plan().timelineSnapshot().semanticVersionId(), owner.plan().timelineSnapshot(), owner.profile(),
                 owner.plan().orderedRoleSources(), owner.plan().exactOrderedCaptionClipRefs(),
                 owner.plan().creditSlate(), 30, 1, owner.plan().finalDurationFrames(),
@@ -1201,11 +1723,16 @@ class MediaDevCompositeRenderHttpTest {
     }
 
     private static AttemptStart renderClaim(String requestId, String jobId, RenderSubmissionSnapshot snapshot) {
+        return renderClaim(requestId, jobId, snapshot, TENANT, OWNER);
+    }
+
+    private static AttemptStart renderClaim(String requestId, String jobId, RenderSubmissionSnapshot snapshot,
+                                            String tenantId, String principalId) {
         String fingerprint = snapshot.requestFingerprint();
-        var running = new ProcessingJob(jobId, requestId, TENANT, OWNER, "", JobType.RENDER, "", JobStatus.RUNNING,
+        var running = new ProcessingJob(jobId, requestId, tenantId, principalId, "", JobType.RENDER, "", JobStatus.RUNNING,
                 java.time.Instant.now(), java.time.Instant.now(), null, Map.of(), "", 2, "", fingerprint,
                 RenderSubmissionSnapshot.OPERATION_REF, 1L);
-        var attempt = new ProcessingAttempt(TENANT, jobId, requestId, 1, 1, fingerprint, "", "", "",
+        var attempt = new ProcessingAttempt(tenantId, jobId, requestId, 1, 1, fingerprint, "", "", "",
                 AttemptFinality.UNKNOWN, "", "", java.time.Instant.now(), AttemptExecutionKind.LOCAL_RENDER,
                 snapshot.outputSlotId());
         return new AttemptStart(running, attempt);

@@ -5,6 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
+import com.ghatana.media.runtime.MediaJobView;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupTrigger;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
@@ -15,6 +19,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptObservation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SttSubmissionSnapshot;
+import java.sql.DriverManager;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -288,6 +293,88 @@ class PostgresqlMediaMultimodalSnapshotTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("different multimodal operation spec");
         }
+    }
+
+    @Test
+    void exactCleanupCancelsOnlyNeverClaimedChildAndPublishesNoNativeCancellation() throws Exception {
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(integrationEnvironment(bucket()));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            var unclaimed = startParentWithChild(store);
+            var wrongFence = new ProviderAttemptContext(unclaimed.attempt().tenantId(),
+                    unclaimed.attempt().jobId(), unclaimed.attempt().requestId(), unclaimed.attempt().attemptNumber(),
+                    unclaimed.attempt().fencingToken() + 1, unclaimed.attempt().requestFingerprint());
+            assertThat(store.cancelUnclaimedMultimodalChild(unclaimed.child(), cleanup(unclaimed.child(), wrongFence)))
+                    .isEmpty();
+
+            var claimed = startParentWithChild(store);
+            var lease = store.claim(claimed.child(), "vision-worker", Instant.now().plusSeconds(60));
+            assertThat(store.cancelUnclaimedMultimodalChild(claimed.child(), cleanup(claimed.child(), claimed.attempt())))
+                    .isEmpty();
+            store.release(lease);
+            assertThat(store.cancelUnclaimedMultimodalChild(claimed.child(), cleanup(claimed.child(), claimed.attempt())))
+                    .isEmpty();
+            assertThat(store.find(claimed.child().tenantId(), claimed.child().jobId()).orElseThrow().status())
+                    .isEqualTo(JobStatus.ACCEPTED);
+            assertThat(store.findProcessingAttempt(claimed.child().tenantId(), claimed.child().jobId(), 1)).isEmpty();
+
+            var cancelled = store.cancelUnclaimedMultimodalChild(unclaimed.child(),
+                    cleanup(unclaimed.child(), unclaimed.attempt())).orElseThrow();
+            assertThat(cancelled.status()).isEqualTo(JobStatus.CANCELLED);
+            assertThatThrownBy(() -> store.claim(unclaimed.child(), "late-worker", Instant.now().plusSeconds(60)))
+                    .isInstanceOf(IllegalStateException.class);
+            try (PostgresqlMediaJobStore reopened = new PostgresqlMediaJobStore()) {
+                var observed = reopened.find(cancelled.tenantId(), cancelled.jobId()).orElseThrow();
+                assertThat(observed.status()).isEqualTo(JobStatus.CANCELLED);
+                assertThat(observed.result()).doesNotContainKey("cancellationRequest");
+                assertThat(observed.result().get(ChildCleanupContext.NO_DISPATCH_RESULT_KEY)).isEqualTo(Map.of(
+                        "disposition", "NO_DISPATCH", "trigger", "TIMEOUT",
+                        "parentJobId", unclaimed.attempt().jobId(),
+                        "parentRequestId", unclaimed.attempt().requestId(),
+                        "parentAttemptNumber", unclaimed.attempt().attemptNumber(),
+                        "parentFencingToken", (int) unclaimed.attempt().fencingToken(),
+                        "parentRequestFingerprint", unclaimed.attempt().requestFingerprint(),
+                        "triggerChildRequestId", ""));
+                assertThat(MediaJobView.externalResult(observed)).isEmpty();
+                assertThat(reopened.findProcessingAttempt(cancelled.tenantId(), cancelled.jobId(), 1)).isEmpty();
+            }
+            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                    POSTGRES.getPassword());
+                 var events = connection.prepareStatement("""
+                         SELECT (SELECT count(*) FROM media_lifecycle_outbox
+                                  WHERE tenant_id=? AND event_type='MEDIA_JOB_CANCELLED'
+                                    AND payload_json LIKE ?),
+                                (SELECT count(*) FROM media_processing_lifecycle_outbox
+                                  WHERE tenant_id=? AND aggregate_id=? AND event_type IN
+                                      ('media.job.cancel_requested','media.job.cancelled'))
+                         """)) {
+                events.setString(1, cancelled.tenantId());
+                events.setString(2, "%" + cancelled.jobId() + "%");
+                events.setString(3, cancelled.tenantId());
+                events.setString(4, cancelled.jobId());
+                try (var row = events.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getInt(1)).isOne();
+                    assertThat(row.getInt(2)).isZero();
+                }
+            }
+        }
+    }
+
+    private record CleanupFixture(ProcessingJob child, ProviderAttemptContext attempt) { }
+
+    private static CleanupFixture startParentWithChild(PostgresqlMediaJobStore store) {
+        ProcessingJob parent = mmJob("request-mm-" + runId());
+        store.create(parent, parent.requestFingerprint(), null, snapshot(spec(1)));
+        var started = store.startAttempt(parent, running(parent),
+                store.claim(parent, "mm-worker", Instant.now().plusSeconds(60)), 1, parent.requestFingerprint());
+        ProcessingJob child = childJob(parent, MultimodalOperationSpec.childRequestId(parent.requestId(), "vision"));
+        return new CleanupFixture(store.create(child, child.requestFingerprint(), null, null),
+                ProviderAttemptContext.from(started.attempt()));
+    }
+
+    private static ChildCleanupContext cleanup(ProcessingJob child, ProviderAttemptContext attempt) {
+        return new ChildCleanupContext(ChildCleanupTrigger.TIMEOUT, attempt.requestId(), attempt, child.jobId(),
+                child.requestId(), child.requestFingerprint(), "");
     }
 
     @Test

@@ -63,7 +63,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 class MediaDevStructuredCliBatchIT {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String DEV_SECRET = "media-dev-structured-cli-batch-secret";
-    private static final List<String> FULL = List.of("media:job:create", "media:job:read", "media:artifact:create",
+    private static final List<String> FULL = List.of("media:job:create", "media:job:read", "media:job:cancel", "media:artifact:create",
             "media:artifact:write", "media:artifact:read");
 
     @Container
@@ -94,6 +94,7 @@ class MediaDevStructuredCliBatchIT {
         Path services = work.resolve("services");
         Path log = work.resolve("launcher.log");
         Path spool = Files.createDirectories(work.resolve("ffmpeg-job-spool"));
+        Path gate = Files.createDirectories(work.resolve("ffmpeg-job-gates"));
         Path source = work.resolve("source.wav");
         byte[] content = sineWav(24);
         Files.write(source, content);
@@ -107,6 +108,7 @@ class MediaDevStructuredCliBatchIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = environment(bucket, port, tenant, principal, ffmpeg, ffprobe, spool);
+            environment.put("MEDIA_DEV_FFMPEG_JOB_FAULT_GATE_DIR", gate.toString());
             launcher[0] = startLauncher(classpath, environment, log);
             awaitReady(launcher[0], port, log);
             forwarder = new Forwarder(port);
@@ -303,6 +305,68 @@ class MediaDevStructuredCliBatchIT {
                 assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
                         + request + "'", tenant)).isEqualTo(1);
             }
+
+            // Hold a real transcode before publication and cancel it through the installed CLI.
+            String gateTag = "after-ffmpeg-" + sha256(content).substring(0, 16);
+            Files.writeString(gate.resolve("hold-" + gateTag), "hold");
+            String cancelSubmitId = "job-cancel-submit-" + run;
+            Cli submitted = cliCommand(work, cliPort, tenant, principal, ownerToken,
+                    "job", "submit", "--artifact", artifactId, "--request-id", cancelSubmitId,
+                    "--job-type", "TRANSCODE");
+            assertThat(submitted.exit()).as(submitted.toString()).isZero();
+            String cancelledJobId = submitted.stdoutJson().path("job").path("jobId").asString();
+            assertThat(cancelledJobId).isNotBlank();
+            long gateDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (!Files.exists(gate.resolve("reached-" + gateTag))) {
+                assertThat(System.nanoTime()).as("transcode reached the pre-publication gate").isLessThan(gateDeadline);
+                Thread.sleep(50);
+            }
+            String cancellationId = "job-cancel-request-" + run;
+            Cli cancelled = cliCommand(work, cliPort, tenant, principal, ownerToken,
+                    "job", "cancel", "--job", cancelledJobId, "--request-id", cancellationId);
+            assertThat(cancelled.exit()).as(cancelled.toString()).isZero();
+            JsonNode cancellation = cancelled.stdoutJson().path("cancellation");
+            assertThat(cancellation.path("requestId").asString()).isEqualTo(cancellationId);
+            assertThat(cancellation.path("outcome").asString()).isIn("CONFIRMED", "TERMINAL_RACE");
+            assertThat(cancellation.path("job").path("jobId").asString()).isEqualTo(cancelledJobId);
+
+            JsonNode cancelledReadback = readJobThroughInstalledSdk(
+                    work, cliPort, tenant, principal, ownerToken, cancelledJobId, cancelSubmitId);
+            assertThat(cancelledReadback.path("status").asString()).isEqualTo("CANCELLED");
+            assertThat(cancelledReadback.path("result").path("outputVersionRefs").isEmpty()).isTrue();
+
+            // A valid create-only identity reaches the real host but cannot observe the accepted job.
+            String acceptedRequest = "job-read-denied-" + run;
+            String withheldRequest = "job-after-read-denied-" + run;
+            Path readDenied = batchFile(work, "read-denied", List.of(
+                    submit("r1", sourceArtifacts.get(31), acceptedRequest, 10_000),
+                    submit("r2", sourceArtifacts.get(30), withheldRequest, 10_000)));
+            int responsesBeforeReadDenied = forwarder.responses.size();
+            int requestsBeforeReadDenied = forwarder.requests().size();
+            Cli deniedReadback = cli(work, cliPort, tenant, principal,
+                    token(tenant, principal, List.of("media:job:create", "media:artifact:read")), readDenied, 20_000);
+            assertThat(deniedReadback.exit()).as(deniedReadback.toString()).isEqualTo(10);
+            JsonNode readDeniedItems = deniedReadback.stdoutJson().path("items");
+            assertThat(statuses(readDeniedItems)).containsExactly("OUTCOME_UNKNOWN", "NOT_RUN");
+            JsonNode accepted = readDeniedItems.get(0);
+            assertThat(accepted.path("finality").asString()).isEqualTo("UNKNOWN");
+            assertThat(accepted.path("error").path("code").asString()).isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(accepted.path("error").path("requestId").asString()).isEqualTo(acceptedRequest);
+            assertThat(accepted.path("resume").path("requestId").asString()).isEqualTo(acceptedRequest);
+            String acceptedJobId = accepted.path("jobId").asString();
+            assertThat(acceptedJobId).isNotBlank();
+            List<String> responses = List.copyOf(forwarder.responses);
+            assertThat(responses.subList(responsesBeforeReadDenied, responses.size()))
+                    .containsExactly("POST /api/v1/jobs 202", "GET /api/v1/jobs/" + acceptedJobId + " 403");
+            assertThat(forwarder.requests()).hasSize(requestsBeforeReadDenied + 2);
+            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                    + acceptedRequest + "'", tenant)).isEqualTo(1);
+            assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
+                    + withheldRequest + "'", tenant)).isZero();
+            JsonNode authorizedReadback = readJobThroughInstalledSdk(
+                    work, cliPort, tenant, principal, ownerToken, acceptedJobId, acceptedRequest);
+            assertThat(authorizedReadback.path("jobId").asString()).isEqualTo(acceptedJobId);
+
         } finally {
             if (forwarder != null) forwarder.close();
             if (launcher[0] != null && launcher[0].isAlive()) stopLauncher(launcher[0]);
@@ -450,6 +514,7 @@ class MediaDevStructuredCliBatchIT {
         private final HttpServer server;
         private final HttpClient client = HttpClient.newHttpClient();
         private final List<String> seen = new CopyOnWriteArrayList<>();
+        private final List<String> responses = new CopyOnWriteArrayList<>();
         private volatile Predicate<String> stallWhen;
         private volatile Duration stallFor = Duration.ZERO;
         private volatile Predicate<String> killWhen;
@@ -496,6 +561,7 @@ class MediaDevStructuredCliBatchIT {
             });
             try {
                 HttpResponse<byte[]> response = client.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+                responses.add(key + " " + response.statusCode());
                 Predicate<String> stall = stallWhen;
                 if (stall != null && stall.test(key)) {
                     Thread.sleep(stallFor.toMillis()); // the host already acted; the caller never gets the answer

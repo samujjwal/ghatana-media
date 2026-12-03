@@ -394,7 +394,7 @@ class MediaDevVisionHttpTest {
     }
 
     @Test
-    void sidecarServerFailureIsUnavailableAtDevRouteWithoutOutputRegistration() throws Exception {
+    void sidecarServerFailureAfterDispatchLeavesOutcomeUnknownWithoutOutputRegistration() throws Exception {
         assumeTrue(skipReason == null, () -> "SKIPPED: " + skipReason);
         Path root = Files.createTempDirectory("media-dev-vision-sidecar-failure-");
         MediaRuntime runtime = runtime(root);
@@ -435,16 +435,16 @@ class MediaDevVisionHttpTest {
             Map<String, Object> body = Map.of("requestId", "sidecar-failure-500", "artifactId", source.artifactId(),
                     "artifactVersionId", source.versionId(), "tasks", List.of("caption"));
 
-            HttpResponse<byte[]> unavailable = post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, body);
-            assertThat(unavailable.statusCode()).as(new String(unavailable.body(), StandardCharsets.UTF_8)).isEqualTo(503);
-            Map<String, Object> unavailableView = map(unavailable);
-            @SuppressWarnings("unchecked") Map<String, Object> unavailableError =
-                    (Map<String, Object>) unavailableView.get("error");
-            assertThat(unavailableError).containsEntry("code", "LOCAL_VISION_UNAVAILABLE");
-            @SuppressWarnings("unchecked") Map<String, Object> unavailableDetails =
-                    (Map<String, Object>) unavailableError.get("details");
-            assertThat(unavailableDetails).containsEntry("outcome", "UNAVAILABLE").containsEntry("fallback", "NONE");
-            assertThat(unavailableView).doesNotContainKeys("artifact", "outputId", "transcript");
+            HttpResponse<byte[]> unknown = post(server, "/dev/v1/vision/analyses", PRINCIPAL, ALL, body);
+            assertThat(unknown.statusCode()).as(new String(unknown.body(), StandardCharsets.UTF_8)).isEqualTo(503);
+            Map<String, Object> unknownView = map(unknown);
+            @SuppressWarnings("unchecked") Map<String, Object> unknownError =
+                    (Map<String, Object>) unknownView.get("error");
+            assertThat(unknownError).containsEntry("code", "VISION_OUTCOME_UNKNOWN");
+            @SuppressWarnings("unchecked") Map<String, Object> unknownDetails =
+                    (Map<String, Object>) unknownError.get("details");
+            assertThat(unknownDetails).containsEntry("outcome", "UNKNOWN").containsEntry("fallback", "NONE");
+            assertThat(unknownView).doesNotContainKeys("artifact", "outputId", "transcript");
             assertThat(sidecarCalls).hasValue(1);
             assertThat(outputRegistrations).hasValue(0);
 
@@ -461,7 +461,7 @@ class MediaDevVisionHttpTest {
             List<String> outageLines = runtime.prometheusMetrics().lines()
                     .filter(line -> line.startsWith("media_dev_provider_outages_total{")).toList();
             assertThat(outageLines).singleElement().satisfies(line -> {
-                assertThat(line).contains("lane=\"vision\"").contains("outcome=\"unavailable\"")
+                assertThat(line).contains("lane=\"vision\"").contains("outcome=\"unknown\"")
                         .endsWith(" 1.0");
                 assertThat(line).doesNotContain(TENANT, PRINCIPAL, source.artifactId(), source.versionId());
             });

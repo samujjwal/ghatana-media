@@ -13,6 +13,49 @@ interface Draft { title: string; text: string; width: string; height: string; fp
 
 const KINDS: readonly Kind[] = ["ANIMATION", "ASSET", "PLACEHOLDER"];
 const DEFAULT_SPEC = JSON.stringify({ background: "#102030", shapes: [] }, null, 1);
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const DIGEST_VERSION = /^(?:sha256:)?[0-9a-f]{64}$/u;
+
+export function readStoryboardRender(response: unknown, storyboardId: string, version: number, receipt?: Json): Json {
+  const value: Json = response !== null && typeof response === "object" && !Array.isArray(response) ? response as Json : {};
+  const artifact = value.artifact;
+  if (value.scope !== "DEV_ONLY" || value.storyboardId !== storyboardId || value.storyboardVersion !== version
+      || typeof value.renderId !== "string" || !OPAQUE_ID.test(value.renderId) || artifact?.artifactId !== value.renderId
+      || typeof artifact.artifactVersionId !== "string" || !OPAQUE_ID.test(artifact.artifactVersionId)
+      || DIGEST_VERSION.test(artifact.artifactVersionId) || artifact.contentType !== "video/mp4"
+      || typeof artifact.sha256 !== "string" || !/^[0-9a-f]{64}$/u.test(artifact.sha256)
+      || !Number.isSafeInteger(artifact.sizeBytes) || artifact.sizeBytes < 1
+      || (receipt && (value.renderId !== receipt.renderId
+        || artifact.artifactVersionId !== receipt.artifact.artifactVersionId
+        || artifact.sha256 !== receipt.artifact.sha256 || artifact.sizeBytes !== receipt.artifact.sizeBytes))) {
+    throw new StoryboardHostError("INVALID_RESPONSE", 200, "The host did not confirm the exact storyboard render.");
+  }
+  return value;
+}
+
+function readReviewForRender(response: unknown, storyboardId: string, version: number, render: Json | null,
+                             mutating = false): Json {
+  const value: Json = response !== null && typeof response === "object" && !Array.isArray(response) ? response as Json : {};
+  const artifact = render?.artifact;
+  const exactRender = render === null
+    ? value.renderId === null && value.renderArtifactVersionId === null
+    : render.scope === "DEV_ONLY" && render.storyboardId === storyboardId && render.storyboardVersion === version
+      && typeof render.renderId === "string" && OPAQUE_ID.test(render.renderId)
+      && artifact?.artifactId === render.renderId
+      && typeof artifact.artifactVersionId === "string" && OPAQUE_ID.test(artifact.artifactVersionId)
+      && !DIGEST_VERSION.test(artifact.artifactVersionId)
+      && value.renderId === render.renderId && value.renderArtifactVersionId === artifact.artifactVersionId;
+  const caseId = value.review?.reviewCaseId;
+  const exactCase = value.review?.caseExists === true
+    ? render !== null && typeof caseId === "string" && OPAQUE_ID.test(caseId) && value.reviewPath === `/dev/v1/reviews/${caseId}`
+    : !mutating && value.review?.caseExists === false && caseId === null && value.reviewPath === undefined;
+  if (value.scope !== "DEV_ONLY" || value.storyboardId !== storyboardId || value.storyboardVersion !== version
+      || !exactRender || !exactCase || value.review?.establishesApproval !== false) {
+    throw new StoryboardHostError(mutating ? "OUTCOME_UNKNOWN" : "INVALID_RESPONSE", 0,
+      "The review did not match the exact storyboard render. Refresh review state to reconcile.");
+  }
+  return value;
+}
 
 const blankShot = (n: number): ShotDraft => ({ shotId: `shot-${n}`, durationMs: "1000", kind: "PLACEHOLDER", artifactId: "", artifactVersionId: "", sourceInMs: "0", note: "", spec: DEFAULT_SPEC });
 const blankScene = (n: number): SceneDraft => ({ sceneId: `scene-${n}`, title: `Scene ${n}`, narrationId: "", narrationVersion: "", shots: [blankShot(n * 10 + 1)] });
@@ -110,25 +153,28 @@ export function StoryboardPanel({ port, readContent }: StoryboardPanelProps): Re
 
   const isHead = view ? view.head === true : false;
 
-  const refresh = async (id: string, versionNumber?: number): Promise<void> => {
+  const refresh = async (id: string, versionNumber?: number, receipt?: Json): Promise<void> => {
     const loaded = (versionNumber === undefined ? await port.head(id) : await port.version(id, versionNumber)) as Json;
     if (loaded.scope !== "DEV_ONLY" || loaded.storyboardId !== id
       || !Number.isSafeInteger(loaded.versionNumber) || loaded.versionNumber < 1
       || (versionNumber !== undefined && loaded.versionNumber !== versionNumber)) {
       throw new StoryboardHostError("INVALID_RESPONSE", 200, "The host did not return the requested storyboard version.");
     }
-    const [derived, rendered, reviewed] = await Promise.all([
+    const [derived, renderResponse, reviewed] = await Promise.all([
       port.readiness(id) as Promise<Json>,
       port.renderOf(id, loaded.versionNumber).catch(() => null) as Promise<Json | null>,
       port.reviewStatus(id, loaded.versionNumber).catch(() => null) as Promise<Json | null>,
     ]);
+    const rendered = renderResponse === null && receipt === undefined
+      ? null : readStoryboardRender(renderResponse, id, loaded.versionNumber, receipt);
+    const exactReview = reviewed === null ? null : readReviewForRender(reviewed, id, loaded.versionNumber, rendered);
     // One consistent snapshot: the version, its readiness, its render and its review state are replaced together.
     setView(loaded);
     setDraft(viewToDraft(loaded));
     setStoryboardId(id);
     setReadiness(derived);
     setRender(rendered);
-    setReview(reviewed);
+    setReview(exactReview);
   };
 
   const run = async (key: string, label: string, action: () => Promise<void>): Promise<void> => {
@@ -161,25 +207,38 @@ export function StoryboardPanel({ port, readContent }: StoryboardPanelProps): Re
   };
 
   const doRender = (): void => {
+    const version = view?.versionNumber;
+    if (!version) return;
     void run("render", "Rendering", async () => {
-      const result = await port.render(storyboardId, requestId("render"), view?.versionNumber) as Json;
-      setRender(result);
-      await refresh(storyboardId, result.storyboardVersion);
-      setStatus(`Rendered storyboard version ${result.storyboardVersion}: ${result.lineage?.frameCount} frames.`);
+      const response = await port.render(storyboardId, requestId("render"), version);
+      try {
+        const receipt = readStoryboardRender(response, storyboardId, version);
+        await refresh(storyboardId, version, receipt);
+        setStatus(`Rendered storyboard version ${version}.`);
+      } catch {
+        throw new StoryboardHostError("OUTCOME_UNKNOWN", 0,
+          "The registered render could not be confirmed. Retry with the same request identity.");
+      }
     });
   };
 
   const openReview = (): void => {
+    if (!view || !render) return;
     void run("review", "Opening the review", async () => {
-      const opened = await port.openReview(storyboardId, view?.versionNumber) as Json;
+      setReview(null);
+      const response = await port.openReview(storyboardId, view.versionNumber) as Json;
+      const opened = readReviewForRender(response, storyboardId, view.versionNumber, render, true);
       setReview(opened);
       setStatus(`Review case ${opened.review?.reviewCaseId} is open for this exact render.`);
     });
   };
 
   const refreshReview = (): void => {
+    if (!view || !render) return;
     void run("review-status", "Reading the review state", async () => {
-      setReview(await port.reviewStatus(storyboardId, view?.versionNumber) as Json);
+      setReview(null);
+      const response = await port.reviewStatus(storyboardId, view.versionNumber) as Json;
+      setReview(readReviewForRender(response, storyboardId, view.versionNumber, render));
       setStatus("Review state refreshed from the host.");
     });
   };

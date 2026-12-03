@@ -1,6 +1,7 @@
 package com.ghatana.media.provider.aws;
 
 import com.ghatana.media.runtime.MediaErasureContracts.DeliveryRef;
+import com.ghatana.media.runtime.MediaErasureContracts.SpeechSpoolRef;
 import com.ghatana.media.runtime.MediaErasureContracts.ErasureAuthority;
 import com.ghatana.media.runtime.MediaErasureContracts.ErasureOperation;
 import com.ghatana.media.runtime.MediaErasureContracts.ErasurePlan;
@@ -103,7 +104,7 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
             connection.setAutoCommit(false);
             try {
                 Map<String, Node> tree = closure(connection, tenantId, principalId, artifactId);
-                if (tree.isEmpty()) throw missing(connection, tenantId, artifactId);
+                if (tree.isEmpty()) throw missing(connection, tenantId, principalId, artifactId);
                 requireBounded(tree);
                 Map<String, LegalHold> blocking = blockingHolds(connection, tenantId, tree.keySet());
                 Map<String, Integer> dependents = new TreeMap<>(countDependents(connection, tenantId, tree.keySet()));
@@ -141,7 +142,7 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
                 LegalHold existing = holdByRequest(connection, tenantId, principalId, request, fingerprint);
                 if (existing != null) { connection.commit(); return existing; }
                 Map<String, Node> tree = closure(connection, tenantId, principalId, artifactId);
-                if (tree.isEmpty()) throw missing(connection, tenantId, artifactId);
+                if (tree.isEmpty()) throw missing(connection, tenantId, principalId, artifactId);
                 String holdId = "hold-" + UUID.randomUUID();
                 Instant now = clock.instant();
                 try (PreparedStatement insert = connection.prepareStatement(
@@ -254,7 +255,10 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
                 MediaArtifactObjectOwnership.lockTenantMutation(connection, tenantId);
                 OperationRow existing = loadOperation(connection, tenantId, id);
                 if (existing != null) {
-                    if (!existing.principalId().equals(principalId) || !existing.rootArtifactId().equals(artifactId)) {
+                    if (!existing.principalId().equals(principalId)) {
+                        throw missing(connection, tenantId, principalId, artifactId);
+                    }
+                    if (!existing.rootArtifactId().equals(artifactId)) {
                         throw new ErasureRefusedException(409, "ERASURE_ID_REUSED",
                                 "erasureId was already used for a different erasure", Map.of());
                     }
@@ -262,7 +266,7 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
                     return existing.operation(true);
                 }
                 Map<String, Node> tree = closure(connection, tenantId, principalId, artifactId);
-                if (tree.isEmpty()) throw missing(connection, tenantId, artifactId);
+                if (tree.isEmpty()) throw missing(connection, tenantId, principalId, artifactId);
                 requireBounded(tree);
                 Map<String, LegalHold> blocking = blockingHolds(connection, tenantId, tree.keySet());
                 if (!blocking.isEmpty()) {
@@ -309,8 +313,7 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
     public ErasureOperation eraseObjects(ErasureOperation operation) {
         ensureOpen();
         try (Connection connection = state.connection()) {
-            OperationRow row = loadOperation(connection, operation.tenantId(), operation.erasureId());
-            if (row == null) throw new IllegalStateException("erasure operation vanished");
+            OperationRow row = requireExactOperation(connection, operation);
             if (row.phase() != Phase.DB_ERASED) return row.operation(true);
             List<Map<String, Object>> objects = objects(row.manifest());
             for (Map<String, Object> object : objects) {
@@ -343,8 +346,7 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
             try {
-                OperationRow row = loadOperation(connection, operation.tenantId(), operation.erasureId());
-                if (row == null) throw new IllegalStateException("erasure operation vanished");
+                OperationRow row = requireExactOperation(connection, operation);
                 if (row.phase() == Phase.COMPLETED) { connection.commit(); return receiptOf(row); }
                 if (row.phase() != Phase.OBJECTS_ERASED) {
                     throw new IllegalStateException("stored objects must be erased before completion");
@@ -411,10 +413,10 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
     }
 
     @Override
-    public Optional<Tombstone> tombstone(String tenantId, String artifactId) {
+    public Optional<Tombstone> tombstone(String tenantId, String principalId, String artifactId) {
         ensureOpen();
         try (Connection connection = state.connection()) {
-            return Optional.ofNullable(tombstoneOf(connection, tenantId, artifactId));
+            return Optional.ofNullable(tombstoneOf(connection, tenantId, principalId, artifactId));
         } catch (SQLException failure) {
             throw database("read an erasure tombstone", failure);
         }
@@ -496,7 +498,9 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
         int lineage = deleteByIds(connection, "media_artifact_lineage", "source_artifact_id", tenantId, ids);
         lineage += deleteByIds(connection, "media_artifact_lineage", "derived_artifact_id", tenantId, ids);
         records.put("LINEAGE_RECORD", lineage);
-        records.put("REQUEST_LEDGER_ROW", eraseLedgerRows(connection, tenantId, ids));
+        List<Map<String, Object>> speechSpool = new ArrayList<>();
+        records.put("REQUEST_LEDGER_ROW", eraseLedgerRows(connection, tenantId, principalId, tree, speechSpool));
+        manifest.put("speechSpool", speechSpool);
         records.put("REVIEW_RECORD", eraseReviewRows(connection, tenantId, ids));
         records.put("UPLOAD_SESSION", deleteByIds(connection, "media_upload_sessions", "artifact_id", tenantId, ids));
         // DEV_ONLY versioned-intake rows (ids, digest, media probe) must not outlive their erased artifact. The removed
@@ -601,7 +605,9 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
     }
 
     /** Completed ledger rows whose registered output names an erased artifact now answer "erased" forever. */
-    private int eraseLedgerRows(Connection connection, String tenantId, Set<String> ids) throws SQLException {
+    private int eraseLedgerRows(Connection connection, String tenantId, String principalId, Map<String, Node> tree,
+                                List<Map<String, Object>> speechSpool) throws SQLException {
+        Set<String> ids = tree.keySet();
         Set<String> matched = new LinkedHashSet<>();
         List<String[]> rowKeys = new ArrayList<>();
         try (PreparedStatement select = connection.prepareStatement(
@@ -614,7 +620,18 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
                         for (Map<String, Object> output : state.mapper().readValue(rows.getString(4), LIST)) {
                             if (ids.contains(String.valueOf(output.get("artifactId")))) {
                                 String composite = rows.getString(1) + "\u0000" + rows.getString(2) + "\u0000" + rows.getString(3);
-                                if (matched.add(composite)) rowKeys.add(new String[] {rows.getString(1), rows.getString(2), rows.getString(3)});
+                                if (matched.add(composite)) {
+                                    rowKeys.add(new String[] {rows.getString(1), rows.getString(2), rows.getString(3)});
+                                    Node artifact = tree.get(String.valueOf(output.get("artifactId")));
+                                    if (principalId.equals(rows.getString(1)) && "speech.synthesize".equals(rows.getString(2))
+                                            && "audio".equals(output.get("role"))
+                                            && "SYNTHESIZED_AUDIO".equals(artifact.kind())
+                                            && Objects.equals(artifact.versionId(), output.get("versionId"))) {
+                                        speechSpool.add(Map.of("principalId", rows.getString(1),
+                                                "requestId", rows.getString(3), "artifactId", artifact.id(),
+                                                "sha256", artifact.sha256()));
+                                    }
+                                }
                             }
                         }
                     }
@@ -700,7 +717,7 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
     // ------------------------------------------------------------------------------------------- tree
 
     private record Node(String id, String contentType, long size, String sha256, String objectReference,
-                        String objectKey, String kind, Set<String> parents) { }
+                        String objectKey, String kind, Set<String> parents, String versionId) { }
 
     /** The artifact and everything derived from it, by lineage rows and by lineage metadata references. */
     private Map<String, Node> closure(Connection connection, String tenantId, String principalId, String rootId)
@@ -748,7 +765,7 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
     private Node load(Connection connection, String tenantId, String principalId, String artifactId, boolean root)
             throws SQLException {
         try (PreparedStatement select = connection.prepareStatement(
-                "SELECT content_type,size_bytes,sha256,object_reference,metadata_json FROM media_artifacts "
+                "SELECT content_type,size_bytes,sha256,object_reference,metadata_json,version_id FROM media_artifacts "
                         + "WHERE tenant_id=? AND artifact_id=? AND principal_id=?")) {
             select.setString(1, tenantId); select.setString(2, artifactId); select.setString(3, principalId);
             try (ResultSet rows = select.executeQuery()) {
@@ -756,7 +773,8 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
                 String reference = rows.getString(4);
                 return new Node(artifactId, rows.getString(1), rows.getLong(2), rows.getString(3), reference,
                         objectKey(tenantId, artifactId, rows.getString(3), reference),
-                        kind(rows.getString(1), metadata(rows.getString(5)), root), new LinkedHashSet<>());
+                        kind(rows.getString(1), metadata(rows.getString(5)), root), new LinkedHashSet<>(),
+                        rows.getString(6));
             }
         }
     }
@@ -824,9 +842,10 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
         }
     }
 
-    private ErasureRefusedException missing(Connection connection, String tenantId, String artifactId)
+    private ErasureRefusedException missing(Connection connection, String tenantId, String principalId,
+                                            String artifactId)
             throws SQLException {
-        Tombstone tombstone = tombstoneOf(connection, tenantId, artifactId);
+        Tombstone tombstone = tombstoneOf(connection, tenantId, principalId, artifactId);
         connection.rollback();
         if (tombstone != null) {
             return new ErasureRefusedException(410, "ARTIFACT_ERASED", "the artifact was erased",
@@ -836,10 +855,18 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
                 "artifact not found in this tenant and owner scope", Map.of());
     }
 
-    private Tombstone tombstoneOf(Connection connection, String tenantId, String artifactId) throws SQLException {
-        try (PreparedStatement select = connection.prepareStatement(
-                "SELECT erasure_id,kind,sha256,erased_at FROM media_erasure_tombstones WHERE tenant_id=? AND artifact_id=?")) {
-            select.setString(1, tenantId); select.setString(2, artifactId);
+    private Tombstone tombstoneOf(Connection connection, String tenantId, String principalId, String artifactId)
+            throws SQLException {
+        try (PreparedStatement select = connection.prepareStatement("""
+                SELECT tombstone.erasure_id,tombstone.kind,tombstone.sha256,tombstone.erased_at
+                FROM media_erasure_tombstones tombstone
+                JOIN media_erasure_operations operation
+                  ON operation.tenant_id=tombstone.tenant_id AND operation.erasure_id=tombstone.erasure_id
+                WHERE tombstone.tenant_id=? AND tombstone.artifact_id=? AND operation.principal_id=?
+                """)) {
+            select.setString(1, tenantId);
+            select.setString(2, artifactId);
+            select.setString(3, principalId);
             try (ResultSet rows = select.executeQuery()) {
                 return rows.next() ? new Tombstone(artifactId, rows.getString(1), rows.getString(2), rows.getString(3),
                         rows.getTimestamp(4).toInstant()) : null;
@@ -985,7 +1012,11 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
         ErasureOperation operation(boolean resumed) {
             List<String> artifactIds = new ArrayList<>();
             List<String> digests = new ArrayList<>();
+            Set<String> synthesizedAudio = new LinkedHashSet<>();
             for (Map<String, Object> artifact : listOf(manifest.get("artifacts"))) {
+                if ("SYNTHESIZED_AUDIO".equals(artifact.get("kind"))) {
+                    synthesizedAudio.add(String.valueOf(artifact.get("artifactId")));
+                }
                 artifactIds.add(String.valueOf(artifact.get("artifactId")));
                 digests.add(String.valueOf(artifact.get("sha256")));
             }
@@ -995,9 +1026,26 @@ public final class PostgresqlMediaErasureAuthority implements ErasureAuthority {
                 deliveries.add(new DeliveryRef(String.valueOf(delivery.get("principalId")),
                         String.valueOf(delivery.get("requestId"))));
             }
+            List<SpeechSpoolRef> speechSpoolRefs = new ArrayList<>();
+            for (Map<String, Object> copy : listOf(manifest.get("speechSpool"))) {
+                synthesizedAudio.remove(copy.get("artifactId"));
+                speechSpoolRefs.add(new SpeechSpoolRef(String.valueOf(copy.get("principalId")),
+                        String.valueOf(copy.get("requestId")), String.valueOf(copy.get("sha256"))));
+            }
             return new ErasureOperation(tenantId, erasureId, principalId, rootArtifactId, phase,
-                    new LocalWork(artifactIds, digests.stream().distinct().toList(), deliveries), resumed);
+                    new LocalWork(artifactIds, digests.stream().distinct().toList(), deliveries,
+                            speechSpoolRefs, !synthesizedAudio.isEmpty()), resumed);
         }
+    }
+
+    private OperationRow requireExactOperation(Connection connection, ErasureOperation operation) throws SQLException {
+        OperationRow row = loadOperation(connection, operation.tenantId(), operation.erasureId());
+        if (row == null || !row.principalId().equals(operation.principalId())
+                || !row.rootArtifactId().equals(operation.rootArtifactId())) {
+            throw new ErasureRefusedException(404, "ERASURE_NOT_FOUND",
+                    "erasure operation is unavailable in this tenant, owner and artifact scope", Map.of());
+        }
+        return row;
     }
 
     private OperationRow loadOperation(Connection connection, String tenantId, String erasureId) throws SQLException {

@@ -180,6 +180,13 @@ class MediaDevRegionEditHttpTest {
             assertThat(send(h.base(), "POST", LINEAGES + "/line-1/undo", "{\"requestId\":\"undo-stale\",\"baseVersion\":1}",
                     OWNER, PERMISSIONS).statusCode()).isEqualTo(409);
 
+            HttpResponse<String> crossed = send(h.base(), "POST", LINEAGES + "/line-1/undo",
+                    "{\"requestId\":\"edit-1\",\"baseVersion\":2}", OWNER, PERMISSIONS);
+            assertThat(crossed.statusCode()).as(crossed.body()).isEqualTo(409);
+            assertThat(crossed.body()).contains("REGION_EDIT_REQUEST_ID_REUSED");
+            assertThat(read(send(h.base(), "GET", LINEAGES + "/line-1", null, OWNER, PERMISSIONS).body()))
+                    .containsEntry("headVersion", 2);
+
             // Undo points at the exact earlier artifact: same id, same digest, same metadata digest as version 1.
             HttpResponse<String> undo = send(h.base(), "POST", LINEAGES + "/line-1/undo",
                     "{\"requestId\":\"undo-1\",\"baseVersion\":2}", OWNER, PERMISSIONS);

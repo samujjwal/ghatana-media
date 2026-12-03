@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { MediaDevProjectTimelineError, type DevProjectRead } from "@audio-video/client/dev-project-timeline";
-import { describeOpenProjectFailure, openExistingProject } from "../src/dev-open-project.js";
+import { MediaDevProjectTimelineError, type DevProjectCreated, type DevProjectRead } from "@audio-video/client/dev-project-timeline";
+import { describeOpenProjectFailure, openCreatedProjectWorkspace, openExistingProject } from "../src/dev-open-project.js";
 
 const read = (over: Partial<DevProjectRead> = {}): DevProjectRead => ({
   scope: "DEV_ONLY",
@@ -52,5 +52,30 @@ describe("open existing project", () => {
 
   it("describes non-client errors", () => {
     expect(describeOpenProjectFailure(new Error("boom")).message).toBe("boom");
+  });
+});
+
+describe("open workspace from project creation", () => {
+  const initialRevision = { ...read().currentRevision, revisionId: "rev-1", parentRevisionId: null };
+  const receipt: DevProjectCreated = {
+    scope: "DEV_ONLY", createdNow: false, project: { ...read().project, headRevisionId: "rev-1" }, initialRevision,
+  };
+
+  it("opens the observed current head when creation replays its original snapshot", async () => {
+    const client = clientOf(async () => read());
+    expect(await openCreatedProjectWorkspace(client, context, receipt, initialRevision)).toEqual(read());
+    expect(client.getProject).toHaveBeenCalledWith("project-1");
+  });
+
+  it("uses the verified initial revision directly for a fresh create", async () => {
+    const client = clientOf(async () => read());
+    expect(await openCreatedProjectWorkspace(client, context, { ...receipt, createdNow: true }, initialRevision))
+      .toEqual({ scope: "DEV_ONLY", project: receipt.project, currentRevision: initialRevision });
+    expect(client.getProject).not.toHaveBeenCalled();
+  });
+
+  it("rejects a changed workspace instead of mounting the stale receipt", async () => {
+    const client = clientOf(async () => read({ project: { ...read().project, workspaceId: "other" } }));
+    await expect(openCreatedProjectWorkspace(client, context, receipt, initialRevision)).rejects.toThrow("workspace and owner");
   });
 });

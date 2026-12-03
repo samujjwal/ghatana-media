@@ -1332,6 +1332,8 @@ class MediaDevIssuerHeadlessRestartIT {
         Path preload = Files.createTempFile("media-cli-resume-fetch-trace-", ".mjs");
         Process launcher = null;
         try {
+            Path cliWork = Files.createDirectory(services.resolve("cli-work"));
+            MediaDevLiveFixtures.installPackedCli(mediaRepoRoot(), cliWork);
             try (S3Client s3 = s3()) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
             }
@@ -1401,7 +1403,7 @@ class MediaDevIssuerHeadlessRestartIT {
                       return response;
                     };
                     """);
-            JsonNode output = runRealHostDevCliWithTrace(tenant, principal, port, token,
+            JsonNode output = runRealHostDevCliWithTrace(cliWork, tenant, principal, port, token,
                     List.of("artifact", "upload", "--file", source.toString(),
                             "--content-type", "audio/wav", "--classification", "INTERNAL",
                             "--retention", "P30D", "--idempotency-key", uploadKey),
@@ -2049,16 +2051,9 @@ class MediaDevIssuerHeadlessRestartIT {
         }
     }
 
-    private static JsonNode runRealHostDevCliWithTrace(String tenant, String principal, int port, String token,
+    private static JsonNode runRealHostDevCliWithTrace(Path work, String tenant, String principal, int port, String token,
             List<String> commandArguments, Path preload, Path trace) throws Exception {
-        Path repoRoot = mediaRepoRoot();
-        Path packageJson = repoRoot.resolve("libs/audio-video-client/package.json");
-        JsonNode packageMetadata = JSON.readTree(Files.readString(packageJson));
-        String entrypoint = packageMetadata.path("bin").path("ghatanamedia-api-dev").asString();
-        assertThat(entrypoint).isEqualTo("./dist/cli-dev.js");
-        Path cli = packageJson.getParent().resolve(entrypoint).normalize();
-        assertThat(Files.isRegularFile(cli)).as("build @audio-video/client before running the DEV_ONLY integration test")
-                .isTrue();
+        Path cli = work.resolve(MediaDevLiveFixtures.INSTALLED_CLI);
 
         List<String> command = new ArrayList<>(List.of("node", "--import", preload.toString(), cli.toString(),
                 commandArguments.get(0), commandArguments.get(1),
@@ -2070,7 +2065,7 @@ class MediaDevIssuerHeadlessRestartIT {
         Path stderrCapture = Files.createTempFile("media-cli-resume-stderr-", ".capture");
         try {
             ProcessBuilder builder = new ProcessBuilder(command);
-            builder.directory(repoRoot.toFile());
+            builder.directory(work.toFile());
             builder.redirectOutput(stdoutCapture.toFile());
             builder.redirectError(stderrCapture.toFile());
             builder.environment().put("MEDIA_PROFILE", "dev");

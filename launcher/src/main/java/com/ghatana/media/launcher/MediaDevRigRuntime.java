@@ -235,12 +235,25 @@ final class MediaDevRigRuntime {
         Map<String, Object> document = readManifest(tenantId, principalId, manifest.get());
         if (document == null || !MANIFEST_SCHEMA.equals(document.get("schema"))
                 || !artifactRef(video.get()).equals(document.get("video"))
-                || !artifactRef(glb.get()).equals(document.get("glb"))) {
+                || !artifactRef(glb.get()).equals(document.get("glb"))
+                || !matchesGlbLineage(document, manifest.get(), video.get(), glb.get())) {
             throw new RigRefusedException(422, "RIG_MANIFEST_INVALID",
-                    "the stored manifest does not bind the exact video and GLB versions", Map.of());
+                    "the stored manifest does not bind the exact rig outputs and GLB export lineage", Map.of());
         }
         return Optional.of(new Render(video.get(), glb.get(), manifest.get(), document,
                 lineageOf(video.get()), lineageOf(glb.get()), true));
+    }
+
+    private static boolean matchesGlbLineage(Map<String, Object> document, MediaArtifact manifest,
+                                             MediaArtifact video, MediaArtifact glb) {
+        if (!(document.get("glbExport") instanceof Map<?, ?> export) || !export.equals(glb.metadata().get("glb"))
+                || !glb.sha256().equals(glb.metadata().get("resultSha256"))) return false;
+        for (String key : List.of("requestId", "specSha256", "frameSetSha256")) {
+            if (!(document.get(key) instanceof String value) || value.isBlank()
+                    || !value.equals(manifest.metadata().get(key)) || !value.equals(video.metadata().get(key))
+                    || !value.equals(glb.metadata().get(key))) return false;
+        }
+        return true;
     }
 
     private Optional<MediaArtifact> sibling(String tenantId, String principalId, Object ref, String kind) {
@@ -295,7 +308,7 @@ final class MediaDevRigRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.rig.render.v1", parsed.specSha256(),
                 request.crf(), assetDigests.toString());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs),
+                outputs -> replay(tenantId, principalId, request.requestId(), parsed.specSha256(), outputs),
                 () -> produce(tenantId, principalId, request, parsed, assets),
                 render -> List.of(
                         new OutputRef("manifest", render.manifest().artifactId(), render.manifest().versionId()),
@@ -304,11 +317,18 @@ final class MediaDevRigRuntime {
                 RigRequestReusedException::new);
     }
 
-    private Render replay(String tenantId, String principalId, List<OutputRef> outputs) {
-        OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("manifest")).findFirst()
-                .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
+    private Render replay(String tenantId, String principalId, String requestId, String specSha, List<OutputRef> outputs) {
+        if (outputs.size() != 3 || !"manifest".equals(outputs.getFirst().role())
+                || !"video".equals(outputs.get(1).role()) || !"glb".equals(outputs.get(2).role())) {
+            throw MediaDevRequestLedger.outputUnavailable(LANE);
+        }
+        OutputRef ref = outputs.getFirst();
         return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> MediaDevRequestLedger.matchesOutput(found.manifest(), ref))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.manifest(), ref)
+                        && MediaDevRequestLedger.matchesOutput(found.video(), outputs.get(1))
+                        && MediaDevRequestLedger.matchesOutput(found.glb(), outputs.get(2))
+                        && requestId.equals(found.manifestDocument().get("requestId"))
+                        && specSha.equals(found.manifestDocument().get("specSha256")))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }
 

@@ -4,6 +4,7 @@ import {
   type DevGroundedAnswerPort, type GroundedAnswerView, type GroundedEvidence, type GroundedFailure,
 } from "./devGroundedAnswer";
 import { DevContentError, describeContentFailure, readVerifiedContent, type DevArtifactContentReader } from "./devArtifactContent";
+import { DevVerifiedContent } from "./DevVerifiedContent";
 
 export interface DevGroundedAnswerPanelProps {
   readonly answers: DevGroundedAnswerPort;
@@ -129,24 +130,25 @@ export function DevGroundedAnswerPanel({ answers, locked = false, newRequestId =
     let note = element && source.state === "ready" ? "" : "source video not available to seek";
     if (element && source.state === "ready") {
       const ranges = element.readyState >= 1 ? element.seekable : null;
-      const start = ranges && ranges.length > 0 ? ranges.start(0) : null;
-      const end = ranges && ranges.length > 0 ? ranges.end(ranges.length - 1) : null;
-      // A player may expose a shorter or shifted timeline than the container clock (for example a non-zero start_time):
-      // never clamp silently; say that this evidence is outside what the player can reach.
-      if (start !== null && end !== null && (seconds < start - 0.05 || seconds > end + 0.05)) {
-        note = `outside the player's seekable range ${formatSeconds(start)}–${formatSeconds(end)}`;
+      const intervals = ranges ? Array.from({ length: ranges.length }, (_, index) => ({
+        start: ranges.start(index), end: ranges.end(index),
+      })) : [];
+      // A citation must be inside one actual seekable interval. A seek into a gap can land on a different frame.
+      if (intervals.length > 0 && !intervals.some(({ start, end }) => seconds >= start && seconds <= end)) {
+        const label = intervals.map(({ start, end }) => `${formatSeconds(start)}–${formatSeconds(end)}`).join(", ");
+        note = `outside the player's seekable range ${label}`;
       } else if (element.readyState >= 1) { element.currentTime = seconds; sought = true; }
       else { pendingSeek.current = seconds; sought = true; }
       element.pause();
     }
     setActive({ evidenceId: item.evidenceId, seconds, sought, note });
     const box = boxPercent(item);
-    setAnnounce(`${sought ? "Player moved to" : "Citation at"} ${formatSeconds(seconds)}${note ? ` (${note})` : ""}. ${KIND_LABEL[item.kind]} ${item.evidenceId}: ${item.text}.${box ? " The cited region is highlighted on the video." : ""}`);
+    setAnnounce(`${sought ? "Player moved to" : "Citation at"} ${formatSeconds(seconds)}${note ? ` (${note})` : ""}. ${KIND_LABEL[item.kind]} ${item.evidenceId}: ${item.text}.${sought && box ? " The cited region is highlighted on the video." : ""}`);
   }
 
   const evidenceById = React.useMemo(() => new Map((view?.evidence ?? []).map((item) => [item.evidenceId, item])), [view]);
   const activeItem = active ? evidenceById.get(active.evidenceId) ?? null : null;
-  const overlay = activeItem ? boxPercent(activeItem) : null;
+  const overlay = active?.sought && activeItem ? boxPercent(activeItem) : null;
 
   return <section aria-labelledby={`${id}-title`} className="dev-grounded-answer">
     <h2 id={`${id}-title`}>Grounded answer · DEV_ONLY</h2>
@@ -171,6 +173,8 @@ export function DevGroundedAnswerPanel({ answers, locked = false, newRequestId =
     {view && <article id="grounded-result" aria-labelledby={`${id}-result`} data-output-id={view.outputId} data-status={view.status} data-via={via}>
       <h3 id={`${id}-result`}>Answer to “{view.question}”</h3>
       <p data-testid="answer-status"><strong>{view.status.replaceAll("_", " ")}</strong> · {STATUS_TEXT[view.status]}{view.evidenceCompleteness === "PARTIAL" ? " · evidence is PARTIAL: a child did not complete" : ""}</p>
+      <DevVerifiedContent key={`${view.artifact.artifactId}:${view.artifact.artifactVersionId}:${view.artifact.sha256}`}
+        reader={reader} artifact={view.artifact} kind="json" locked={disabled} />
 
       <div className="ga-layout">
         <div className="ga-player">

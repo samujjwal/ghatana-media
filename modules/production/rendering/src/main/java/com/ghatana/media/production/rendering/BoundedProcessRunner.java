@@ -94,12 +94,15 @@ public final class BoundedProcessRunner {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             end = End.CANCELLED;
+        } finally {
+            if (end != End.EXITED || process.isAlive()) killTree(process);
+            out.join();
+            err.join();
         }
-        if (end != End.EXITED) killTree(process);
-        else if (out.total.get() > maxStdoutBytes) end = End.STDOUT_OVERFLOW;
-        else if (watchedFile != null && size(watchedFile) > watchedMaxBytes) end = End.WATCHED_FILE_TOO_LARGE;
-        out.join();
-        err.join();
+        if (end == End.EXITED && out.total.get() > maxStdoutBytes) end = End.STDOUT_OVERFLOW;
+        if (end == End.EXITED && watchedFile != null && size(watchedFile) > watchedMaxBytes) {
+            end = End.WATCHED_FILE_TOO_LARGE;
+        }
         int exit = process.isAlive() ? -1 : process.exitValue();
         return new Result(end, exit, out.bytes(), err.total.get(), err.sha256());
     }

@@ -78,7 +78,7 @@ class MediaDevCaptionCorrectionHttpTest {
             MediaArtifact machine = machineCaption(runtime, MACHINE_VTT);
 
             HttpResponse<String> created = correct(base, OWNER, "corr-1", machine.artifactId(),
-                    machine.versionId(), cues(0, 2000, "And so, my fellow Americans,", 2000, 4500,
+                    machine.versionId(), cues(0, 2000, " And so, my fellow\nAmericans, ", 2000, 4500,
                             "ask not what your country can do for you."));
             assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
             Map<String, Object> body = read(created.body());
@@ -103,20 +103,25 @@ class MediaDevCaptionCorrectionHttpTest {
             assertThat(new String(content(runtime, machine.artifactId()), StandardCharsets.UTF_8)).isEqualTo(MACHINE_VTT);
             // The registered artifact contains the exact accepted cue text and timings.
             assertThat(MediaDevWebVtt.parse(content(runtime, correctedId))).containsExactly(
-                    new MediaDevWebVtt.Cue(0, 2000, "And so, my fellow Americans,"),
+                    new MediaDevWebVtt.Cue(0, 2000, " And so, my fellow\nAmericans, "),
                     new MediaDevWebVtt.Cue(2000, 4500, "ask not what your country can do for you."));
             // Reopen returns the corrected cues and lineage.
             Map<String, Object> reopened = read(send(base, "GET", "/dev/v1/captions/" + correctedId, null, OWNER,
                     PERMISSIONS).body());
             assertThat(((List<?>) reopened.get("cues"))).hasSize(2);
-            assertThat(object(((List<?>) reopened.get("cues")).get(0))).containsEntry("text", "And so, my fellow Americans,");
+            assertThat(object(((List<?>) reopened.get("cues")).get(0))).containsEntry("text", " And so, my fellow\nAmericans, ");
 
             // Same requestId and cues replays the same artifact.
             HttpResponse<String> replay = correct(base, OWNER, "corr-1", machine.artifactId(),
-                    machine.versionId(), cues(0, 2000, "And so, my fellow Americans,", 2000, 4500,
+                    machine.versionId(), cues(0, 2000, " And so, my fellow\nAmericans, ", 2000, 4500,
                             "ask not what your country can do for you."));
             assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
             assertThat(read(replay.body())).containsEntry("captionId", correctedId).containsEntry("replayed", true);
+
+            HttpResponse<String> changedSpacing = correct(base, OWNER, "corr-1", machine.artifactId(),
+                    machine.versionId(), cues(0, 2000, "And so, my fellow\nAmericans,", 2000, 4500,
+                            "ask not what your country can do for you."));
+            assertCode(changedSpacing, 409, "CAPTION_REQUEST_ID_REUSED");
 
             // A second corrector of the same parent version cannot fork or overwrite: conflict.
             HttpResponse<String> fork = correct(base, OWNER, "corr-2", machine.artifactId(), machine.versionId(),
@@ -137,7 +142,7 @@ class MediaDevCaptionCorrectionHttpTest {
             // The chain continues from the corrected version (correction number 2, same machine root).
             MediaArtifact corrected = runtime.artifact(TENANT, OWNER, correctedId).orElseThrow();
             HttpResponse<String> second = correct(base, OWNER, "corr-4", correctedId, corrected.versionId(),
-                    cues(0, 2000, "And so, my fellow Americans,", 2000, 4800, "ask not what your country can do for you."));
+                    cues(0, 2000, " And so, my fellow\nAmericans, ", 2000, 4800, "ask not what your country can do for you."));
             assertThat(second.statusCode()).as(second.body()).isEqualTo(201);
             Map<String, Object> secondLineage = object(read(second.body()).get("lineage"));
             assertThat(secondLineage).containsEntry("correctionNumber", 2);
@@ -200,6 +205,10 @@ class MediaDevCaptionCorrectionHttpTest {
                             "ask not what your country can do for you")), 422, "CAPTION_UNCHANGED");
             assertCode(send(base, "POST", "/dev/v1/captions/corrections", body("c-5", machine.artifactId(), v,
                     List.of()), OWNER, PERMISSIONS), 422, "CAPTION_DRAFT_EMPTY");
+            assertCode(correct(base, OWNER, "c-blank-line", machine.artifactId(), v,
+                    cues(0, 2000, "first\n\nlast", 2000, 4500, "b")), 422, "CAPTION_TEXT_INVALID");
+            assertCode(correct(base, OWNER, "c-cr", machine.artifactId(), v,
+                    cues(0, 2000, "first\r\nlast", 2000, 4500, "b")), 422, "CAPTION_TEXT_INVALID");
             // A non-caption artifact is not a correction base.
             MediaArtifact png = upload(runtime, "x.txt", "text/plain", "hello".getBytes(StandardCharsets.UTF_8), Map.of());
             assertCode(correct(base, OWNER, "c-6", png.artifactId(), png.versionId(),

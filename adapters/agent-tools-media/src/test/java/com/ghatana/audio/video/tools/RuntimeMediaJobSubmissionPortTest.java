@@ -33,7 +33,11 @@ final class RuntimeMediaJobSubmissionPortTest {
     }
 
     private static ProcessingJobRequest request() {
-        return new ProcessingJobRequest(REQUEST_ID, TENANT, PRINCIPAL, "invocation-1", "artifact-1",
+        return request(PRINCIPAL);
+    }
+
+    private static ProcessingJobRequest request(String principal) {
+        return new ProcessingJobRequest(REQUEST_ID, TENANT, principal, "invocation-1", "artifact-1",
                 "sha256:" + "a".repeat(64), JobType.VISION, "", Map.of());
     }
 
@@ -89,5 +93,29 @@ final class RuntimeMediaJobSubmissionPortTest {
 
         verify(runtime).jobByRequestId(REQUEST_ID, other);
         verify(runtime, never()).job(TENANT, "other-principal", "job-observed");
+    }
+
+    @Test
+    void sameTenantAndRequestIdRetainIndependentPrincipalReadbacks() {
+        MediaProcessingRuntimePort runtime = mock(MediaProcessingRuntimePort.class);
+        AuthenticatedPrincipal owner = principal(TENANT, PRINCIPAL);
+        AuthenticatedPrincipal other = principal(TENANT, "other-principal");
+        ProcessingJobRequest ownerRequest = request();
+        ProcessingJobRequest otherRequest = request(other.principalId());
+        ProcessingJob ownerJob = job(ownerRequest, TENANT, owner.principalId(), "job-owner");
+        ProcessingJob otherJob = job(otherRequest, TENANT, other.principalId(), "job-other");
+        when(runtime.submit(ownerRequest, owner)).thenReturn(ownerJob);
+        when(runtime.submit(otherRequest, other)).thenReturn(otherJob);
+        when(runtime.jobByRequestId(REQUEST_ID, owner)).thenReturn(Optional.empty());
+        when(runtime.jobByRequestId(REQUEST_ID, other)).thenReturn(Optional.empty());
+        when(runtime.job(TENANT, owner.principalId(), ownerJob.jobId())).thenReturn(Optional.of(ownerJob));
+        when(runtime.job(TENANT, other.principalId(), otherJob.jobId())).thenReturn(Optional.of(otherJob));
+        RuntimeMediaJobSubmissionPort adapter = new RuntimeMediaJobSubmissionPort(runtime);
+
+        adapter.submit(ownerRequest, owner);
+        adapter.submit(otherRequest, other);
+
+        assertThat(adapter.findByRequestId(owner, REQUEST_ID)).contains(ownerJob);
+        assertThat(adapter.findByRequestId(other, REQUEST_ID)).contains(otherJob);
     }
 }

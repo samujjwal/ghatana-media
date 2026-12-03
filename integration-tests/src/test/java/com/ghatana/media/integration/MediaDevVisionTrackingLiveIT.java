@@ -285,6 +285,17 @@ class MediaDevVisionTrackingLiveIT {
             assertThat(reopened.path("lineage").path("source").path("artifactVersionId").asString()).isEqualTo(version);
             assertThat(reopened.path("lineage").path("tracking").path("algorithm").asString()).isEqualTo("GREEDY_IOU_LABEL_V1");
             assertThat(reopened.path("lineage").path("models").get(0).path("spdxLicense").asString()).isEqualTo("MIT");
+            String trackContentPath = "/dev/v1/artifacts/" + outputId + "/content?versionId=" + row.versionId();
+            HttpRequest exactTrack = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + trackContentPath))
+                    .header("Authorization", "Bearer " + token)
+                    .header("X-Tenant-Id", tenant)
+                    .header("If-Match", "sha256:" + row.sha256())
+                    .timeout(java.time.Duration.ofSeconds(20))
+                    .GET().build();
+            HttpResponse<byte[]> downloaded = HttpClient.newHttpClient().send(exactTrack, HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(downloaded.statusCode()).isEqualTo(200);
+            assertThat(downloaded.body()).as("the PTS and geometry measured before restart are unchanged").isEqualTo(stored);
+
             // Revoked: even a replay of the earlier request is refused (rights are re-resolved on every dispatch).
             HttpResponse<String> replayRevoked = send(port, tenant, token, "POST", TRACKS, JSON.writeValueAsString(trackBody));
             assertThat(replayRevoked.statusCode()).as(replayRevoked.body()).isEqualTo(403);

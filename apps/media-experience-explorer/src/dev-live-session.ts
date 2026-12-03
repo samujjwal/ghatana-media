@@ -27,8 +27,7 @@ const field = (selector: string): HTMLElement => {
   return node;
 };
 
-let bearerToken: string | null = null;
-const outputReader = { readArtifactContent: createDevArtifactContentClient({ origin, bearerToken: () => bearerToken ?? "" }) };
+let connection: { token: string; controller: AbortController } | null = null;
 const connectForm = byId<HTMLFormElement>("connect-form");
 const tokenInput = byId<HTMLInputElement>("dev-token");
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
@@ -65,10 +64,13 @@ class HostFailure extends Error {
 }
 
 async function call(method: "GET" | "POST", path: string, body?: BodyInit, contentType?: string, extra?: Record<string, string>): Promise<{ status: number; json: any }> {
-  if (!bearerToken) throw new HostFailure({ status: 0, code: "NOT_CONNECTED", message: "Connect a DEV_ONLY token first." });
-  const headers: Record<string, string> = { Authorization: `Bearer ${bearerToken}`, Accept: "application/json", ...extra };
+  const owner = connection;
+  if (!owner) throw new HostFailure({ status: 0, code: "NOT_CONNECTED", message: "Connect a DEV_ONLY token first." });
+  const headers: Record<string, string> = { Authorization: `Bearer ${owner.token}`, Accept: "application/json", ...extra };
   if (contentType) headers["Content-Type"] = contentType;
-  const response = await fetch(`${origin}${path}`, { method, headers, body, credentials: "omit", redirect: "error", cache: "no-store" });
+  const response = await fetch(`${origin}${path}`, {
+    method, headers, body, credentials: "omit", redirect: "error", cache: "no-store", signal: owner.controller.signal,
+  });
   let json: any = null;
   try { json = await response.json(); } catch { /* typed below */ }
   if (!response.ok) {
@@ -79,10 +81,14 @@ async function call(method: "GET" | "POST", path: string, body?: BodyInit, conte
 
 interface Live {
   sessionId: string;
+  consent: { artifactId: string; artifactVersionId: string; scope: string };
+  leaseSeconds: number;
+  needsReadback: boolean;
   frames: Uint8Array[];
   pending: Int16Array;
   pendingFill: number;
   acked: number;
+  offeredThrough: number;
   buffered: number;
   duplicates: number;
   networkErrors: number;
@@ -94,6 +100,8 @@ interface Live {
   sending: boolean;
   ended: boolean;
   closing: boolean;
+  endRequested: boolean;
+  completedOutputIdentity: string | null;
 }
 let live: Live | null = null;
 
@@ -116,15 +124,42 @@ const showFailure = (code: string, message: string): void => {
   failureBox.textContent = `${code}: ${message}`;
 };
 
-const applySession = (session: any): void => {
-  if (!live || !session) return;
-  live.state = String(session.state);
-  live.acked = Number(session.ackedThroughSequence);
-  live.buffered = Number(session.bufferedFrames);
-  live.duplicates = Number(session.duplicateFrames);
-  live.leaseMillis = Number(session.leaseMillisRemaining);
+const applySession = (current: Live, session: any): void => {
+  if (session?.schema !== "media.dev.live-session.v1" || session.scope !== "DEV_ONLY"
+    || typeof session.sessionId !== "string" || !/^ls-[a-f0-9]{24}$/u.test(session.sessionId)
+    || session.sessionId !== current.sessionId
+    || session.consent?.artifactId !== current.consent.artifactId
+    || session.consent.artifactVersionId !== current.consent.artifactVersionId
+    || session.consent.scope !== current.consent.scope
+    || session.format?.sampleRate !== RATE || session.format.channels !== 1
+    || session.format.samplesPerFrame !== FRAME_SAMPLES || session.format.startPtsSamples !== 0
+    || session.format.leaseSeconds !== current.leaseSeconds
+    || !Number.isSafeInteger(session.ackedThroughSequence)
+    || session.ackedThroughSequence < current.acked || session.ackedThroughSequence > current.offeredThrough
+    || session.nextExpectedSequence !== session.ackedThroughSequence + 1
+    || session.framesStored !== session.nextExpectedSequence
+    || session.bytesStored !== session.framesStored * FRAME_BYTES
+    || !Number.isSafeInteger(session.leaseMillisRemaining) || session.leaseMillisRemaining < 0
+    || session.leaseMillisRemaining > current.leaseSeconds * 1000
+    || typeof session.leaseExpiresAt !== "string" || !Number.isFinite(Date.parse(session.leaseExpiresAt))) {
+    throw new HostFailure({ status: 409, code: "SESSION_READBACK_MISMATCH", message: "The host response does not match this source, session or acknowledged stream." });
+  }
+  current.state = session.state;
+  current.acked = session.ackedThroughSequence;
+  current.buffered = Number(session.bufferedFrames);
+  current.duplicates = Number(session.duplicateFrames);
+  current.leaseMillis = session.leaseMillisRemaining;
   render();
 };
+
+function requireOpenSession(current: Live, session: any): void {
+  applySession(current, session);
+  if (current.state !== "OPEN" || current.leaseMillis === 0) {
+    const code = current.state === "REVOKED" ? "SESSION_REVOKED"
+      : current.state === "EXPIRED" || current.leaseMillis === 0 ? "SESSION_EXPIRED" : "SESSION_NOT_OPEN";
+    throw new HostFailure({ status: 410, code, message: "The host has no open lease for this exact stream." });
+  }
+}
 
 const terminal = async (error: HostFailure): Promise<void> => {
   if (!live) return;
@@ -134,7 +169,10 @@ const terminal = async (error: HostFailure): Promise<void> => {
   stopCapture();
   render();
   showFailure(error.info.code, error.info.message);
-  statusLine.textContent = `The host ended this session (${error.info.code}). Nothing was stored.`;
+  statusLine.textContent = error.info.code === "SESSION_READBACK_MISMATCH"
+    ? "Streaming stopped because the host response could not be verified."
+    : error.info.code === "CAPTURE_UNAVAILABLE" ? "Audio capture could not start."
+      : `The host ended this session (${error.info.code}). Nothing was stored.`;
   startButton.disabled = false; stopButton.disabled = true; abortButton.disabled = true;
 };
 
@@ -162,6 +200,12 @@ async function pump(): Promise<void> {
   if (!current || current.sending || current.ended) return;
   current.sending = true;
   try {
+    if (current.needsReadback) {
+      const { json } = await call("GET", `/dev/v1/live-sessions/${encodeURIComponent(current.sessionId)}`);
+      if (current.ended) return;
+      requireOpenSession(current, json);
+      current.needsReadback = false;
+    }
     const from = current.acked + 1;
     const to = Math.min(current.frames.length, from + MAX_BATCH_FRAMES);
     if (to > from) {
@@ -170,29 +214,29 @@ async function pump(): Promise<void> {
       const body = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
       let offset = 0;
       for (const part of parts) { body.set(part, offset); offset += part.length; }
+      // A lost response may still have committed this batch. Captured frames beyond it have never left this page.
+      current.offeredThrough = Math.max(current.offeredThrough, to - 1);
       const { json } = await call("POST", `/dev/v1/live-sessions/${encodeURIComponent(current.sessionId)}/frames`, body, "application/octet-stream");
-      applySession(json.session);
+      if (current.ended) return;
+      requireOpenSession(current, json?.session);
     } else {
       const { json } = await call("GET", `/dev/v1/live-sessions/${encodeURIComponent(current.sessionId)}`);
-      applySession(json);
+      if (current.ended) return;
+      requireOpenSession(current, json);
     }
     statusLine.textContent = `Streaming: ${current.frames.length} frames captured, ${current.acked + 1} acknowledged.`;
   } catch (error) {
+    if (current.ended) return;
     if (error instanceof HostFailure && error.info.status === 0) { /* not connected */ }
     else if (error instanceof HostFailure && (error.info.status === 429 || error.info.status === 503)) {
+      current.needsReadback = true;
       statusLine.textContent = `The host asked this page to slow down (${error.info.code}); retrying from the acknowledged frame.`;
     } else if (error instanceof HostFailure) {
       await terminal(error);
     } else {
-      // The request did not complete (offline, reset): ask the host what it holds, then resume from there.
       current.networkErrors += 1;
-      statusLine.textContent = "The network dropped; resuming from the host's acknowledged frame.";
-      try {
-        const { json } = await call("GET", `/dev/v1/live-sessions/${encodeURIComponent(current.sessionId)}`);
-        applySession(json);
-      } catch (again) {
-        if (again instanceof HostFailure && again.info.status !== 0) await terminal(again);
-      }
+      current.needsReadback = true;
+      statusLine.textContent = "The network dropped; checking the original session before sending more frames.";
     }
     render();
   } finally {
@@ -201,6 +245,8 @@ async function pump(): Promise<void> {
 }
 
 async function startCapture(): Promise<void> {
+  const owner = connection;
+  if (!owner || panel.hidden || startButton.disabled) return;
   failureBox.hidden = true; failureBox.textContent = ""; failureBox.removeAttribute("data-failure-code");
   resultBox.hidden = true;
   const consentId = byId<HTMLInputElement>("live-consent-id").value.trim();
@@ -212,30 +258,48 @@ async function startCapture(): Promise<void> {
   }
   const frequency = Number(byId<HTMLInputElement>("live-frequency").value);
   const lease = Number(byId<HTMLInputElement>("live-lease").value);
+  const consent = { artifactId: consentId, artifactVersionId: consentVersion, scope: byId<HTMLSelectElement>("live-scope").value };
   startButton.disabled = true;
   statusLine.textContent = "Opening the session…";
   let created: any;
   try {
     ({ json: created } = await call("POST", "/dev/v1/live-sessions", JSON.stringify({
       requestId: `explorer-live-${crypto.randomUUID()}`,
-      consent: { artifactId: consentId, artifactVersionId: consentVersion, scope: byId<HTMLSelectElement>("live-scope").value },
+      consent,
       format: { sampleRate: RATE, channels: 1, samplesPerFrame: FRAME_SAMPLES },
       startPtsSamples: 0, reorderWindowFrames: 16, leaseSeconds: lease,
     }), "application/json"));
   } catch (error) {
+    if (connection !== owner) return;
     startButton.disabled = false;
     if (error instanceof HostFailure) { showFailure(error.info.code, error.info.message); statusLine.textContent = "The host did not open a session."; }
     else showFailure("TRANSPORT_ERROR", "The local Media host did not answer.");
     failureBox.focus();
     return;
   }
-  live = { sessionId: created.sessionId, frames: [], pending: new Int16Array(FRAME_SAMPLES), pendingFill: 0, acked: -1, buffered: 0, duplicates: 0,
-    networkErrors: 0, leaseMillis: 0, state: created.state, context: null, oscillator: null, timer: null, sending: false, ended: false, closing: false };
-  applySession(created);
+  if (connection !== owner) return;
+  live = { sessionId: created?.sessionId, consent, leaseSeconds: lease, needsReadback: false, frames: [], pending: new Int16Array(FRAME_SAMPLES), pendingFill: 0, acked: -1, offeredThrough: -1, buffered: 0, duplicates: 0,
+    networkErrors: 0, leaseMillis: 0, state: "OPEN", context: null, oscillator: null, timer: null, sending: false, ended: false, closing: false, endRequested: false, completedOutputIdentity: null };
   const current = live;
+  try {
+    requireOpenSession(current, created);
+  } catch (error) {
+    if (error instanceof HostFailure) await terminal(error);
+    return;
+  }
   const context = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
-  await context.resume();
-  await context.audioWorklet.addModule(new URL("./dev-live-capture-worklet.js", import.meta.url).href);
+  current.context = context;
+  try {
+    await context.resume();
+    if (live !== current) return;
+    await context.audioWorklet.addModule(new URL("./dev-live-capture-worklet.js", import.meta.url).href);
+  } catch {
+    if (live === current) {
+      await terminal(new HostFailure({ status: 0, code: "CAPTURE_UNAVAILABLE", message: "Audio capture could not start." }));
+    }
+    return;
+  }
+  if (live !== current) return;
   const oscillator = context.createOscillator();
   oscillator.type = "sine";
   oscillator.frequency.value = frequency;
@@ -265,25 +329,51 @@ async function startCapture(): Promise<void> {
 
 async function stopAndStore(): Promise<void> {
   const current = live;
-  if (!current || current.ended) return;
+  const owner = connection;
+  if (!owner || !current || current.ended) return;
   stopButton.disabled = true; abortButton.disabled = true;
+  failureBox.hidden = true;
   current.closing = true;
   stopCapture();
   statusLine.textContent = "Sending the remaining frames…";
   const last = current.frames.length - 1;
   const deadline = Date.now() + 60_000;
-  while (!current.ended && current.acked < last && Date.now() < deadline) { await pump(); await sleep(50); }
+  while (!current.ended && (current.needsReadback || current.acked < last) && Date.now() < deadline) { await pump(); await sleep(50); }
   if (current.ended) return;
-  if (current.acked < last) { showFailure("STREAM_INCOMPLETE", "The host did not acknowledge every frame in time. Nothing was stored."); return; }
+  if (current.needsReadback || current.acked < last) {
+    showFailure("STREAM_INCOMPLETE", "The host did not acknowledge every frame in time. Nothing was stored.");
+    stopButton.disabled = false;
+    return;
+  }
   statusLine.textContent = "Ending the stream…";
   try {
-    const { json } = await call("POST", `/dev/v1/live-sessions/${encodeURIComponent(current.sessionId)}/eos`, JSON.stringify({ finalSequence: last }), "application/json");
+    const sessionPath = `/dev/v1/live-sessions/${encodeURIComponent(current.sessionId)}`;
+    let json;
+    if (current.endRequested) {
+      ({ json } = await call("GET", sessionPath));
+      if (live !== current) return;
+      applySession(current, json);
+      if (current.state === "OPEN") requireOpenSession(current, json);
+      else if ((current.state !== "FINALIZING" && current.state !== "COMPLETED") || json.finalSequence !== last) {
+        throw new HostFailure({ status: 409, code: "SESSION_READBACK_MISMATCH", message: "The stored end does not match this capture." });
+      }
+    }
+    if (current.state !== "COMPLETED") {
+      current.endRequested = true;
+      ({ json } = await call("POST", `${sessionPath}/eos`, JSON.stringify({ finalSequence: last }), "application/json"));
+    }
+    if (live !== current) return;
+    applySession(current, json);
+    if (current.state !== "COMPLETED" || json.finalSequence !== last) {
+      showFailure("OUTCOME_UNKNOWN", "The host did not confirm a completed stream.");
+      stopButton.disabled = false;
+      return;
+    }
     current.ended = true;
-    current.state = json.state;
-    applySession(json);
     const sent = new Uint8Array(current.frames.length * FRAME_BYTES);
     current.frames.forEach((frame, index) => sent.set(frame, index * FRAME_BYTES));
     const sentSha = hex(await crypto.subtle.digest("SHA-256", sent));
+    if (live !== current) return;
     const wavRef = json.outputs?.wav;
     const indexRef = json.outputs?.ptsIndex;
     if (wavRef?.contentType !== "audio/wav" || !Number.isSafeInteger(wavRef.sizeBytes)
@@ -294,9 +384,21 @@ async function stopAndStore(): Promise<void> {
       startButton.disabled = false;
       return;
     }
+    const outputIdentity = JSON.stringify([wavRef, indexRef].map((ref) => [
+      ref.artifactId, ref.artifactVersionId, ref.sha256, ref.contentType, ref.sizeBytes,
+    ]));
+    if (current.completedOutputIdentity !== null && current.completedOutputIdentity !== outputIdentity) {
+      showFailure("STREAM_OUTPUT_MISMATCH", "The completed session now refers to different output versions.");
+      startButton.disabled = false;
+      return;
+    }
+    current.completedOutputIdentity = outputIdentity;
     let wav: Uint8Array;
     let index;
     try {
+      const outputReader = { readArtifactContent: createDevArtifactContentClient({
+        origin, bearerToken: () => connection === owner ? owner.token : "",
+      }) };
       const [audio, timestamps] = await Promise.all([
         readVerifiedContent(outputReader, wavRef, { maxBytes: sent.length + 4096 }),
         readVerifiedContent(outputReader, indexRef, { maxBytes: current.frames.length * 128 + 4096 }),
@@ -304,11 +406,19 @@ async function stopAndStore(): Promise<void> {
       wav = audio.bytes;
       index = JSON.parse(new TextDecoder().decode(timestamps.bytes));
     } catch (error) {
+      if (live !== current) return;
       const failure = describeContentFailure(error);
-      showFailure(failure.code, failure.text);
-      startButton.disabled = false;
+      if (failure.code === "TRANSPORT_ERROR") {
+        current.ended = false;
+        showFailure(failure.code, "Output verification was interrupted. Select Stop and store again to read the same completed session.");
+        stopButton.disabled = false;
+      } else {
+        showFailure(failure.code, failure.text);
+        startButton.disabled = false;
+      }
       return;
     }
+    if (live !== current) return;
     const wavHeader = new DataView(wav.buffer, wav.byteOffset, 44);
     const stored = wav.subarray(44, 44 + sent.length);
     const same = wavHeader.getUint32(36, true) === 0x61746164
@@ -340,8 +450,12 @@ async function stopAndStore(): Promise<void> {
     statusLine.textContent = "Stored. The stored audio equals what this page sent.";
     startButton.disabled = false;
   } catch (error) {
+    if (live !== current) return;
     if (error instanceof HostFailure && error.info.status !== 429 && error.info.status !== 503) await terminal(error);
-    else { showFailure("OUTCOME_UNKNOWN", "The end-of-stream outcome is unknown; reload the session before retrying."); startButton.disabled = false; }
+    else {
+      showFailure("OUTCOME_UNKNOWN", "Select Stop and store again to check the same session before retrying.");
+      stopButton.disabled = false;
+    }
   }
 }
 
@@ -352,10 +466,15 @@ async function abort(): Promise<void> {
   current.ended = true;
   try {
     const { json } = await call("POST", `/dev/v1/live-sessions/${encodeURIComponent(current.sessionId)}/abort`);
-    current.state = json.state;
-    render();
-    statusLine.textContent = "Aborted. The received audio was discarded and nothing was stored.";
+    if (live !== current) return;
+    applySession(current, json);
+    if (current.state !== "ABORTED") {
+      showFailure("OUTCOME_UNKNOWN", "The host did not confirm the stream was discarded.");
+    } else {
+      statusLine.textContent = "Aborted. The received audio was discarded and nothing was stored.";
+    }
   } catch (error) {
+    if (live !== current) return;
     if (error instanceof HostFailure) showFailure(error.info.code, error.info.message);
   }
   startButton.disabled = false; stopButton.disabled = true; abortButton.disabled = true;
@@ -364,27 +483,45 @@ async function abort(): Promise<void> {
 connectForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const raw = tokenInput.value.trim();
-  if (!raw) return;
-  bearerToken = raw;
+  if (!raw || connection) return;
+  const owner = { token: raw, controller: new AbortController() };
+  connection = owner;
   tokenInput.value = ""; tokenInput.disabled = true; disconnectButton.disabled = false;
   connectionStatus.textContent = "Validating DEV_ONLY identity…";
   try {
     const { json } = await call("GET", "/dev/v1/live-sessions/status");
+    if (connection !== owner) return;
     if (json?.scope !== "DEV_ONLY") throw new TypeError("Host returned an invalid DEV_ONLY status.");
     connectionStatus.textContent = `Connected to local DEV_ONLY host. Frames of ${json.limits.samplesPerFrame[0]}..${json.limits.samplesPerFrame[1]} samples, lease up to ${json.limits.leaseSeconds[1]} s.`;
     panel.hidden = false;
   } catch (error) {
-    bearerToken = null;
+    if (connection !== owner) return;
+    connection = null;
     tokenInput.disabled = false; disconnectButton.disabled = true;
     connectionStatus.textContent = error instanceof HostFailure && (error.info.status === 401 || error.info.status === 403) ? "DEV_ONLY identity was denied." : "Unable to connect.";
   }
 });
+function disconnect(): void {
+  connection?.controller.abort();
+  connection = null;
+  if (live) live.ended = true;
+  stopCapture();
+  live = null;
+}
 disconnectButton.addEventListener("click", () => {
-  stopCapture(); bearerToken = null; panel.hidden = true;
+  disconnect(); panel.hidden = true;
+  startButton.disabled = false; stopButton.disabled = true; abortButton.disabled = true;
+  failureBox.hidden = true; failureBox.textContent = ""; failureBox.removeAttribute("data-failure-code");
+  resultBox.hidden = true; statusLine.textContent = "Idle.";
+  text("[data-session-id]", "none"); text("[data-state]", "none"); text("[data-lease]", "none");
+  text("[data-acked]", "-1");
+  for (const key of ["captured", "buffered", "duplicates", "network-errors"]) text(`[data-${key}]`, "0");
+  byId<HTMLInputElement>("live-consent-id").value = "";
+  byId<HTMLInputElement>("live-consent-version").value = "";
   tokenInput.disabled = false; disconnectButton.disabled = true;
   connectionStatus.textContent = "Disconnected. In-memory token cleared.";
 });
 liveForm.addEventListener("submit", (event) => { event.preventDefault(); void startCapture(); });
 stopButton.addEventListener("click", () => { void stopAndStore(); });
 abortButton.addEventListener("click", () => { void abort(); });
-window.addEventListener("beforeunload", () => { stopCapture(); bearerToken = null; });
+window.addEventListener("beforeunload", disconnect);

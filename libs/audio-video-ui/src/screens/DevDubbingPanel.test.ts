@@ -4,8 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DevDubbingPanel } from "./DevDubbingPanel";
 import {
-  DevDubbingHostError, describeDubbingFailure, parseDubbingCapabilities, parseDubView, parseTranslationView,
-  type DevDubbingHostResponse, type DevDubbingPort,
+  DevDubbingHostError, describeDubbingFailure, matchesRegisteredDubTiming, parseDubbingCapabilities, parseDubView, parseTranslationView,
+  type DevDubbingDubRequest, type DevDubbingHostResponse, type DevDubbingPort,
 } from "./devDubbing";
 
 afterEach(cleanup);
@@ -31,13 +31,18 @@ const translationBody = (c: string, texts: string[], kind = "LOCAL_TRANSLATED_TR
 const seg = (id: string, fit: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
   segmentId: id, sourceStartMillis: 0, sourceEndMillis: 2000, windowMillis: 2000, naturalDurationMillis: 2400, tempoFactor: 1.2,
   dubDurationMillis: 2000, placedStartMillis: 0, placedEndMillis: 2000, fit, overflow: fit === "OVERFLOW", overflowMillis: fit === "OVERFLOW" ? 500 : 0, ...over });
-const dubBody = (replayed = false): unknown => ({
-  schema: "media.dev.dub-output.v1", scope: "DEV_ONLY", dubId: "timing-1", replayed, note: "DEV_ONLY",
-  outputs: { audio: { artifact: artifact("audio-1", "b", "audio/wav") }, captions: { artifact: artifact("cap-1", "c", "text/vtt") },
-    timing: { artifact: artifact("timing-1", "d", "application/json") } },
-  timing: { voice: "ef_dora", overflowPolicy: "REFUSE", segments: [seg("seg-0001", "TEMPO_ADJUSTED"), seg("seg-0002", "FITS", { tempoFactor: 1, naturalDurationMillis: 1500, dubDurationMillis: 1500 })],
-    totals: { trackDurationMillis: 5000, tempoAdjustedCount: 1, overflowCount: 0 }, lipTiming: { status: "SOURCE_WINDOWS_ONLY", note: "Source windows only." } },
-});
+const dubBody = (replayed = false, request?: DevDubbingDubRequest) => {
+  const settings = { requestId: request?.requestId ?? "dub-req-2", voice: request?.voice ?? "ef_dora", overflowPolicy: request?.overflowPolicy ?? "REFUSE" };
+  const lineage = { ...settings, translatedTranscript: { artifactId: request?.translatedArtifactId ?? "tr-1",
+    artifactVersionId: request?.translatedArtifactVersionId ?? "av1_fixture_1" } };
+  return {
+    schema: "media.dev.dub-output.v1", scope: "DEV_ONLY", dubId: "timing-1", replayed, note: "DEV_ONLY",
+    outputs: { audio: { artifact: artifact("audio-1", "b", "audio/wav"), lineage }, captions: { artifact: artifact("cap-1", "c", "text/vtt"), lineage },
+      timing: { artifact: artifact("timing-1", "d", "application/json"), lineage } },
+    timing: { ...settings, segments: [seg("seg-0001", "TEMPO_ADJUSTED"), seg("seg-0002", "FITS", { tempoFactor: 1, naturalDurationMillis: 1500, dubDurationMillis: 1500 })],
+      totals: { trackDurationMillis: 5000, tempoAdjustedCount: 1, overflowCount: 0 }, lipTiming: { status: "SOURCE_WINDOWS_ONLY", note: "Source windows only." } },
+  };
+};
 const ok = (status: number, body: unknown): Promise<DevDubbingHostResponse> => Promise.resolve({ status, body });
 type FakePort = { [K in keyof DevDubbingPort]-?: ReturnType<typeof vi.fn> };
 function fakePort(over: Partial<DevDubbingPort> = {}, caps: unknown = capabilitiesBody()): FakePort {
@@ -45,7 +50,7 @@ function fakePort(over: Partial<DevDubbingPort> = {}, caps: unknown = capabiliti
     getCapabilities: vi.fn(() => ok(200, caps)),
     translate: vi.fn(() => ok(201, translationBody("1", ["Hola uno", "Hola dos"]))),
     revise: vi.fn(() => ok(201, translationBody("2", ["Hola 1", "Hola dos"], "LOCAL_TRANSLATED_TRANSCRIPT_USER_REVISED"))),
-    dub: vi.fn(() => ok(201, dubBody())),
+    dub: vi.fn((request: DevDubbingDubRequest) => ok(201, dubBody(false, request))),
     readArtifactContent: undefined,
     ...over,
   } as unknown as FakePort;
@@ -179,7 +184,35 @@ describe("DevDubbingPanel", () => {
     expect(document.querySelector("[data-timing-totals]")!.textContent).toContain("Replayed");
   });
 
-  it("plays the dub only after both digests match and refuses wrong bytes", async () => {
+  it.each(["request", "voice", "policy", "translated version"])(
+    "withholds dub playback for a substituted %s and retains the exact request for replay",
+    async (mismatch) => {
+      const dub = vi.fn().mockImplementationOnce((request: DevDubbingDubRequest) => {
+        const body = dubBody(false, request);
+        switch (mismatch) {
+          case "request": body.timing.requestId = "different-request"; break;
+          case "voice": body.timing.voice = "different-voice"; break;
+          case "policy": body.timing.overflowPolicy = "ALLOW_SPILL"; break;
+          case "translated version": body.outputs.audio.lineage = { ...body.outputs.audio.lineage,
+            translatedTranscript: { ...body.outputs.audio.lineage.translatedTranscript, artifactVersionId: "av1_other" } }; break;
+        }
+        return ok(201, body);
+      }).mockImplementationOnce((request: DevDubbingDubRequest) => ok(200, dubBody(true, request)));
+      const read = vi.fn();
+      await translated(fakePort({ dub, readArtifactContent: read }));
+      fireEvent.click(screen.getByRole("button", { name: "Dub" }));
+
+      await waitFor(() => expect(document.querySelector('[data-failure-tone="unknown"]')).toBeTruthy());
+      expect(document.querySelector("[data-dub-result]")).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: "Dub" }));
+      await waitFor(() => expect(document.querySelector("[data-dub-result]")).toBeTruthy());
+      expect(dub.mock.calls[1]![0]).toEqual(dub.mock.calls[0]![0]);
+    },
+  );
+
+  it("plays the dub only after all registered digests match and refuses wrong bytes", async () => {
     const read = vi.fn(async () => ({ status: 200, contentType: "audio/wav", bytes: new Uint8Array([1, 2, 3]) }));
     const port = fakePort({ readArtifactContent: read });
     await translated(port);
@@ -189,6 +222,17 @@ describe("DevDubbingPanel", () => {
     await waitFor(() => expect(document.querySelector('[data-playback-state="failed"]')).toBeTruthy());
     expect(document.querySelector("[data-verified-preview]")).toBeNull();
     expect(document.querySelector("[data-playback-status]")!.textContent).toContain("CONTENT_");
+  });
+
+  it("rejects changed timing claims even when the registered timing document is valid JSON", () => {
+    const observed = { schema: "media.dev.dub-timing.v1", requestId: "request-1",
+      segments: [{ segmentId: "s1", sourceStartMillis: 0, sourceEndMillis: 1000 }] };
+    const reordered = { requestId: "request-1", segments: observed.segments, schema: observed.schema };
+    expect(matchesRegisteredDubTiming(observed, reordered)).toBe(true);
+    expect(matchesRegisteredDubTiming(observed, { ...observed, requestId: "request-2" })).toBe(false);
+    expect(matchesRegisteredDubTiming(observed, { ...observed,
+      segments: [{ ...observed.segments[0], sourceEndMillis: 999 }] })).toBe(false);
+    expect(matchesRegisteredDubTiming({ ...observed, schema: "incompatible" }, observed)).toBe(false);
   });
 
   it("is inert while locked and parses hosts strictly", () => {

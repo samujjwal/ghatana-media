@@ -137,6 +137,20 @@ class MediaDevVisionTrackingHttpTest {
         verifyTracks(true, "vfr-1");
     }
 
+    @Test
+    void extractedFrameReadbackRejectsPtsSubstitutionWithTheSameFrameCount() throws Exception {
+        String readback = """
+                frame:0    pts:-1800   pts_time:-0.02
+                media.exact_pts=1
+                frame:1    pts:7200    pts_time:0.08
+                media.exact_pts=1
+                """;
+        MediaDevVisionTrackingRuntime.verifyExtractedPts(readback, List.of(-1800L, 7200L));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                MediaDevVisionTrackingRuntime.verifyExtractedPts(readback, List.of(-1800L, 7201L)))
+                .isInstanceOf(java.io.IOException.class).hasMessageContaining("exact source timeline");
+    }
+
     private void verifyTracks(boolean vfr, String requestId) throws Exception {
         Path root = Files.createTempDirectory("media-dev-vision-tr-");
         MediaRuntime runtime = runtime(root);

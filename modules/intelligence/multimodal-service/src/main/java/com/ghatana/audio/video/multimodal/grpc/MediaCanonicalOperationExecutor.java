@@ -242,7 +242,7 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
                 submitted.jobId(), submitted.requestId());
         final CanonicalOperationOutcome outcome;
         try {
-            outcome = awaitTerminal(authenticated, submitted.jobId(), budget);
+            outcome = awaitTerminal(authenticated, submitted, budget);
         } catch (CanonicalOperationUnknownException unknown) {
             throw unknown;
         } catch (RuntimeException postSubmit) {
@@ -611,15 +611,27 @@ public final class MediaCanonicalOperationExecutor implements CanonicalOperation
      * later exact reconciliation — the response is never fabricated.
      */
     private CanonicalOperationOutcome awaitTerminal(
-            AuthenticatedPrincipal authenticated, String jobId, OperationBudget budget)
+            AuthenticatedPrincipal authenticated, ProcessingJob submitted, OperationBudget budget)
             throws CanonicalOperationUnknownException {
+        String jobId = submitted.jobId();
         while (true) {
             if (!budget.isActive()) return CanonicalOperationOutcome.unknown(jobId);
             ProcessingJob current = portCall(budget, PortCallKind.READBACK, jobId, false, null,
                     () -> port.job(authenticated.tenantId(), authenticated.principalId(), jobId))
                     .orElseThrow(() -> new IllegalStateException(
                             "multimodal parent job is not readable by its principal"));
-            if (!budget.isActive()) return CanonicalOperationOutcome.unknown(jobId);
+            if (!budget.isActive() || !jobId.equals(current.jobId())
+                    || !authenticated.tenantId().equals(current.tenantId())
+                    || !authenticated.principalId().equals(current.principalId())
+                    || !submitted.requestId().equals(current.requestId())
+                    || !submitted.artifactId().equals(current.artifactId())
+                    || !Objects.equals(submitted.expectedArtifactVersion(), current.expectedArtifactVersion())
+                    || !Objects.equals(submitted.requestFingerprint(), current.requestFingerprint())
+                    || submitted.jobType() != current.jobType()
+                    || !Objects.equals(submitted.canonicalTargetOperationRef(), current.canonicalTargetOperationRef())
+                    || !Objects.equals(submitted.canonicalTargetOperationVersion(), current.canonicalTargetOperationVersion())) {
+                return CanonicalOperationOutcome.unknown(jobId);
+            }
             switch (current.status()) {
                 case COMPLETED:
                     return CanonicalOperationOutcome.completed(jobId, current.result());

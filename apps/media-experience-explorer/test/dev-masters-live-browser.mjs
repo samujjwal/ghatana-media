@@ -141,10 +141,27 @@ try {
   });
   const masterPost = (path = "/dev/v1/masters", timeout = 120_000) => page.waitForResponse((response) => new URL(response.url()).pathname === path
     && response.request().method() === "POST", { timeout });
-
+  await page.addInitScript(() => {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (!String(input).endsWith("/dev/v1/context")
+          || new Headers(init?.headers).get("Authorization") !== "Bearer discarded-master-test-connection") {
+        return realFetch(input, init);
+      }
+      return new Promise(resolve => {
+        window.releaseDiscardedMasterContext = () => {
+          resolve(Response.json({ scope: "DEV_ONLY" }));
+        };
+      });
+    };
+  });
 
   // 1. Connect; the limits come FROM THE HOST (captured from the real response).
   await page.goto(`${baseUrl}/dev-masters.html`, { waitUntil: "networkidle" });
+  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill("discarded-master-test-connection");
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.waitForFunction(() => typeof window.releaseDiscardedMasterContext === "function");
+  await page.locator("#disconnect").click();
   let statusResponse;
   for (let attempt = 1; ; attempt += 1) {
     if (attempt > 1) await page.goto(`${baseUrl}/dev-masters.html`, { waitUntil: "networkidle" });
@@ -157,6 +174,11 @@ try {
   await page.getByRole("heading", { name: "Stems, foley and master", level: 2 }).waitFor({ timeout: 30_000 });
   const status = await statusResponse.json();
   assert.equal(status.masterReady, true);
+  const statusReads = apiRequests.filter(({ path }) => path === "/dev/v1/masters/status").length;
+  await page.evaluate(async () => {
+    window.releaseDiscardedMasterContext();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
   const line = await page.locator("[data-status-line]").textContent();
   assert.ok(line.includes(`${status.limits.minStemMs} to ${status.limits.maxStemMs} ms`), line);
   assert.ok(await page.locator("[aria-live='polite']").count() >= 3, "live regions announce status");
@@ -501,6 +523,8 @@ try {
   assert.deepEqual(apiFailures, [], "no unexplained API request failed at the network level");
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
   assert.deepEqual(consoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}`);
+  assert.equal(apiRequests.filter(({ path }) => path === "/dev/v1/masters/status").length, statusReads,
+    "a discarded connection must not mount a second master panel");
   assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));

@@ -151,8 +151,9 @@ class MediaDevRightsRestartIT {
             awaitReady(launcher, port);
             uploaderToken = issueDevToken(tenant, uploader, "media:delivery:dev:export", "media:delivery:dev:read");
             reviewerToken = issueDevToken(tenant, reviewer);
+            String completedRequest = exportBody("rights-ok-" + run, artifactId, versionId);
             HttpResponse<String> admitted = send(port, tenant, uploaderToken, "POST", "/dev/v1/exports",
-                    exportBody("rights-ok-" + run, artifactId, versionId));
+                    completedRequest);
             assertThat(admitted.statusCode()).as(admitted.body()).isEqualTo(201);
             assertThat(admitted.body()).contains("DESTINATION_CONFIRMED");
             try (var files = Files.list(destination)) {
@@ -179,7 +180,26 @@ class MediaDevRightsRestartIT {
                     exportBody("rights-after-restart-" + run, artifactId, versionId));
             assertThat(afterRestart.statusCode()).as(afterRestart.body()).isEqualTo(403);
             assertThat(afterRestart.body()).contains("REVOKED");
-            try (var files = Files.list(destination)) { assertThat(files.toList()).hasSize(1); }
+
+            // A completed delivery can still return its historical receipt. Removing the prior
+            // destination object makes a second write observable even under the same destination key.
+            Path delivered;
+            try (var files = Files.list(destination)) {
+                var written = files.toList();
+                assertThat(written).hasSize(1);
+                delivered = written.getFirst();
+            }
+            Files.delete(delivered);
+            HttpResponse<String> historical = send(port, tenant, uploaderToken, "POST", "/dev/v1/exports",
+                    completedRequest);
+            assertThat(historical.statusCode()).as(historical.body()).isEqualTo(200);
+            JsonNode originalReceipt = JSON.readTree(admitted.body());
+            JsonNode historicalReceipt = JSON.readTree(historical.body());
+            assertThat(historicalReceipt.path("replayed").asBoolean()).isTrue();
+            assertThat(historicalReceipt.path("status").asString()).isEqualTo("DESTINATION_CONFIRMED");
+            assertThat(originalReceipt.path("destinationReceiptRef").asString()).isNotBlank();
+            assertThat(historicalReceipt.path("destinationReceiptRef")).isEqualTo(originalReceipt.path("destinationReceiptRef"));
+            try (var files = Files.list(destination)) { assertThat(files.toList()).isEmpty(); }
 
             // Independent database readback: one attestation row, one confirmation, one revocation, all attributed.
             try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),

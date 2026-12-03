@@ -177,12 +177,14 @@ final class MediaDevStoryboardSupport {
         try (var connection = DriverManager.getConnection(host.postgres.getJdbcUrl(), host.postgres.getUsername(),
                 host.postgres.getPassword());
              var statement = connection.prepareStatement("SELECT count(*) FROM media_artifacts WHERE tenant_id=? AND principal_id=? "
-                     + "AND metadata_json LIKE ? AND metadata_json LIKE ? AND metadata_json LIKE ?")) {
+                     + "AND metadata_json LIKE ? "
+                     + "AND metadata_json::jsonb -> 'annotations' ->> 'storyboardId' = ? "
+                     + "AND metadata_json::jsonb -> 'annotations' ->> 'storyboardVersion' = ?")) {
             statement.setString(1, host.tenant);
             statement.setString(2, host.owner);
             statement.setString(3, "%media.dev.composite-render.v1%");
-            statement.setString(4, "%\"storyboardId\":\"" + storyboardId + "\"%");
-            statement.setString(5, "%\"storyboardVersion\":" + version + "%");
+            statement.setString(4, storyboardId);
+            statement.setString(5, Integer.toString(version));
             try (var row = statement.executeQuery()) {
                 row.next();
                 return row.getInt(1);

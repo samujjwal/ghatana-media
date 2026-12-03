@@ -202,6 +202,31 @@ public final class PostgresqlMediaRightsAttestationStore implements AttestationS
         }
     }
 
+    /** Reuses the confirm/revoke serialization boundary inside the artifact publication transaction. */
+    static boolean allAdmitInTransaction(Connection connection,
+            com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest request,
+            List<String> attestationIds, long sourceExpiresAt) throws SQLException {
+        var ordered = attestationIds.stream().distinct().sorted().toList();
+        for (String id : ordered) {
+            if (lock(connection, request.tenantId(), id) == null) return false;
+        }
+        var now = S3PostgresqlMediaArtifactStore.currentDatabaseTime(connection);
+        if (sourceExpiresAt <= now.toEpochMilli()) return false;
+        for (String id : ordered) {
+            var found = find(connection, request.tenantId(), id);
+            if (found.isEmpty()) return false;
+            var record = found.orElseThrow();
+            var statement = record.attestation();
+            if (!statement.artifactId().equals(request.artifactId())
+                    || !statement.artifactVersion().equals(request.artifactVersion())
+                    || !statement.contentSha256().equals(request.contentSha256())
+                    || !record.admits(request.scope(), now)) {
+                return false;
+            }
+        }
+        return !attestationIds.isEmpty();
+    }
+
     /** Row lock only (no UPDATE), so the append-only triggers do not fire; serialises confirm/revoke races. */
     private static String lock(Connection connection, String tenantId, String attestationId) throws SQLException {
         try (PreparedStatement select = connection.prepareStatement("""

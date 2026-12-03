@@ -96,8 +96,9 @@ class MediaDevReviewAssignmentRestartIT {
             assertThat(assigned.path("assignment").path("assignmentVersion").asLong()).isEqualTo(1);
             assertThat(assigned.path("establishesApproval").asBoolean()).isFalse();
 
-            JsonNode first = post(port, tenant, reviewerToken, casePath + "/decisions",
-                    decision("d-1-" + run, 0, "QUALITY"), 201);
+            Map<String, Object> originalDecision = decision("d-1-" + run, 0, "QUALITY");
+            JsonNode first = post(port, tenant, reviewerToken, casePath + "/decisions", originalDecision, 201);
+            assertThat(first.path("appendRecordId").asString()).isNotBlank();
             assertThat(first.path("establishesApproval").asBoolean()).isFalse();
 
             stopLauncher(launcher);
@@ -122,6 +123,11 @@ class MediaDevReviewAssignmentRestartIT {
             assertThat(outOfScope.statusCode()).isEqualTo(403);
             assertThat(outOfScope.body()).contains("REVIEW_SCOPE_NOT_ASSIGNED");
             post(port, tenant, reviewerToken, casePath + "/decisions", decision("d-2-" + run, 1, "RIGHTS"), 201);
+            JsonNode exactReplay = post(port, tenant, reviewerToken, casePath + "/decisions", originalDecision, 200);
+            assertThat(exactReplay.path("replayed").asBoolean()).isTrue();
+            assertThat(exactReplay.path("appendRecordId")).isEqualTo(first.path("appendRecordId"));
+            assertThat(exactReplay.path("caseRevision")).isEqualTo(first.path("caseRevision"));
+            assertThat(get(port, tenant, reviewerToken, casePath, 200).path("caseRevision").asLong()).isEqualTo(2);
             JsonNode replay = post(port, tenant, ownerToken, casePath + "/assignments", assignBody, 200);
             assertThat(replay.path("replayed").asBoolean()).isTrue();
             assertThat(replay.path("assignment").path("assignmentId").asString()).isEqualTo(assignmentId);
@@ -151,6 +157,12 @@ class MediaDevReviewAssignmentRestartIT {
             HttpResponse<String> stillBlocked = send(port, tenant, reviewerToken, "POST", casePath + "/decisions",
                     JSON.writeValueAsString(decision("d-4-" + run, 2, "QUALITY")));
             assertThat(stillBlocked.statusCode()).isEqualTo(403);
+            HttpResponse<String> replayRevoked = send(port, tenant, reviewerToken, "POST", casePath + "/decisions",
+                    JSON.writeValueAsString(originalDecision));
+            assertThat(replayRevoked.statusCode()).as(replayRevoked.body()).isEqualTo(403);
+            assertThat(JSON.readTree(replayRevoked.body()).path("error").path("code").asString())
+                    .isEqualTo("REVIEWER_NOT_ASSIGNED");
+            assertThat(replayRevoked.body()).doesNotContain(first.path("appendRecordId").asString());
             JsonNode afterRevoke = get(port, tenant, ownerToken, casePath, 200);
             assertThat(afterRevoke.path("caseRevision").asLong()).isEqualTo(2);
             assertThat(afterRevoke.path("assignments").get(0).path("status").asString()).isEqualTo("REVOKED");

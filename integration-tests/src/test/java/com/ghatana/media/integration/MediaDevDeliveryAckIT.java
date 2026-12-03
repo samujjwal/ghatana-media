@@ -139,9 +139,20 @@ class MediaDevDeliveryAckIT {
         String key = rig.objectKey(request);
         assertThat(rig.receiver.storedBytes(key)).as("the receiver did store the object").isEqualTo(small.bytes());
         int puts = rig.receiver.putRequests();
+        rig.kill();
+        rig.start();
+        JsonNode reopened = rig.read(request);
+        assertThat(reopened.path("requestId").asString()).isEqualTo(request);
+        assertThat(reopened.path("artifactVersionId").asString()).isEqualTo(small.versionId());
+        assertThat(reopened.path("ackState").asString()).isEqualTo("UNKNOWN");
+        assertThat(reopened.path("destinationReceiptRef").isNull()).isTrue();
+        assertThat(rig.receiver.putRequests()).isEqualTo(puts);
         // Read-only reconciliation: the signed status holds exactly these bytes; the engine records DELIVERED.
         JsonNode resolved = body(rig.reconcile(request, false), 200);
         assertThat(resolved.path("ackState").asString()).isEqualTo("DELIVERED");
+        assertThat(resolved.path("artifactVersionId").asString()).isEqualTo(small.versionId());
+        assertThat(resolved.path("artifactDigest").asString()).isEqualTo(reopened.path("artifactDigest").asString());
+        assertThat(resolved.path("destinationId").asString()).isEqualTo(reopened.path("destinationId").asString());
         assertThat(resolved.path("destinationReceiptRef").asString()).startsWith("dev-http-receiver-receipt:");
         assertThat(rig.receiver.putRequests()).as("no blind duplicate upload").isEqualTo(puts);
         assertThat(rig.receiver.partWrites().stream().filter(write -> write.objectKey().equals(key))).hasSize(1);
@@ -282,6 +293,9 @@ class MediaDevDeliveryAckIT {
 
     @Test @Order(10)
     void aMultiPartExportResumesAfterAHardLauncherKillWithoutResendingStoredParts() throws Exception {
+        String priorRequest = "confirmed-before-kill-" + rig.run;
+        JsonNode prior = body(rig.export(priorRequest, small), 201);
+        assertThat(prior.path("ackState").asString()).isEqualTo("DELIVERED");
         String request = "kill-resume-" + rig.run;
         String key = rig.objectKey(request);
         rig.receiver.stallAfterStoreAtOffset(PART); // part 1 is stored, its ACK withheld
@@ -318,6 +332,34 @@ class MediaDevDeliveryAckIT {
         // The delivered state survives another restart.
         rig.restart();
         assertThat(rig.read(request).path("ackState").asString()).isEqualTo("DELIVERED");
-        assertThat(rig.read("happy-" + rig.run).path("ackState").asString()).isEqualTo("DELIVERED");
+        JsonNode priorAfterRestart = rig.read(priorRequest);
+        assertThat(priorAfterRestart.path("ackState").asString()).isEqualTo("DELIVERED");
+        assertThat(priorAfterRestart.path("destinationReceiptRef")).isEqualTo(prior.path("destinationReceiptRef"));
     }
+
+    @Test @Order(11)
+    void signedPartWithNonIntegralWireTypeWaitsForExactReadbackAfterRestart() throws Exception {
+        String request = "signed-quoted-offset-" + rig.run;
+        String key = rig.objectKey(request);
+        rig.receiver.quoteNextPartOffset();
+        JsonNode first = body(rig.export(request, small), 202);
+        assertThat(first.path("ackState").asString()).isEqualTo("UNKNOWN");
+        assertThat(first.path("acknowledgedBytes").asLong()).isZero();
+        assertThat(first.path("destinationReceiptRef").isNull()).isTrue();
+        assertThat(rig.receiver.storedBytes(key)).isEqualTo(small.bytes());
+        int writes = rig.receiver.putRequests();
+
+        rig.restart();
+        JsonNode reopened = rig.read(request);
+        assertThat(reopened.path("ackState").asString()).isEqualTo("UNKNOWN");
+        assertThat(reopened.path("acknowledgedBytes").asLong()).isZero();
+        JsonNode proof = body(rig.reconcile(request, false), 200);
+        assertThat(proof.path("ackState").asString()).isEqualTo("DELIVERED");
+        assertThat(proof.path("acknowledgedBytes").asLong()).isEqualTo(small.bytes().length);
+        assertThat(proof.path("artifactVersionId").asString()).isEqualTo(small.versionId());
+        assertThat(proof.path("destinationReceiptRef").asString()).startsWith("dev-http-receiver-receipt:");
+        assertThat(rig.receiver.putRequests()).isEqualTo(writes);
+        assertThat(rig.receiver.partWrites().stream().filter(write -> write.objectKey().equals(key))).hasSize(1);
+    }
+
 }

@@ -126,6 +126,14 @@ class MediaDevExplorerVersionedReviewLiveIT {
             JsonNode last;
             try (BufferedReader output = new BufferedReader(new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
                  BufferedWriter input = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
+                JsonNode responseLost = readEvent(browser, output, "decision-response-lost", log, 600);
+                assertThat(responseLost.path("caseId1").asString()).isNotBlank();
+                launcher.destroyForcibly();
+                assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
+                launcher = startLauncher(classpath, environment, log);
+                awaitReady(launcher, port);
+                input.write("HOST-RESTARTED\n");
+                input.flush();
                 approved = readEvent(browser, output, "approved", log, 600);
                 // the source is revised while both browsers are open: version 2 joins the lineage through the intake lane
                 post(port, tenant, uploaderApiToken, "/dev/v1/intakes", Map.of("lineageId", lineage, "artifactId", id2,

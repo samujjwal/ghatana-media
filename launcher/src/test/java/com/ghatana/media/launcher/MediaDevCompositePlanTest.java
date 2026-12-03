@@ -10,6 +10,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackSemanticRole;
+import com.ghatana.media.runtime.MediaTimebase;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -23,6 +24,21 @@ class MediaDevCompositePlanTest {
             320, 240, 30, MediaDevCompositePlan.GapPolicy.REFUSE, MediaDevCompositePlan.CaptionMode.NONE,
             MediaDevCompositePlan.Color.NEUTRAL, List.of(), List.of());
     private static final MediaDevCompositePlan.Limits LIMITS = new MediaDevCompositePlan.Limits(64, 120);
+
+    @Test
+    void sourceTrimPreservesHalfOpenBoundariesAnExactNanosecondPastNativeTicks() {
+        MediaTimebase clock = new MediaTimebase(15_360, 1);
+        long elapsedSeconds = 86_399;
+        long tick = elapsedSeconds * clock.numerator();
+        RationalTime onTick = new RationalTime(elapsedSeconds, 1, 1, Clock.SOURCE_PRESENTATION);
+        RationalTime justAfter = new RationalTime(
+                elapsedSeconds * 1_000_000_000L + 1, 1_000_000_000L, 1, Clock.SOURCE_PRESENTATION);
+        assertThat(MediaDevCompositePlan.firstSourceTickAtOrAfter(onTick, clock, "sourceIn")).isEqualTo(tick);
+        assertThat(MediaDevCompositePlan.firstSourceTickAtOrAfter(justAfter, clock, "sourceIn")).isEqualTo(tick + 1);
+        RationalTime nextSecond = justAfter.plus(new RationalTime(1, 1, 1, Clock.SOURCE_PRESENTATION));
+        assertThat(MediaDevCompositePlan.firstSourceTickAtOrAfter(nextSecond, clock, "sourceOut"))
+                .isEqualTo(tick + clock.numerator() + 1);
+    }
 
     @Test
     void canonicalFinalPlayableRequiresOneExactFinalFiveSecondCreditClip() {

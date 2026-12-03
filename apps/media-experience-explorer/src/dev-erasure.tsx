@@ -14,27 +14,35 @@ const connectButton = byId<HTMLFormElement>("connect-form").querySelector<HTMLBu
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
 const status = byId<HTMLParagraphElement>("connection-status");
 const root: Root = createRoot(byId<HTMLDivElement>("erasure-root"));
-let bearerToken: string | null = null;
+let connection: AbortController | null = null;
 
-const forget = (): void => { bearerToken = null; root.render(null); };
+const forget = (): void => { connection?.abort(); connection = null; root.render(null); };
 byId<HTMLFormElement>("connect-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const raw = tokenInput.value.trim();
-  if (!raw) return;
-  bearerToken = raw;
+  if (!raw || connection) return;
+  const attempt = new AbortController();
+  connection = attempt;
+  const scopedFetch: typeof fetch = (input, options) => fetch(input, { ...options, signal: attempt.signal });
   tokenInput.value = "";
   tokenInput.disabled = true;
   connectButton.disabled = true;
   disconnectButton.disabled = false;
   status.textContent = "Validating DEV_ONLY identity…";
   try {
-    const response = await fetch(`${origin}/dev/v1/context`, { headers: { Authorization: `Bearer ${bearerToken}` } });
+    const response = await scopedFetch(`${origin}/dev/v1/context`, {
+      headers: { Authorization: `Bearer ${raw}` }, credentials: "omit", redirect: "error", cache: "no-store",
+    });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
     const context: unknown = await response.json();
     if (!context || typeof context !== "object" || (context as { scope?: unknown }).scope !== "DEV_ONLY") throw new TypeError("Host returned an invalid DEV_ONLY context.");
+    if (connection !== attempt) return;
     status.textContent = "Connected to local DEV_ONLY host. Holds and erasure are subject to the host's owner and artifact permissions.";
-    root.render(<DevErasurePanel erasure={createDevErasureClient({ origin, bearerToken: () => bearerToken ?? "" })} />);
+    root.render(<DevErasurePanel erasure={createDevErasureClient({
+      origin, bearerToken: () => connection === attempt ? raw : "", fetch: scopedFetch,
+    })} />);
   } catch (error) {
+    if (connection !== attempt) return;
     forget();
     status.textContent = error instanceof Error ? error.message : "Unable to connect.";
     tokenInput.disabled = false; connectButton.disabled = false; disconnectButton.disabled = true;

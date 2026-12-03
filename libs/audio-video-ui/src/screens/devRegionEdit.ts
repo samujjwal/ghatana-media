@@ -155,13 +155,14 @@ function sameArtifact(left: ArtifactIdentity, right: ArtifactIdentity): boolean 
   return left.artifactId === right.artifactId && left.artifactVersionId === right.artifactVersionId && left.sha256 === right.sha256;
 }
 
-export function parseRegionLineage(response: DevRegionEditHostResponse): RegionLineageView {
+export function parseRegionLineage(response: DevRegionEditHostResponse, expectedLineageId?: string): RegionLineageView {
   const bad = (): never => { throw new DevRegionEditHostError("INVALID_RESPONSE", response.status, "The host returned an invalid lineage view."); };
   const body = response.body;
   if (!isRecord(body) || body.scope !== "DEV_ONLY" || !Array.isArray(body.versions)) return bad();
   const lineageId = str(body.lineageId);
   const head = finite(body.headVersion);
-  if (!lineageId || head === null || typeof body.undoAvailable !== "boolean") return bad();
+  if (!lineageId || (expectedLineageId !== undefined && lineageId !== expectedLineageId)
+    || head === null || typeof body.undoAvailable !== "boolean") return bad();
   const versions: RegionVersion[] = [];
   for (const entry of body.versions) {
     const parsed = parseVersion(entry);
@@ -238,9 +239,13 @@ function parseManifest(value: unknown, bad: () => never): RegionManifest {
   };
 }
 
-export function parseRegionOutcome(response: DevRegionEditHostResponse): RegionOutcome {
+export function parseRegionOutcome(
+  response: DevRegionEditHostResponse,
+  expectedLineageId?: string,
+  mutation?: { readonly kind: "EDIT" | "UNDO"; readonly requestId: string; readonly baseVersion: number },
+): RegionOutcome {
   const bad = (): never => { throw new DevRegionEditHostError("INVALID_RESPONSE", response.status, "The host returned an invalid region edit outcome."); };
-  const lineage = parseRegionLineage(response);
+  const lineage = parseRegionLineage(response, expectedLineageId);
   const body = response.body as Json;
   const version = parseVersion(body.version);
   const recorded = version ? lineage.versions[version.versionNumber - 1] : undefined;
@@ -248,6 +253,10 @@ export function parseRegionOutcome(response: DevRegionEditHostResponse): RegionO
     || version.requestId !== recorded.requestId || version.parentVersionNumber !== recorded.parentVersionNumber
     || version.restoresVersionNumber !== recorded.restoresVersionNumber || version.sizeBytes !== recorded.sizeBytes
     || version.manifestArtifactId !== recorded.manifestArtifactId || version.manifestArtifactVersionId !== recorded.manifestArtifactVersionId) return bad();
+  if (mutation && (version.requestId !== mutation.requestId || version.kind !== mutation.kind
+      || version.parentVersionNumber !== mutation.baseVersion)) {
+    throw new DevRegionEditHostError("REGION_EDIT_OUTCOME_UNKNOWN", response.status, "The returned version does not match the submitted mutation.");
+  }
   const manifest = version.kind === "EDIT" ? parseManifest(body.manifest, bad) : null;
   return { lineage, version, manifest, replayed: body.replayed === true };
 }

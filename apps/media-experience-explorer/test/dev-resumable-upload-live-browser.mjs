@@ -99,7 +99,6 @@ const sha256Of = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const sha1 = sha256Of(await readFile(fileV1));
 const sha2 = sha256Of(await readFile(fileV2));
 const size1 = (await readFile(fileV1)).length;
-const totalChunks1 = Math.ceil(size1 / chunkBytes);
 
 let browser;
 try {
@@ -114,6 +113,36 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
+  const disconnected = await context.newPage();
+  await disconnected.addInitScript(() => {
+    const fetchHost = window.fetch.bind(window);
+    window.fetch = (input, options) => {
+      if (String(input).endsWith("/dev/v1/context")) {
+        return new Promise((resolve) => {
+          window.finishOldContext = () => resolve({
+            ok: true,
+            json: async () => ({
+              scope: "DEV_ONLY", tenantId: "old", principalId: "old", capabilities: { artifactUpload: true },
+            }),
+          });
+        });
+      }
+      return fetchHost(input, options);
+    };
+  });
+  await disconnected.goto(`${baseUrl}/dev-resumable-upload.html`);
+  await disconnected.locator("#dev-token").fill("discarded-browser-test-token");
+  await disconnected.getByRole("button", { name: "Connect", exact: true }).click();
+  await disconnected.waitForFunction(() => typeof window.finishOldContext === "function");
+  await disconnected.locator("#disconnect").click();
+  await disconnected.evaluate(async () => {
+    window.finishOldContext();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  assert.match(await disconnected.locator("#connection-status").textContent(), /Disconnected/u);
+  assert.equal(await disconnected.locator('input[type="file"]').isDisabled(), true);
+  await disconnected.close();
+
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
@@ -187,6 +216,16 @@ try {
   assert.equal(chunkPuts.length, putsWhilePaused, "no chunk is sent while paused");
 
   // 3. Resume; the test harness SIGKILLs the launcher partway; the page waits and continues from the server offset.
+  const resumedChunkBytes = 262144;
+  await page.getByLabel("Chunk size").selectOption(String(resumedChunkBytes));
+  const totalChunks1 = pausedValue / chunkBytes + Math.ceil((size1 - pausedValue) / resumedChunkBytes);
+  const checkpointPath = `**/api/v1/artifacts/uploads/${chunkPuts[0].uploadId}`;
+  await page.route(checkpointPath, (route) => route.fulfill({
+    json: { uploadId: "different-upload", status: "OPEN", nextChunkIndex: 1, bytesReceived: pausedValue },
+  }), { times: 1 });
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  await page.waitForFunction(() => document.getElementById("upload-error")?.textContent?.includes("different upload session"));
+  assert.equal(chunkPuts.length, putsWhilePaused, "a different session response cannot send any bytes");
   await page.getByRole("button", { name: "Resume", exact: true }).click();
   await page.waitForFunction(() => /Connection lost/u.test(document.getElementById("progress-text")?.textContent ?? ""), null, { timeout: 120_000 });
   const valueAtLoss = await progressValue();
@@ -253,6 +292,29 @@ try {
   await page.waitForFunction(() => /already version 1/u.test(document.getElementById("register-status")?.textContent ?? "")
     && document.getElementById("progress-text")?.textContent === "Upload complete.", null, { timeout: 120_000 });
   assert.equal((await rows()).length, 2, "still two versions");
+
+  // Restore both exact identities in a fresh page without reselecting or uploading either file.
+  const exactVersions = () => page.locator("#versions-body tr[data-artifact-id]").evaluateAll((entries) =>
+    entries.map((entry) => ({ artifactId: entry.dataset.artifactId, artifactVersionId: entry.dataset.artifactVersionId })));
+  const expectedVersions = await exactVersions();
+  assert.equal(expectedVersions.length, 2);
+  assert.notEqual(expectedVersions[0].artifactVersionId, expectedVersions[1].artifactVersionId);
+  const beforeReload = apiRequests.length;
+  await page.reload({ waitUntil: "networkidle" });
+  assert.equal(await page.getByRole("button", { name: "Load versions" }).isDisabled(), true);
+  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  const loadVersions = page.getByRole("button", { name: "Load versions" });
+  await loadVersions.waitFor();
+  await page.waitForFunction(() => !document.getElementById("load-versions").disabled);
+  await page.getByLabel("Lineage name", { exact: false }).fill("browser-media");
+  await loadVersions.click();
+  await page.locator("#register-status", { hasText: "Loaded versions for browser-media." }).waitFor();
+  assert.deepEqual(await exactVersions(), expectedVersions);
+  assert.ok((await rows())[0][6].startsWith("Usable"));
+  assert.ok((await rows())[1][6].startsWith("Not usable"));
+  assert.equal(apiRequests.slice(beforeReload).filter(({ method }) => method !== "GET").length, 0,
+    "restoring existing versions does not create an upload, register an artifact or restate rights");
 
   // 9. Accessibility, responsiveness, no token persistence.
   assert.equal(await page.getByRole("progressbar", { name: "Server-acknowledged progress" }).count(), 1);

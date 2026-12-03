@@ -25,7 +25,7 @@ const correctedView = (over: Record<string, unknown> = {}): Record<string, unkno
   ...machineView(), captionId: "cap-corrected", artifact: { artifactId: "cap-corrected", artifactVersionId: V1, sha256: "b".repeat(64), contentType: "text/vtt", sizeBytes: 10 },
   kind: "LOCAL_CAPTION_USER_CORRECTED",
   cues: [{ startMillis: 0, endMillis: 2000, text: "And so, my fellow Americans," }, { startMillis: 2000, endMillis: 4500, text: "ask not what your country can do for you" }],
-  lineage: { parent: { artifactId: "cap-machine", artifactVersionId: V0 }, machineVersion: { artifactId: "cap-machine", artifactVersionId: V0 }, correctedByPrincipalId: "test-principal-owner", correctionNumber: 1, edit: { textChanged: 1, timingChanged: 0, added: 0, removed: 0 }, source: { artifactId: "audio-1" } },
+  lineage: { requestId: "req-1", parent: { artifactId: "cap-machine", artifactVersionId: V0 }, machineVersion: { artifactId: "cap-machine", artifactVersionId: V0 }, correctedByPrincipalId: "test-principal-owner", correctionNumber: 1, edit: { textChanged: 1, timingChanged: 0, added: 0, removed: 0 }, source: { artifactId: "audio-1" } },
   ...over,
 });
 const ok = (status: number, body: unknown): Promise<DevHostResponse> => Promise.resolve({ status, body });
@@ -170,6 +170,32 @@ describe("CaptionCorrectionEditor", () => {
     await waitFor(() => expect(status()).toContain("Replayed (HTTP 200)"));
     const ids = correctCaption.mock.calls.map((call) => (call[0] as { requestId: string }).requestId);
     expect(ids[0]).toBe(ids[1]);
+  });
+
+  it.each([
+    { lineage: { ...(correctedView().lineage as Record<string, unknown>), requestId: "another-request" } },
+    { cues: [{ startMillis: 0, endMillis: 2000, text: "A different correction" }] },
+  ])("keeps the draft and retries the same request after a mismatched correction receipt %j", async (mismatch) => {
+    const correctCaption = vi.fn()
+      .mockImplementationOnce(() => ok(201, correctedView(mismatch)))
+      .mockImplementationOnce(() => ok(200, correctedView({ replayed: true })));
+    const captions = port({ correctCaption });
+    const onCaptionChange = vi.fn();
+    mount(captions, { onCaptionChange });
+    await open();
+    const text = "And so, my fellow Americans,";
+    fireEvent.change(screen.getByLabelText("Cue 1 text"), { target: { value: text } });
+    fireEvent.click(screen.getByRole("button", { name: "Save as new caption version" }));
+
+    await waitFor(() => expect(status()).toBe("The save outcome is unknown."));
+    expect(document.getElementById("caption-version-id")!.textContent).toBe("cap-machine");
+    expect(screen.getByLabelText("Cue 1 text")).toHaveProperty("value", text);
+    expect(onCaptionChange).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save as new caption version" }));
+    await waitFor(() => expect(status()).toContain("Replayed (HTTP 200)"));
+    expect(correctCaption.mock.calls[1]![0]).toEqual(correctCaption.mock.calls[0]![0]);
+    expect(document.getElementById("caption-version-id")!.textContent).toBe("cap-corrected");
   });
 
   it("rejects a saved version that does not descend from the edited one", async () => {

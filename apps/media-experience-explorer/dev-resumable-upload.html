@@ -26,7 +26,7 @@
           <div class="field"><label for="lineage">Lineage name (a revised file with the same name becomes the next version)</label><input id="lineage" type="text" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9._:\-]*" value="my-media" disabled aria-describedby="lineage-help" /><span id="lineage-help" class="hint">Letters, digits, dot, dash, underscore, colon.</span></div>
           <div class="field"><label for="chunk-size">Chunk size</label><select id="chunk-size" disabled><option value="262144">256 KiB</option><option value="524288" selected>512 KiB</option><option value="1048576">1 MiB</option></select></div>
           <div class="field"><label for="pace">Pause between chunks (milliseconds, for slow links)</label><input id="pace" type="number" min="0" max="5000" value="0" disabled /></div>
-          <div class="actions"><button id="start" type="submit" disabled>Start upload</button><button id="pause" type="button" disabled>Pause</button><button id="resume" type="button" disabled>Resume</button></div>
+          <div class="actions"><button id="start" type="submit" disabled>Start upload</button><button id="pause" type="button" disabled>Pause</button><button id="resume" type="button" disabled>Resume</button><button id="load-versions" type="button" disabled>Load versions</button></div>
         </form>
         <p><label for="progress">Server-acknowledged progress</label><progress id="progress" max="1" value="0" aria-describedby="progress-text">0%</progress></p>
         <p id="progress-text" role="status" aria-live="polite">No upload started.</p>
@@ -35,7 +35,7 @@
       <section class="panel" aria-labelledby="versions-heading">
         <h2 id="versions-heading">Versions</h2>
         <div class="scroll" tabindex="0" role="region" aria-labelledby="versions-heading">
-          <table id="versions"><caption>Registered versions of this lineage</caption><thead><tr><th scope="col">Version</th><th scope="col">Parent</th><th scope="col">SHA-256</th><th scope="col">Size</th><th scope="col">Duration</th><th scope="col">Streams</th><th scope="col">Processing</th></tr></thead><tbody id="versions-body"><tr><td colspan="7">No version registered yet.</td></tr></tbody></table>
+          <table id="versions"><caption>Registered versions of this lineage</caption><thead><tr><th scope="col">Version</th><th scope="col">Parent</th><th scope="col">SHA-256</th><th scope="col">Size</th><th scope="col">Duration</th><th scope="col">Streams</th><th scope="col">Processing</th><th scope="col">Artifact and exact version IDs</th></tr></thead><tbody id="versions-body"><tr><td colspan="8">No version registered yet.</td></tr></tbody></table>
         </div>
         <p id="register-status" role="status" aria-live="polite"></p>
         <form id="rights-form">

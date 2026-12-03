@@ -94,6 +94,7 @@ function setup(state: PermissionState = "granted", options: { available?: boolea
   revoke = () => { permissionState = "denied"; listeners.forEach((listener) => listener()); };
   return { adapter, port, counts: () => ({ opens, stops, reads, draws }), details: () => ({ plays, creates }), revoke, deviceOpenStarted,
     unplug() { track.readyState = "ended"; trackListeners.slice().forEach((listener) => listener()); },
+    resize(width: number, height: number) { video.videoWidth = width; video.videoHeight = height; },
     permissionListenerCount: () => listeners.length, resolveOpen: () => finishOpen(), resolvePlay: () => finishPlay(),
     resolvePermissionSubscription: () => finishPermissionSubscription({ get state() { return permissionState; },
       addEventListener: (_: string, listener: () => void) => listeners.push(listener),
@@ -443,6 +444,19 @@ describe("concrete browser camera host", () => {
     const session = await h.adapter.openSession(request);
     await expect(session.nextFrame()).rejects.toMatchObject({ name: "CameraCaptureError" });
     expect(h.counts().reads).toBe(1);
+    expect(h.counts().stops).toBe(1);
+  });
+
+  it("stops a camera whose live frame size drifts from the bound source profile", async () => {
+    const h = setup("granted");
+    const session = await h.adapter.openSession(request);
+    expect(await session.nextFrame()).not.toBeNull();
+    expect(h.counts()).toEqual({ opens: 1, stops: 0, reads: 1, draws: 1 });
+
+    h.resize(3, 2); // A different, individually admissible frame size must not inherit the old profile.
+    await expectCode(session.nextFrame(), "DEVICE_UNAVAILABLE");
+    expect(h.counts()).toEqual({ opens: 1, stops: 1, reads: 1, draws: 1 });
+    await session.close();
     expect(h.counts().stops).toBe(1);
   });
 

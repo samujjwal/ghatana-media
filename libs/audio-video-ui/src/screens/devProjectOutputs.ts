@@ -536,7 +536,7 @@ export function describeExportFailure(error: unknown): Outcome {
   if (status === 404) {
     if (code === "DESTINATION_NOT_FOUND") return make("error", "That destination is not configured on this DEV_ONLY host. Nothing was exported.");
     if (code === "ARTIFACT_VERSION_NOT_FOUND") return make("error", "The exact artifact version is not available to this DEV_ONLY principal. Nothing was exported.");
-    if (code === "EXPORT_NOT_FOUND") return make("error", "No export with this request identity exists in this owner scope.");
+    if (code === "EXPORT_NOT_FOUND") return make("unknown", "No export record is visible for this request identity in this owner scope. Retry with the same request identity.", { retrySameRequest: true });
     return make("unavailable", "The export lane is not available on this host. Nothing was exported.");
   }
   if (status === 403 && code === "EXPORT_RIGHTS_NOT_ADMITTED") {

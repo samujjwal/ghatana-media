@@ -105,11 +105,14 @@ const exactSnapshot = (value: unknown): string => JSON.stringify(value, (_key, c
   child !== null && typeof child === "object" && !Array.isArray(child)
     ? Object.fromEntries(Object.entries(child).sort(([left], [right]) => left < right ? -1 : left === right ? 0 : 1))
     : child);
+const isFinal = (status: CanonicalProcessingJob["status"]): boolean =>
+  status === "COMPLETED" || status === "FAILED" || status === "CANCELLED";
 const continuesJob = (job: CanonicalProcessingJob, prior: CanonicalProcessingJob): boolean =>
   job.jobId === prior.jobId && job.requestId === prior.requestId && job.requestFingerprint === prior.requestFingerprint
   && job.tenantId === prior.tenantId && job.principalId === prior.principalId
   && job.artifactId === prior.artifactId && job.expectedArtifactVersion === prior.expectedArtifactVersion
   && job.jobType === prior.jobType && job.createdAt === prior.createdAt && job.version >= prior.version
+  && (!isFinal(prior.status) || job.status === prior.status)
   && (job.version > prior.version || exactSnapshot(job) === exactSnapshot(prior));
 const stopWithUnknown = (state: "unknown" | "denied", message: string): void => {
   stopWatching();
@@ -144,7 +147,7 @@ const pollOnce = async (): Promise<void> => {
       setWatchStatus("unknown", `OUTCOME_UNKNOWN (version ${job.version}). Start watching again to read the same job.`);
       return;
     }
-    const terminal = job.status === "COMPLETED" || job.status === "FAILED" || job.status === "CANCELLED";
+    const terminal = isFinal(job.status);
     setWatchStatus(terminal ? "final" : "live", terminal
       ? `Final state observed: ${job.status} (version ${job.version}).`
       : `Job is ${job.status} (version ${job.version}).`);

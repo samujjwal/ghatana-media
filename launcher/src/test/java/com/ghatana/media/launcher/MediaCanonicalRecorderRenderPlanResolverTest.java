@@ -1,10 +1,27 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddAuthoredText;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.RemoveClip;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.RegisteredCreditUse;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddScene;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddTrack;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.Edit;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.PutClip;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureAttemptIdentity;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureClockMapping;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureFinalizationReceipt;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureInterval;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CompletedCaptureAttempt;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.EncodedCaptureOutput;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaTimebase;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.AuthoredTextKind;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.AuthoredTextSegment;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.RegisteredCreditSource;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.VideoProvenanceClass;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.VideoSourceProvenance;
+import com.ghatana.media.runtime.MediaRecorderRenderContracts.UploadReceiptIdentity;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Scene;
@@ -13,6 +30,9 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackSemanticRole;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
+import com.ghatana.media.runtime.MediaRecorderCreditRegistration;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import org.junit.jupiter.api.Test;
 
@@ -21,14 +41,169 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class MediaCanonicalRecorderRenderPlanResolverTest {
     private static final String TENANT = "tenant-recorder-plan";
     private static final String PRINCIPAL = "principal-recorder-plan";
     private static final Instant OBSERVED_AT = Instant.parse("2026-12-02T10:30:00Z");
+
+    @Test
+    void authoredCreditRequiresExactDirectSuccessorAndCurrentOwnerAtResolution() {
+        try (Fixture fixture = fixture(false, true)) {
+            var projects = fixture.projects();
+            String projectId = fixture.revision().projectId();
+            String timelineId = "timeline-main";
+            var base = projects.editTimeline(TENANT, PRINCIPAL, projectId, timelineId, fixture.revision().revisionId(),
+                    List.of(new RemoveClip("credit"), new AddAuthoredText(new AuthoredTextSegment(
+                            "credit-edit", "credit-track", AuthoredTextKind.CREDITS, "text-v1", "en-US",
+                            new RationalTime(5, 1, 1, Clock.STORY), new RationalTime(5, 1, 1, Clock.STORY),
+                            "layout-v1", "type-v1", List.of("rights-v1")))));
+            var legacy = clip("credit", "credit-track", "credit-main", "credit-version-1", 0, 150, 150, 150);
+            var selectors = new RegisteredCreditSource(base.revisionId(), "sha256:" + "a".repeat(64),
+                    "register-credit", "credit-receipt");
+            var attachedClip = new Clip(legacy.clipId(), legacy.sceneId(), legacy.trackId(), legacy.source(),
+                    legacy.sourceIn(), legacy.sourceOut(), legacy.storyStart(), legacy.storyDuration(), null, selectors);
+            var version = new MediaArtifactVersionReference(attachedClip.source().artifactId(),
+                    attachedClip.source().artifactVersionId());
+            var registration = new MediaRecorderCreditRegistration.Request(TENANT, PRINCIPAL, "register-credit",
+                    projects.workspaceId(TENANT, PRINCIPAL), projectId, base.revisionId(), timelineId,
+                    base.timelines().getFirst().semanticVersionId(), "credit-candidate", "a".repeat(64), 32,
+                    "origin", "layout-v1", "type-v1", new MediaArtifactVersionReference("font", "font-v1"),
+                    "b".repeat(64), List.of(new MediaRecorderCreditRegistration.TextInput(
+                            "credit-edit", "credit-track", "text-v1", "text-approval-v1")),
+                    "test-purpose", List.of("rights-v1"), "consent", "retention", "policy", "INTERNAL",
+                    OBSERVED_AT.plusSeconds(60));
+            var artifactOwner = mock(MediaArtifactStore.class);
+            var artifact = new MediaArtifact(TENANT, PRINCIPAL, version.artifactId(), version.versionId(),
+                    "credit.png", "image/png", 32, registration.digest(), "object", "INTERNAL",
+                    OBSERVED_AT, registration.artifactExpiresAt(), Map.of());
+            var receipt = new MediaRecorderCreditRegistration.Receipt("credit-receipt", registration, version, OBSERVED_AT);
+            when(artifactOwner.findRecorderCreditRegistration(eq(registration), any())).thenAnswer(invocation -> {
+                MediaRecorderCreditRegistration.Authority current = invocation.getArgument(1);
+                return current.permits(registration, OBSERVED_AT) ? Optional.of(receipt) : Optional.empty();
+            });
+            when(artifactOwner.artifact(TENANT, version)).thenReturn(Optional.of(artifact));
+            var attachAuthority = MediaCanonicalRecorderRenderPlanResolver.registeredCreditAuthority(
+                    artifactOwner, registration, (use, actor, exact, now) -> use == RegisteredCreditUse.ATTACH);
+            var renderAuthority = MediaCanonicalRecorderRenderPlanResolver.registeredCreditAuthority(
+                    artifactOwner, registration, (use, actor, exact, now) -> use == RegisteredCreditUse.RENDER);
+            assertThatThrownBy(() -> projects.editTimeline(TENANT, PRINCIPAL, projectId, timelineId, base.revisionId(),
+                    List.of(new PutClip(attachedClip)))).hasMessageContaining("exact authored base and owner");
+            assertThatThrownBy(() -> projects.attachRegisteredCredit(TENANT, PRINCIPAL, projectId, timelineId,
+                    base.revisionId(), attachedClip, "attach-credit", renderAuthority))
+                    .hasMessageContaining("authority");
+            var attached = projects.attachRegisteredCredit(TENANT, PRINCIPAL, projectId, timelineId,
+                    base.revisionId(), attachedClip, "attach-credit", attachAuthority);
+            var requested = new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(TENANT, projectId, attached.revisionId());
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwner(requested,
+                    fixture.authenticated(), projects)).hasMessageContaining("successor provenance");
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwnerWithRegisteredCredit(requested,
+                    fixture.authenticated(), projects, attachAuthority)).hasMessageContaining("current authority");
+            var resolved = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerWithRegisteredCredit(requested,
+                    fixture.authenticated(), projects, renderAuthority);
+            var render = MediaCanonicalRecorderRenderPlanResolver.resolve(
+                    validRequest(resolved, fixture.authenticated(), "render-attached-credit"),
+                    fixture.authenticated(), projects, OBSERVED_AT, renderAuthority);
+            assertThat(render.rendererRequest().creditSlate().sourceVersion().versionId())
+                    .isEqualTo(version.versionId());
+            assertThat(render.rendererRequest().creditSlate().storyStart()).isEqualTo(new RationalTime(5, 1, 1, Clock.STORY));
+            when(artifactOwner.artifact(TENANT, version)).thenReturn(Optional.empty());
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwnerWithRegisteredCredit(requested,
+                    fixture.authenticated(), projects, renderAuthority)).hasMessageContaining("current authority");
+            assertThat(object(resolved.plan().canonicalMaterial().get("registeredCreditBinding")))
+                    .containsEntry("registrationReceiptRef", "credit-receipt")
+                    .containsEntry("artifactVersionId", "credit-version-1");
+            var next = projects.editTimeline(TENANT, PRINCIPAL, projectId, timelineId, attached.revisionId(),
+                    List.of(new AddScene(new Scene("later-scene", 1))));
+            var later = new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(TENANT, projectId, next.revisionId());
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwnerWithRegisteredCredit(later,
+                    fixture.authenticated(), projects, (use, actor, revision, timeline, clip) -> true))
+                    .hasMessageContaining("successor provenance");
+        }
+    }
+
+    @Test
+    void hostRecorderPortsPreserveTheLegacyRegularVideoPlan() {
+        try (Fixture fixture = fixture(false, true)) {
+            var actor = fixture.authenticated();
+            var legacy = MediaCanonicalRecorderRenderPlanResolver.resolveOwner(
+                    revisionRef(fixture), actor, fixture.projects());
+            var request = validRequest(legacy, actor, "render-legacy-with-owner-ports");
+            var owned = MediaCanonicalRecorderRenderPlanResolver.resolveWithRecorderSourceOwners(
+                    request, actor, fixture.projects(), OBSERVED_AT,
+                    (attempt, receipt, artifact, reader, purpose) -> {
+                        throw new AssertionError("a legacy VIDEO must not use the capture owner");
+                    }, (use, reader, revision, timeline, clip) -> {
+                        throw new AssertionError("a legacy CREDIT source must not use the authored-credit owner");
+                    }, mock(MediaRecorderFileNarrationAuthority.class));
+            assertThat(owned.planVersion()).isEqualTo(legacy.planVersion());
+            assertThat(owned.plan().canonicalMaterial()).isEqualTo(legacy.plan().canonicalMaterial());
+        }
+    }
+
+    @Test
+    void strictCapturePlanRequiresCommittedProvenanceAndAnExactCurrentlyReadableReceipt() {
+        try (Fixture fixture = fixture(false, true)) {
+            var legacy = revisionRef(fixture);
+            var projects = fixture.projects();
+            var reader = fixture.authenticated();
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwnerWithVideoProvenance(
+                    legacy, reader, projects, "render-purpose", (key, ref, artifact, actor, purpose) -> Optional.empty()))
+                    .hasMessageContaining("VIDEO provenance is unresolved");
+            var attempt = new CaptureAttemptIdentity(TENANT, "capture-run", "capture-source", "attempt");
+            var capture = new VideoSourceProvenance(VideoProvenanceClass.RECORDER_CAPTURE, attempt, "capture-receipt");
+            var other = new VideoSourceProvenance(VideoProvenanceClass.OTHER_REGISTERED_VIDEO, null, null);
+            var edits = fixture.revision().timelines().getFirst().graph().clips().stream()
+                    .filter(clip -> clip.trackId().equals("video-track"))
+                    .map(clip -> (Edit) new PutClip(new Clip(clip.clipId(), clip.sceneId(), clip.trackId(), clip.source(),
+                            clip.sourceIn(), clip.sourceOut(), clip.storyStart(), clip.storyDuration(),
+                            clip.clipId().equals("video-early") ? capture : other)))
+                    .toList();
+            var revision = projects.editTimeline(TENANT, PRINCIPAL, legacy.projectId(), "timeline-main", legacy.revisionId(), edits);
+            var exact = new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(TENANT, revision.projectId(), revision.revisionId());
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwner(exact, reader, projects))
+                    .hasMessageContaining("legacy render binding");
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwnerWithVideoProvenance(
+                    exact, reader, projects, "render-purpose", (key, ref, artifact, actor, purpose) -> Optional.empty()))
+                    .hasMessageContaining("exact current capture receipt");
+
+            var artifact = new MediaArtifactVersionReference("capture-main", "capture-version-1");
+            var rate = new MediaTimebase(30, 1);
+            var interval = new CaptureInterval(0, 150);
+            var clock = new CaptureClockMapping("capture-clock", rate, 0, interval, rate, 0, interval, List.of(), "none", "exact");
+            var output = new EncodedCaptureOutput("encoder", "1", "mp4", "h264", 20, "a".repeat(64), clock);
+            var completed = new CompletedCaptureAttempt(attempt, "producer", "capture-session", "fence", "adapter",
+                    "source-version", "capture-purpose", List.of("source-rights"), output);
+            var registration = new UploadReceiptIdentity("upload", "upload-key", "sha256:" + "b".repeat(64));
+            var receipt = new CaptureFinalizationReceipt("capture-receipt", completed, artifact, registration);
+            var resolved = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerWithVideoProvenance(
+                    exact, reader, projects, "render-purpose", (key, ref, version, actor, purpose) -> {
+                        assertThat(key).isEqualTo(attempt);
+                        assertThat(ref).isEqualTo(receipt.receiptRef());
+                        assertThat(version).isEqualTo(artifact);
+                        assertThat(actor).isEqualTo(reader);
+                        assertThat(purpose).isEqualTo("render-purpose");
+                        return Optional.of(receipt);
+                    });
+            assertThat(resolved.plan().canonicalMaterial()).containsEntry("videoProducerBindings", List.of(
+                    Map.of("clipId", "video-early", "provenanceClass", "RECORDER_CAPTURE",
+                            "captureReceiptRef", receipt.receiptRef(), "exactArtifactVersionRef", artifact.canonicalRef()),
+                    Map.of("clipId", "video-late", "provenanceClass", "OTHER_REGISTERED_VIDEO")));
+            var substituted = new CaptureFinalizationReceipt("capture-receipt", completed,
+                    new MediaArtifactVersionReference(artifact.artifactId(), "other-version"), registration);
+            assertThatThrownBy(() -> MediaCanonicalRecorderRenderPlanResolver.resolveOwnerWithVideoProvenance(
+                    exact, reader, projects, "render-purpose", (key, ref, version, actor, purpose) -> Optional.of(substituted)))
+                    .hasMessageContaining("exact current capture receipt");
+        }
+    }
 
     @Test
     void resolvesCompletePlanProfileOrderedSourcesTypedInputsAndCaptionCompanionFromExactRevision() {
@@ -222,6 +397,12 @@ class MediaCanonicalRecorderRenderPlanResolverTest {
             MediaCanonicalRecorderRenderPlanResolver.OwnerResolved owner,
             AuthenticatedPrincipal authenticated,
             String requestId) {
+        return validRequest(owner, authenticated, requestId, "purpose-render");
+    }
+
+    static MediaCanonicalJobSubmitRequest validRequest(
+            MediaCanonicalRecorderRenderPlanResolver.OwnerResolved owner,
+            AuthenticatedPrincipal authenticated, String requestId, String purposeRef) {
         Map<String, Object> direct = new LinkedHashMap<>();
         direct.put("exactTargetRefs", List.of(owner.expectedExactTargetRef()));
         direct.put("admittedOperationRef", "media.operation.action.submit-render");
@@ -234,6 +415,7 @@ class MediaCanonicalRecorderRenderPlanResolverTest {
         direct.put("renderProfileRef", owner.profile().version().profileRef());
         direct.put("destinationOptions", List.of());
         Map<String, Object> canonical = canonicalRequest(requestId, direct, owner);
+        canonical.put("purposeRef", purposeRef);
         List<Map<String, Object>> companionValues = owner.requiredCompanionArtifacts().stream()
                 .map(RequiredCompanionArtifact::toJsonValue).toList();
         String inputFingerprint = MediaRuntime.canonicalRenderImmutableInputFingerprint(
@@ -245,7 +427,7 @@ class MediaCanonicalRecorderRenderPlanResolverTest {
                 "targetRef", Map.of("objectType", "media.domain.resolved-plan",
                         "identity", owner.expectedExactTargetRef().get("identity")),
                 "effectDigest", effectDigest));
-        return new MediaCanonicalJobSubmitRequest(canonicalRequest(requestId, direct, owner));
+        return new MediaCanonicalJobSubmitRequest(canonical);
     }
 
     private static Map<String, Object> canonicalRequest(
@@ -267,7 +449,7 @@ class MediaCanonicalRecorderRenderPlanResolverTest {
         canonical.put("deadline", Map.of("maximumDurationMs", 60_000));
         canonical.put("resourceBudget", Map.of(
                 "maximumInputBytes", 268_435_456L,
-                "maximumOutputBytes", 2_147_483_648L,
+                "maximumOutputBytes", 32L << 20,
                 "maximumAttempts", 1,
                 "maximumCostUnits", 0));
         canonical.put("purpose", "media.recording.render");

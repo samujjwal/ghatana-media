@@ -22,7 +22,7 @@ function outputResponse(overrides: Record<string, unknown> = {}) {
       artifactPath: "/api/v1/artifacts/output-1",
     },
     lineage: { kind: "AUDIO_REPAIR_CANDIDATE", engine: "production.audio.BoundedPcmDeclipper/1",
-      requestId: "repair-1", source: { artifactId: "source-1", artifactVersionId: "av1_source_repair:1",
+      requestId: "repair-1", sourcePcmSha256: "d".repeat(64), repairedPcmSha256: "e".repeat(64), source: { artifactId: "source-1", artifactVersionId: "av1_source_repair:1",
         sha256: "a".repeat(64), contentType: "audio/wav" } },
     replayed: false,
     scope: "DEV_ONLY",
@@ -57,6 +57,8 @@ describe("MediaDevOnlyCreativeOutputClient", () => {
     const output = await client.getCreativeOutput("output-1");
     expect(output.lineage).toMatchObject({ kind: "AUDIO_REPAIR_CANDIDATE", source: { artifactId: "source-1" } });
     expect(output.lineage.source?.artifactVersionId).toBe("av1_source_repair:1");
+    expect(output.lineage.sourcePcmSha256).toBe("d".repeat(64));
+    expect(output.lineage.repairedPcmSha256).toBe("e".repeat(64));
     await expect(client.readContent(output)).resolves.toEqual(bytes);
     expect(calls.map(({ url }) => url)).toEqual([
       "http://127.0.0.1:8080/dev/v1/creative-outputs/output-1",
@@ -102,9 +104,7 @@ describe("MediaDevOnlyCreativeOutputClient", () => {
         artifactPath: "/api/v1/artifacts/output-1",
       },
       lineage: {
-        kind: "AUDIO_REPAIR_CANDIDATE",
-        engine: "production.audio.BoundedPcmDeclipper/1",
-        requestId: "repair-1",
+        ...outputResponse().lineage,
         source: {
           artifactId: "source-1",
           artifactVersionId: sourceVersionId,
@@ -154,6 +154,12 @@ describe("MediaDevOnlyCreativeOutputClient", () => {
     });
     const client = new MediaDevOnlyCreativeOutputClient(config(async () => json(body)));
     await expect(client.getCreativeOutput("output-1")).rejects.toThrow(/valid opaque artifact identity and SHA-256 digest/u);
+  });
+
+  it.each([undefined, "sha256:invalid"])("rejects an unusable repaired PCM comparison digest (%s)", async (repairedPcmSha256) => {
+    const body = outputResponse({ lineage: { ...outputResponse().lineage, repairedPcmSha256 } });
+    const client = new MediaDevOnlyCreativeOutputClient(config(async () => json(body)));
+    await expect(client.getCreativeOutput("output-1")).rejects.toThrow(/repairedPcmSha256|repaired PCM digests/u);
   });
 
   it("preserves the server's typed stale-version conflict", async () => {

@@ -50,6 +50,45 @@ public final class MediaJobRequestFingerprint {
                         "providerVersion", provider.providerVersion(),
                         "modelVersion", provider.modelVersion()))
                 .toList());
+        return sha256(envelope);
+    }
+
+    /** Binds an exact reconciliation command to the immutable job and attempt resolved by the host. */
+    public static String computeReconciliation(
+            String tenantId, String principalId, String jobId, String requestId, long expectedJobVersion,
+            String acceptedRequestSnapshotRef, String originalSubmitRequestId, String originalSubmissionFingerprint,
+            String resolvedAttemptId) {
+        if (requiredReconciliationField(requestId).equals(originalSubmitRequestId)) {
+            throw new IllegalArgumentException("Reconciliation requestId must differ from the original submit requestId");
+        }
+        if (originalSubmissionFingerprint == null || !originalSubmissionFingerprint.matches("sha256:[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("Reconciliation requires an exact original submission fingerprint");
+        }
+        if (expectedJobVersion < 1 || expectedJobVersion > 9_007_199_254_740_991L) {
+            throw new IllegalArgumentException("Reconciliation expectedJobVersion must be a positive safe integer");
+        }
+        return sha256(Map.ofEntries(
+                Map.entry("operationRef", "media.operation-slice.reconcile-job-outcome"),
+                Map.entry("contractVersion", 2),
+                Map.entry("tenantId", requiredReconciliationField(tenantId)),
+                Map.entry("principalId", requiredReconciliationField(principalId)),
+                Map.entry("jobId", requiredReconciliationField(jobId)),
+                Map.entry("requestId", requestId),
+                Map.entry("expectedJobVersion", expectedJobVersion),
+                Map.entry("acceptedRequestSnapshotRef", requiredReconciliationField(acceptedRequestSnapshotRef)),
+                Map.entry("originalSubmitRequestId", requiredReconciliationField(originalSubmitRequestId)),
+                Map.entry("originalSubmissionFingerprint", originalSubmissionFingerprint),
+                Map.entry("attemptId", requiredReconciliationField(resolvedAttemptId))));
+    }
+
+    private static String requiredReconciliationField(String value) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("Reconciliation fingerprint requires exact host-resolved identity and references");
+        }
+        return value;
+    }
+
+    private static String sha256(Object envelope) {
         byte[] bytes = canonical(envelope).getBytes(StandardCharsets.UTF_8);
         try {
             return "sha256:" + java.util.HexFormat.of().formatHex(

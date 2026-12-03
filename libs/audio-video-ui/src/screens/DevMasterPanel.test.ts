@@ -70,6 +70,21 @@ it("withholds outputs when the report binds a different WAV version", () => {
   expect(() => parseMasterView({ status: 200, body: response })).toThrow("invalid master");
 });
 
+it.each([
+  { target: { integratedLufs: -19, truePeakDbtp: -1 }, durationFrames: 48_000 },
+  { target: { integratedLufs: -16, truePeakDbtp: -2 }, durationFrames: 48_000 },
+  { target: { integratedLufs: -16, truePeakDbtp: -1 }, durationFrames: 96_000 },
+])("withholds a mix reported with a different target or explicit sample duration", (profile) => {
+  const stems = [{ artifactId: "stem-1", artifactVersionId: "av1-stem-1", gainDb: 0, pan: 0,
+    startFrame: 4_800, fadeInFrames: 0, fadeOutFrames: 0 }];
+  const response = { status: 201, body: masterBody() };
+  expect(parseMasterView(response, { stems, target: { integratedLufs: -16, truePeakDbtp: -1 }, durationFrames: 48_000 }))
+    .toMatchObject({ masterId: "report-1", frames: 48_000 });
+  expect(() => parseMasterView(response, { stems, ...profile })).toThrow(
+    expect.objectContaining({ code: "MASTER_OUTCOME_UNKNOWN" }),
+  );
+});
+
 describe("master authoring model", () => {
   it("builds the host stem spec and reports a non-number with its JSON path", () => {
     expect(toStemRequestSpec(blankStem())).toEqual({ spec: { kind: "TONE", durationMs: 1000, channels: 1, amplitudeDb: -6, frequencyHz: 440 }, problems: [] });

@@ -40,6 +40,32 @@ decisions:
     sourceRefs: [.product-experience/pdp-1-domain-data/canonical-reconciliation.yaml#currentDefinitionAdjudication/records/@id=canonical-artifact-version-and-lineage, .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version, .product-experience/pdp-1-domain-data/versioning.yaml#ownerDefinedRevisionSemantics/artifactVersion]
     pending: Durable-byte-immutability-version-persistence-deduplication-retention-and-erasure-completeness-cycle-enforcement-cross-product-consumer-compatibility-and-independent-P0-010/PDP-1-acceptance
     scopeStatus: owner-defined-logical-meaning; storage-retention-enforcement-consumer-binding-and-independent-acceptance-deferred; no-runtime-admission
+  - id: media.pdp1.decision.multimodal-cleanup-no-dispatch
+    state: OWNER_DEFINED_LOGICAL_MEANING; independent-acceptance-pending
+    decision: >-
+      An internal multimodal cleanup can commit a child cancellation without invoking
+      a provider when the Media job owner matches the exact declared child job,
+      request, and fingerprint to the triggering persisted parent request and
+      attempt fence, and its atomic child update observes ACCEPTED, lease token
+      zero, no lease owner or expiry, and no attempt row. Persist the exact trigger
+      and parent attempt identity with NO_DISPATCH in the child job outcome.
+      A raced or missing fence provides no proof and must not convert a provider
+      stop into no-dispatch. The record does not create a canonical cancellation
+      request, provider receipt, cancellation causation ID, or V016 lifecycle event.
+      The existing V011 compatibility observation may reflect the committed job state.
+      An expired local media-multimodal-delegating parent for the source-grounded
+      operation can finish FAILED with NO_EFFECT_PROVEN when its one declared child
+      carries that same parent attempt proof and the parent attempt has no output.
+      An owner transaction must join the exact child and parent attempt again.
+      Other providers, missing proof, multiple children, and output associations
+      cannot use this recovery disposition. The result is ordinary job failure,
+      with no cancellation event or provider observation inferred.
+    sourceRefs:
+      - runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaRuntimeContracts.java
+      - launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java
+      - providers/aws-postgresql/src/main/java/com/ghatana/media/provider/aws/PostgresqlMediaJobStore.java
+    pending: independent-PDP-1-acceptance; canonical-cleanup-cancellation-origin-and-proof-admission
+    scopeStatus: delegated-internal-Media-no-dispatch-case; no-public-cancellation-admission
   - id: media.pdp1.decision.project-render-source-use
     state: OWNER_DEFINED_LOGICAL_MEANING; independent-acceptance-pending
     decision: >-

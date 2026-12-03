@@ -1,6 +1,6 @@
 import React from "react";
 import {
-  describeRegionFailure, frameAt, isOpaqueVersionId, parseRegionEditStatus, parseRegionLineage, parseRegionOutcome, registeredVideo,
+  DevRegionEditHostError, describeRegionFailure, frameAt, isOpaqueVersionId, parseRegionEditStatus, parseRegionLineage, parseRegionOutcome, registeredVideo,
   type DevRegionEditPort, type RegionEditStatus, type RegionFailure, type RegionLineageView, type RegionManifest, type RegionOutcome, type RegionVersion,
 } from "./devRegionEdit";
 import { DevVerifiedContent } from "./DevVerifiedContent";
@@ -184,8 +184,11 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
   };
 
   const openLineage = (reload: boolean): Promise<void> => guard(async () => {
-    if (!lineageId.trim()) { setProblems([{ path: "$.lineageId", message: "Enter a lineage id." }]); focusPath("$.lineageId"); return; }
-    const view = parseRegionLineage(await regionEdit.getLineage(lineageId.trim()));
+    const requested = reload ? lineage?.lineageId : lineageId.trim();
+    if (!requested) { setProblems([{ path: "$.lineageId", message: "Enter a lineage id." }]); focusPath("$.lineageId"); return; }
+    setLineage(null);
+    setResult(null);
+    const view = parseRegionLineage(await regionEdit.getLineage(requested), requested);
     if (alive.current) {
       setLineage(view); setResult(null); setProblems([]);
       setMessage(`${reload ? "Reloaded" : "Loaded"} lineage ${view.lineageId}: head is version ${view.headVersion}.`);
@@ -203,7 +206,15 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
     setProblems(found);
     if (found.length > 0) { focusPath(found[0]!.path); return Promise.resolve(); }
     return guard(async () => {
-      const view = parseRegionLineage(await regionEdit.createLineage({ lineageId: lineageId.trim(), artifactId: videoId.trim(), artifactVersionId: videoVersion.trim() }));
+      const requested = { lineageId: lineageId.trim(), artifactId: videoId.trim(), artifactVersionId: videoVersion.trim() };
+      setLineage(null);
+      setResult(null);
+      const response = await regionEdit.createLineage(requested);
+      const view = parseRegionLineage(response, requested.lineageId);
+      const base = view.versions[0]!;
+      if (base.artifactId !== requested.artifactId || base.artifactVersionId !== requested.artifactVersionId) {
+        throw new DevRegionEditHostError("INVALID_RESPONSE", response.status, "The lineage belongs to a different source version.");
+      }
       if (alive.current) {
         setLineage(view); setResult(null);
         setMessage(view.created === false ? `Lineage ${view.lineageId} already named this video: head is version ${view.headVersion}.`
@@ -239,7 +250,8 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
       effect: effectBody, paddingPx: paddingValue!, ...(driftValue === undefined ? {} : { maxDriftPx: driftValue }), encoder: { crf: Number(encoder) } };
     const requestId = requestFor(JSON.stringify({ lineageId: lineage.lineageId, ...body }));
     return guard(async () => {
-      const outcome = parseRegionOutcome(await regionEdit.edit(lineage.lineageId, { requestId, ...body }));
+      const response = await regionEdit.edit(lineage.lineageId, { requestId, ...body });
+      const outcome = parseRegionOutcome(response, lineage.lineageId, { kind: "EDIT", requestId, baseVersion: body.baseVersion });
       if (alive.current) {
         setLineage(outcome.lineage); setResult(outcome);
         setMessage(`${outcome.replayed ? "Replayed" : "Created"} version ${outcome.version.versionNumber}; the head is version ${outcome.lineage.headVersion}.`);
@@ -252,7 +264,8 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
     const body = { baseVersion: lineage.headVersion };
     const requestId = requestFor(JSON.stringify({ undo: lineage.lineageId, ...body }));
     return guard(async () => {
-      const outcome = parseRegionOutcome(await regionEdit.undo(lineage.lineageId, { requestId, ...body }));
+      const response = await regionEdit.undo(lineage.lineageId, { requestId, ...body });
+      const outcome = parseRegionOutcome(response, lineage.lineageId, { kind: "UNDO", requestId, baseVersion: body.baseVersion });
       if (alive.current) {
         setLineage(outcome.lineage); setResult(outcome);
         setMessage(`${outcome.replayed ? "Replayed" : "Undone"}: version ${outcome.version.versionNumber} restores version ${outcome.version.restoresVersionNumber}; the head is version ${outcome.lineage.headVersion}.`);

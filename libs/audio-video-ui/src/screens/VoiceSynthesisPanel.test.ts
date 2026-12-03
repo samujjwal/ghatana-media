@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
 import React from "react";
+import { createHash, webcrypto } from "node:crypto";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VoiceSynthesisPanel } from "./VoiceSynthesisPanel";
 import {
   DevVoiceHostError, describeVoiceFailure, parseVoiceCapabilities, parseVoiceSynthesisView,
-  type DevVoiceHostResponse, type DevVoiceSynthesisPort,
+  type DevVoiceHostResponse, type DevVoiceSynthesisPort, type DevVoiceSynthesisRequest,
 } from "./devVoiceSynthesis";
 
-afterEach(cleanup);
+beforeEach(() => vi.stubGlobal("crypto", webcrypto));
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const SHA = "b".repeat(64);
 const capabilitiesBody = (over: Record<string, unknown> = {}): unknown => ({
@@ -21,19 +26,25 @@ const capabilitiesBody = (over: Record<string, unknown> = {}): unknown => ({
     ...over,
   },
 });
-const synthBody = (over: { replayed?: boolean; durationMillis?: number } = {}): unknown => ({
+const synthBody = (over: {
+  replayed?: boolean; durationMillis?: number; request?: DevVoiceSynthesisRequest; lineage?: Record<string, unknown>;
+} = {}): unknown => ({
   schema: "media.dev.speech-output.v1", scope: "DEV_ONLY", outputId: "art-1", replayed: over.replayed ?? false,
   note: "DEV_ONLY synthesized speech",
   artifact: { artifactId: "art-1", artifactVersionId: "av1_test_voice", contentType: "audio/wav", sizeBytes: 100000, sha256: SHA },
-  lineage: { kind: "LOCAL_TTS_AUDIO", requestId: "voice-fixed", voice: "am_michael", locale: "en",
-    audio: { sampleRate: 24000, channels: 1, bitsPerSample: 16, durationMillis: over.durationMillis ?? 2500, voiceCloning: "NOT_SUPPORTED" } },
+  lineage: { kind: "LOCAL_TTS_AUDIO", requestId: over.request?.requestId ?? "voice-fixed",
+    voice: over.request?.voice ?? "am_michael", locale: over.request?.locale ?? "en",
+    speakingRate: over.request?.speakingRate ?? 1,
+    inputTextSha256: createHash("sha256").update(over.request?.text ?? "", "utf8").digest("hex"),
+    audio: { sampleRate: 24000, channels: 1, bitsPerSample: 16, durationMillis: over.durationMillis ?? 2500, voiceCloning: "NOT_SUPPORTED" },
+    ...over.lineage },
 });
 const ok = (status: number, body: unknown): Promise<DevVoiceHostResponse> => Promise.resolve({ status, body });
 type FakePort = { [K in keyof DevVoiceSynthesisPort]-?: ReturnType<typeof vi.fn> };
 function fakePort(over: Partial<DevVoiceSynthesisPort> = {}, caps: unknown = capabilitiesBody()): FakePort {
   return {
     getCapabilities: vi.fn(() => ok(200, caps)),
-    synthesize: vi.fn(() => ok(201, synthBody())),
+    synthesize: vi.fn((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request }))),
     readArtifactContent: undefined,
     addToTimeline: undefined,
     ...over,
@@ -136,7 +147,7 @@ describe("VoiceSynthesisPanel", () => {
   it("reuses the same request identifier for an unchanged retry after an unknown outcome", async () => {
     const synthesize = vi.fn()
       .mockImplementationOnce(() => Promise.reject(new DevVoiceHostError("SPEECH_OUTCOME_UNKNOWN", 503, "ended")))
-      .mockImplementationOnce(() => ok(201, synthBody()));
+      .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request })));
     const port = fakePort({ synthesize });
     await mounted(port);
     type("Retry me.");
@@ -177,9 +188,50 @@ describe("VoiceSynthesisPanel", () => {
     await mounted(port);
     type("Bad body.");
     fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
-    await waitFor(() => expect(document.querySelector('[data-failure-code="INVALID_RESPONSE"]')).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-failure-code="OUTCOME_UNKNOWN"]')).toBeTruthy());
     expect(document.querySelector("[data-synthesis-result]")).toBeNull();
   });
+
+  it.each([
+    { requestId: "substituted-request" },
+    { voice: "am_michael" },
+    { locale: "es" },
+    { speakingRate: 1.5 },
+    { inputTextSha256: "f".repeat(64) },
+  ])("holds a mismatched synthesis receipt as unknown and retries the exact request (%j)", async (lineage) => {
+    const synthesize = vi.fn()
+      .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(201, synthBody({ request, lineage })))
+      .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(200, synthBody({ request, replayed: true })));
+    const port = fakePort({ synthesize });
+    await mounted(port);
+    type("  Café retained verbatim.  ");
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector('[data-failure-code="OUTCOME_UNKNOWN"]')).toBeTruthy());
+    expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+    await waitFor(() => expect(document.querySelector("[data-synthesis-result]")).toBeTruthy());
+    expect(synthesize.mock.calls[1]![0]).toEqual(synthesize.mock.calls[0]![0]);
+  });
+
+  it.each([[202, false], [200, false], [201, true]] as const)(
+    "withholds synthesis audio for HTTP %i with replayed=%s and retries the same request",
+    async (status, replayed) => {
+      const synthesize = vi.fn()
+        .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(status, synthBody({ request, replayed })))
+        .mockImplementationOnce((request: DevVoiceSynthesisRequest) => ok(200, synthBody({ request, replayed: true })));
+      await mounted(fakePort({ synthesize }));
+      type("Keep the same synthesis request.");
+      fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+
+      await waitFor(() => expect(document.querySelector('[data-failure-code="OUTCOME_UNKNOWN"]')).toBeTruthy());
+      expect(document.querySelector("[data-synthesis-result]")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Preview WAV/u })).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Synthesize" }));
+      await screen.findByText("Replayed: the same request identifier returned the existing clip.");
+      expect(synthesize.mock.calls[1]![0]).toEqual(synthesize.mock.calls[0]![0]);
+    },
+  );
 
   it("adds the exact synthesized version to the timeline with a stable clip id, and reports a host without a timeline", async () => {
     const addToTimeline = vi.fn(async (request: { clipId: string }) => ({

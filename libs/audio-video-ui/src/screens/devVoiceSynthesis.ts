@@ -9,6 +9,7 @@
  */
 
 import type { DevArtifactContentReader, RegisteredArtifact } from "./devArtifactContent";
+import { sha256Hex } from "./devArtifactContent";
 
 export interface DevVoiceHostResponse {
   readonly status: number;
@@ -172,6 +173,27 @@ export function parseVoiceSynthesisView(response: DevVoiceHostResponse, expected
     requestId: str(lineage.requestId),
     note: str(body.note),
   };
+}
+
+/** Verifies the exact submitted synthesis before exposing the returned artifact to the panel. */
+export async function verifyVoiceSynthesisResponse(
+  response: DevVoiceHostResponse, request: DevVoiceSynthesisRequest,
+): Promise<VoiceSynthesisView> {
+  try {
+    const view = parseVoiceSynthesisView(response);
+    const body = response.body;
+    const registered = isRecord(body) && ((response.status === 201 && body.replayed === false)
+      || (response.status === 200 && body.replayed === true));
+    const lineage = isRecord(body) && isRecord(body.lineage) ? body.lineage : null;
+    if (registered && lineage && view.requestId === request.requestId && view.voice === request.voice
+      && view.locale === request.locale && lineage.speakingRate === request.speakingRate
+      && lineage.inputTextSha256 === await sha256Hex(new TextEncoder().encode(request.text))) {
+      return view;
+    }
+  } catch {
+    // A malformed receipt or failed verification gives no reliable account of the dispatched mutation.
+  }
+  throw new DevVoiceHostError("OUTCOME_UNKNOWN", response.status, "The host did not confirm the exact synthesis request.");
 }
 
 export type VoiceFailureTone = "denied" | "unsupported" | "unknown" | "unavailable" | "invalid";

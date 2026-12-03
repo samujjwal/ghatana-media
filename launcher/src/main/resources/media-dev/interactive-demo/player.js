@@ -28,6 +28,7 @@
   var cues = [];
   var replayQueue = null;
   var loadToken = 0;
+  var mediaLoad = null;
   var verified = {};
 
   function Fault(code, message) { this.code = code; this.message = message; }
@@ -127,9 +128,12 @@
       if (!Array.isArray(n.choices)) return ["MANIFEST_INVALID", "node " + n.id + " has no choices array"];
     }
     for (var k = 0; k < m.nodes.length; k++) {
+      var choiceIds = new Set();
       for (var j = 0; j < m.nodes[k].choices.length; j++) {
         var ch = m.nodes[k].choices[j];
-        if (!ch || !ID.test(ch.id) || typeof ch.label !== "string" || !ch.label.trim() || !ids[ch.to]) return ["MANIFEST_INVALID", "a choice of node " + m.nodes[k].id + " is malformed or dangling"];
+        if (!ch || typeof ch.id !== "string" || !ID.test(ch.id) || typeof ch.label !== "string" || !ch.label.trim() || !ids[ch.to]) return ["MANIFEST_INVALID", "a choice of node " + m.nodes[k].id + " is malformed or dangling"];
+        if (choiceIds.has(ch.id)) return ["MANIFEST_INVALID", "node " + m.nodes[k].id + " repeats choice ID " + ch.id];
+        choiceIds.add(ch.id);
       }
     }
     if (!ids[m.startNodeId]) return ["MANIFEST_INVALID", "the start node does not exist"];
@@ -151,9 +155,17 @@
     }
   }
 
+  function currentMedia() {
+    return !refused && mediaLoad && mediaLoad.token === loadToken && video.src === mediaLoad.url;
+  }
+
+  function usableMedia() {
+    return currentMedia() && mediaLoad.ready && video.currentSrc === mediaLoad.url;
+  }
+
   function setControls() {
-    var usable = !refused && !!current && video.getAttribute("src") !== null;
-    $("play").disabled = !usable || !video.paused;
+    var usable = usableMedia();
+    $("play").disabled = !usable || !video.paused || video.seeking;
     $("pause").disabled = !usable || video.paused;
     $("replay-scene").disabled = !usable;
     $("replay-path").disabled = refused || !current || taken.length === 0;
@@ -214,6 +226,7 @@
   }
 
   function playCurrentScene() {
+    if (!usableMedia()) return;
     var token = loadToken;
     video.play().catch(function () {
       if (token === loadToken) showFault("MEDIA_PLAYBACK_FAILED", "the browser did not start playback");
@@ -224,6 +237,7 @@
     var token = ++loadToken;
     var node = nodes[id];
     current = node;
+    mediaLoad = null;
     ended = false;
     cues = [];
     clearFault();
@@ -255,12 +269,8 @@
     }).then(function (pair) {
       if (token !== loadToken) return;
       cues = pair[1];
-      video.src = pair[0];
-      document.getElementById("demo").setAttribute("data-state", "ready");
-      $("scene-heading").focus();
-      setControls();
-      say(node.label + " is ready. Its files match their recorded SHA-256 digests.");
-      if (autoplay) playCurrentScene();
+      mediaLoad = { token: token, url: pair[0], autoplay: autoplay, ready: false };
+      video.src = mediaLoad.url;
     }).catch(function (failure) {
       if (token !== loadToken) return;
       if (failure instanceof Fault) showFault(failure.code, failure.message);
@@ -295,7 +305,7 @@
   }
 
   function replayScene() {
-    if (!current || refused) return;
+    if (!usableMedia()) return;
     ended = false;
     video.currentTime = 0;
     renderChoices();
@@ -303,7 +313,8 @@
   }
 
   function onEnded(played) {
-    if (!current || refused || ended) return;
+    // Media events can arrive after a source swap. Only the current resource may finish a scene.
+    if (!usableMedia() || ended || !video.ended) return;
     ended = true;
     setControls();
     if (replayQueue && replayQueue.length > 0) {
@@ -344,33 +355,53 @@
       list.appendChild(item);
       say("A request outside this package was blocked: " + event.blockedURI);
     });
+    video.addEventListener("loadedmetadata", function () {
+      if (!currentMedia() || mediaLoad.ready || video.currentSrc !== mediaLoad.url
+          || video.readyState < HTMLMediaElement.HAVE_METADATA) return;
+      // The exporter rounds the probed duration to the nearest millisecond.
+      var duration = video.duration;
+      if (!Number.isFinite(duration) || duration <= 0 || Math.round(duration * 1000) < current.durationMs) {
+        showFault("MEDIA_PLAYBACK_FAILED", "the decoded video duration cannot cover the recorded scene");
+        return;
+      }
+      mediaLoad.ready = true;
+      document.getElementById("demo").setAttribute("data-state", "ready");
+      $("scene-heading").focus();
+      setControls();
+      say(current.label + " is ready. Its files match their recorded SHA-256 digests.");
+      if (mediaLoad.autoplay) playCurrentScene();
+    });
     video.addEventListener("timeupdate", function () {
+      if (!usableMedia()) return;
       var ms = Math.round(video.currentTime * 1000);
       var seek = $("seek");
       seek.value = String(Math.min(ms, +seek.max));
       seek.setAttribute("aria-valuetext", ms + " milliseconds");
       $("caption").textContent = captionAt(ms);
     });
-    video.addEventListener("play", function () { setControls(); say("Playing " + current.label + "."); });
-    video.addEventListener("pause", function () { if (!video.ended) { setControls(); say("Paused " + current.label + "."); } });
+    video.addEventListener("play", function () { if (usableMedia() && !video.paused) { setControls(); say("Playing " + current.label + "."); } });
+    video.addEventListener("pause", function () { if (usableMedia() && video.paused && !video.ended) { setControls(); say("Paused " + current.label + "."); } });
     video.addEventListener("ended", function () { onEnded(true); });
     function leftTheEnd() { return video.currentTime * 1000 < current.durationMs - 100; }
     video.addEventListener("seeking", function () {
-      if (current && ended && leftTheEnd()) { ended = false; setControls(); }
+      if (!usableMedia() || !video.seeking) return;
+      if (ended && leftTheEnd()) ended = false;
+      setControls();
     });
     video.addEventListener("seeked", function () {
-      if (!current) return;
+      if (!usableMedia() || video.seeking) return;
+      setControls();
       if (video.ended) onEnded(false);
       else if (ended && leftTheEnd()) { ended = false; setControls(); }
     });
-    video.addEventListener("error", function () { if (video.getAttribute("src") !== null) showFault("MEDIA_PLAYBACK_FAILED", "the browser could not decode the verified video"); });
+    video.addEventListener("error", function () { if (currentMedia() && video.error) showFault("MEDIA_PLAYBACK_FAILED", "the browser could not decode the verified video"); });
     $("play").addEventListener("click", playCurrentScene);
     $("pause").addEventListener("click", function () { video.pause(); });
     $("replay-scene").addEventListener("click", replayScene);
     $("replay-path").addEventListener("click", replayPath);
     $("restart").addEventListener("click", restart);
     $("seek").addEventListener("input", function () {
-      if (!current || refused) return;
+      if (!usableMedia()) return;
       video.currentTime = (+$("seek").value) / 1000;
       say("Seeked to " + $("seek").value + " milliseconds in " + current.label + ".");
     });

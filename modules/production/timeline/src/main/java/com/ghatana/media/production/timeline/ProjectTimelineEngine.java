@@ -199,12 +199,55 @@ public final class ProjectTimelineEngine {
 
     public Revision edit(Actor actor, String projectId, String timelineId, String expectedHeadRevisionId,
                          List<Edit> edits, String requestId) {
+        return edit(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId, null);
+    }
+
+    public enum RegisteredCreditUse { ATTACH, RENDER }
+
+    @FunctionalInterface
+    public interface CurrentRegisteredCreditAuthority {
+        boolean allows(RegisteredCreditUse use, Actor actor, Revision authoredRevision,
+                       TimelineSnapshot authoredTimeline, Clip registeredCredit);
+    }
+
+    /** Commits a direct successor containing only the trusted registered CREDIT clip attachment. */
+    public Revision attachRegisteredCredit(Actor actor, String projectId, String timelineId,
+                                            String expectedHeadRevisionId, Clip clip, String requestId,
+                                            CurrentRegisteredCreditAuthority authority) {
+        Objects.requireNonNull(clip, "clip");
+        if (clip.registeredCreditSource() == null) {
+            throw new IllegalArgumentException("registered credit source selectors are required");
+        }
+        return edit(actor, projectId, timelineId, expectedHeadRevisionId, List.of(new PutClip(clip)), requestId,
+                Objects.requireNonNull(authority, "authority"));
+    }
+
+    private Revision edit(Actor actor, String projectId, String timelineId, String expectedHeadRevisionId,
+                          List<Edit> edits, String requestId, CurrentRegisteredCreditAuthority creditAuthority) {
         Objects.requireNonNull(actor, "actor");
         requiredOpaqueId(projectId, "projectId");
         requireExpectedHead(expectedHeadRevisionId);
         requiredOpaqueId(timelineId, "timelineId");
         requireRequestId(requestId);
         List<Edit> commandEdits = copyBoundedEdits(Objects.requireNonNull(edits, "edits"));
+        for (Edit edit : commandEdits) {
+            if (edit instanceof PutClip put && put.clip().registeredCreditSource() != null) {
+                var credit = put.clip().registeredCreditSource();
+                if (creditAuthority == null || !credit.authoredRevisionId().equals(expectedHeadRevisionId)) {
+                    throw new IllegalArgumentException("registered credit attachment requires its exact authored base and owner");
+                }
+                Revision base = revision(actor, projectId, expectedHeadRevisionId);
+                TimelineSnapshot timeline = base.timelines().get(indexOfTimeline(base.timelines(), timelineId));
+                var graph = timeline.graph();
+                if (graph.authoredTextSegments().stream().noneMatch(segment -> segment.kind() == AuthoredTextKind.CREDITS)
+                        || graph.clips().stream().anyMatch(clip -> clip.clipId().equals(put.clip().clipId()))) {
+                    throw new IllegalArgumentException("registered credit must attach to existing authored credits without replacing a clip");
+                }
+                if (!creditAuthority.allows(RegisteredCreditUse.ATTACH, actor, base, timeline, put.clip())) {
+                    throw new IllegalStateException("registered credit authority is unavailable");
+                }
+            }
+        }
         String fingerprint = editFingerprint(projectId, timelineId, expectedHeadRevisionId, commandEdits);
         Revision replay = store.replayCommand(actor, projectId, PROJECT_UPDATE_OPERATION, requestId, fingerprint);
         if (replay != null) return requireSuccessor(actor, projectId, expectedHeadRevisionId, replay.revisionId(), replay);
@@ -248,7 +291,14 @@ public final class ProjectTimelineEngine {
 
     public Revision restore(Actor actor, String projectId, String expectedHeadRevisionId, String targetRevisionId,
                             String requestId) {
+        return restore(actor, projectId, expectedHeadRevisionId, targetRevisionId, requestId, target -> { });
+    }
+
+    /** Validates the selected immutable target only before creating a new successor. */
+    public Revision restore(Actor actor, String projectId, String expectedHeadRevisionId, String targetRevisionId,
+                            String requestId, java.util.function.Consumer<Revision> validateTarget) {
         Objects.requireNonNull(actor, "actor");
+        Objects.requireNonNull(validateTarget, "validateTarget");
         requiredOpaqueId(projectId, "projectId");
         requireExpectedHead(expectedHeadRevisionId);
         requiredOpaqueId(targetRevisionId, "targetRevisionId");
@@ -269,6 +319,7 @@ public final class ProjectTimelineEngine {
             throw new RevisionConflictException(expectedHeadRevisionId, head.revisionId());
         }
         Revision target = revision(actor, projectId, targetRevisionId);
+        validateTarget.accept(target);
         Map<String, TimelineSnapshot> current = byTimeline(head.timelines());
         List<TimelineSnapshot> restored = new ArrayList<>();
         for (TimelineSnapshot snapshot : target.timelines()) {
@@ -305,9 +356,61 @@ public final class ProjectTimelineEngine {
             } else if (edit instanceof RemoveTrack value) {
                 appendField(canonical, "remove-track"); appendField(canonical, value.trackId());
             } else if (edit instanceof PutClip value) {
-                appendField(canonical, "put-clip"); appendClip(canonical, value.clip());
+                var clip = value.clip();
+                var provenance = clip.videoSourceProvenance();
+                var credit = clip.registeredCreditSource();
+                var narration = clip.fileNarrationSource();
+                appendField(canonical, credit != null ? "attach-registered-credit"
+                        : narration != null ? "put-file-narration"
+                        : provenance == null ? "put-clip" : "put-owner-video-clip");
+                appendClip(canonical, clip);
+                if (credit != null) {
+                    appendField(canonical, credit.authoredRevisionId());
+                    appendField(canonical, credit.candidateSha256());
+                    appendField(canonical, credit.registrationRequestId());
+                    appendField(canonical, credit.registrationReceiptRef());
+                }
+                if (narration != null) {
+                    appendField(canonical, narration.narrationId());
+                    appendField(canonical, narration.approvedScript().canonicalRef());
+                    appendField(canonical, narration.locale());
+                    appendField(canonical, narration.purposeRef());
+                    appendField(canonical, narration.contentSha256());
+                    appendField(canonical, narration.performanceApprovalRef());
+                    appendField(canonical, narration.voiceRightsRef());
+                    appendField(canonical, narration.timeMapRef());
+                }
+                if (provenance != null) {
+                    appendField(canonical, provenance.provenanceClass().name());
+                    var attempt = provenance.captureAttempt();
+                    if (attempt != null) {
+                        appendField(canonical, attempt.tenantId());
+                        appendField(canonical, attempt.runId());
+                        appendField(canonical, attempt.sourceId());
+                        appendField(canonical, attempt.captureAttemptId());
+                        appendField(canonical, provenance.captureFinalizationReceiptRef());
+                    }
+                }
+            } else if (edit instanceof AddAuthoredText value) {
+                var segment = value.segment();
+                appendField(canonical, "add-authored-text");
+                appendField(canonical, segment.editOperationId());
+                appendField(canonical, segment.layerRef());
+                appendField(canonical, segment.kind().name());
+                appendField(canonical, segment.approvedTextVersionRef());
+                appendField(canonical, segment.locale());
+                appendTime(canonical, segment.storyStart());
+                appendTime(canonical, segment.storyDuration());
+                appendField(canonical, segment.layoutRef());
+                appendField(canonical, segment.typographyRef());
+                appendField(canonical, Integer.toString(segment.sourceRightsDecisionRefs().size()));
+                segment.sourceRightsDecisionRefs().forEach(ref -> appendField(canonical, ref));
             } else if (edit instanceof RemoveClip value) {
                 appendField(canonical, "remove-clip"); appendField(canonical, value.clipId());
+            } else if (edit instanceof RemoveAuthoredText value) {
+                appendField(canonical, "remove-authored-text");
+                appendField(canonical, value.editOperationId());
+                appendField(canonical, value.layerRef());
             } else {
                 throw new IllegalArgumentException("unsupported timeline edit operation");
             }
@@ -477,7 +580,7 @@ public final class ProjectTimelineEngine {
                 clips.added(), clips.removed(), clips.changed());
     }
 
-    public sealed interface Edit permits AddScene, RemoveScene, AddTrack, RemoveTrack, PutClip, RemoveClip {
+    public sealed interface Edit permits AddScene, RemoveScene, AddTrack, RemoveTrack, PutClip, RemoveClip, AddAuthoredText, RemoveAuthoredText {
         Graph apply(Graph graph);
     }
 
@@ -527,6 +630,10 @@ public final class ProjectTimelineEngine {
     public record PutClip(Clip clip) implements Edit {
         public PutClip { Objects.requireNonNull(clip, "clip"); }
         @Override public Graph apply(Graph g) {
+            if (clip.videoSourceProvenance() == null && g.clips().stream()
+                    .anyMatch(existing -> existing.clipId().equals(clip.clipId()) && existing.videoSourceProvenance() != null)) {
+                throw new IllegalArgumentException("replacing owner-classified video requires owner provenance");
+            }
             List<Clip> values = new ArrayList<>(g.clips());
             values.removeIf(existing -> existing.clipId().equals(clip.clipId()));
             values.add(clip);
@@ -541,6 +648,31 @@ public final class ProjectTimelineEngine {
                 throw new IllegalArgumentException("clip does not exist in the current graph");
             }
             return graph(g, g.scenes(), g.tracks(), g.clips().stream().filter(c -> !c.clipId().equals(clipId)).toList());
+        }
+    }
+
+    /** Owner-side edit. Records immutable references without granting rights to use them. */
+    public record AddAuthoredText(AuthoredTextSegment segment) implements Edit {
+        public AddAuthoredText { Objects.requireNonNull(segment, "segment"); }
+        @Override public Graph apply(Graph graph) {
+            List<AuthoredTextSegment> segments = new ArrayList<>(graph.authoredTextSegments());
+            segments.add(segment);
+            return new Graph(graph.timelineId(), graph.scenes(), graph.tracks(), graph.clips(), segments);
+        }
+    }
+
+    public record RemoveAuthoredText(String editOperationId, String layerRef) implements Edit {
+        public RemoveAuthoredText {
+            editOperationId = requiredOpaqueId(editOperationId, "editOperationId");
+            layerRef = requiredOpaqueId(layerRef, "layerRef");
+        }
+        @Override public Graph apply(Graph graph) {
+            List<AuthoredTextSegment> segments = new ArrayList<>(graph.authoredTextSegments());
+            if (!segments.removeIf(segment -> segment.editOperationId().equals(editOperationId)
+                    && segment.layerRef().equals(layerRef))) {
+                throw new IllegalArgumentException("authored text does not exist on the current layer");
+            }
+            return new Graph(graph.timelineId(), graph.scenes(), graph.tracks(), graph.clips(), segments);
         }
     }
 
@@ -602,7 +734,7 @@ public final class ProjectTimelineEngine {
     }
 
     private static Graph graph(Graph g, List<Scene> scenes, List<Track> tracks, List<Clip> clips) {
-        return new Graph(g.timelineId(), scenes, tracks, clips);
+        return new Graph(g.timelineId(), scenes, tracks, clips, g.authoredTextSegments());
     }
 
     private static void requireExpectedHead(String expectedHeadRevisionId) {

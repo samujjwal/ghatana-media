@@ -11,9 +11,14 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -116,6 +121,24 @@ class MediaDevExplorerStoryboardLiveIT {
             JsonNode head = host.ownerGet("/dev/v1/storyboards/" + id, 200);
             assertThat(head.path("versionNumber").asInt()).isEqualTo(3);
             assertThat(host.ownerGet("/dev/v1/storyboards/" + id + "/versions", 200).path("versions")).hasSize(3);
+            host.restart();
+            JsonNode historical = host.ownerGet("/dev/v1/storyboards/" + id + "/versions/2/render", 200);
+            assertThat(historical.path("renderId").asString()).isEqualTo(event.path("renderId").asString());
+            assertThat(historical.path("artifact").path("artifactVersionId").asString())
+                    .isEqualTo(event.path("artifactVersionId").asString());
+            assertThat(host.ownerGet("/dev/v1/reviews/" + reviewCase, 200).path("currentness").asString())
+                    .isEqualTo("STALE");
+            HttpRequest reviewContent = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + host.port
+                            + "/dev/v1/reviews/" + reviewCase + "/content"))
+                    .header("Authorization", "Bearer " + host.ownerToken())
+                    .header("X-Tenant-Id", host.tenant)
+                    .timeout(Duration.ofSeconds(20))
+                    .GET().build();
+            HttpResponse<byte[]> reviewed = HttpClient.newHttpClient().send(reviewContent, HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(reviewed.statusCode()).isEqualTo(200);
+            assertThat(reviewed.body()).as("the historical review still plays the exact version-2 render").isEqualTo(bytes);
+            assertThat(storyboardRenderRows(host, id, 2)).isEqualTo(1);
+            assertThat(storyboardRenderRows(host, id, 3)).isZero();
             assertThat(host.workDirectories()).as("no work directory left behind").isEmpty();
             host.passed = true;
         }

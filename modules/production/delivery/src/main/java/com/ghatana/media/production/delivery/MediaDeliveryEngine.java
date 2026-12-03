@@ -290,21 +290,30 @@ public final class MediaDeliveryEngine {
     public synchronized DeliveryResult reconcileAndResume(String tenantId, String requestId) {
         Entry entry = entries.get(new OperationKey(required(tenantId, "tenantId"), required(requestId, "requestId")));
         if (entry == null) throw new DeliveryException(DeliveryException.Code.INVALID_REQUEST, "unknown export request");
-        return reconcileAndResume(entry);
+        return reconcile(entry, true);
     }
 
     /** Restart-safe reconciliation when the caller supplies the same immutable artifact snapshot. */
     public synchronized DeliveryResult reconcileAndResume(ExportRequest request) {
+        return reconcile(requireReconciliationEntry(request), true);
+    }
+
+    /** Reads the destination and records exact verified progress without dispatching or resuming a transfer. */
+    public synchronized DeliveryResult reconcileOnly(ExportRequest request) {
+        return reconcile(requireReconciliationEntry(request), false);
+    }
+
+    private Entry requireReconciliationEntry(ExportRequest request) {
         Objects.requireNonNull(request, "request");
         Entry entry = loadEntry(request);
         if (entry == null) throw new DeliveryException(DeliveryException.Code.INVALID_REQUEST, "unknown export request");
         assertSame(entry.request, request);
-        return reconcileAndResume(entry);
+        return entry;
     }
 
-    private DeliveryResult reconcileAndResume(Entry entry) {
+    private DeliveryResult reconcile(Entry entry, boolean resume) {
         refreshEntry(entry);
-        if (entry.result.status() == Status.QUEUED) return dispatchQueued(entry);
+        if (entry.result.status() == Status.QUEUED && resume) return dispatchQueued(entry);
         if (entry.result.status() != Status.OUTCOME_UNKNOWN && entry.result.status() != Status.SENT) return entry.result;
         if (!(destination instanceof FencedDestinationPort fencedDestination)
                 || !operations.supportsDurableDispatchClaims()) return entry.result;
@@ -316,14 +325,14 @@ public final class MediaDeliveryEngine {
             if (entry.result.status() != Status.OUTCOME_UNKNOWN && entry.result.status() != Status.SENT) {
                 return entry.result;
             }
-            return reconcileAndResume(entry, fencedDestination, claim);
+            return reconcile(entry, fencedDestination, claim, resume);
         } finally {
             operations.releaseDispatchClaim(claim);
         }
     }
 
-    private DeliveryResult reconcileAndResume(Entry entry, FencedDestinationPort fencedDestination,
-                                               DeliveryOperationStore.DispatchClaim initialClaim) {
+    private DeliveryResult reconcile(Entry entry, FencedDestinationPort fencedDestination,
+                                     DeliveryOperationStore.DispatchClaim initialClaim, boolean resume) {
         DeliveryOperationStore.DispatchClaim claim = renew(initialClaim);
         if (claim == null) return refreshEntry(entry);
         FencedReconciliation reconciliation;
@@ -358,6 +367,10 @@ public final class MediaDeliveryEngine {
             }
             return setResultOrReadback(entry,
                     confirmOrUnknown(entry.request, finalReceipt.receipt(), reconciliation.nextOffset()), claim);
+        }
+        if (!resume) {
+            return setResultOrReadback(entry,
+                    result(entry.request, Status.OUTCOME_UNKNOWN, reconciledOffset, null), claim);
         }
         TransferAuthorization grant;
         try { grant = authorization.authorize(entry.request); validateScope(grant, entry.request); }

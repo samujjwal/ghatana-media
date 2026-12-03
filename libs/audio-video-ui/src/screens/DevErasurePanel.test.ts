@@ -62,6 +62,19 @@ describe("DevErasurePanel", () => {
     expect(p.erase).not.toHaveBeenCalled();
   });
 
+  it("does not allow confirmation when two preview rows identify the same artifact", async () => {
+    const original = planBody();
+    const duplicated = { ...original, artifacts: [...original.artifacts.slice(0, 3), node("cap", "RENDER", 4, ["tr"])] };
+    const p = port({ plan: vi.fn(() => Promise.resolve({ status: 200, body: duplicated })) });
+    render(React.createElement(DevErasurePanel, { erasure: p }));
+    fireEvent.change(screen.getByLabelText("Root artifact ID"), { target: { value: "root" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review tree" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("INVALID_RESPONSE");
+    expect(screen.queryByRole("button", { name: "Erase this tree…" })).toBeNull();
+    expect(p.erase).not.toHaveBeenCalled();
+  });
+
   it("requires an explicit confirmation: the checkbox and the typed root id both gate the erase, and Escape cancels", async () => {
     const p = await review();
     const open = screen.getByRole("button", { name: "Erase this tree…" });
@@ -128,6 +141,25 @@ describe("DevErasurePanel", () => {
     expect(screen.getByRole("status").textContent).toContain("Erasure is blocked until it is released");
   });
 
+  it("requires a fresh tree before enabling erasure after a hold placement", async () => {
+    const p = await review();
+    const blocked = planBody({ erasable: false, blockingHolds: [holdBody()] });
+    p.plan.mockRejectedValueOnce(new DevErasureHostError("OUTCOME_UNKNOWN", 0, "no response"))
+      .mockResolvedValueOnce({ status: 200, body: blocked });
+    fireEvent.click(screen.getByRole("button", { name: "Erase this tree…" }));
+    fireEvent.change(screen.getByLabelText(/Reason for a new legal hold/u), { target: { value: "TEST litigation hold" } });
+    fireEvent.click(screen.getByRole("button", { name: "Place legal hold" }));
+    await screen.findByRole("alert");
+    expect(p.placeHold).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("table", { name: "Artifacts that will be erased" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Erase this tree…" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Review tree" }));
+    await screen.findByRole("list", { name: "Active legal holds" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect((screen.getByRole("button", { name: "Erase this tree…" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("a refused erase shows the typed reason, keeps the same erasure identity for the retry and never shows a receipt", async () => {
     const erase = vi.fn()
       .mockRejectedValueOnce(new DevErasureHostError("OUTCOME_UNKNOWN", 0, "no response"))
@@ -151,8 +183,8 @@ describe("DevErasurePanel", () => {
     expect(erase.mock.calls[0]![0].erasureId).toBe(erase.mock.calls[1]![0].erasureId);
   });
 
-  it.each([{ erasureId: "other" }, { rootArtifactId: "other" }])(
-    "keeps a mismatched erase receipt unknown and reconciles the same request (%j)",
+  it.each([{ erasureId: "other" }, { rootArtifactId: "other" }, { completedAt: null }])(
+    "keeps an unverified erase receipt unknown and reconciles the same request (%j)",
     async (mismatch) => {
       const erase = vi.fn()
         .mockResolvedValueOnce({ status: 201, body: receiptBody(mismatch) })
@@ -224,7 +256,22 @@ describe("erasure view parsing", () => {
     expect(() => parseErasureReceiptView({ ...receiptBody(), totalRemoved: 99 })).toThrow(/total/u);
     expect(() => parseErasureReceiptView({ ...receiptBody(), items: [{ kind: "RENDER", count: 1, digests: ["not-a-digest"] }], totalRemoved: 1 })).toThrow(/digest/u);
     expect(() => parseErasureReceiptView({ ...receiptBody(), scope: "x" })).toThrow(/DEV_ONLY/u);
-    expect(parseErasureReceiptView(receiptBody({ phase: "OBJECTS_ERASED", complete: true })).complete).toBe(false);
+  });
+
+  it("requires consistent completion evidence and preserves a valid intermediate receipt", () => {
+    expect(parseErasureReceiptView(receiptBody({ phase: "OBJECTS_ERASED", complete: false, completedAt: null })))
+      .toMatchObject({ phase: "OBJECTS_ERASED", complete: false, completedAt: null });
+    for (const mismatch of [
+      { phase: "OBJECTS_ERASED", complete: true, completedAt: null },
+      { phase: "OBJECTS_ERASED", complete: false },
+      { complete: false },
+      { completedAt: null },
+      { completedAt: "unavailable" },
+      { completedAt: "2026-11-14T09:59:59Z" },
+      { requestedAt: "unavailable" },
+    ]) {
+      expect(() => parseErasureReceiptView(receiptBody(mismatch))).toThrow(/completion disagrees/u);
+    }
   });
 
   it("requires a released hold to name who released it", () => {

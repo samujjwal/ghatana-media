@@ -4,6 +4,7 @@
  * Non-goals: production/API admission, atomicity, cancellation, retries, or cross-item references.
  * Every item is dispatched through the existing single-command `job submit` path.
  */
+import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { TextDecoder } from 'node:util';
 
@@ -226,7 +227,8 @@ export async function readBatchFileBytes(path: string): Promise<Buffer> {
   }
   let handle;
   try {
-    handle = await open(path, 'r');
+    // Open without waiting for a writer if the path resolves to a FIFO.
+    handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch {
     fail('BATCH_FILE_INVALID', 'Batch file could not be opened.');
   }

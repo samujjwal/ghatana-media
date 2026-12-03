@@ -1,6 +1,8 @@
 import { DevProviderCatalogHostError } from "@audio-video/ui/screens";
 import type { DevProviderCatalogPort, DevProviderCatalogHostResponse } from "@audio-video/ui/screens";
 
+const CATALOG_READ_TIMEOUT_MS = 5_000;
+
 /**
  * Loopback fetch adapter for the DEV_ONLY provider catalog. The token is read from page memory per call and never
  * stored. A 200 resolves with the exact status and body; every other outcome rejects with a typed
@@ -9,6 +11,7 @@ import type { DevProviderCatalogPort, DevProviderCatalogHostResponse } from "@au
 export function createDevProviderCatalogClient(options: {
   readonly origin: string;
   readonly bearerToken: () => string;
+  readonly connectionSignal: AbortSignal;
   readonly fetch?: typeof fetch;
 }): DevProviderCatalogPort {
   const fetcher = options.fetch ?? fetch;
@@ -16,17 +19,24 @@ export function createDevProviderCatalogClient(options: {
     async get(): Promise<DevProviderCatalogHostResponse> {
       const token = options.bearerToken();
       if (!token || token.startsWith("Bearer ")) throw new DevProviderCatalogHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
+      const timeout = AbortSignal.timeout(CATALOG_READ_TIMEOUT_MS);
+      const signal = AbortSignal.any([options.connectionSignal, timeout]);
       let response: Response;
       try {
         response = await fetcher.call(globalThis, `${options.origin}/dev/v1/providers/catalog`, {
-          method: "GET", credentials: "omit", redirect: "error", cache: "no-store",
+          method: "GET", credentials: "omit", redirect: "error", cache: "no-store", signal,
           headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
         });
       } catch {
-        throw new DevProviderCatalogHostError("TRANSPORT_ERROR", 0, "The local Media host did not return a response.");
+        throw new DevProviderCatalogHostError("TRANSPORT_ERROR", 0, timeout.aborted
+          ? "The catalog read timed out." : "The local Media host did not return a response.");
       }
       let parsed: unknown;
       try { parsed = await response.json(); } catch {
+        if (signal.aborted) {
+          throw new DevProviderCatalogHostError("TRANSPORT_ERROR", 0, timeout.aborted
+            ? "The catalog read timed out." : "The catalog read was cancelled.");
+        }
         throw new DevProviderCatalogHostError("INVALID_RESPONSE", response.status, "The host returned an unreadable response.");
       }
       if (response.ok) return { status: response.status, body: parsed };

@@ -26,7 +26,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
@@ -65,7 +64,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
 
     /** ServiceLoader composition: absent an installed Shared PolicyEngine the authority fails closed. */
     public PostgresqlMediaSourceAuthorizationAuthority() {
-        this(MediaAwsPostgresqlRuntimeState.acquire(), discoverPolicyEngine());
+        this(MediaAwsPostgresqlRuntimeState.acquire(), PostgresqlMediaNativeLifecyclePolicy.discoverPolicyEngine());
     }
 
     public PostgresqlMediaSourceAuthorizationAuthority(PolicyEngine policyEngine) {
@@ -76,15 +75,6 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             MediaAwsPostgresqlRuntimeState state, PolicyEngine policyEngine) {
         this.state = state;
         this.policyEngine = policyEngine;
-    }
-
-    private static PolicyEngine discoverPolicyEngine() {
-        for (PolicyEngine candidate : ServiceLoader.load(PolicyEngine.class)) {
-            try {
-                if (candidate != null && candidate.isOpen()) return candidate;
-            } catch (RuntimeException unavailable) { }
-        }
-        return null;
     }
 
     @Override public String authorityId() { return AUTHORITY_ID; }
@@ -136,26 +126,11 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             return decision(MediaSourceAuthorizationContracts.Status.DENIED);
         }
         try {
-            Instant now = Instant.now();
-            DecisionRow decision = readDecisionForUpdate(request.tenantId(), expectedEvidence.decisionId());
-            if (decision == null) return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
-            if (decision.revokedAt != null) return decision(MediaSourceAuthorizationContracts.Status.REVOKED);
-            if (!decision.expiresAt.isAfter(now)) return decision(MediaSourceAuthorizationContracts.Status.STALE);
-            SourceRecord record = readRecord(request.tenantId(), request.artifactId(),
-                    request.sourceVersionId());
-            if (record == null) return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
-            if (record.revoked() || record.revocationEpoch() != expectedEvidence.revocationEpoch()) {
-                return decision(MediaSourceAuthorizationContracts.Status.REVOKED);
+            var initial = readCurrentEvidence(request, expectedEvidence);
+            if (initial.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+                return decision(initial.status());
             }
-            if (record.expiredAt(now)) return decision(MediaSourceAuthorizationContracts.Status.STALE);
-            if (scopeStatus(record, request, now) != MediaSourceAuthorizationContracts.Status.ALLOWED
-                    || !decision.matches(request, expectedEvidence, record)) {
-                return decision(MediaSourceAuthorizationContracts.Status.DENIED);
-            }
-            MediaSourceAuthorizationContracts.Status consent = currentConsentStatus(record, request, now);
-            if (consent != MediaSourceAuthorizationContracts.Status.ALLOWED) return decision(consent);
-
-            PolicyEvaluationRequest evaluation = policyEvaluationRequest(request, record, authenticated);
+            PolicyEvaluationRequest evaluation = policyEvaluationRequest(request, initial.source(), authenticated);
             PolicyDecisionRecord policy = evaluatePolicy(evaluation);
             if (policy == null) return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
             if (policy.outcome() == PolicyDecisionOutcome.DENY) {
@@ -164,12 +139,112 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             if (!authoritativeAllow(policy, authenticated, evaluation)) {
                 return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
             }
+            // Shared evaluation can take time. A durable revocation or expiry observed while it
+            // was in flight takes precedence over that evaluation's ALLOW.
+            var current = readCurrentEvidence(request, expectedEvidence);
+            if (current.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+                return decision(current.status());
+            }
+            if (!initial.source().equals(current.source())) {
+                return decision(MediaSourceAuthorizationContracts.Status.STALE);
+            }
             return new MediaSourceAuthorizationContracts.Decision(
                     MediaSourceAuthorizationContracts.Status.ALLOWED,
-                    canonicalEvidence(request, record, decision));
+                    canonicalEvidence(request, current.source(), current.decision()));
         } catch (IllegalStateException unavailable) {
             return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
         }
+    }
+
+    /** Holds this provider's source and issued decision locks through the caller's recorder publication commit. */
+    static Instant lockRecorderSourceEpoch(
+            Connection connection, String principalId, SourceRightsDecisionRef evidence) throws SQLException {
+        if (!AUTHORITY_ID.equals(evidence.authorityId())) return Instant.MAX;
+
+        if (!evidence.verifiedAt().equals(Instant.ofEpochMilli(evidence.verifiedAt().toEpochMilli()))
+                || !evidence.expiresAt().equals(Instant.ofEpochMilli(evidence.expiresAt().toEpochMilli()))) {
+            throw new IllegalStateException("recorder source decision timestamps differ from provider precision");
+        }
+
+        var exact = evidence.exactSourceArtifactVersionRef();
+        long sourceExpiry;
+        String owner;
+        // Source revocation locks the source row before updating its issued decision rows.
+        try (PreparedStatement readSource = connection.prepareStatement("""
+                SELECT source.source_owner_id,source.expires_at
+                  FROM media_source_records source
+                  JOIN media_artifacts artifact
+                    ON artifact.tenant_id=source.tenant_id AND artifact.artifact_id=source.artifact_id
+                   AND artifact.version_id=source.source_version AND artifact.sha256=source.source_sha256
+                 WHERE source.tenant_id=? AND source.artifact_id=? AND source.source_version=?
+                   AND source.principal_id=? AND source.revocation_epoch=? AND source.revoked_at IS NULL
+                   AND artifact.principal_id=source.principal_id
+                 FOR UPDATE OF source
+                """)) {
+            readSource.setString(1, exact.tenantId());
+            readSource.setString(2, exact.artifactId());
+            readSource.setString(3, exact.versionId());
+            readSource.setString(4, principalId);
+            readSource.setLong(5, evidence.revocationEpoch());
+            try (ResultSet row = readSource.executeQuery()) {
+                if (!row.next()) throw new IllegalStateException("recorder source epoch is absent or no longer current");
+                owner = row.getString(1);
+                sourceExpiry = row.getLong(2);
+            }
+        }
+        try (PreparedStatement readDecision = connection.prepareStatement("""
+                SELECT decision_id
+                  FROM media_source_rights_decisions
+                 WHERE tenant_id=? AND decision_id=? AND artifact_id=? AND source_version=?
+                   AND principal_id=? AND source_owner_id=? AND operation=? AND purpose=? AND revocation_epoch=?
+                   AND decided_at=? AND expires_at=? AND revoked_at IS NULL
+                 FOR UPDATE
+                """)) {
+            readDecision.setString(1, exact.tenantId());
+            readDecision.setString(2, evidence.decisionId());
+            readDecision.setString(3, exact.artifactId());
+            readDecision.setString(4, exact.versionId());
+            readDecision.setString(5, principalId);
+            readDecision.setString(6, owner);
+            readDecision.setString(7, RenderSubmissionSnapshot.OPERATION_REF);
+            readDecision.setString(8, evidence.purpose());
+            readDecision.setLong(9, evidence.revocationEpoch());
+            readDecision.setLong(10, evidence.verifiedAt().toEpochMilli());
+            readDecision.setLong(11, evidence.expiresAt().toEpochMilli());
+            try (ResultSet row = readDecision.executeQuery()) {
+                if (!row.next()) throw new IllegalStateException("recorder source decision is absent or no longer current");
+            }
+        }
+        return Instant.ofEpochMilli(sourceExpiry);
+    }
+
+    private record CurrentEvidence(MediaSourceAuthorizationContracts.Status status, SourceRecord source,
+                                   DecisionRow decision) {
+        CurrentEvidence(MediaSourceAuthorizationContracts.Status status) { this(status, null, null); }
+    }
+
+    private CurrentEvidence readCurrentEvidence(MediaSourceAuthorizationContracts.Request request,
+                                                MediaSourceAuthorizationContracts.Evidence expected) {
+        DecisionRow row = readDecisionForUpdate(request.tenantId(), expected.decisionId());
+        if (row == null) return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        SourceRecord source = readRecord(request.tenantId(), request.artifactId(), request.sourceVersionId());
+        if (source == null) return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        if (!row.matchesIssuedContext(request, expected) || !row.matchesSource(request, expected, source)) {
+            return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        if (row.revokedAt() != null || source.revoked() || source.revocationEpoch() != row.revocationEpoch()) {
+            return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.REVOKED);
+        }
+        Instant now = Instant.now();
+        if (!row.expiresAt().isAfter(now) || source.expiredAt(now)) {
+            return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.STALE);
+        }
+        if (scopeStatus(source, request, now) != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+            return new CurrentEvidence(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        var consent = currentConsentStatus(source, request, now);
+        return consent == MediaSourceAuthorizationContracts.Status.ALLOWED
+                ? new CurrentEvidence(consent, source, row) : new CurrentEvidence(consent);
     }
 
     @Override
@@ -223,7 +298,41 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
     }
 
     /** Reads the registered source scope and current revocation for one immutable source version. */
+    /** Locks the exact current source, issued decision and any consent through the caller's commit. */
+    Instant lockCurrentEvidence(Connection connection, MediaSourceAuthorizationContracts.Request request,
+                                MediaSourceAuthorizationContracts.Evidence evidence) throws SQLException {
+        if (connection.getAutoCommit()) {
+            throw new IllegalArgumentException("Source evidence requires a caller-owned transaction");
+        }
+        SourceRecord source = readRecord(connection, request.tenantId(), request.artifactId(),
+                request.sourceVersionId(), true);
+        DecisionRow decision = readDecisionForUpdate(connection, request.tenantId(), evidence.decisionId());
+        Instant now = Instant.now();
+        if (source == null || decision == null || decision.revokedAt() != null
+                || decision.decidedAt().isAfter(now) || !decision.expiresAt().isAfter(now)
+                || scopeStatus(source, request, now) != MediaSourceAuthorizationContracts.Status.ALLOWED
+                || !decision.matches(request, evidence, source)
+                || currentConsentStatus(connection, source, request, now, true)
+                        != MediaSourceAuthorizationContracts.Status.ALLOWED) {
+            throw new SecurityException("Exact source evidence is unavailable or no longer current");
+        }
+        Instant expiresAt = source.expiresAt().isBefore(decision.expiresAt()) ? source.expiresAt() : decision.expiresAt();
+        if (!expiresAt.isAfter(Instant.now())) {
+            throw new SecurityException("Exact source evidence expired during commit revalidation");
+        }
+        return expiresAt;
+    }
+
     private SourceRecord readRecord(String tenantId, String artifactId, String sourceVersion) {
+        try (Connection connection = state.connection()) {
+            return readRecord(connection, tenantId, artifactId, sourceVersion, false);
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Media source record read is unavailable", failure);
+        }
+    }
+
+    private static SourceRecord readRecord(Connection connection, String tenantId, String artifactId,
+                                           String sourceVersion, boolean lock) throws SQLException {
         String sql = """
                 SELECT source_sha256,principal_id,source_owner_id,source_kind,human_consent_disposition,
                        consent_decision_id,allowed_operations_csv,allowed_purposes_csv,allowed_regions_csv,
@@ -231,9 +340,8 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                        registered_by,registered_at,expires_at,revocation_epoch,revoked_at
                   FROM media_source_records
                  WHERE tenant_id=? AND artifact_id=? AND source_version=?
-                """;
-        try (Connection connection = state.connection();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
+                """ + (lock ? " FOR UPDATE" : "");
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, tenantId);
             statement.setString(2, artifactId);
             statement.setString(3, sourceVersion);
@@ -241,8 +349,6 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 if (!row.next()) return null;
                 return PostgresqlMediaSourceRightsAdministration.readRecord(row, tenantId, artifactId, sourceVersion);
             }
-        } catch (SQLException failure) {
-            throw new IllegalStateException("Media source record read is unavailable", failure);
         }
     }
 
@@ -354,27 +460,11 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
             try {
-                SourceRecord current;
-                try (PreparedStatement select = connection.prepareStatement("""
-                        SELECT source_sha256,principal_id,source_owner_id,source_kind,
-                               human_consent_disposition,consent_decision_id,allowed_operations_csv,
-                               allowed_purposes_csv,allowed_regions_csv,allowed_provider_retentions_csv,
-                               source_clock_evidence_ref,provenance_ref,registered_by,registered_at,
-                               expires_at,revocation_epoch,revoked_at
-                          FROM media_source_records
-                         WHERE tenant_id=? AND artifact_id=? AND source_version=? FOR UPDATE
-                        """)) {
-                    select.setString(1, request.tenantId());
-                    select.setString(2, request.artifactId());
-                    select.setString(3, request.sourceVersionId());
-                    try (ResultSet row = select.executeQuery()) {
-                        if (!row.next()) {
-                            connection.rollback();
-                            return decision(MediaSourceAuthorizationContracts.Status.DENIED);
-                        }
-                        current = PostgresqlMediaSourceRightsAdministration.readRecord(
-                                row, request.tenantId(), request.artifactId(), request.sourceVersionId());
-                    }
+                SourceRecord current = readRecord(connection, request.tenantId(), request.artifactId(),
+                        request.sourceVersionId(), true);
+                if (current == null) {
+                    connection.rollback();
+                    return decision(MediaSourceAuthorizationContracts.Status.DENIED);
                 }
                 if (current.revocationEpoch() != observed.revocationEpoch() || current.revoked()) {
                     connection.rollback();
@@ -467,6 +557,12 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 MediaSourceAuthorizationContracts.Request request,
                 MediaSourceAuthorizationContracts.Evidence evidence,
                 SourceRecord record) {
+            return matchesIssuedContext(request, evidence) && matchesSource(request, evidence, record)
+                    && revocationEpoch == record.revocationEpoch();
+        }
+
+        boolean matchesIssuedContext(MediaSourceAuthorizationContracts.Request request,
+                                     MediaSourceAuthorizationContracts.Evidence evidence) {
             return artifactId.equals(request.artifactId())
                     && sourceVersion.equals(request.sourceVersionId())
                     && principalId.equals(request.principalId())
@@ -483,22 +579,25 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                     && request.tenantId().equals(evidence.tenantId())
                     && sourceOwnerId.equals(evidence.sourceOwnerId())
                     && evidence.matches(request)
-                    && record.sourceVersion().equals(sourceVersion)
+                    && policyDecisionId.equals(evidence.policyDecisionId())
+                    && policyVersion.equals(evidence.policyVersion())
+                    && revocationEpoch == evidence.revocationEpoch()
+                    && decidedAt.equals(evidence.verifiedAt())
+                    && expiresAt.equals(evidence.expiresAt());
+        }
+
+        boolean matchesSource(MediaSourceAuthorizationContracts.Request request,
+                              MediaSourceAuthorizationContracts.Evidence evidence, SourceRecord record) {
+            return record.sourceVersion().equals(sourceVersion)
                     && record.sourceSha256().equals(request.sourceSha256())
                     && sourceOwnerId.equals(record.sourceOwnerId())
                     && evidence.allowedOperations().equals(record.allowedOperations())
                     && evidence.allowedRegions().equals(record.allowedRegions())
                     && evidence.allowedProviderRetentions().equals(record.allowedProviderRetentions())
-                    && policyDecisionId.equals(evidence.policyDecisionId())
-                    && policyVersion.equals(evidence.policyVersion())
                     && evidence.sourceKind() == record.sourceKind()
                     && evidence.humanConsentDisposition() == record.humanConsentDisposition()
                     && evidence.consentDecisionId().equals(record.consentDecisionId())
-                    && evidence.sourceClockEvidenceRef().equals(record.sourceClockEvidenceRef())
-                    && revocationEpoch == evidence.revocationEpoch()
-                    && revocationEpoch == record.revocationEpoch()
-                    && decidedAt.equals(evidence.verifiedAt())
-                    && expiresAt.equals(evidence.expiresAt());
+                    && evidence.sourceClockEvidenceRef().equals(record.sourceClockEvidenceRef());
         }
     }
 
@@ -534,8 +633,16 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
     }
 
     private DecisionRow readDecisionForUpdate(String tenantId, String decisionId) {
-        try (Connection connection = state.connection();
-             PreparedStatement statement = connection.prepareStatement("""
+        try (Connection connection = state.connection()) {
+            return readDecisionForUpdate(connection, tenantId, decisionId);
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Media source-rights decision read is unavailable", failure);
+        }
+    }
+
+    private static DecisionRow readDecisionForUpdate(Connection connection, String tenantId, String decisionId)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("""
                      SELECT decision_id,artifact_id,source_version,principal_id,source_owner_id,
                             operation,purpose,provider_id,provider_version,processing_boundary,
                             processing_region,provider_retention,policy_decision_id,policy_version,
@@ -564,8 +671,6 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                         Instant.ofEpochMilli(row.getLong("expires_at")),
                         revokedAt);
             }
-        } catch (SQLException failure) {
-            throw new IllegalStateException("Media source-rights decision read is unavailable", failure);
         }
     }
 

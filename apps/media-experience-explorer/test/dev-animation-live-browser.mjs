@@ -391,6 +391,26 @@ try {
     .map((element) => element.id || element.textContent?.trim()));
   assert.deepEqual(smallTargets, [], "touch targets are at least 40px tall");
 
+  // A valid digest for the stored JSON cannot verify a contradictory frame report.
+  await page.route(`**${renderPath}`, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const frames = body.manifest.frames.map((frame, index) => index === 0 ? { ...frame, ptsTicks: frame.ptsTicks + 1 } : frame);
+    await route.fulfill({ response, json: { ...body, manifest: { ...body.manifest, frames } } });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Reopen render", exact: true }).click();
+  await result.getByText(/Reopened\./u).waitFor();
+  const manifestView = result.getByRole("region", { name: "Registered frame manifest" });
+  await manifestView.getByRole("button", { name: /^Load the frame manifest/u }).click();
+  await manifestView.getByRole("alert").filter({ hasText: "MANIFEST_REPORT_MISMATCH" }).waitFor();
+  assert.equal(await manifestView.getByRole("link", { name: "Download verified frame manifest" }).count(), 0);
+  assert.equal(await manifestView.locator("[data-frame-table]").count(), 0);
+
+  await page.getByRole("button", { name: "Reopen render", exact: true }).click();
+  await result.getByText(/Reopened\./u).waitFor();
+  await manifestView.getByRole("button", { name: /^Load the frame manifest/u }).click();
+  await manifestView.getByRole("link", { name: "Download verified frame manifest" }).waitFor();
+
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
   assert.deepEqual(consoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}`);
   const renderBodies = apiRequests.filter((entry) => entry.method === "POST" && entry.path === "/dev/v1/animations/renders").map((entry) => JSON.parse(entry.body));
@@ -407,7 +427,7 @@ try {
   assert.equal(independent.status, 200);
   assert.equal(sha256Of(Buffer.from(await independent.arrayBuffer())), created.video.sha256);
   process.stdout.write(`${JSON.stringify({
-    event: "animated", renderId: created.renderId, videoId: created.video.artifactId, videoSha256: created.video.sha256,
+    event: "animated", renderId: created.renderId, videoId: created.video.artifactId, videoVersion: created.video.artifactVersionId, videoSha256: created.video.sha256,
     frameSetSha256: created.manifest.frameSetSha256, playbackDurationSeconds: playback.duration, playbackAdvancedSeconds: playback.advanced,
     videoWidth: playback.width, videoHeight: playback.height, seeks, requestIds: renderBodies.map((body) => body.requestId),
   })}\n`);

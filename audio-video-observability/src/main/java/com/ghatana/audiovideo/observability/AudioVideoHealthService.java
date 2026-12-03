@@ -82,6 +82,15 @@ public class AudioVideoHealthService extends HealthGrpc.HealthImplBase implement
         this(serviceName, metricsCollector, Set.of(), DEFAULT_CHECK_TIMEOUT);
     }
 
+    /** Registers the required probes before publishing the readiness lifecycle to a server. */
+    public static AudioVideoHealthService withRequiredChecks(
+            String serviceName, MetricsCollector metricsCollector, Map<String, Supplier<Boolean>> requiredProbes) {
+        Map<String, Supplier<Boolean>> probes = Map.copyOf(requiredProbes);
+        AudioVideoHealthService readiness = new AudioVideoHealthService(serviceName, metricsCollector, probes.keySet());
+        probes.forEach(readiness::registerCheck);
+        return readiness;
+    }
+
     /**
      * Construct health readiness with an explicit set of checks that must be registered before
      * the service may be marked ready.

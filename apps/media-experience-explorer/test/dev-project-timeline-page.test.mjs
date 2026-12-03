@@ -52,7 +52,7 @@ test("DEV_ONLY page exposes the local project/timeline lifecycle and accessible 
   assert.match(source, /const title = projectTitleInput\.value;/u);
   assert.match(source, /\[\.\.\.title\]\.length > 200/u);
   assert.doesNotMatch(html, /id="project-title"[^>]*maxlength=/u);
-  assert.match(source, /let createAcknowledged = false;[\s\S]*?createAcknowledged = true;[\s\S]*?unresolvedProjectCreate = createAcknowledged \|\| \(error instanceof MediaDevProjectTimelineError/u);
+  assert.match(source, /let createAcknowledged = false;[\s\S]*?createAcknowledged = true;[\s\S]*?unresolvedProjectCreate = reconcilingUnknownCreate \|\| createAcknowledged \|\| \(error instanceof MediaDevProjectTimelineError/u);
   assert.match(source, /Project creation was acknowledged, but its exact initial revision could not be reopened/u);
   assert.match(source, /Replay the exact saved request before starting another create/u);
   assert.match(workspace, /kind:\s*"restore"[\s\S]*?OUTCOME_UNKNOWN/u);
@@ -104,7 +104,7 @@ test("DEV_ONLY page wires exact render and review routes through a loopback, mem
   const adapter = await read("src/dev-project-outputs-client.ts");
   const panel = await read("../../libs/audio-video-ui/src/screens/DevProjectOutputsPanel.tsx")
     + await read("../../libs/audio-video-ui/src/screens/DevReviewSection.tsx");
-  assert.match(source, /createDevProjectOutputsClient\(\{ origin, bearerToken: \(\) => bearerToken \?\? "", principalId: context\?\.principalId \}\)/u);
+  assert.match(source, /createDevProjectOutputsClient\(\{\s*origin, bearerToken: \(\) => client === activeClient \? bearerToken \?\? "" : "", principalId: activeContext\.principalId,/u);
   assert.match(reactMount, /outputs:\s*detail\.outputs/u);
   for (const route of ["/renders`", "/renders/${seg(renderId)}`", "\"/dev/v1/reviews\"", "/comments`", "/decisions`", "/assignments`", "/revoke`"]) {
     assert.ok(adapter.includes(route), `adapter must call ${route}`);
@@ -141,7 +141,7 @@ test("DEV_ONLY page exports a render only through the receipt-gated export lane 
   assert.match(html, /id="open-project-form"/u);
   assert.ok(html.includes("Open existing project"));
   assert.match(source, /openProjectFromOwnerScope\(openProjectIdInput\.value\)/u);
-  assert.match(source, /openExistingProject\(client, context, projectId\)/u);
+  assert.match(source, /openExistingProject\(activeClient, activeContext, projectId\);\s+if \(client !== activeClient\) return;/u);
   assert.match(opener, /\.getProject\(projectId\)/u);
   assert.match(opener, /read\.project\.tenantId !== context\.tenantId/u);
 });

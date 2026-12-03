@@ -194,6 +194,22 @@ test('recorder WebVTT consumes exact caption identity and clocks through the exi
   assert.deepEqual(clockEvidence.sourceJoin, ['tenantId', 'sourceArtifactId', 'sourceArtifactVersionId', 'sourceContentSha256']);
   assert.deepEqual(clockEvidence.captionClockJoin, ['sourceClockId', 'ticksPerSecond', 'sourceDurationTicks']);
   assert.deepEqual(clockEvidence.requiredFacts, ['zero-origin', 'no-offset', 'no-discontinuities']);
+  const captureClock = clockEvidence.captureEncodedClockProjection;
+  assert.match(captureClock.captureOwnerEvidenceRef, /media\.recorder\.capture-source\/finalizationBinding$/u);
+  assert.deepEqual(captureClock.receiptJoin, [
+    'tenantId', 'captureFinalizationReceiptRef', 'artifactRegistrationReceiptRef',
+    'sourceArtifactId', 'sourceArtifactVersionId', 'sourceContentSha256',
+  ]);
+  assert.deepEqual(captureClock.clockJoin, ['encodedClockId', 'encodedTicksPerSecond', 'encodedDurationTicks']);
+  assert.deepEqual(captureClock.facts, {
+    encodedOriginTicks: 0, encodedInterval: '[0, encodedDurationTicks)', encodedOffsetTicks: 0,
+    encodedDiscontinuities: [], mappingExactness: 'EXACT',
+  });
+  assert.match(captureClock.authority, /The artifact owner resolves and verifies/u);
+  assert.match(captureClock.exactJoin, /must match the encoded clock tuple exactly/u);
+  assert.match(captureClock.currentness, /recheck existing source-read and caption-derivation authority/u);
+  assert.match(captureClock.refusal, /unresolved uncertainty, inexact mappings, and unavailable owner verification/u);
+  assert.equal(captureClock.runtimeAdmission, 'NOT_ADMITTED');
   assert.match(caption.operationBoundary, /consumes only an already registered exact version/u);
 
   const dispatch = caption.artifactRegistrationDispatch;

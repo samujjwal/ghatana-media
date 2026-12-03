@@ -526,6 +526,7 @@ public final class MediaDevAudioRestorationRuntime {
             throw invalid("input1.payload.declaredByteLength does not match the exact source artifact version");
         }
         String rightsEvidence = requireRights(tenantId, source);
+        requireWavMetadata(source);
         byte[] sourceBytes = readContent(tenantId, principalId, source);
         MediaDevAudioWav.Pcm pcm = decode(source, sourceBytes);
         NoiseRange range = request.parameters().noiseOnlyFrameRange();
@@ -795,8 +796,10 @@ public final class MediaDevAudioRestorationRuntime {
                     "no absolute FFmpeg path is configured for DEV_ONLY audio restoration", Map.of());
         }
         MediaArtifact source = exactVersion(tenantId, principalId, request.artifactId(), request.artifactVersionId());
-        MediaDevAudioWav.Pcm pcm = decode(tenantId, principalId, source);
         String rightsEvidence = requireRights(tenantId, source);
+        requireWavMetadata(source);
+        byte[] sourceBytes = readContent(tenantId, principalId, source);
+        MediaDevAudioWav.Pcm pcm = decode(source, sourceBytes);
         Map<String, Object> engine = engineIdentity();
         if (engine == null) {
             throw new AudioRefusedException(503, "AUDIO_ENGINE_UNAVAILABLE",
@@ -821,14 +824,14 @@ public final class MediaDevAudioRestorationRuntime {
                 + "available. No perceptual-quality, rights, approval or delivery claim; measure with a comparison.");
         return ledger.run(tenantId, principalId, LANE_RESTORE, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, outputs, LANE_RESTORE),
-                () -> produceRestoration(tenantId, principalId, request, source, pcm, filterGraph, lineage),
+                () -> produceRestoration(tenantId, principalId, request, source, sourceBytes, pcm, filterGraph, lineage),
                 output -> List.of(new OutputRef("restored", output.artifact().artifactId(), output.artifact().versionId())),
                 () -> new AudioRequestReusedException());
     }
 
     private AudioOutput produceRestoration(String tenantId, String principalId, RestoreRequest request, MediaArtifact source,
-                                           MediaDevAudioWav.Pcm pcm, String filterGraph, Map<String, Object> lineage) {
-        byte[] sourceBytes = readContent(tenantId, principalId, source);
+                                           byte[] sourceBytes, MediaDevAudioWav.Pcm pcm, String filterGraph,
+                                           Map<String, Object> lineage) {
         // The registered artifact is content-addressed per tenant (unique sha256+size), so the WAV carries its own
         // provenance comment (validated request id and source digest): a second request never collides with the first.
         String provenance = "ghatana-media DEV_ONLY audio restoration requestId=" + request.requestId() + " source=sha256:" + source.sha256();
@@ -922,21 +925,25 @@ public final class MediaDevAudioRestorationRuntime {
         MediaArtifact restored = exactVersion(tenantId, principalId, request.restored().artifactId(), request.restored().artifactVersionId());
         MediaArtifact reference = request.reference() == null ? null
                 : exactVersion(tenantId, principalId, request.reference().artifactId(), request.reference().artifactVersionId());
-        MediaDevAudioWav.Pcm sourcePcm = decode(tenantId, principalId, source);
-        MediaDevAudioWav.Pcm restoredPcm = decode(tenantId, principalId, restored);
-        MediaDevAudioWav.Pcm referencePcm = reference == null ? null : decode(tenantId, principalId, reference);
-        // The restored version must be a recorded restoration OF this source (lineage digest), never an arbitrary clip.
+        // Both the opaque source version and its digest must match the registered restoration lineage.
         if (!SCHEMA_RESTORATION.equals(restored.metadata().get("restorationSchema"))
                 || !(restored.metadata().get("source") instanceof Map<?, ?> lineageSource)
                 || !source.sha256().equals(lineageSource.get("sha256"))
-                || !source.artifactId().equals(lineageSource.get("artifactId"))) {
+                || !source.artifactId().equals(lineageSource.get("artifactId"))
+                || !source.versionId().equals(lineageSource.get("artifactVersionId"))) {
             throw new AudioRefusedException(422, "COMPARISON_LINEAGE_MISMATCH",
                     "the restored version is not a recorded restoration of the named source version", Map.of());
         }
-        requireSameShape(sourcePcm, restoredPcm, "source and restored");
-        if (referencePcm != null) requireSameShape(sourcePcm, referencePcm, "source and reference");
         String sourceRights = requireRights(tenantId, source);
         String referenceRights = reference == null ? null : requireRights(tenantId, reference);
+        requireWavMetadata(source);
+        requireWavMetadata(restored);
+        if (reference != null) requireWavMetadata(reference);
+        MediaDevAudioWav.Pcm sourcePcm = decode(tenantId, principalId, source);
+        MediaDevAudioWav.Pcm restoredPcm = decode(tenantId, principalId, restored);
+        MediaDevAudioWav.Pcm referencePcm = reference == null ? null : decode(tenantId, principalId, reference);
+        requireSameShape(sourcePcm, restoredPcm, "source and restored");
+        if (referencePcm != null) requireSameShape(sourcePcm, referencePcm, "source and reference");
 
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.audio.compare.v1", source.artifactId(),
                 source.versionId(), source.sha256(), restored.artifactId(), restored.versionId(),
@@ -1220,7 +1227,7 @@ public final class MediaDevAudioRestorationRuntime {
         return decode(artifact, readContent(tenantId, principalId, artifact));
     }
 
-    private MediaDevAudioWav.Pcm decode(MediaArtifact artifact, byte[] bytes) {
+    private static void requireWavMetadata(MediaArtifact artifact) {
         if (!WAV_TYPES.contains(artifact.contentType().toLowerCase(Locale.ROOT))) {
             throw new AudioRefusedException(422, "SOURCE_FORMAT_NOT_SUPPORTED",
                     "audio restoration requires an audio/wav (PCM16) artifact version", Map.of());
@@ -1229,6 +1236,9 @@ public final class MediaDevAudioRestorationRuntime {
             throw new AudioRefusedException(422, "AUDIO_LIMIT_EXCEEDED", "the audio exceeds the byte ceiling",
                     Map.of("maxBytes", MAX_SOURCE_BYTES));
         }
+    }
+
+    private static MediaDevAudioWav.Pcm decode(MediaArtifact artifact, byte[] bytes) {
         if (!MediaDevProjectRenderRuntime.sha256Hex(bytes).equals(artifact.sha256())) {
             throw new AudioRefusedException(502, "SOURCE_CONTENT_DIGEST_MISMATCH",
                     "the stored bytes do not match the registered digest; nothing was processed", Map.of());

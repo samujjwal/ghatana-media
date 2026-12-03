@@ -26,10 +26,11 @@ const catalog = (providers: unknown[] = [row()]): unknown => ({
 const port = (get: DevProviderCatalogPort["get"]): DevProviderCatalogPort => ({ get });
 
 describe("parseDevProviderCatalog", () => {
-  it("parses the host shape and keeps productionEligible false unless the host says true", () => {
-    const view = parseDevProviderCatalog(catalog([row(), row({ providerId: "kokoro", state: "UNAVAILABLE", reason: "WORKER_NOT_RUNNING", productionEligible: "yes" })]));
+  it("keeps production eligibility false and retains the outage diagnosis despite an inconsistent DEV flag", () => {
+    const view = parseDevProviderCatalog(catalog([row(), row({ providerId: "kokoro", state: "UNAVAILABLE", reason: "WORKER_NOT_RUNNING", productionEligible: true })]));
     expect(view.providers.map((p) => p.state)).toEqual(["READY", "UNAVAILABLE"]);
     expect(view.providers[1]!.productionEligible).toBe(false);
+    expect(view.providers[1]).toMatchObject({ state: "UNAVAILABLE", reason: "WORKER_NOT_RUNNING" });
     expect(view.providers[0]!.licenseSpdx).toBe("MIT");
     expect(view.providers[0]!.deviceReported).toBe(false);
   });
@@ -60,6 +61,28 @@ describe("parseDevProviderCatalog", () => {
 });
 
 describe("DevProviderStatusPanel", () => {
+  it("clears the previous host observation and ignores its late response after reconnect", async () => {
+    let finishRefresh!: (response: Awaited<ReturnType<DevProviderCatalogPort["get"]>>) => void;
+    const previous = port(vi.fn()
+      .mockResolvedValueOnce({ status: 200, body: catalog() })
+      .mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; })));
+    const current = port(vi.fn().mockResolvedValue({ status: 200, body: catalog([
+      row({ providerId: "kokoro", state: "UNAVAILABLE", reason: "WORKER_NOT_RUNNING" }),
+    ]) }));
+    const view = render(React.createElement(DevProviderStatusPanel, { catalog: previous, live: false }));
+    await screen.findByText("READY");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));
+
+    view.rerender(React.createElement(DevProviderStatusPanel, { catalog: current, live: false }));
+    expect(screen.queryByText("READY")).toBeNull();
+    await screen.findByText("UNAVAILABLE");
+    await act(async () => { finishRefresh({ status: 200, body: catalog() }); });
+
+    expect(current.get).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("READY")).toBeNull();
+    expect(screen.getByText("UNAVAILABLE")).toBeTruthy();
+  });
+
   it("shows state as text with reason, licence and device, and never shows production eligibility as yes", async () => {
     const get = vi.fn(() => Promise.resolve({ status: 200, body: catalog([
       row({ device: { kind: "GPU", reported: true, name: "Quadro RTX 5000" } }),
@@ -111,6 +134,46 @@ describe("DevProviderStatusPanel", () => {
     expect(get).toHaveBeenCalledTimes(2);
   });
 
+  it("marks manual observations stale at the host cache deadline, even without a failed refresh", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-14T12:00:02Z"));
+    const get = vi.fn(() => Promise.resolve({ status: 200, body: catalog() }));
+    render(React.createElement(DevProviderStatusPanel, { catalog: port(get), live: false }));
+    await act(async () => { await Promise.resolve(); });
+    const panel = screen.getByRole("region", { name: /Local providers/u });
+    expect(panel.getAttribute("data-stale")).toBe("false");
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_999); });
+    expect(panel.getAttribute("data-stale")).toBe("false");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(panel.getAttribute("data-stale")).toBe("true");
+    expect(screen.getByText(/last observation.*is stale/u)).toBeTruthy();
+    expect(get).toHaveBeenCalledTimes(1);
+
+    const checkedAt = new Date().toISOString();
+    get.mockResolvedValueOnce({ status: 200, body: {
+      ...(catalog([row({ lastCheckedAt: checkedAt })]) as object), checkedAt,
+    } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh now" })); });
+    expect(panel.getAttribute("data-stale")).toBe("false");
+  });
+
+  it("does not announce recovery from a READY row belonging to an older snapshot", async () => {
+    const unavailable = catalog([row({ state: "UNAVAILABLE", reason: "WORKER_NOT_RUNNING" })]);
+    const inconsistent = { ...(catalog() as object), checkedAt: "2026-11-14T12:01:00Z" };
+    const get = vi.fn()
+      .mockResolvedValueOnce({ status: 200, body: unavailable })
+      .mockResolvedValueOnce({ status: 200, body: inconsistent });
+    render(React.createElement(DevProviderStatusPanel, { catalog: port(get), live: false }));
+    await screen.findByText("UNAVAILABLE");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(/stale/u);
+    expect(screen.getByText("UNAVAILABLE")).toBeTruthy();
+    expect(screen.queryByText("READY")).toBeNull();
+    expect(screen.getByTestId("provider-announcement").textContent).not.toMatch(/changed.*to READY/u);
+  });
+
   it("keeps the last view but marks it stale when a refresh fails, and shows an unreadable catalog as not ready", async () => {
     let fail = false;
     const get = vi.fn(() => fail
@@ -131,6 +194,16 @@ describe("DevProviderStatusPanel", () => {
     expect(bad.textContent).toMatch(/INVALID_RESPONSE/u);
     expect(screen.queryByRole("table")).toBeNull();
     await waitFor(() => expect(screen.queryByText("READY")).toBeNull());
+  });
+
+  it.each([401, 403])("clears readiness when the host returns HTTP %s", async (status) => {
+    const get = vi.fn().mockResolvedValueOnce({ status: 200, body: catalog() })
+      .mockRejectedValueOnce(new DevProviderCatalogHostError("ACCESS_DENIED", status, "Provider access expired."));
+    render(React.createElement(DevProviderStatusPanel, { catalog: port(get), live: false }));
+    await screen.findByText("READY");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("ACCESS_DENIED");
+    expect(screen.queryByRole("table")).toBeNull();
   });
 
   it("does not start a second request while one is in flight", async () => {

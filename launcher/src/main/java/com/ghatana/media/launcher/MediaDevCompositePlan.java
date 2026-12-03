@@ -3,6 +3,7 @@ package com.ghatana.media.launcher;
 import com.ghatana.media.launcher.MediaDevSpeechRuntime.SpeechRefusedException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
+import com.ghatana.media.runtime.MediaTimebase;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
@@ -338,6 +339,19 @@ final class MediaDevCompositePlan {
     static double doubleSeconds(RationalTime time) {
         BigInteger[] fraction = fraction(time);
         return new BigDecimal(fraction[0]).divide(new BigDecimal(fraction[1]), 12, RoundingMode.HALF_EVEN).doubleValue();
+    }
+
+    /** First native PTS satisfying the exact boundary, without converting the authored clock to decimal time. */
+    static long firstSourceTickAtOrAfter(RationalTime time, MediaTimebase sourceClock, String path) {
+        BigInteger[] seconds = fraction(time);
+        BigInteger[] division = seconds[0].multiply(BigInteger.valueOf(sourceClock.numerator()))
+                .divideAndRemainder(seconds[1].multiply(BigInteger.valueOf(sourceClock.denominator())));
+        BigInteger boundary = division[1].signum() == 0 ? division[0] : division[0].add(BigInteger.ONE);
+        try {
+            return boundary.longValueExact();
+        } catch (ArithmeticException outOfRange) {
+            throw bad(path, "SOURCE_CLOCK_RANGE_EXCEEDED", "the boundary is outside the source PTS range");
+        }
     }
 
     /** Whole output frames of {@code time}; anything between frames is refused, never rounded. */

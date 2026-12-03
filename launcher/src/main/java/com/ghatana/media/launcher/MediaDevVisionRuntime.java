@@ -154,6 +154,14 @@ public final class MediaDevVisionRuntime {
         return rejected.status() >= 500 || rejected.status() == 401 || rejected.status() == 403;
     }
 
+    static RuntimeException sidecarOutage(LocalVisionSidecarClient.SidecarRejectedException rejected,
+                                          int framesCompleted, int framesPlanned) {
+        // Only an explicit credential refusal before any work proves that this call produced no inference.
+        if (rejected.status() < 500 && framesCompleted == 0) return new VisionUnavailableException(rejected);
+        return new MediaDevVisionTrackingRuntime.VisionOutcomeUnknownException(
+                framesCompleted, framesPlanned, rejected);
+    }
+
     public static final class VisionUnsupportedException extends IllegalArgumentException {
         private final String code;
         VisionUnsupportedException(String code, String message) { super(message); this.code = code; }
@@ -356,7 +364,7 @@ public final class MediaDevVisionRuntime {
         } catch (LocalVisionSidecarClient.SidecarUnavailableException unavailable) {
             throw sidecarOutage(unavailable, 0, 1);
         } catch (LocalVisionSidecarClient.SidecarRejectedException rejected) {
-            if (providerFailure(rejected)) throw new VisionUnavailableException(rejected);
+            if (providerFailure(rejected)) throw sidecarOutage(rejected, 0, 1);
             throw new VisionUnsupportedException("LOCAL_VISION_REJECTED",
                     "the local vision sidecar rejected the request (" + rejected.code() + ")");
         } catch (IllegalArgumentException invalid) {

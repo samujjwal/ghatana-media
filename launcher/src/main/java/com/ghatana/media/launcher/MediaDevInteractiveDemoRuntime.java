@@ -194,9 +194,8 @@ final class MediaDevInteractiveDemoRuntime {
             for (MediaDevDemoGraph.Choice choice : node.choices()) parts.add("  " + choice.id() + "|" + choice.label() + "|" + choice.to());
         }
         String fingerprint = MediaDevRequestLedger.fingerprint(SCHEMA, parts.toArray());
-        Resolution headline = resolutions.getFirst();
         return video.requestLedger().run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs, headline),
+                outputs -> replay(tenantId, principalId, outputs),
                 () -> produce(tenantId, principalId, request, resolved, resolutions),
                 result -> List.of(new OutputRef("package", result.artifact().artifactId(), result.artifact().versionId())),
                 MediaDevVideoRuntime.VideoRequestReusedException::new);
@@ -253,12 +252,11 @@ final class MediaDevInteractiveDemoRuntime {
 
     // ------------------------------------------------------------------ production
 
-    private MediaDevVideoRuntime.VideoResult replay(String tenantId, String principalId, List<OutputRef> outputs,
-                                                    Resolution headline) {
+    private MediaDevVideoRuntime.VideoResult replay(String tenantId, String principalId, List<OutputRef> outputs) {
         OutputRef ref = outputs.getFirst();
         return find(tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
-                .map(found -> new MediaDevVideoRuntime.VideoResult(found.artifact(), found.lineage(), true, headline))
+                .map(found -> admitStoredSources(tenantId, principalId, found))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }
 
@@ -452,7 +450,8 @@ final class MediaDevInteractiveDemoRuntime {
             }
         }
         BoundedProcessRunner.Result decoded = video.runProcess(List.of(video.ffmpegPath().toString(), "-nostdin",
-                "-hide_banner", "-v", "error", "-xerror", "-i", file.toString(), "-f", "null", "-"), dir, TOOL_TIMEOUT,
+                "-hide_banner", "-v", "error", "-xerror", "-i", file.toString(),
+                "-map", "0:v", "-map", "0:a?", "-f", "null", "-"), dir, TOOL_TIMEOUT,
                 4096, null, 0, "decode", BoundedProcessRunner.CancellationToken.NEVER);
         if (!decoded.succeeded()) {
             if (decoded.end() != BoundedProcessRunner.End.EXITED || decoded.exitCode() >= 128) {
@@ -525,10 +524,25 @@ final class MediaDevInteractiveDemoRuntime {
         try {
             Path staged = dir.resolve("bundle.json");
             video.stage(tenantId, principalId, found.get().artifact(), staged);
-            return Optional.of(zip(unbundle(Files.readAllBytes(staged))));
+            return Optional.of(verifiedZip(Files.readAllBytes(staged), found.get().lineage().get("package")));
         } finally {
             MediaDevVideoRuntime.deleteTree(dir);
         }
+    }
+
+    static byte[] verifiedZip(byte[] storedBundle, Object packageReceipt) throws IOException {
+        if (!(packageReceipt instanceof Map<?, ?> receipt)
+                || !(receipt.get("zipSha256") instanceof String sha256) || !sha256.matches("[0-9a-f]{64}")
+                || !(receipt.get("zipSizeBytes") instanceof Number size) || size.longValue() <= 0) {
+            throw refused(422, "DEMO_PACKAGE_INVALID", "the stored ZIP identity is unavailable", Map.of());
+        }
+        byte[] zip = zip(unbundle(storedBundle));
+        if (zip.length != size.longValue() || zip.length != size.doubleValue()
+                || !sha256.equals(MediaDevProjectRenderRuntime.sha256Hex(zip))) {
+            throw refused(422, "DEMO_PACKAGE_DIGEST_MISMATCH",
+                    "the rebuilt ZIP does not match the registered package identity", Map.of());
+        }
+        return zip;
     }
 
     /** Deterministic ZIP: sorted entries, fixed timestamps, no extra fields. */
@@ -575,21 +589,70 @@ final class MediaDevInteractiveDemoRuntime {
 
     /** Reopens a package for its owner; every named source is re-admitted (a revoked source refuses the readback). */
     Optional<MediaDevVideoRuntime.VideoResult> reopen(String tenantId, String principalId, String artifactId) {
-        Optional<MediaDevVideoRuntime.VideoResult> found = find(tenantId, principalId, artifactId);
-        if (found.isEmpty()) return found;
+        return find(tenantId, principalId, artifactId).map(found -> admitStoredSources(tenantId, principalId, found));
+    }
+
+    private MediaDevVideoRuntime.VideoResult admitStoredSources(
+            String tenantId, String principalId, MediaDevVideoRuntime.VideoResult found) {
         Resolution headline = null;
-        if (found.get().lineage().get("sources") instanceof List<?> sources) {
-            for (Object entry : sources) {
-                if (entry instanceof Map<?, ?> ref && ref.get("artifactId") instanceof String id
-                        && ref.get("artifactVersionId") instanceof String version) {
-                    String path = String.valueOf(ref.get("path"));
-                    Resolution resolution = admit(tenantId, exact(tenantId, principalId,
-                            new MediaDevVideoRuntime.SourceRef(id, version), path), path);
-                    if (headline == null) headline = resolution;
-                }
+        for (Map.Entry<String, Map<?, ?>> entry : storedSourceRefs(found.artifact()).entrySet()) {
+            String path = entry.getKey();
+            Map<?, ?> ref = entry.getValue();
+            if (!(ref.get("artifactId") instanceof String id) || id.isBlank()
+                    || !(ref.get("artifactVersionId") instanceof String version) || version.isBlank()) {
+                throw invalidLineage();
+            }
+            MediaArtifact source = exact(tenantId, principalId, new MediaDevVideoRuntime.SourceRef(id, version), path);
+            if (!sourceView(path, source).equals(ref)) throw invalidLineage();
+            Resolution resolution = admit(tenantId, source, path);
+            if (headline == null) headline = resolution;
+        }
+        return new MediaDevVideoRuntime.VideoResult(found.artifact(), found.lineage(), true, headline);
+    }
+
+    private static Map<String, Map<?, ?>> storedSourceRefs(MediaArtifact artifact) {
+        Map<String, Object> lineage = artifact.metadata();
+        if (!artifact.sha256().equals(lineage.get("resultSha256"))
+                || !(lineage.get("demo") instanceof Map<?, ?> demo)
+                || !(demo.get("nodes") instanceof List<?> nodes)
+                || nodes.isEmpty() || nodes.size() > MediaDevDemoGraph.MAX_NODES
+                || !(lineage.get("sources") instanceof List<?> sources) || sources.isEmpty() || sources.size() > nodes.size() * 2
+                || !Objects.equals(sources.getFirst(), lineage.get("parent"))) {
+            throw invalidLineage();
+        }
+        Map<String, Map<?, ?>> refs = new LinkedHashMap<>();
+        for (Object entry : sources) {
+            if (!(entry instanceof Map<?, ?> ref) || !(ref.get("path") instanceof String path)
+                    || refs.putIfAbsent(path, ref) != null) {
+                throw invalidLineage();
             }
         }
-        return Optional.of(new MediaDevVideoRuntime.VideoResult(found.get().artifact(), found.get().lineage(), true, headline));
+        int expected = 0;
+        for (int i = 0; i < nodes.size(); i++) {
+            if (!(nodes.get(i) instanceof Map<?, ?> node)) throw invalidLineage();
+            String path = "nodes[" + i + "]";
+            requireNodeSource(node.get("video"), refs.get(path + ".video"));
+            expected++;
+            if (node.get("captions") != null) {
+                requireNodeSource(node.get("captions"), refs.get(path + ".captions"));
+                expected++;
+            }
+        }
+        if (refs.size() != expected || !refs.keySet().iterator().next().equals("nodes[0].video")) throw invalidLineage();
+        return refs;
+    }
+
+    private static void requireNodeSource(Object nodeRef, Map<?, ?> sourceRef) {
+        if (!(nodeRef instanceof Map<?, ?> node) || sourceRef == null
+                || !Objects.equals(node.get("artifactId"), sourceRef.get("artifactId"))
+                || !Objects.equals(node.get("artifactVersionId"), sourceRef.get("artifactVersionId"))) {
+            throw invalidLineage();
+        }
+    }
+
+    private static MediaDevVideoRuntime.VideoRefusedException invalidLineage() {
+        return refused(422, "DEMO_PACKAGE_LINEAGE_INVALID",
+                "the package no longer binds the exact authored sources and registered bundle digest", Map.of());
     }
 
     private static MediaDevVideoRuntime.VideoRefusedException refused(int status, String code, String message,

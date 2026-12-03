@@ -25,6 +25,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -40,6 +41,8 @@ import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.read;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.send;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.data.Offset.offset;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 
 /**
  * J-19 DEV_ONLY bounded quality optimization over the real HTTP host, REAL FFmpeg/ffprobe encodes and the real artifact
@@ -83,6 +86,7 @@ class MediaDevQualityOptimizationHttpTest {
         final AtomicBoolean holdFirstEncode = new AtomicBoolean();
         final AtomicBoolean killNextEncode = new AtomicBoolean();
         final CountDownLatch encodeStarted = new CountDownLatch(1);
+        Runnable afterEncode = () -> { };
 
         @Override
         public BoundedProcessRunner.Result run(List<String> command, Path dir, Duration timeout, int maxStdout,
@@ -105,7 +109,9 @@ class MediaDevQualityOptimizationHttpTest {
                             16, 16, token, null, 0);
                 }
             }
-            return BoundedProcessRunner.run(command, dir, Map.of(), timeout, maxStdout, 8192, token, watched, watchedMax);
+            var result = BoundedProcessRunner.run(command, dir, Map.of(), timeout, maxStdout, 8192, token, watched, watchedMax);
+            if (command.contains("libx264") && result.succeeded()) afterEncode.run();
+            return result;
         }
     }
 
@@ -132,7 +138,9 @@ class MediaDevQualityOptimizationHttpTest {
 
     @Test
     void minBytesAtSsimSelectsAMeasuredAttemptAndUndoRestoresThePreviousHeadExactly() throws Exception {
-        MediaRuntime runtime = runtime();
+        Path root = Files.createTempDirectory("media-dev-quality-http-store-");
+        var store = spy(new LocalMediaRuntimeSupport.FileArtifactStore(root));
+        MediaRuntime runtime = runtime(root, store);
         Port port = new Port();
         HttpServer server = server(runtime, port);
         try {
@@ -239,7 +247,7 @@ class MediaDevQualityOptimizationHttpTest {
 
             // Undo restores the previous head EXACTLY: the very same artifact id and version, nothing copied.
             String undoPath = "/dev/v1/quality/lineages/lin-1/undo";
-            HttpResponse<String> stale = send(base, "POST", undoPath, undoBody("undo-stale", source.version().value()),
+            HttpResponse<String> stale = send(base, "POST", undoPath, undoBody("undo-stale", source.versionId()),
                     OWNER, PERMISSIONS);
             assertThat(stale.statusCode()).as(stale.body()).isEqualTo(409);
             assertThat(stale.body()).contains("LINEAGE_HEAD_MOVED");
@@ -249,7 +257,7 @@ class MediaDevQualityOptimizationHttpTest {
             assertThat(undone.statusCode()).as(undone.body()).isEqualTo(201);
             Map<String, Object> undoView = read(undone.body());
             assertThat(object(undoView.get("head"))).containsEntry("artifactId", source.artifactId())
-                    .containsEntry("artifactVersionId", source.version().value());
+                    .containsEntry("artifactVersionId", source.versionId());
             assertThat(object(undoView.get("undone"))).containsEntry("artifactVersionId", chosenVersion);
             assertThat(undoView).containsEntry("undoable", false).containsEntry("replayed", false);
             assertThat(artifactCount(runtime)).as("undo moves a pointer; it copies and deletes nothing")
@@ -257,7 +265,7 @@ class MediaDevQualityOptimizationHttpTest {
             assertThat(content(runtime, chosenId)).as("the undone version is kept, immutable").isNotEmpty();
             assertThat(send(base, "POST", undoPath, undoBody("undo-1", chosenVersion), OWNER, PERMISSIONS).statusCode())
                     .as("replay of the same undo").isEqualTo(200);
-            HttpResponse<String> nothing = send(base, "POST", undoPath, undoBody("undo-2", source.version().value()),
+            HttpResponse<String> nothing = send(base, "POST", undoPath, undoBody("undo-2", source.versionId()),
                     OWNER, PERMISSIONS);
             assertThat(nothing.statusCode()).as(nothing.body()).isEqualTo(409);
             assertThat(nothing.body()).contains("NOTHING_TO_UNDO");
@@ -265,7 +273,7 @@ class MediaDevQualityOptimizationHttpTest {
             assertThat(after.statusCode()).isEqualTo(200);
             Map<String, Object> afterView = read(after.body());
             assertThat(events(afterView)).extracting(e -> e.get("kind")).containsExactly("BASE", "APPLY", "UNDO");
-            assertThat(object(afterView.get("head"))).containsEntry("artifactVersionId", source.version().value());
+            assertThat(object(afterView.get("head"))).containsEntry("artifactVersionId", source.versionId());
             // The original replayed request still answers with its recorded result (undo does not rewrite history).
             assertThat(send(base, "POST", OPTIMIZATIONS, body("opt-1", "lin-1", source, minBytes("ssim", 0.90), 16, 40, 6),
                     OWNER, PERMISSIONS).statusCode()).isEqualTo(200);
@@ -290,6 +298,32 @@ class MediaDevQualityOptimizationHttpTest {
             assertThat(object(twinView.get("chosen")).get("sizeBytes")).isEqualTo(chosen.get("sizeBytes"));
             HttpResponse<String> reopenedReport = send(base, "GET", OPTIMIZATIONS + "/" + reportId, null, OWNER, PERMISSIONS);
             assertThat(read(reopenedReport.body())).containsEntry("reportSha256", view.get("reportSha256"));
+
+            MediaArtifact exactChosen = runtime.artifact(TENANT, OWNER, chosenId).orElseThrow();
+            var rebound = new MediaArtifact(exactChosen.tenantId(), exactChosen.principalId(), exactChosen.artifactId(),
+                    "rebound-version", exactChosen.fileName(), exactChosen.contentType(), exactChosen.sizeBytes(),
+                    exactChosen.sha256(), exactChosen.objectReference(), exactChosen.classification(),
+                    exactChosen.createdAt(), exactChosen.expiresAt(), exactChosen.metadata());
+            doReturn(Optional.of(rebound)).when(store).artifact(TENANT, chosenId);
+            int encodesBeforeReboundReplay = port.encodes.get();
+            HttpResponse<String> reboundReplay = send(base, "POST", OPTIMIZATIONS,
+                    body("opt-1", "lin-1", source, minBytes("ssim", 0.90), 16, 40, 6), OWNER, PERMISSIONS);
+            assertThat(reboundReplay.statusCode()).as(reboundReplay.body()).isEqualTo(409);
+            assertThat(reboundReplay.body()).contains("REQUEST_OUTPUT_UNAVAILABLE");
+            assertThat(port.encodes.get()).isEqualTo(encodesBeforeReboundReplay);
+
+            MediaArtifact registeredReport = runtime.artifact(TENANT, OWNER, reportId).orElseThrow();
+            var conflictingReportMetadata = new java.util.LinkedHashMap<>(registeredReport.metadata());
+            conflictingReportMetadata.put("reportSha256", "0".repeat(64));
+            var conflictingReport = new MediaArtifact(registeredReport.tenantId(), registeredReport.principalId(),
+                    registeredReport.artifactId(), registeredReport.versionId(), registeredReport.fileName(),
+                    registeredReport.contentType(), registeredReport.sizeBytes(), registeredReport.sha256(),
+                    registeredReport.objectReference(), registeredReport.classification(), registeredReport.createdAt(),
+                    registeredReport.expiresAt(), conflictingReportMetadata);
+            doReturn(Optional.of(conflictingReport)).when(store).artifact(TENANT, reportId);
+            var invalidReport = send(base, "GET", OPTIMIZATIONS + "/" + reportId, null, OWNER, PERMISSIONS);
+            assertThat(invalidReport.statusCode()).as(invalidReport.body()).isEqualTo(409);
+            assertThat(invalidReport.body()).contains("REQUEST_OUTPUT_UNAVAILABLE").doesNotContain("SELECTED");
         } finally {
             server.stop(0);
             runtime.close();
@@ -550,6 +584,31 @@ class MediaDevQualityOptimizationHttpTest {
     }
 
     @Test
+    void revocationAfterAnEncodeRefusesOutputAndHeadRegistration() throws Exception {
+        MediaRuntime runtime = runtime();
+        Port port = new Port();
+        port.afterEncode = () -> revoked.set(true);
+        HttpServer server = server(runtime, port);
+        try {
+            String base = base(server);
+            MediaArtifact source = upload(runtime, "source.mp4", "video/mp4", sourceBytes);
+            admitted.add(source.artifactId());
+            int baseline = artifactCount(runtime);
+            String request = body("revoke-during-encode", "lin-race", source, minBytes("ssim", 0.9), 24, 24, 1);
+            HttpResponse<String> refused = send(base, "POST", OPTIMIZATIONS, request, OWNER, PERMISSIONS);
+            assertThat(port.encodes).hasValue(1);
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+            assertThat(refused.body()).contains("RIGHTS_REVOKED");
+            assertThat(artifactCount(runtime)).isEqualTo(baseline);
+            assertThat(send(base, "GET", "/dev/v1/quality/lineages/lin-race", null, OWNER, PERMISSIONS).statusCode())
+                    .isEqualTo(404);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void aKilledEncodeIsAnUnknownOutcomeWithNothingRegisteredAndTheRetryRegistersExactlyOnce() throws Exception {
         MediaRuntime runtime = runtime();
         Port port = new Port();
@@ -599,11 +658,15 @@ class MediaDevQualityOptimizationHttpTest {
 
     private static MediaRuntime runtime() throws Exception {
         Path root = Files.createTempDirectory("media-dev-quality-http-store-");
+        return runtime(root, new LocalMediaRuntimeSupport.FileArtifactStore(root));
+    }
+
+    private static MediaRuntime runtime(Path root, LocalMediaRuntimeSupport.FileArtifactStore store) {
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 64L * 1024 * 1024, Duration.ofSeconds(2),
                         2, "", "", true, false, root, 0, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
                         MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT),
-                new LocalMediaRuntimeSupport.FileArtifactStore(root), new LocalMediaRuntimeSupport.JobStore(false),
+                store, new LocalMediaRuntimeSupport.JobStore(false),
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 List.of(new MediaDevProjectRenderHttpTest.NoEffectProvider()),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
@@ -650,7 +713,7 @@ class MediaDevQualityOptimizationHttpTest {
 
     private static String body(String requestId, String lineageId, MediaArtifact source, Map<String, Object> target,
                                int crfMin, int crfMax, int attempts) throws Exception {
-        return body(requestId, lineageId, source.artifactId(), source.version().value(), target, crfMin, crfMax, attempts);
+        return body(requestId, lineageId, source.artifactId(), source.versionId(), target, crfMin, crfMax, attempts);
     }
 
     private static String body(String requestId, String lineageId, String artifactId, String version,

@@ -250,13 +250,34 @@ try {
   assert.ok((await result.locator("[data-lip-timing-note]").textContent()).includes("source speech window"), "the lip timing note is shown");
   assert.ok((await result.textContent()).includes("Disclose it as synthetic"), "synthetic speech disclosure is shown");
 
-  // 5. Verified playback: both digests are checked before the audio element exists; it loads, matches and advances.
-  await result.getByRole("button", { name: /^Load dubbed audio/u }).click();
-  await result.getByText(/Bytes verified against the registered versions/u).waitFor({ timeout: 30_000 });
+  // 5. The registered timing document participates in the playback gate.
   const audioArtifact = dub.outputs.audio.artifact;
   const captionsArtifact = dub.outputs.captions.artifact;
+  const timingArtifact = dub.outputs.timing.artifact;
+  const timingPath = `/dev/v1/artifacts/${timingArtifact.artifactId}/content`;
+  const timingRoute = (url) => url.pathname === timingPath;
+  const substituteTimingType = async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), "content-type": "application/octet-stream" } });
+  };
+  const loadDub = result.getByRole("button", { name: /^Load dubbed audio/u });
+  await page.route(timingRoute, substituteTimingType);
+  await loadDub.click();
+  await result.getByText(/CONTENT_TYPE_MISMATCH/u).waitFor();
+  assert.equal(await result.locator("audio[data-verified-preview='dub-audio']").count(), 0);
+  await page.unroute(timingRoute, substituteTimingType);
+
+  const timingRead = page.waitForResponse((response) => new URL(response.url()).pathname === timingPath && response.ok());
+  await loadDub.click();
+  await result.getByText(/Bytes verified against the registered versions/u).waitFor({ timeout: 30_000 });
+  const registeredTiming = await timingRead;
+  assert.equal(new URL(registeredTiming.url()).searchParams.get("versionId"), timingArtifact.artifactVersionId);
+  assert.equal(registeredTiming.request().headers()["if-match"], `sha256:${timingArtifact.sha256}`);
+  assert.equal(sha256Of(Buffer.from(await registeredTiming.body())), timingArtifact.sha256);
+  assert.deepEqual(await registeredTiming.json(), dub.timing);
   const verifiedText = await result.locator("[data-playback-status]").textContent();
-  assert.ok(verifiedText.includes(audioArtifact.sha256) && verifiedText.includes(captionsArtifact.sha256), "the verified message carries both registered digests");
+  assert.ok([audioArtifact, captionsArtifact, timingArtifact].every((artifact) => verifiedText.includes(artifact.sha256)),
+    "the verified message carries all three registered digests");
   const audio = result.locator("audio[data-verified-preview='dub-audio']");
   await audio.waitFor({ timeout: 10_000 });
   assert.match(await audio.getAttribute("src"), /^blob:/u);

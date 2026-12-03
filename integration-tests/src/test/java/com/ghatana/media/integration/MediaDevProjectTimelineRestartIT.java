@@ -120,7 +120,7 @@ class MediaDevProjectTimelineRestartIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = environment(bucket, port, schema, run);
-            String token = issueDevToken(tenant, principal);
+            String token = issueDevToken(tenant, principal, true);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
 
@@ -199,6 +199,21 @@ class MediaDevProjectTimelineRestartIT {
             assertThat(wrongTenant.statusCode()).as(wrongTenant.body()).isEqualTo(404);
             assertProjectAccessDeniedWithoutDisclosure(wrongTenant, projectId, initialRevisionId,
                     timelineRevisionId, "Restart-persisted project");
+            String artifactId = uploadOwnedImageArtifact(port, tenant, principal, token, run + "-restore",
+                    solidPng(0xff0000ff));
+            String artifactVersion = storedArtifact(POSTGRES, tenant, principal, artifactId).versionId();
+            HttpResponse<String> authored = send(port, tenant, token, "POST",
+                    "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", timelineRevisionId,
+                            "requestId", "edit-with-source-" + run, "edits", List.of(
+                                    Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
+                                    Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main",
+                                            "trackKind", "VIDEO", "order", 0),
+                                    renderClip("clip-restore", artifactId, artifactVersion, 0)))));
+            assertThat(authored.statusCode()).as(authored.body()).isEqualTo(201);
+            String authoredId = JSON.readTree(authored.body()).path("revision").path("revisionId").asString();
+            assertTimelineRestoreDoesNotReinstateExpiredSource(port, tenant, principal, token, projectId,
+                    authoredId, timelineRevisionId, artifactId, artifactVersion, run);
         } finally {
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
             dropSchema(schema);
@@ -491,6 +506,50 @@ class MediaDevProjectTimelineRestartIT {
                 });
             }
         }
+    }
+
+    private static void assertTimelineRestoreDoesNotReinstateExpiredSource(int port, String tenant,
+            String principal, String token, String projectId, String authoredRevision, String emptyRevision,
+            String artifactId, String versionId, String run) throws Exception {
+        String path = "/dev/v1/projects/" + projectId;
+        String originalRequest = JSON.writeValueAsString(Map.of("expectedHeadRevisionId", authoredRevision,
+                "targetRevisionId", authoredRevision, "requestId", "restore-authored-" + run));
+        HttpResponse<String> accepted = send(port, tenant, token, "POST", path + "/restore", originalRequest);
+        assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(201);
+        String acceptedId = JSON.readTree(accepted.body()).path("revision").path("revisionId").asString();
+
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                POSTGRES.getPassword());
+             var expire = connection.prepareStatement("UPDATE media_artifacts SET expires_at=? WHERE tenant_id=? "
+                     + "AND principal_id=? AND artifact_id=? AND version_id=?")) {
+            expire.setLong(1, System.currentTimeMillis() - 1);
+            expire.setString(2, tenant);
+            expire.setString(3, principal);
+            expire.setString(4, artifactId);
+            expire.setString(5, versionId);
+            assertThat(expire.executeUpdate()).isEqualTo(1);
+        }
+
+        HttpResponse<String> replay = send(port, tenant, token, "POST", path + "/restore", originalRequest);
+        assertThat(replay.statusCode()).as(replay.body()).isEqualTo(201);
+        assertThat(JSON.readTree(replay.body()).path("revision").path("revisionId").asString()).isEqualTo(acceptedId);
+
+        HttpResponse<String> cleared = send(port, tenant, token, "POST", path + "/restore",
+                JSON.writeValueAsString(Map.of("expectedHeadRevisionId", acceptedId, "targetRevisionId", emptyRevision,
+                        "requestId", "restore-empty-" + run)));
+        assertThat(cleared.statusCode()).as(cleared.body()).isEqualTo(201);
+        String clearedId = JSON.readTree(cleared.body()).path("revision").path("revisionId").asString();
+        HttpResponse<String> refused = send(port, tenant, token, "POST", path + "/restore",
+                JSON.writeValueAsString(Map.of("expectedHeadRevisionId", clearedId, "targetRevisionId", authoredRevision,
+                        "requestId", "restore-expired-" + run)));
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(404);
+        assertThat(refused.body()).contains("SOURCE_VERSION_NOT_FOUND").doesNotContain(artifactId, versionId);
+
+        var current = JSON.readTree(send(port, tenant, token, "GET", path, null).body()).path("currentRevision");
+        assertThat(current.path("revisionId").asString()).isEqualTo(clearedId);
+        var historical = send(port, tenant, token, "GET", path + "/revisions/" + authoredRevision, null);
+        assertThat(historical.statusCode()).as(historical.body()).isEqualTo(200);
+        assertThat(historical.body()).contains(artifactId, versionId);
     }
 
     private static Map<String, Object> renderClip(String clipId, String artifactId, String artifactVersionId,

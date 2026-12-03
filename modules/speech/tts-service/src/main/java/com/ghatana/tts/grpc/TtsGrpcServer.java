@@ -14,7 +14,6 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -77,10 +76,9 @@ public final class TtsGrpcServer extends AudioVideoGrpcServerBase {
 
     static AudioVideoHealthService createReadinessLifecycle(
             MeterRegistry metrics, BooleanSupplier providerReadiness) {
-        AudioVideoHealthService readiness = new AudioVideoHealthService(
-                "tts-service", MetricsCollectorFactory.create(metrics), Set.of("provider"));
-        readiness.registerCheck("provider", providerReadiness::getAsBoolean);
-        return readiness;
+        return AudioVideoHealthService.withRequiredChecks(
+                "tts-service", MetricsCollectorFactory.create(metrics),
+                Map.of("provider", providerReadiness::getAsBoolean));
     }
 
     private record ServerRuntime(
@@ -115,17 +113,6 @@ public final class TtsGrpcServer extends AudioVideoGrpcServerBase {
     }
 
     static int parsePort(String configured) {
-        int port;
-        try {
-            port = configured == null || configured.isBlank()
-                    ? DEFAULT_PORT
-                    : Integer.parseInt(configured.trim());
-        } catch (NumberFormatException exception) {
-            throw new IllegalArgumentException("TTS_GRPC_PORT must be an integer", exception);
-        }
-        if (port < 1 || port > 65_535) {
-            throw new IllegalArgumentException("TTS_GRPC_PORT must be between 1 and 65535");
-        }
-        return port;
+        return parseConfiguredPort(configured, "TTS_GRPC_PORT", DEFAULT_PORT);
     }
 }

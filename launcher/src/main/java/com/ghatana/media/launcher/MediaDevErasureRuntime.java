@@ -6,6 +6,7 @@ import com.ghatana.media.runtime.MediaErasureContracts.ErasureAuthorityFactory;
 import com.ghatana.media.runtime.MediaErasureContracts.ErasureOperation;
 import com.ghatana.media.runtime.MediaErasureContracts.ErasurePlan;
 import com.ghatana.media.runtime.MediaErasureContracts.ErasureReceipt;
+import com.ghatana.media.runtime.MediaErasureContracts.ErasureRefusedException;
 import com.ghatana.media.runtime.MediaErasureContracts.LegalHold;
 import com.ghatana.media.runtime.MediaErasureContracts.LocalWork;
 import com.ghatana.media.runtime.MediaErasureContracts.Phase;
@@ -38,6 +39,7 @@ import java.util.function.Consumer;
  */
 final class MediaDevErasureRuntime implements AutoCloseable {
     static final String ENV_ENABLED = "MEDIA_DEV_ERASURE_ENABLED";
+    private static final String DELIVERED_OBJECT = "DELIVERED_OBJECT";
     /**
      * DEV_ONLY fault injection used by the real-process tests: {@code AFTER_DB_ERASED} or {@code AFTER_OBJECTS_ERASED}
      * halts the JVM at that point of an erasure. Honored only in the dev profile.
@@ -86,21 +88,24 @@ final class MediaDevErasureRuntime implements AutoCloseable {
         erasers.add(new LocalCopyEraser() {
             @Override public String kind() { return "LOCAL_SPOOL_ENTRY"; }
             @Override public List<String> erase(String tenantId, LocalWork work) {
-                return spool.eraseByDigests(new HashSet<>(work.digests()));
+                if (work.unresolvedSpeechSpool()) {
+                    throw new IllegalStateException("exact speech spool inventory is unavailable");
+                }
+                return work.speechSpoolRefs().stream()
+                        .flatMap(ref -> spool.eraseExact(tenantId, ref).stream()).toList();
             }
         });
         String destination = environment.get(MediaDevDeliveryRuntime.DESTINATION_DIR);
         Path destinationRoot = destination != null && !destination.isEmpty()
                 ? MediaDevLocalDirectoryDestination.confineRoot(destination) : null;
-        if (destinationRoot != null || delivery != null) {
+        if (destinationRoot != null) {
             erasers.add(new LocalCopyEraser() {
-                @Override public String kind() { return "DELIVERED_OBJECT"; }
+                @Override public String kind() { return DELIVERED_OBJECT; }
                 @Override public List<String> erase(String tenantId, LocalWork work) {
                     List<String> removed = new ArrayList<>();
                     for (DeliveryRef ref : work.deliveries()) {
                         // The engine keeps the exported artifact bytes in memory for resumption: drop them too.
                         if (delivery != null) delivery.evict(tenantId, ref.requestId());
-                        if (destinationRoot == null) continue;
                         int files = MediaDevLocalDirectoryDestination.eraseDelivered(
                                 destinationRoot, tenantId, ref.principalId(), ref.requestId());
                         for (int i = 0; i < files; i++) removed.add(ref.requestId());
@@ -167,8 +172,8 @@ final class MediaDevErasureRuntime implements AutoCloseable {
         return authority.receipt(tenantId, principalId, erasureId);
     }
 
-    Optional<Tombstone> tombstone(String tenantId, String artifactId) {
-        return authority.tombstone(tenantId, artifactId);
+    Optional<Tombstone> tombstone(String tenantId, String principalId, String artifactId) {
+        return authority.tombstone(tenantId, principalId, artifactId);
     }
 
     /**
@@ -206,6 +211,11 @@ final class MediaDevErasureRuntime implements AutoCloseable {
         }
         if (current.phase() == Phase.COMPLETED) {
             return authority.receipt(current.tenantId(), current.principalId(), current.erasureId()).orElseThrow();
+        }
+        if (!current.localWork().deliveries().isEmpty()
+                && erasers.stream().noneMatch(eraser -> DELIVERED_OBJECT.equals(eraser.kind()))) {
+            throw new ErasureRefusedException(503, "UNAVAILABLE",
+                    "Exact delivered-copy erasure is unavailable on this host", Map.of());
         }
         List<ReceiptItem> local = new ArrayList<>();
         for (LocalCopyEraser eraser : erasers) {

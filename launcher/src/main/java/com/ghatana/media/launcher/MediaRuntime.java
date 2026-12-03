@@ -6,6 +6,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.Cancellation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.CancellationOutcome;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ParentCancellationContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AutomationRisk;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt;
@@ -252,6 +253,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final Semaphore concurrency;
     private final AtomicInteger recorderRenderThreadSequence = new AtomicInteger();
     private static final int SOURCE_RIGHTS_CHECK_CONCURRENCY = 8;
+    private static final String RECORDER_OUTPUT_SCHEMA = "media.recorder.canonical-render-output.v1";
     private static final Duration SOURCE_RIGHTS_CHECK_BUDGET = Duration.ofSeconds(10);
     private final Object sourceRightsExecutorLifecycle = new Object();
     private final AtomicInteger sourceRightsThreadSequence = new AtomicInteger();
@@ -432,11 +434,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         this.streamingProviders = List.copyOf(streamingProviders);
         this.concurrency = new Semaphore(config.maximumConcurrentJobs(), true);
         bindDelegatedProviderCapabilities(this.processingProviders, config.productionLike());
-        reconcileJobsAfterRestart();
+        reconcileRecoverableJobs(true);
         pruneDevFfmpegSpool();
         recoveryScheduler.scheduleWithFixedDelay(() -> {
             if (closed.get()) return;
-            try { reconcileJobsAfterRestart(); }
+            try { reconcileExpiredAttempts(); }
             catch (RuntimeException failure) {
                 audit.error("MEDIA_JOB_RECOVERY_PASS_FAILED failureType={}", failure.getClass().getSimpleName());
             }
@@ -683,13 +685,30 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private UploadSession beginUploadInternal(
             UploadRequest request, String idempotencyKey, String originCorrelationId) {
+        return beginUploadInternal(request, idempotencyKey, originCorrelationId, false);
+    }
+
+    private UploadSession beginUploadInternal(
+            UploadRequest request, String idempotencyKey, String originCorrelationId, boolean deliveryPackage) {
         requireIdempotencyKey(idempotencyKey);
+        if (idempotencyKey.startsWith("recorder-render-output:")
+                || idempotencyKey.startsWith("recorder-render-companion:")
+                || RECORDER_OUTPUT_SCHEMA.equals(request.metadata().get("renderSchema"))) {
+            throw new IllegalArgumentException("Recorder output registration is internal to the render job");
+        }
+        if (idempotencyKey.strip().startsWith("dev-live:") || isLiveSessionOutput(request.metadata())) {
+            throw new IllegalArgumentException("Live-session output registration is internal to the session");
+        }
         originCorrelationId = requireOriginCorrelationId(originCorrelationId);
         if (request.expectedSizeBytes() > config.maximumArtifactBytes()) {
             throw new IllegalArgumentException(
                     "Media artifact exceeds MEDIA_MAX_ARTIFACT_BYTES");
         }
-        var begin = artifactStore.supportsAtomicUploadStartedLifecycleEvent()
+        var begin = deliveryPackage
+                ? artifactStore.beginDeliveryPackage(
+                        request, idempotencyKey, acceptedEventClassification(request.classification()),
+                        originCorrelationId)
+                : artifactStore.supportsAtomicUploadStartedLifecycleEvent()
                 ? artifactStore.beginWithLifecycleIntent(
                         request, idempotencyKey, acceptedEventClassification(request.classification()),
                         originCorrelationId)
@@ -722,6 +741,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "AUTHENTICATED_IDENTITY",
                     "authenticated Media identity is required to append an upload chunk");
         }
+        requirePublicUpload(tenantId, principalId, uploadId);
         return appendChunkInternal(tenantId, principalId, uploadId, chunkIndex, bytes);
     }
 
@@ -753,13 +773,56 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return completeUploadInternal(tenantId, principalId, uploadId);
     }
 
-    private MediaArtifact completeUploadInternal(String tenantId, String principalId, String uploadId) {
+    List<MediaArtifact> completeLiveSessionOutputs(
+            String principalId, String sessionId, String wavUploadId, String indexUploadId,
+            com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest consent, List<String> attestationIds) {
+        ensureOpen();
+        if (config.productionLike()) throw new SecurityException("live-session publication is DEV_ONLY");
         requirePrincipal(principalId);
-        UploadSession upload = artifactStore.upload(tenantId, uploadId)
-                .orElseThrow(() -> new IllegalArgumentException("Media upload not found: " + uploadId));
-        if (!upload.principalId().equals(principalId)) {
-            throw new IllegalArgumentException("Media upload not found: " + uploadId);
+        return artifactStore.completeLiveSessionOutputs(principalId, sessionId, wavUploadId, indexUploadId, consent, attestationIds);
+    }
+
+    String stageLiveSessionOutput(UploadRequest request, String idempotencyKey, String sessionId, byte[] bytes) {
+        ensureOpen();
+        if (config.productionLike()) throw new SecurityException("live-session publication is DEV_ONLY");
+        requireIdempotencyKey(idempotencyKey);
+        if (!isLiveSessionOutput(request.metadata()) || !sessionId.equals(request.metadata().get("sessionId"))
+                || bytes.length != request.expectedSizeBytes() || bytes.length > config.maximumArtifactBytes()) {
+            throw new IllegalArgumentException("Live-session staging requires bounded, exact session output bytes");
         }
+        var staged = artifactStore.beginLiveSessionOutput(request, idempotencyKey,
+                acceptedEventClassification(request.classification()), requireOriginCorrelationId(sessionId)).session();
+        if (staged.status() == UploadStatus.OPEN) {
+            if (!staged.tenantId().equals(request.tenantId()) || !staged.principalId().equals(request.principalId())
+                    || staged.expectedSizeBytes() != bytes.length
+                    || !staged.expectedSha256().equals(request.expectedSha256())
+                    || staged.bytesReceived() > bytes.length
+                    || (staged.bytesReceived() == 0) != (staged.nextChunkIndex() == 0)) {
+                throw new IllegalStateException("Live-session staging checkpoint does not match the exact output");
+            }
+            int chunkSize = Math.max(1, config.maximumChunkBytes());
+            for (int offset = Math.toIntExact(staged.bytesReceived()), index = staged.nextChunkIndex();
+                 offset < bytes.length; index = Math.incrementExact(index)) {
+                int end = offset + Math.min(chunkSize, bytes.length - offset);
+                var observed = appendChunkInternal(request.tenantId(), request.principalId(), staged.uploadId(), index,
+                        java.util.Arrays.copyOfRange(bytes, offset, end));
+                if (!staged.uploadId().equals(observed.uploadId()) || observed.status() != UploadStatus.OPEN
+                        || observed.bytesReceived() != end || observed.nextChunkIndex() != (long) index + 1) {
+                    throw new IllegalStateException("Live-session staging did not acknowledge the expected prefix");
+                }
+                offset = Math.toIntExact(observed.bytesReceived());
+            }
+        }
+        return staged.uploadId();
+    }
+
+    private static boolean isLiveSessionOutput(Map<String, Object> metadata) {
+        return "live-session-output".equals(metadata.get("purpose"))
+                || MediaDevLiveSessionRuntime.SCHEMA.equals(metadata.get("liveSessionSchema"));
+    }
+
+    private MediaArtifact completeUploadInternal(String tenantId, String principalId, String uploadId) {
+        UploadSession upload = requirePublicUpload(tenantId, principalId, uploadId);
         if (upload.status() != UploadStatus.COMPLETED
                 && upload.expectedSizeBytes() > config.maximumArtifactBytes()) {
             throw new IllegalArgumentException("Media artifact exceeds MEDIA_MAX_ARTIFACT_BYTES");
@@ -807,6 +870,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             String uploadId, int chunkIndex, byte[] bytes) {
         java.util.Objects.requireNonNull(authenticated, "authenticated");
         ensureOpen();
+        requirePublicUpload(authenticated.tenantId(), authenticated.principalId(), uploadId);
         return appendChunkInternal(authenticated.tenantId(), authenticated.principalId(), uploadId,
                 chunkIndex, bytes);
     }
@@ -829,7 +893,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         requirePrincipal(principalId);
         return artifactStore.upload(tenantId, uploadId)
-                .filter(session -> session.principalId().equals(principalId));
+                .filter(session -> session.principalId().equals(principalId))
+                .filter(session -> !RECORDER_OUTPUT_SCHEMA.equals(session.metadata().get("renderSchema")))
+                .filter(session -> !isLiveSessionOutput(session.metadata()));
+    }
+
+    private UploadSession requirePublicUpload(String tenantId, String principalId, String uploadId) {
+        return upload(tenantId, principalId, uploadId)
+                .orElseThrow(() -> new IllegalArgumentException("Media upload not found: " + uploadId));
     }
 
     /** @deprecated A tenant-scoped artifact read is insufficient where artifacts belong to principals. */
@@ -843,7 +914,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         requirePrincipal(principalId);
         return artifactStore.artifact(tenantId, artifactId)
-                .filter(value -> value.principalId().equals(principalId));
+                .filter(value -> value.principalId().equals(principalId))
+                .filter(this::recorderOutputPublished);
     }
 
     /** Reads metadata only for one exact opaque artifact version in the authenticated owner scope. */
@@ -855,7 +927,45 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return artifactStore.artifact(tenantId, reference)
                 .filter(value -> reference.artifactId().equals(value.artifactId())
                         && reference.versionId().equals(value.versionId())
-                        && value.principalId().equals(principalId));
+                        && value.principalId().equals(principalId))
+                .filter(this::recorderOutputPublished);
+    }
+
+    private boolean recorderOutputPublished(MediaArtifact artifact) {
+        if (!isRecorderOutput(artifact)) return true;
+        if (!(artifact.metadata().get("jobId") instanceof String jobId) || jobId.isBlank()) return false;
+        try {
+            ProcessingJob job = jobStore.find(artifact.tenantId(), jobId).orElse(null);
+            if (job == null || job.status() != JobStatus.COMPLETED
+                    || !artifact.principalId().equals(job.principalId())) return false;
+            RecorderRenderResult result = jobStore.findRecorderRenderResult(artifact.tenantId(), jobId).orElse(null);
+            if (result == null || !recorderResultMatchesJob(job, result)) return false;
+            return recorderResultContains(result, artifact);
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    static boolean isRecorderOutput(MediaArtifact artifact) {
+        return RECORDER_OUTPUT_SCHEMA.equals(artifact.metadata().get("renderSchema"));
+    }
+
+    /** The direct HTTP download must satisfy the same current recorder disclosure decision as typed result readback. */
+    boolean recorderOutputReadable(MediaArtifact artifact, AuthenticatedPrincipal reader) {
+        if (reader == null || !reader.tenantId().equals(artifact.tenantId())
+                || !reader.principalId().equals(artifact.principalId())
+                || !(artifact.metadata().get("jobId") instanceof String jobId) || jobId.isBlank()) {
+            return false;
+        }
+        return readRecorderRenderResult(jobId, reader).result()
+                .filter(result -> recorderResultContains(result, artifact)).isPresent();
+    }
+
+    private static boolean recorderResultContains(RecorderRenderResult result, MediaArtifact artifact) {
+        var exact = MediaArtifactVersionReference.from(artifact);
+        return exact.equals(result.artifactVersionRef()) && artifact.sha256().equals(result.contentDigest())
+                || result.companionArtifacts().stream().anyMatch(companion ->
+                        exact.equals(companion.artifactVersionRef()) && artifact.sha256().equals(companion.contentDigest()));
     }
 
     /**
@@ -905,9 +1015,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || !authenticated.principalId().equals(principalId)) {
             return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.DENIED);
         }
-        MediaArtifact artifact = artifactStore.artifact(tenantId, artifactId)
-                .filter(value -> value.principalId().equals(principalId))
-                .orElse(null);
+        MediaArtifact artifact = artifact(tenantId, principalId, artifactId).orElse(null);
         if (artifact == null) {
             return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.DENIED);
         }
@@ -994,7 +1102,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "SOURCE_ARTIFACT",
                     "authoritative source rights resolver is unavailable");
         }
+        if (!publishedArtifactVersion(tenantId, principalId, artifactId, expectedVersion)) return Optional.empty();
         return copyVerifiedArtifactContent(tenantId, principalId, artifactId, expectedVersion, target, maxBytes);
+    }
+
+    private boolean publishedArtifactVersion(String tenantId, String principalId, String artifactId,
+                                             ArtifactVersion expectedVersion) {
+        return artifactStore.artifact(tenantId, artifactId, expectedVersion)
+                .filter(artifact -> principalId.equals(artifact.principalId()))
+                .filter(this::recorderOutputPublished).isPresent();
     }
 
     /**
@@ -1021,6 +1137,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "SOURCE_ARTIFACT",
                     "authoritative source rights resolver is unavailable");
         }
+        if (!publishedArtifactVersion(tenantId, principalId, artifactId, expectedVersion)) return Optional.empty();
         java.io.ByteArrayOutputStream slice = new java.io.ByteArrayOutputStream((int) Math.min(length, 8192));
         long[] seen = {0};
         java.io.OutputStream window = new java.io.OutputStream() {
@@ -1381,7 +1498,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
         final MediaCanonicalRecorderRenderPlanResolver.Resolved resolved;
         try {
-            resolved = MediaCanonicalRecorderRenderPlanResolver.resolve(
+            resolved = compositeRenderOwner.resolveCanonicalRecorderPlan(
                     request, authenticated, projectTimelineOwner, clock.instant());
         } catch (MediaCanonicalRecorderRenderPlanResolver.ResolutionFailure unavailable) {
             return canonicalRenderRejection(request, transportFingerprint,
@@ -1414,6 +1531,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         final MediaDevCompositeRenderRuntime.RecorderToolchainBinding toolchain;
         try {
             sourceArtifacts = resolveExactRenderSourceArtifacts(resolved, authenticated);
+            compositeRenderOwner.requireRecorderCaptionBindings(authenticated, resolved, sourceArtifacts);
             executionBounds = bindCanonicalRenderHostBounds(
                     resolved, sourceArtifacts, requestedExecutionBounds, compositeRenderOwner);
             toolchain = compositeRenderOwner.measureRecorderToolchain(resolved.rendererRequest());
@@ -1619,11 +1737,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         try {
             MediaCanonicalRecorderRenderPlanResolver.Resolved resolved =
-                    MediaCanonicalRecorderRenderPlanResolver.resolve(
+                    compositeRenderOwner.resolveCanonicalRecorderPlan(
                             request, authenticated, projectTimelineOwner, clock.instant());
             Map<String, Object> requestedBounds = canonicalRenderExecutionBounds(
                     request, resolved, compositeRenderOwner);
             List<MediaArtifact> sourceArtifacts = resolveExactRenderSourceArtifacts(resolved, authenticated);
+            compositeRenderOwner.requireRecorderCaptionBindings(authenticated, resolved, sourceArtifacts);
             Map<String, Object> currentExecutionBounds = bindCanonicalRenderHostBounds(
                     resolved, sourceArtifacts, requestedBounds, compositeRenderOwner);
             requireRenderReplayMatches(existing, storedSnapshot, resolved, rawFingerprint,
@@ -2588,7 +2707,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                              claim, snapshot, rendererRequest,
                              currentRenderFence,
                              () -> currentRenderRightsReadback(running, attempt, snapshot, authenticated, rights),
-                             () -> jobStore.markRenderDispatched(running, attempt, lease))) {
+                             () -> jobStore.markRenderDispatched(running, attempt, lease), authenticated)) {
             if (!currentRenderFence.getAsBoolean()) {
                 throw new IllegalStateException("recorder render lease fence was superseded");
             }
@@ -2860,7 +2979,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             MediaDevCompositeRenderRuntime.RevalidatedRenderOutputEvidence verified =
                     compositeRenderOwner.revalidateRegisteredOutput(snapshot, resolved.rendererRequest(),
                             authenticated.principalId(), stagedMp4, Optional.ofNullable(stagedCaption),
-                            currentReconciliationFence);
+                            currentReconciliationFence, authenticated);
             if (!verified.requestId().equals(current.requestId())
                     || !verified.requestFingerprint().equals(current.requestFingerprint())
                     || !verified.resolvedPlan().equals(snapshot.resolvedPlan())
@@ -3028,7 +3147,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         Path staged = privateStagingFile();
         boolean complete = false;
         try (OutputStream output = Files.newOutputStream(staged)) {
-            ArtifactContentReadReceipt read = copyArtifactContent(
+            ArtifactContentReadReceipt read = copyVerifiedArtifactContent(
                     job.tenantId(), job.principalId(), artifact.artifactId(), artifact.version(), output, maxBytes)
                     .orElseThrow(() -> new IllegalStateException("registered output bytes are unavailable"));
             if (!read.version().equals(artifact.version()) || read.bytesCopied() != artifact.sizeBytes()
@@ -3197,7 +3316,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             long contentSize) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("purpose", RenderPurposeBinding.fromSnapshot(snapshot).purpose());
-        metadata.put("renderSchema", "media.recorder.canonical-render-output.v1");
+        metadata.put("renderSchema", RECORDER_OUTPUT_SCHEMA);
         metadata.put("scope", "DEV_ONLY");
         metadata.put("engine", MediaDevCompositeRenderRuntime.ENGINE);
         metadata.put("engineVersion", rendererProviderVersion);
@@ -3276,7 +3395,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         UploadRequest upload = new UploadRequest(
                 job.tenantId(), job.principalId(), fileName, contentType, expectedSizeBytes,
                 expectedSha256, policy.classification().name(), policy.retention(), metadata, policy.expiresAt());
-        UploadSession session = beginUploadInternal(upload, uploadKey, job.requestId());
+        // Stage recorder outputs privately; only the joined final job commit publishes completion.
+        UploadSession session = artifactStore.begin(upload, uploadKey);
         List<String> sessionMismatches = new ArrayList<>();
         if (!session.tenantId().equals(job.tenantId())) sessionMismatches.add("tenantId");
         if (!session.principalId().equals(job.principalId())) sessionMismatches.add("principalId");
@@ -3294,7 +3414,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (session.status() != UploadStatus.COMPLETED) {
             streamVerifiedRenderFile(job, session, file, expectedSha256, expectedSizeBytes, currentRenderFence);
             requireCurrentRenderFence(currentRenderFence);
-            completeUploadInternal(job.tenantId(), job.principalId(), session.uploadId());
+            artifactStore.complete(job.tenantId(), job.principalId(), session.uploadId());
         }
         requireCurrentRenderFence(currentRenderFence);
         var receipt = artifactStore.findUploadReceipt(job.tenantId(), job.principalId(), uploadKey)
@@ -3684,9 +3804,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ArtifactVersion requestedVersion = request.requestedArtifactVersion().orElse(null);
         MediaArtifact artifact = requestedVersion == null
                 ? artifactStore.artifact(request.tenantId(), request.artifactId())
+                        .filter(this::recorderOutputPublished)
                         .orElseThrow(() -> new IllegalArgumentException(
                                 "Media artifact not found: " + request.artifactId()))
                 : artifactStore.artifact(request.tenantId(), request.artifactId(), requestedVersion)
+                        .filter(this::recorderOutputPublished)
                         .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
                                 MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "SOURCE_ARTIFACT"));
         if (!artifact.principalId().equals(request.principalId())) {
@@ -4385,6 +4507,54 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     public enum RecorderRenderReadbackDisposition {
         PUBLISHED, OUTPUT_REGISTRATION_UNVERIFIED, UNKNOWN, NOT_TERMINAL
+    }
+
+    /**
+     * Resolves the immutable producing project revision for an exact recorder output. Absence leaves lineage
+     * unknown. The registered artifact's metadata only locates the job and supplies candidate identifiers.
+     */
+    Optional<MediaCanonicalJobSubmitRequest.ProjectRevisionRef> readRecorderOutputProducingRevision(
+            MediaArtifactVersionReference output, AuthenticatedPrincipal authenticated) {
+        if (output == null || authenticated == null) return Optional.empty();
+        try {
+            String tenantId = authenticated.tenantId();
+            MediaArtifact artifact = artifact(tenantId, authenticated.principalId(), output).orElse(null);
+            if (artifact == null || !tenantId.equals(artifact.tenantId()) || !artifact.expiresAt().isAfter(clock.instant())
+                    || !RECORDER_OUTPUT_SCHEMA.equals(artifact.metadata().get("renderSchema"))
+                    || !(artifact.metadata().get("jobId") instanceof String jobId)) return Optional.empty();
+            RecorderRenderResult result = readRecorderRenderResult(jobId, authenticated).result().orElse(null);
+            if (result == null || !output.equals(result.artifactVersionRef())
+                    || !artifact.sha256().equals(result.contentDigest())) return Optional.empty();
+            RenderSubmissionSnapshot accepted = jobStore.findRenderSubmissionSnapshot(tenantId, jobId).orElse(null);
+            if (accepted == null || !accepted.requestId().equals(result.requestId())
+                    || !accepted.requestFingerprint().equals(result.requestFingerprint())
+                    || !tenantId.equals(accepted.resolvedPlan().tenantId())
+                    || !accepted.resolvedPlan().equals(result.resolvedPlanVersionRef())
+                    || !accepted.outputSlotId().equals(result.expectedOutputSlotRef())) return Optional.empty();
+            var source = accepted.sourceSnapshot();
+            if (!source.projectBacked() || !source.snapshotId().equals(result.sourceSnapshotId())
+                    || !source.snapshotDigest().equals(result.sourceSnapshotDigest())
+                    || !source.artifactVersionRefs().equals(result.exactSourceVersionRefs())
+                    || !(artifact.metadata().get("projectId") instanceof String projectId) || projectId.isBlank()
+                    || !(artifact.metadata().get("revisionId") instanceof String revisionId) || revisionId.isBlank()) {
+                return Optional.empty();
+            }
+            Map<String, Object> revision = Map.of("objectType", "media.domain.project-revision",
+                    "identity", Map.of("tenantId", tenantId, "projectId", projectId, "revisionId", revisionId));
+            if (!source.projectRevisionRef().equals(MediaJobRequestFingerprint.canonicalJson(revision))) {
+                return Optional.empty();
+            }
+            String digest = "sha256:" + hash(MediaJobRequestFingerprint.canonicalJson(Map.of(
+                    "snapshotId", source.snapshotId(),
+                    "artifactVersionRefs", source.artifactVersionRefs().stream()
+                            .map(RenderSourceArtifactVersionRef::toJsonValue).toList(),
+                    "projectBacked", true,
+                    "projectRevisionRef", revision)));
+            if (!source.snapshotDigest().equals(digest)) return Optional.empty();
+            return Optional.of(new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(tenantId, projectId, revisionId));
+        } catch (RuntimeException unavailable) {
+            return Optional.empty();
+        }
     }
 
     /** Internal owner-verified readback outcome; this is not an HTTP response envelope. */
@@ -5230,6 +5400,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ProcessingJob current = jobStore.find(tenantId, jobId)
                 .filter(value -> value.principalId().equals(principalId))
                 .orElseThrow(() -> new IllegalArgumentException("Media job not found: " + jobId));
+        return cancelOwnedJob(current);
+    }
+
+    private ProcessingJob cancelOwnedJob(ProcessingJob current) {
+        String tenantId = current.tenantId();
+        String jobId = current.jobId();
         if (terminal(current.status())) return current;
         JobControl control = activeJobs.get(jobId);
         CancellationOutcome providerOutcome = processingProviders.stream()
@@ -5720,7 +5896,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     || current.state() == StreamState.DRAINING
                     ? current
                     : streamStore.transition(current, StreamState.DRAINING);
-            StreamControl activeControl = activeStreams.remove(streamKey(tenantId, sessionId));
+            StreamControl activeControl = activeStreams.get(streamKey(tenantId, sessionId));
             MediaStreamingProvider provider = activeControl == null
                     ? provider(current.providerId(), current.streamKind())
                     : activeControl.provider();
@@ -5730,13 +5906,35 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             ConsentDecision terminationConsent = provider.processingBoundary() == ProcessingBoundary.LOCAL
                     ? ConsentDecision.unverified()
                     : activeControl == null ? consentFromSession(current) : activeControl.consent();
+            if (!streamStore.reserveProviderClose(closing)) {
+                throw new MediaStreamOutcomeUnknownException(
+                        "Media stream provider close was already reserved; its outcome is unknown", null);
+            }
+            activeStreams.remove(streamKey(tenantId, sessionId));
             Cancellation cancellation = activeControl == null ? new Cancellation() : activeControl.cancellation();
             cancellation.cancel();
-            provider.closeSession(new StreamContext(
-                    closing, cancellation, terminationConsent, governance));
-            StreamSession closed = streamStore.supportsAtomicStreamClosedLifecycleEvent()
-                    ? streamStore.closeWithLifecycleIntent(closing)
-                    : streamStore.transition(closing, StreamState.CLOSED);
+            try {
+                provider.closeSession(new StreamContext(closing, cancellation, terminationConsent, governance));
+            } catch (RuntimeException failure) {
+                MediaStreamOutcomeUnknownException unknown = new MediaStreamOutcomeUnknownException(
+                        "Media stream provider close outcome is unknown", failure);
+                try {
+                    streamStore.transition(closing, StreamState.FAILED);
+                    streamOperationLocks.remove(streamKey(tenantId, sessionId), lock);
+                } catch (RuntimeException persistenceFailure) {
+                    unknown.addSuppressed(persistenceFailure);
+                }
+                throw unknown;
+            }
+            StreamSession closed;
+            try {
+                closed = streamStore.supportsAtomicStreamClosedLifecycleEvent()
+                        ? streamStore.closeWithLifecycleIntent(closing)
+                        : streamStore.transition(closing, StreamState.CLOSED);
+            } catch (RuntimeException persistenceFailure) {
+                throw new MediaStreamOutcomeUnknownException(
+                        "Media stream close could not be confirmed durably", persistenceFailure);
+            }
             streamOperationLocks.remove(streamKey(tenantId, sessionId), lock);
             audit.info("MEDIA_STREAM_CLOSED tenantId={} sessionId={} lastSequence={} consentAuthority={}",
                     tenantId, sessionId, closed.lastSequence(), terminationConsent.authorityId());
@@ -5829,6 +6027,27 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     }
 
     MediaNativeLifecycleFeedService nativeLifecycleFeed() { return nativeLifecycleFeed; }
+
+    boolean recorderSourcePolicyReady() {
+        return !closed.get() && !config.productionLike() && sourceAuthorizationAuthority != null
+                && safeReady(sourceAuthorizationAuthority::ready);
+    }
+
+    com.ghatana.media.production.timeline.ProjectTimelineEngine.CurrentRegisteredCreditAuthority recorderCreditOwner(
+            MediaDevRecorderSourceOwnerProvider.RegisteredCredits owner, AuthenticatedPrincipal authenticated) {
+        return (use, reader, revision, timeline, clip) -> authenticated.tenantId().equals(reader.tenantId())
+                && authenticated.principalId().equals(reader.principalId())
+                && owner.registrationRequest(authenticated, revision, timeline, clip)
+                        .filter(request -> MediaCanonicalRecorderRenderPlanResolver.registeredCreditAuthority(
+                                artifactStore, request, (phase, ignored, exact, observedAt) ->
+                                        owner.permits(phase, authenticated, exact, observedAt))
+                                .allows(use, reader, revision, timeline, clip))
+                        .isPresent();
+    }
+
+    MediaRecorderFileNarrationAuthority recorderNarrationOwner(MediaDevRecorderSourceOwnerProvider.FileNarration owner) {
+        return new MediaRecorderFileNarrationAuthority(artifactStore, owner::permits);
+    }
 
     /**
      * Returns the dependency-level readiness decision used by {@link #ready()} and HTTP probes.
@@ -6553,6 +6772,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (failure != null) throw failure;
     }
 
+    private void recordUnclaimedJobFailure(ProcessingJob accepted, RuntimeException failure) {
+        if (!jobStore.durable()) return;
+        try {
+            jobStore.failUnclaimedJob(accepted, transition(accepted, JobStatus.FAILED,
+                    Map.of("providerOutcome", "NO_EFFECT_PROVEN"), "ATTEMPT_NOT_ADMITTED"));
+        } catch (RuntimeException reconciliationFailure) {
+            failure.addSuppressed(reconciliationFailure);
+        }
+    }
+
     private CompletableFuture<ProcessingOutcome> startJob(
             ProcessingJob accepted,
             ProcessingJobRequest request,
@@ -6573,10 +6802,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             return CompletableFuture.failedFuture(new IllegalStateException(
                     "Media job is missing its pinned artifact version", missingVersion));
         }
-        MediaArtifact currentArtifact = artifactStore.artifact(
-                        accepted.tenantId(), accepted.artifactId(), expectedVersion)
-                .filter(value -> value.principalId().equals(accepted.principalId()))
-                .orElse(null);
+        final MediaArtifact currentArtifact;
+        try {
+            currentArtifact = artifactStore.artifact(accepted.tenantId(), accepted.artifactId(), expectedVersion)
+                    .filter(value -> value.principalId().equals(accepted.principalId()))
+                    .orElse(null);
+        } catch (RuntimeException failure) {
+            recordUnclaimedJobFailure(accepted, failure);
+            throw failure;
+        }
         if (currentArtifact == null) {
             ProcessingJob failed = transition(
                     accepted, JobStatus.FAILED, Map.of(), "ARTIFACT_VERSION_STALE");
@@ -6585,8 +6819,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     "Media artifact version is stale or no longer owned by the job principal"));
         }
         final MediaArtifact dispatchArtifact = currentArtifact;
-        JobLease lease = jobStore.claim(
-                accepted, workerId, jobDeadline.plusSeconds(30));
+        final JobLease lease;
+        try {
+            lease = jobStore.claim(accepted, workerId, jobDeadline.plusSeconds(30));
+        } catch (RuntimeException failure) {
+            recordUnclaimedJobFailure(accepted, failure);
+            throw failure;
+        }
         final ProcessingJob runningCandidate = new ProcessingJob(
                     accepted.jobId(), accepted.requestId(), accepted.tenantId(), accepted.principalId(), accepted.artifactId(),
                     accepted.jobType(), accepted.providerId(), JobStatus.RUNNING, accepted.createdAt(),
@@ -7362,7 +7601,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     descriptor.contentType(), descriptor.byteCount(), descriptor.sha256(),
                     currentSource.classification(), stableRetention, lineage, absoluteExpiry);
             String idempotencyKey = "transcode-output:" + sha256Hex(attemptId);
-            UploadSession session = beginUploadInternal(upload, idempotencyKey, request.correlationId());
+            UploadSession session = beginUploadInternal(upload, idempotencyKey, request.correlationId(), true);
             if (!session.expiresAt().equals(absoluteExpiry)) {
                 throw new IllegalStateException("replayed output registration has a different absolute expiry");
             }
@@ -7578,7 +7817,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             };
             ProcessingContext context = new ProcessingContext(
                     request, artifact, cancellation, consent, sourceContentReader, sourceAuthorization,
-                    new RuntimeChildJobDispatcher(request, authenticated), jobDeadline, jobBudget);
+                    new RuntimeChildJobDispatcher(request, authenticated, attempt), jobDeadline, jobBudget);
             // Rights, Shared policy, source digest, and provider binding are refreshed at the
             // effect boundary. The source reader repeats this check before each content copy.
             requireCurrentSourceAuthorization(request, artifact, provider, sourceAuthorization,
@@ -7685,12 +7924,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             implements com.ghatana.media.runtime.MediaRuntimeContracts.MediaChildJobDispatcher {
         private final ProcessingJobRequest parent;
         private final MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated;
+        private final ProviderAttemptContext parentAttempt;
 
         private RuntimeChildJobDispatcher(
                 ProcessingJobRequest parent,
-                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+                ProcessingAttempt parentAttempt) {
             this.parent = java.util.Objects.requireNonNull(parent, "parent");
             this.authenticated = java.util.Objects.requireNonNull(authenticated, "authenticated");
+            this.parentAttempt = parentAttempt == null ? null : ProviderAttemptContext.from(parentAttempt);
         }
 
         @Override
@@ -7735,18 +7977,46 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         public CancellationOutcome cancelChild(String jobId) {
             ensureOpen();
             try {
-                ProcessingJob stored = cancelOwnedJob(parent.tenantId(), parent.principalId(), jobId);
-                if (stored.status() == JobStatus.CANCELLED) {
-                    return CancellationOutcome.CONFIRMED;
-                }
-                // Already-terminal children never observed the request; a still-running
-                // child carries the durable cancellation annotation.
-                return terminal(stored.status())
-                        ? CancellationOutcome.UNSUPPORTED
-                        : CancellationOutcome.REQUESTED_UNCONFIRMED;
+                return cleanupOutcome(cancelOwnedJob(parent.tenantId(), parent.principalId(), jobId));
             } catch (IllegalArgumentException missingOrForeign) {
                 return CancellationOutcome.UNSUPPORTED;
             }
+        }
+
+        @Override
+        public CancellationOutcome cancelChild(ChildCleanupContext cleanup) {
+            ensureOpen();
+            if (!parent.requestId().equals(cleanup.parentRequestId())
+                    || !java.util.Objects.equals(parentAttempt, cleanup.parentAttempt())) {
+                return CancellationOutcome.UNSUPPORTED;
+            }
+            ProcessingJob storedParent = jobStore.findByRequest(parent.tenantId(), parent.requestId())
+                    .filter(job -> job.principalId().equals(authenticated.principalId())).orElse(null);
+            if (storedParent == null || (parentAttempt != null && !parentAttempt.jobId().equals(storedParent.jobId()))) {
+                return CancellationOutcome.UNSUPPORTED;
+            }
+
+            var spec = com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.from(parent);
+            if (!matchesMultimodalParentSourceBinding(storedParent, spec)) return CancellationOutcome.UNSUPPORTED;
+            ProcessingJob child = jobStore.find(parent.tenantId(), cleanup.childJobId()).orElse(null);
+            if (!matchesMultimodalCleanupTarget(storedParent, spec, cleanup, child)) {
+                return CancellationOutcome.UNSUPPORTED;
+            }
+            if (child.status() == JobStatus.ACCEPTED && cleanup.parentAttempt() != null) {
+                if (jobStore.cancelUnclaimedMultimodalChild(child, cleanup).isPresent()) {
+                    return CancellationOutcome.CONFIRMED;
+                }
+                child = jobStore.find(parent.tenantId(), cleanup.childJobId()).orElse(null);
+                if (!matchesMultimodalCleanupTarget(storedParent, spec, cleanup, child)) {
+                    return CancellationOutcome.UNSUPPORTED;
+                }
+            }
+            return cleanupOutcome(cancelOwnedJob(child));
+        }
+
+        private CancellationOutcome cleanupOutcome(ProcessingJob stored) {
+            if (stored.status() == JobStatus.CANCELLED) return CancellationOutcome.CONFIRMED;
+            return terminal(stored.status()) ? CancellationOutcome.UNSUPPORTED : CancellationOutcome.REQUESTED_UNCONFIRMED;
         }
 
         @Override
@@ -7903,7 +8173,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return CompletableFuture.failedFuture(failure);
     }
 
-    private void reconcileJobsAfterRestart() {
+    void reconcileExpiredAttempts() {
+        reconcileRecoverableJobs(false);
+    }
+
+    private void reconcileRecoverableJobs(boolean startup) {
         // recoverable() is deliberately bounded. Walk successive bounded batches while keeping
         // per-invocation progress so a poison row cannot starve later jobs. OUTCOME_UNKNOWN is
         // terminal for dispatch but remains an honest, non-retryable statement about finality.
@@ -7917,6 +8191,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             cursor = RecoveryCursor.after(batch.getLast());
             for (ProcessingJob job : batch) {
                 processed++;
+                // The live submitter may still be between the ACCEPTED commit and its first claim.
+                if (!startup && job.status() == JobStatus.ACCEPTED) continue;
                 try {
                     if (job.status() == JobStatus.ACCEPTED
                             && job.jobType() == JobType.RENDER
@@ -8242,7 +8518,19 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             // A child cancellation is not proof that its dispatched provider had no
             // effect. Restart cannot safely turn a failed sibling plus a cancelled
             // child into parent NO_EFFECT_PROVEN; preserve the generic UNKNOWN result.
-            if (anyCancelled) return false;
+            if (anyCancelled) {
+                if (children.size() != 1 || !com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec
+                        .LOCAL_DELEGATING_PROVIDER_ID.equals(job.providerId())
+                        || !com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec
+                                .SOURCE_GROUNDED_OPERATION_REF.equals(spec.operationRef())) return false;
+                ProcessingJob child = children.getFirst();
+                if (!child.result().containsKey(ChildCleanupContext.NO_DISPATCH_RESULT_KEY)) return false;
+                ProcessingJob failed = transition(job, JobStatus.FAILED,
+                        Map.of("childOutcome", "NO_DISPATCH", "providerOutcome", "NO_EFFECT_PROVEN"),
+                        "MULTIMODAL_CHILD_FAILED");
+                return jobStore.reconcileExpiredSingleChildNoDispatch(
+                        job, failed, child, lifecycleEvent(job, failed, "INTERNAL"));
+            }
             // One completed child proves that the operation had an effect. Without a
             // declared partial-result contract, a failed sibling cannot turn that mixed
             // outcome into parent FAILED/NO_EFFECT_PROVEN; preserve UNKNOWN instead.
@@ -8282,6 +8570,25 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 && Long.valueOf(spec.operationVersion()).equals(parent.canonicalTargetOperationVersion())
                 && parent.artifactId().equals(spec.sourceArtifactId())
                 && parent.expectedArtifactVersion().equals(spec.sourceVersion());
+    }
+
+    static boolean matchesMultimodalCleanupTarget(ProcessingJob parent,
+            com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec spec,
+            ChildCleanupContext cleanup, ProcessingJob child) {
+        if (child == null || !child.jobId().equals(cleanup.childJobId())
+                || !child.requestFingerprint().equals(cleanup.childFingerprint())
+                || !parent.requestId().equals(cleanup.parentRequestId())) return false;
+        String triggerRequest = cleanup.triggerChildRequestId();
+        String targetRequest = cleanup.childRequestId();
+        if ((cleanup.trigger() == com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupTrigger.AMBIGUOUS_SUBMISSION
+                && !triggerRequest.equals(targetRequest)) || (!triggerRequest.isEmpty()
+                && spec.children().stream().noneMatch(declared -> triggerRequest.equals(
+                        com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.childRequestId(
+                                parent.requestId(), declared.childKey()))))) return false;
+        return spec.children().stream().anyMatch(declared -> targetRequest.equals(
+                com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec.childRequestId(
+                        parent.requestId(), declared.childKey()))
+                && matchesMultimodalChildBinding(parent, targetRequest, declared, child));
     }
 
     /** A terminal child is usable only when its durable identity still matches the parent spec. */

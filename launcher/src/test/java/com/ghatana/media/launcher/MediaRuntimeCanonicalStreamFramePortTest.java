@@ -110,6 +110,45 @@ class MediaRuntimeCanonicalStreamFramePortTest {
     }
 
     @Test
+    void lostProviderCloseResponsePersistsUnknownAndPreventsAnotherCloseDispatch() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-stream-close-unknown-");
+        var provider = org.mockito.Mockito.spy(new LocalStreamingProvider());
+        var receiverCloseCalls = new AtomicInteger();
+        var lostResponse = new IllegalStateException("fixture lost provider close response after effect");
+        org.mockito.Mockito.doAnswer(call -> {
+            receiverCloseCalls.incrementAndGet();
+            throw lostResponse;
+        }).when(provider).closeSession(org.mockito.ArgumentMatchers.any());
+        var streamStore = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.StreamStore());
+        org.mockito.Mockito.doReturn(true).when(streamStore).supportsAtomicStreamClosedLifecycleEvent();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 1, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root), new LocalMediaRuntimeSupport.JobStore(),
+                streamStore, null, List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(provider));
+        try {
+            var registration = runtime.openStream(request(provider, "close-response-lost"));
+            var session = registration.session();
+            String token = registration.connectionToken();
+            var connected = runtime.connectStream(session.tenantId(), session.sessionId(), token);
+            assertThatThrownBy(() -> runtime.closeStream(session.tenantId(), session.principalId(), session.sessionId(), token))
+                    .isInstanceOf(com.ghatana.media.runtime.MediaStreamOutcomeUnknownException.class)
+                    .hasCause(lostResponse);
+            var unknown = runtime.stream(session.tenantId(), session.principalId(), session.sessionId()).orElseThrow();
+            assertThat(unknown.state()).isEqualTo(StreamState.FAILED);
+            assertThat(unknown.finality()).isEqualTo(StreamFinality.UNKNOWN);
+            assertThat(unknown.lastSequence()).isEqualTo(connected.lastSequence());
+            assertThat(runtime.closeStream(session.tenantId(), session.principalId(), session.sessionId(), token))
+                    .isEqualTo(unknown);
+            assertThat(receiverCloseCalls).hasValue(1);
+            org.mockito.Mockito.verify(streamStore, org.mockito.Mockito.never())
+                    .closeWithLifecycleIntent(org.mockito.ArgumentMatchers.any());
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void framePayloadReachesLocalProviderExactlyAndResistsCallerAndProviderMutation() throws Exception {
         var root = Files.createTempDirectory("media-canonical-audio-stream-payload-");
         var expectedPayload = new byte[] {

@@ -166,6 +166,20 @@ class MediaDevSimulationHttpTest {
                     null, TENANT, OWNER, PERMISSIONS);
             assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(422);
             assertThat(rejected.body()).contains("SIMULATION_RESULT_INVALID");
+
+            Map<String, Object> changedMetric = new LinkedHashMap<>(result);
+            Map<String, Object> changedObservables = new LinkedHashMap<>(object(result.get("observables")));
+            changedObservables.put("positionXMeters", 987.0);
+            changedMetric.put("observables", changedObservables);
+            byte[] changedBytes = JSON.writeValueAsBytes(changedMetric);
+            UploadRequest changedUpload = new UploadRequest(TENANT, OWNER, "mismatched-simulation-metric.json",
+                    "application/json", changedBytes.length, MediaDevProjectRenderRuntime.sha256Hex(changedBytes),
+                    "INTERNAL", Duration.ofMinutes(30), object(view.get("lineage")));
+            MediaArtifact changedResult = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime)
+                    .register(TENANT, OWNER, changedUpload, "fixture-mismatched-simulation-metric", changedBytes).artifact();
+            var rejectedMetric = send(base, "GET", SIMS + "/" + changedResult.artifactId(), null, TENANT, OWNER, PERMISSIONS);
+            assertThat(rejectedMetric.statusCode()).as(rejectedMetric.body()).isEqualTo(422);
+            assertThat(rejectedMetric.body()).contains("SIMULATION_RESULT_INVALID").doesNotContain("987.0");
             Map<String, Object> panel = object(((List<?>) object(result.get("plot")).get("panels")).get(0));
             Map<String, Object> rect = object(panel.get("pixelRect"));
             int hits = 0, checked = 0;

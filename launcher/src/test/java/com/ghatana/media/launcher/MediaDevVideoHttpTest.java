@@ -260,6 +260,24 @@ class MediaDevVideoHttpTest {
     }
 
     @Test
+    void comparisonReopenRejectsLineageDigestThatDiffersFromRegisteredBytes() throws Exception {
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime, null);
+        try {
+            MediaArtifact report = upload(runtime, "mismatched-report.json", "application/json",
+                    "{\"report\":\"fixture\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    Map.of("videoSchema", MediaDevVideoRuntime.COMPARISON_SCHEMA, "resultSha256", "0".repeat(64)));
+            HttpResponse<String> reopened = send(base(server), "GET",
+                    "/dev/v1/video/comparisons/" + report.artifactId(), null, OWNER, PERMISSIONS);
+            assertThat(reopened.statusCode()).as(reopened.body()).isEqualTo(404);
+            assertThat(reopened.body()).contains("VIDEO_OUTPUT_NOT_FOUND").doesNotContain("resultSha256");
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void refusalsAreTypedAndRegisterNothing() throws Exception {
         MediaRuntime runtime = runtime();
         AtomicInteger spawned = new AtomicInteger();
@@ -365,6 +383,52 @@ class MediaDevVideoHttpTest {
     }
 
     @Test
+    void missingVideoEncoderReturnsTypedNoFallbackAndSameRequestRecovers() throws Exception {
+        MediaRuntime runtime = runtime();
+        AtomicBoolean encoderMissing = new AtomicBoolean(true);
+        Path missingEncoder = work.resolve("unavailable-video-encoder");
+        HttpServer server = server(runtime, (command, dir, timeout, maxStdout, watched, watchedMax) -> {
+            List<String> executable = command;
+            if (command.contains("libx264") && encoderMissing.get()) {
+                executable = new java.util.ArrayList<>(command);
+                executable.set(0, missingEncoder.toString());
+            }
+            return BoundedProcessRunner.run(executable, dir, Map.of(), timeout, maxStdout, 8192,
+                    BoundedProcessRunner.CancellationToken.NEVER, watched, watchedMax);
+        });
+        try {
+            String base = base(server);
+            MediaArtifact source = upload(runtime, "source.mp4", "video/mp4", degradedBytes);
+            admit(source);
+            int baseline = artifactCount(runtime);
+            String body = enhancementBody("missing-encoder", source,
+                    List.of(Map.of("type", "sharpen", "amount", 0.5)), 20);
+
+            HttpResponse<String> unavailable = send(base, "POST", "/dev/v1/video/enhancements", body, OWNER, PERMISSIONS);
+            assertThat(unavailable.statusCode()).as(unavailable.body()).isEqualTo(503);
+            Map<String, Object> error = object(read(unavailable.body()).get("error"));
+            assertThat(error).containsEntry("code", "VIDEO_TOOLS_UNAVAILABLE");
+            assertThat(object(error.get("details"))).containsEntry("outcome", "UNAVAILABLE")
+                    .containsEntry("fallback", "NONE");
+            assertThat(artifactCount(runtime)).isEqualTo(baseline);
+
+            encoderMissing.set(false);
+            HttpResponse<String> recovered = send(base, "POST", "/dev/v1/video/enhancements", body, OWNER, PERMISSIONS);
+            assertThat(recovered.statusCode()).as(recovered.body()).isEqualTo(201);
+            assertThat(read(recovered.body())).containsKey("outputId");
+            int afterRecovery = artifactCount(runtime);
+            assertThat(afterRecovery).isGreaterThan(baseline);
+            HttpResponse<String> replay = send(base, "POST", "/dev/v1/video/enhancements", body, OWNER, PERMISSIONS);
+            assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
+            assertThat(read(replay.body())).containsEntry("outputId", read(recovered.body()).get("outputId"));
+            assertThat(artifactCount(runtime)).isEqualTo(afterRecovery);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void killedFfmpegIsUnknownThenRetryRegistersExactlyOnceAndMismatchedTimelineIsNeverRegistered() throws Exception {
         MediaRuntime runtime = runtime();
         AtomicBoolean killNextEncode = new AtomicBoolean(true);
@@ -447,9 +511,14 @@ class MediaDevVideoHttpTest {
 
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes)
             throws Exception {
+        return upload(runtime, name, contentType, bytes, Map.of());
+    }
+
+    private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
+                                        Map<String, Object> metadata) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
         var session = runtime.beginUpload(new UploadRequest(TENANT, OWNER, name, contentType, bytes.length, digest,
-                "INTERNAL", Duration.ofMinutes(30), Map.of()), "fixture-" + digest);
+                "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + digest);
         int chunk = runtime.config().maximumChunkBytes();
         int index = 0;
         for (int offset = 0; offset < bytes.length; offset += chunk, index++) {

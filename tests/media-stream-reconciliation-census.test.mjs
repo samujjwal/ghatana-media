@@ -19,7 +19,7 @@ test('AS-01/VS-01: streaming helpers stay stateless — no persistence or store 
     assert.ok(!/import\s+(java\.sql|javax\.sql|jakarta\.|javax\.persistence|org\.flywaydb|com\.ghatana\.(?!audio\.streaming|video\.streaming))/u
         .test(source),
       `${name} stream helper must not import a persistence or canonical-store surface`);
-    assert.ok(!/static\s+[^=]*Map|static\s+[^=]*List|static\s+[^=]*Set|static\s+[^=]*ConcurrentHashMap/u
+    assert.ok(!/\bstatic\s+[^;={}()]*\b\w*(?:Map|List|Set)\b\s*(?:<[^;={}()]+>)?\s+\w+\s*(?:=|;)/u
         .test(source),
       `${name} helper must not keep in-process session state — reconciliation is durable, not in-memory`);
   }
@@ -37,7 +37,10 @@ test('AS-01/VS-01: wire decode is bounded per the audited guard', () => {
   for (const source of helperSources) {
     assert.match(source, /MAX_FRAME_PAYLOAD_BYTES/, 'decode bound constant present');
     assert.match(source, /FRAME_HEADER_BYTES/, 'fixed header bound present');
-    assert.match(source, /buffer\.remaining\(\)\s*!=\s*length|remaining\(\) != length/,
+    const exactRemainingCheck = /buffer\.remaining\(\)\s*!=\s*length/u.test(source);
+    const rejectsTruncation = /if\s*\(buffer\.remaining\(\)\s*<\s*length\)\s*\{\s*return\b[^;]+SHORT_PAYLOAD\b/u.test(source);
+    const rejectsTrailingBytes = /if\s*\(buffer\.remaining\(\)\s*>\s*length\)\s*\{\s*return\b[^;]+TRAILING_BYTES\b/u.test(source);
+    assert.ok(exactRemainingCheck || (rejectsTruncation && rejectsTrailingBytes),
       'exact-remaining check rejects truncation and trailing garbage');
   }
 });

@@ -24,17 +24,23 @@ beforeEach(() => {
   Object.defineProperty(HTMLMediaElement.prototype, "play", { configurable: true, writable: true, value: vi.fn(async () => undefined) });
 });
 
-async function fixture(overrides: { lineageCandidateSha?: string; lineageCandidateVersion?: string; outputSha?: string } = {}) {
+async function fixture(overrides: { lineageCandidateSha?: string; lineageCandidateVersion?: string; outputSha?: string; requestId?: string; withReference?: boolean } = {}) {
   const shaB = await sha256Hex(bytesB);
   const shaC = await sha256Hex(bytesC);
-  const document = sampleComparison({ sha: { baseline: shaB, candidate: shaC } });
+  const sample = sampleComparison({ reference: overrides.withReference ?? true, sha: { baseline: shaB, candidate: shaC } }) as {
+    requestId: string; subjects: { source: Record<string, unknown> }[]; comparisons: Record<string, unknown>[];
+  };
+  const document = { ...sample, requestId: overrides.requestId ?? sample.requestId,
+    subjects: sample.subjects.map((subject, index) => ({ ...subject, label: index === 0 ? "baseline" : "candidate",
+      source: { ...subject.source, artifactVersionId: V(index === 0 ? "b" : "c") } })),
+    comparisons: sample.comparisons.map((comparison) => ({ ...comparison, baseline: "baseline", subject: "candidate" })) };
   const documentBytes = encode(document);
   const parsed = parseVideoComparisonDocument(document);
   const outputSha = await sha256Hex(documentBytes);
   const view = {
     schema: "media.dev.video-comparison.v1", outputId: "cmp-1", scope: "DEV_ONLY", replayed: false,
     artifact: { artifactId: "cmp-1", artifactVersionId: "cmp-version-1", contentType: "application/json", sizeBytes: documentBytes.byteLength, sha256: overrides.outputSha ?? outputSha },
-    lineage: { kind: "VIDEO_QUALITY_COMPARISON", sources: [parsed.subjects[0]!.source, { ...parsed.subjects[1]!.source, sha256: overrides.lineageCandidateSha ?? shaC, artifactVersionId: overrides.lineageCandidateVersion ?? V("c") }], reference: parsed.reference },
+    lineage: { kind: "VIDEO_QUALITY_COMPARISON", sources: [parsed.subjects[0]!.source, { ...parsed.subjects[1]!.source, sha256: overrides.lineageCandidateSha ?? shaC, artifactVersionId: overrides.lineageCandidateVersion ?? V("c") }], ...(parsed.reference ? { reference: parsed.reference } : {}) },
   };
   return { view, documentBytes };
 }
@@ -64,7 +70,7 @@ const status = (lane: "compare" | "reopen"): HTMLElement => document.getElementB
 
 describe("DevVideoComparisonPanel", () => {
   it("measures exact versions, verifies every byte stream and shows aggregates, wipe player and chart", async () => {
-    const f = await fixture();
+    const f = await fixture({ requestId: "req-fixed" });
     const video = port(f);
     render(React.createElement(DevVideoComparisonPanel, { video, newRequestId: () => "req-fixed" }));
     fill();
@@ -86,10 +92,27 @@ describe("DevVideoComparisonPanel", () => {
   it.each([{ lineageCandidateSha: "d".repeat(64) }, { lineageCandidateVersion: "av1-different-source" }])(
     "refuses a comparison document whose subject identity differs from its registered lineage: %j", async (overrides) => {
     const f = await fixture(overrides);
-    render(React.createElement(DevVideoComparisonPanel, { video: port(f) }));
+    render(React.createElement(DevVideoComparisonPanel, { video: port(f), newRequestId: () => "req-1" }));
     fill();
     submit();
     await waitFor(() => expect(status("compare").getAttribute("data-failure")).toBe("COMPARISON_LINEAGE_MISMATCH"));
+    expect(document.getElementById("video-result")).toBeNull();
+    expect(document.querySelector("video")).toBeNull();
+  });
+
+  it.each([
+    ["Baseline artifact ID", "other-source"],
+    ["Candidate exact version", V("different")],
+    ["Clean reference exact version (optional)", V("different")],
+  ])("withholds a verified comparison for a different requested %s", async (label, value) => {
+    const video = port(await fixture());
+    render(React.createElement(DevVideoComparisonPanel, { video, newRequestId: () => "req-1" }));
+    fill();
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    submit();
+
+    await waitFor(() => expect(status("compare").getAttribute("data-failure")).toBe("COMPARISON_REQUEST_MISMATCH"));
+    expect(video.readArtifactContent).toHaveBeenCalledTimes(1);
     expect(document.getElementById("video-result")).toBeNull();
     expect(document.querySelector("video")).toBeNull();
   });
@@ -101,7 +124,7 @@ describe("DevVideoComparisonPanel", () => {
         ? { status: 200, contentType: "application/json", bytes: f.documentBytes }
         : { status: 200, contentType: "video/mp4", bytes: new Uint8Array([9, 9, 9]) }) as never,
     });
-    render(React.createElement(DevVideoComparisonPanel, { video }));
+    render(React.createElement(DevVideoComparisonPanel, { video, newRequestId: () => "req-1" }));
     fill();
     submit();
     await waitFor(() => expect(status("compare").getAttribute("data-state")).toBe("failed"));
@@ -132,7 +155,7 @@ describe("DevVideoComparisonPanel", () => {
     const f = await fixture();
     const video = port(f);
     video.compare.mockRejectedValueOnce(new DevVideoHostError(name, code, "refused"));
-    render(React.createElement(DevVideoComparisonPanel, { video }));
+    render(React.createElement(DevVideoComparisonPanel, { video, newRequestId: () => "req-1" }));
     fill();
     submit();
     await waitFor(() => expect(status("compare").getAttribute("data-failure")).toBe(name));
@@ -143,7 +166,7 @@ describe("DevVideoComparisonPanel", () => {
   it("does not send malformed input and requires both reference fields together", async () => {
     const f = await fixture();
     const video = port(f);
-    render(React.createElement(DevVideoComparisonPanel, { video }));
+    render(React.createElement(DevVideoComparisonPanel, { video, newRequestId: () => "req-1" }));
     fill();
     fireEvent.change(screen.getByLabelText("Clean reference exact version (optional)"), { target: { value: "" } });
     submit();
@@ -156,7 +179,7 @@ describe("DevVideoComparisonPanel", () => {
   });
 
   it("sends no reference when none is entered and reports a no-reference result honestly", async () => {
-    const f = await fixture();
+    const f = await fixture({ requestId: "r", withReference: false });
     const video = port(f);
     render(React.createElement(DevVideoComparisonPanel, { video, newRequestId: () => "r" }));
     fill();
@@ -165,12 +188,13 @@ describe("DevVideoComparisonPanel", () => {
     submit();
     await waitFor(() => expect(video.compare).toHaveBeenCalled());
     expect((video.compare.mock.calls[0]![0] as Record<string, unknown>).reference).toBeUndefined();
+    await screen.findByRole("region", { name: "Comparison result" });
   });
 
   it("reopens by id, and reports a missing content route without showing anything", async () => {
     const f = await fixture();
     const video = port(f, { readArtifactContent: undefined });
-    render(React.createElement(DevVideoComparisonPanel, { video }));
+    render(React.createElement(DevVideoComparisonPanel, { video, newRequestId: () => "req-1" }));
     fireEvent.change(screen.getByLabelText("Output ID"), { target: { value: "cmp-1" } });
     fireEvent.click(screen.getByRole("button", { name: "Reopen comparison from the host" }));
     await waitFor(() => expect(status("reopen").getAttribute("data-state")).toBe("failed"));
@@ -185,7 +209,7 @@ describe("DevVideoComparisonPanel", () => {
 
   it("rejects a reopened response for a different output before reading content", async () => {
     const video = port(await fixture());
-    render(React.createElement(DevVideoComparisonPanel, { video }));
+    render(React.createElement(DevVideoComparisonPanel, { video, newRequestId: () => "req-1" }));
     fireEvent.change(screen.getByLabelText("Output ID"), { target: { value: "cmp-other" } });
     fireEvent.click(screen.getByRole("button", { name: "Reopen comparison from the host" }));
     await waitFor(() => expect(status("reopen").getAttribute("data-failure")).toBe("INVALID_RESPONSE"));
@@ -194,7 +218,7 @@ describe("DevVideoComparisonPanel", () => {
 
   it("revokes object URLs it created when it unmounts", async () => {
     const f = await fixture();
-    render(React.createElement(DevVideoComparisonPanel, { video: port(f) }));
+    render(React.createElement(DevVideoComparisonPanel, { video: port(f), newRequestId: () => "req-1" }));
     fill();
     submit();
     await waitFor(() => expect(document.getElementById("video-result")).not.toBeNull());

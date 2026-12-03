@@ -316,6 +316,8 @@ export class OfflineEditQueue {
       || previous.expectedVersion === stableEdit.expectedVersion) {
       throw new Error("Conflict resolution requires a conflicted edit, new version and new idempotency key.");
     }
+    // The authenticated envelope must confirm the conflict before a rebase replaces its request identity.
+    await this.decryptPayloadBytes(previous);
     if ((await this.listScoped(stableEdit)).some((record) => record.editId !== stableEdit.editId
       && record.idempotencyKey === stableEdit.idempotencyKey)) throw new OfflineEditQueueError("INVALID_EDIT");
     const replacement = await this.encrypt(stableEdit, plaintext, "PENDING");
@@ -519,13 +521,13 @@ export class OfflineEditQueue {
         // fields once so validation, durable state and caller result use the
         // same observation even if a getter changes on later reads.
         const observedOutcome = outcome.outcome;
-        const observedReceipt = observedOutcome === "APPLIED" ? outcome.receipt : undefined;
+        const observedReceipt = "receipt" in outcome ? outcome.receipt : undefined;
         if (observedOutcome !== "APPLIED" && observedOutcome !== "CONFLICT"
           && observedOutcome !== "OUTCOME_UNKNOWN") {
           results.push({ editId: record.editId, state: "OUTCOME_UNKNOWN" });
           continue;
         }
-        if (observedOutcome === "APPLIED" && !validReceipt(observedReceipt)) {
+        if (observedOutcome === "APPLIED" ? !validReceipt(observedReceipt) : observedReceipt !== undefined) {
           results.push({ editId: record.editId, state: "OUTCOME_UNKNOWN" });
           continue;
         }

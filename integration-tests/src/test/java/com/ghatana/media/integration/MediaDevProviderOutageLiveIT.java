@@ -33,6 +33,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
 import java.sql.DriverManager;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -398,7 +399,10 @@ class MediaDevProviderOutageLiveIT {
         String t = token(principal);
         // Real baseline: a spoken source that the STT journey below reuses (about a minute of speech).
         String sourceText = speechText(14);
-        JsonNode base = post(port, tenant, t, "/dev/v1/speech/syntheses", Map.of("requestId", "s-base-" + run, "text", sourceText), 201);
+        Map<String, Object> baselineRequest = Map.of("requestId", "s-base-" + run, "text", sourceText);
+        // Host preload can briefly fill the shared worker queue before the first caller request.
+        JsonNode base = JSON.readTree(retryUntilCreated("/dev/v1/speech/syntheses", baselineRequest, t,
+                "SPEECH_RUNTIME_UNAVAILABLE", "UNAVAILABLE", Duration.ofSeconds(90)).body());
         speechArtifactId = base.path("artifact").path("artifactId").asString();
         speechVersion = base.path("artifact").path("artifactVersionId").asString();
         assertThat(base.path("artifact").path("contentType").asString()).isEqualTo("audio/wav");
@@ -429,6 +433,21 @@ class MediaDevProviderOutageLiveIT {
                 JSON.writeValueAsString(Map.of("requestId", unavailableId, "text", "Nobody can speak right now.")));
         outage(refused, 503, "SPEECH_RUNTIME_UNAVAILABLE", "UNAVAILABLE");
         assertThat(countAll(principal)).isEqualTo(registered);
+
+        JsonNode reopened = get(port, tenant, t, "/dev/v1/speech/outputs/" + speechArtifactId, 200);
+        JsonNode baselineReplay = post(port, tenant, t, "/dev/v1/speech/syntheses", baselineRequest, 200);
+        assertThat(reopened.path("artifact")).isEqualTo(base.path("artifact"));
+        assertThat(reopened.path("lineage")).isEqualTo(base.path("lineage"));
+        assertThat(baselineReplay.path("replayed").asBoolean()).isTrue();
+        assertThat(baselineReplay.path("artifact")).isEqualTo(base.path("artifact"));
+        assertThat(baselineReplay.path("lineage")).isEqualTo(base.path("lineage"));
+        StoredArtifact stored = storedArtifact(POSTGRES, tenant, principal, speechArtifactId);
+        assertThat(stored.versionId()).isEqualTo(speechVersion);
+        byte[] wav = s3Bytes(LOCALSTACK, bucket, stored);
+        assertThat(sha256(wav)).isEqualTo(stored.sha256());
+        assertExactDownload(t, speechArtifactId, stored, wav);
+        assertThat(countAll(principal)).isEqualTo(registered);
+        awaitProvider(principal, "kokoro", "UNAVAILABLE", Duration.ofSeconds(30));
 
         // 3. Recovery. The interpreter works again; while the worker cools down the lane keeps answering UNAVAILABLE
         //    (typed, nothing registered) and then the same requestId runs once.
@@ -788,6 +807,10 @@ class MediaDevProviderOutageLiveIT {
                         .isEqualTo(provider.path("state").asString());
             }
 
+            JsonNode readyVoice = provider(catalog, "kokoro");
+            Instant firstCheck = Instant.parse(readyVoice.path("lastCheckedAt").asString());
+            assertThat(readyVoice.path("voices").isEmpty()).isFalse();
+
             // The Kokoro worker is killed while the page is open; the page must show UNAVAILABLE without a reload.
             ProcessHandle worker = MediaDevFaultInjector.awaitDescendant(launcher, "kokoro_worker.py", Duration.ofSeconds(30));
             MediaDevFaultInjector.signal(worker, "KILL");
@@ -796,6 +819,13 @@ class MediaDevProviderOutageLiveIT {
             JsonNode outage = readBrowserEvent(browser, output, "outage-observed", 150);
             assertThat(outage.path("state").asString()).isEqualTo("UNAVAILABLE");
             assertThat(outage.path("text").asString()).contains("WORKER_NOT_RUNNING");
+            JsonNode unavailableVoice = awaitProvider(principal, "kokoro", "UNAVAILABLE", Duration.ofSeconds(30));
+            Instant outageCheck = Instant.parse(unavailableVoice.path("lastCheckedAt").asString());
+            assertThat(outageCheck).isAfter(firstCheck);
+            assertThat(unavailableVoice.path("voices").isEmpty()).isTrue();
+            assertThat(unavailableVoice.path("digests")).isEqualTo(readyVoice.path("digests"));
+            assertThat(unavailableVoice.path("fallback").asString()).isEqualTo("NONE");
+
 
             // Recovery: the next synthesis restarts the worker; the page then shows READY.
             JsonNode synthesis = null;
@@ -810,6 +840,29 @@ class MediaDevProviderOutageLiveIT {
             input.write("recovered\n");
             input.flush();
             readBrowserEvent(browser, output, "recovery-observed", 150);
+            JsonNode recoveredVoice = awaitProvider(principal, "kokoro", "READY", Duration.ofSeconds(30));
+            assertThat(Instant.parse(recoveredVoice.path("lastCheckedAt").asString())).isAfter(outageCheck);
+            assertThat(recoveredVoice.path("digests")).isEqualTo(readyVoice.path("digests"));
+            assertThat(recoveredVoice.path("voices")).isEqualTo(readyVoice.path("voices"));
+            assertThat(recoveredVoice.path("productionEligible").asBoolean(true)).isFalse();
+
+            JsonNode artifact = synthesis.path("artifact");
+            JsonNode lineage = synthesis.path("lineage");
+            assertThat(texts(recoveredVoice.path("voices"))).contains(lineage.path("voice").asString());
+            assertThat(lineage.path("model").path("weightsSha256")).isEqualTo(
+                    recoveredVoice.path("digests").path("weightsSha256"));
+            assertThat(lineage.path("model").path("manifestSha256")).isEqualTo(
+                    recoveredVoice.path("digests").path("manifestSha256"));
+            assertThat(lineage.path("model").path("weightsSha256").asString()).matches("[0-9a-f]{64}");
+            assertThat(lineage.path("model").path("manifestSha256").asString()).matches("[0-9a-f]{64}");
+            String artifactId = artifact.path("artifactId").asString();
+            StoredArtifact stored = storedArtifact(POSTGRES, tenant, principal, artifactId);
+            assertThat(artifact.path("artifactVersionId").asString()).isEqualTo(stored.versionId());
+            assertThat(artifact.path("sha256").asString()).isEqualTo(stored.sha256());
+            byte[] recoveredWav = s3Bytes(LOCALSTACK, bucket, stored);
+            assertThat(sha256(recoveredWav)).isEqualTo(stored.sha256());
+            assertExactDownload(tSpeech, artifactId, stored, recoveredWav);
+
             readBrowserEvent(browser, output, "done", 60);
             assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();
             assertThat(browser.exitValue()).as("live browser script must pass; see " + log).isZero();
@@ -876,6 +929,21 @@ class MediaDevProviderOutageLiveIT {
         assertThat(bytes.length).isEqualTo(version.path("sizeBytes").asInt());
         assertThat(sha256(bytes)).isEqualTo(output.sha256());
         assertThat(JSON.readTree(bytes).isObject()).isTrue();
+        assertExactDownload(token, outputId, output, bytes);
+    }
+
+    private static void assertExactDownload(String token, String outputId, StoredArtifact output, byte[] bytes)
+            throws Exception {
+        HttpRequest exactContent = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/dev/v1/artifacts/" + outputId + "/content?versionId=" + output.versionId()))
+                .header("Authorization", "Bearer " + token)
+                .header("X-Tenant-Id", tenant)
+                .header("If-Match", "sha256:" + output.sha256())
+                .timeout(Duration.ofSeconds(20))
+                .GET().build();
+        HttpResponse<byte[]> download = HttpClient.newHttpClient().send(exactContent, HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(download.statusCode()).isEqualTo(200);
+        assertThat(download.body()).as("exact provider output remains downloadable").isEqualTo(bytes);
     }
 
     /** Asserts a typed provider-outage refusal: status, code, shared outcome vocabulary, no fallback, no output. */

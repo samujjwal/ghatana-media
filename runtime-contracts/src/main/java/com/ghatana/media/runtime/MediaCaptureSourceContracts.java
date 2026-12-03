@@ -1,6 +1,9 @@
 package com.ghatana.media.runtime;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
@@ -177,6 +180,137 @@ public final class MediaCaptureSourceContracts {
                     && exactRightsScope.equals(request.exactRightsScope())
                     && sourceVersionRef.equals(request.sourceVersionRef())
                     && frameClockRef.equals(request.frameClockRef());
+        }
+    }
+
+    /** The PXD-289 reservation key is independent of the principal making the finalization request. */
+    public record CaptureAttemptIdentity(String tenantId, String runId, String sourceId, String captureAttemptId) {
+        public CaptureAttemptIdentity {
+            requireCaptureField(tenantId);
+            requireCaptureField(runId);
+            requireCaptureField(sourceId);
+            requireCaptureField(captureAttemptId);
+        }
+    }
+
+    /** Half-open bounds in the associated source or encoded clock, with signed presentation ticks. */
+    public record CaptureInterval(long startInclusive, long endExclusive) {
+        public CaptureInterval {
+            if (endExclusive <= startInclusive) throw new IllegalArgumentException("capture interval must be nonempty");
+        }
+    }
+
+    /**
+     * An owner's source-to-encoded clock declaration. The two rates and origins are kept separately.
+     * Discontinuity, uncertainty and rounding declarations retain owner-provided values without interpreting
+     * them as a supported mapping or substituting a wall clock.
+     */
+    public record CaptureClockMapping(
+            String clockDomainRef,
+            MediaTimebase sourceTimebaseOrSampleRate, long sourceOrigin, CaptureInterval sourceInterval,
+            MediaTimebase encodedTimebaseOrSampleRate, long encodedOrigin, CaptureInterval encodedInterval,
+            List<String> discontinuities, String uncertainty, String roundingAndIntervalPolicy) {
+        public CaptureClockMapping {
+            requireCaptureField(clockDomainRef);
+            Objects.requireNonNull(sourceTimebaseOrSampleRate, "sourceTimebaseOrSampleRate");
+            Objects.requireNonNull(sourceInterval, "sourceInterval");
+            Objects.requireNonNull(encodedTimebaseOrSampleRate, "encodedTimebaseOrSampleRate");
+            Objects.requireNonNull(encodedInterval, "encodedInterval");
+            discontinuities = List.copyOf(discontinuities);
+            discontinuities.forEach(MediaCaptureSourceContracts::requireCaptureField);
+            requireCaptureField(uncertainty);
+            requireCaptureField(roundingAndIntervalPolicy);
+        }
+    }
+
+    /** Exact encoded-byte identity. The encoder-profile owner supplies the supported codec, container and size bound. */
+    public record EncodedCaptureOutput(
+            String encoderProfileRef, String encoderProfileVersion, String container, String codec,
+            long byteLength, String contentSha256, CaptureClockMapping clockMapping) {
+        public EncodedCaptureOutput {
+            requireCaptureField(encoderProfileRef);
+            requireCaptureField(encoderProfileVersion);
+            requireCaptureField(container);
+            requireCaptureField(codec);
+            if (byteLength < 1 || contentSha256 == null || !contentSha256.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("encoded capture requires a positive byte length and a SHA-256 digest");
+            }
+            Objects.requireNonNull(clockMapping, "clockMapping");
+        }
+
+        /** Compares actual bytes against the declared identity without claiming codec, clock or rights verification. */
+        public boolean matchesBytes(byte[] bytes) {
+            if (bytes == null || bytes.length != byteLength) return false;
+            try {
+                return contentSha256.equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
+            } catch (NoSuchAlgorithmException impossible) {
+                throw new IllegalStateException("SHA-256 is unavailable", impossible);
+            }
+        }
+    }
+
+    /**
+     * Evidence supplied by the capture owner from its completed-attempt record, for use in finalization reservations.
+     * Constructing this value does not resolve an owner record or confer current source-use authority.
+     */
+    public record CompletedCaptureAttempt(
+            CaptureAttemptIdentity attemptIdentity, String principalId, String captureSessionRef,
+            String captureFenceRef, String authorizedAdapterRef, String sourceVersion, String purposeRef,
+            List<String> rightsDecisionRefs, EncodedCaptureOutput encodedOutput) {
+        public CompletedCaptureAttempt {
+            Objects.requireNonNull(attemptIdentity, "attemptIdentity");
+            requireCaptureField(principalId);
+            requireCaptureField(captureSessionRef);
+            requireCaptureField(captureFenceRef);
+            requireCaptureField(authorizedAdapterRef);
+            requireCaptureField(sourceVersion);
+            if (!MediaRuntimeContracts.requireOpaqueArtifactVersionId(sourceVersion).equals(sourceVersion)) {
+                throw new IllegalArgumentException("source version must be exact");
+            }
+            requireCaptureField(purposeRef);
+            rightsDecisionRefs = List.copyOf(rightsDecisionRefs);
+            if (rightsDecisionRefs.isEmpty()) throw new IllegalArgumentException("capture rights decision references are required");
+            rightsDecisionRefs.forEach(MediaCaptureSourceContracts::requireCaptureField);
+            Objects.requireNonNull(encodedOutput, "encodedOutput");
+        }
+    }
+
+    /** Owner-internal reservation material for one completed attempt and one canonical upload request. */
+    public record CaptureUploadReservation(
+            CompletedCaptureAttempt attempt, String uploadIdempotencyKey,
+            MediaRuntimeContracts.UploadRequest canonicalUploadRequest) {
+        public CaptureUploadReservation {
+            Objects.requireNonNull(attempt, "attempt");
+            requireCaptureField(uploadIdempotencyKey);
+            if (uploadIdempotencyKey.length() > 255) throw new IllegalArgumentException("upload key exceeds the canonical bound");
+            Objects.requireNonNull(canonicalUploadRequest, "canonicalUploadRequest");
+            EncodedCaptureOutput output = attempt.encodedOutput();
+            if (!attempt.attemptIdentity().tenantId().equals(canonicalUploadRequest.tenantId())
+                    || canonicalUploadRequest.tenantId().length() > 255
+                    || !attempt.principalId().equals(canonicalUploadRequest.principalId())
+                    || canonicalUploadRequest.principalId().length() > 255
+                    || !attempt.purposeRef().equals(canonicalUploadRequest.purpose())
+                    || output.byteLength() != canonicalUploadRequest.expectedSizeBytes()
+                    || output.byteLength() > MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES
+                    || !output.contentSha256().equals(canonicalUploadRequest.expectedSha256())) {
+                throw new IllegalArgumentException("capture upload request must match the exact owner, purpose and byte identity");
+            }
+        }
+
+        public String uploadRequestFingerprint() {
+            return MediaUploadRequestFingerprint.compute(canonicalUploadRequest);
+        }
+    }
+
+    /** Owner-internal capture receipt, tied to the completed attempt and the authoritative upload registration. */
+    public record CaptureFinalizationReceipt(
+            String receiptRef, CompletedCaptureAttempt attempt, MediaArtifactVersionReference exactArtifactVersionRef,
+            MediaRecorderRenderContracts.UploadReceiptIdentity registrationReceiptRef) {
+        public CaptureFinalizationReceipt {
+            requireCaptureField(receiptRef);
+            Objects.requireNonNull(attempt, "attempt");
+            Objects.requireNonNull(exactArtifactVersionRef, "exactArtifactVersionRef");
+            Objects.requireNonNull(registrationReceiptRef, "registrationReceiptRef");
         }
     }
 

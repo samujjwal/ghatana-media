@@ -16,6 +16,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderSubmission;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.CancellationOutcome;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupTrigger;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -191,6 +193,19 @@ class MediaRuntimeMultimodalRestartTest {
 
         assertThat(MediaRuntime.matchesMultimodalChildBinding(parent, requestId, childSpec, matching))
                 .isTrue();
+        var spec = new MultimodalOperationSpec(
+                MultimodalOperationSpec.SPEC_VERSION, TARGET_CAPABILITY_REF, TARGET_OPERATION_REF, 1,
+                "source", parent.expectedArtifactVersion(), "a".repeat(64), List.of(childSpec), null, Map.of());
+        var cleanup = new ChildCleanupContext(ChildCleanupTrigger.AMBIGUOUS_SUBMISSION, parent.requestId(), null,
+                matching.jobId(), requestId, matching.requestFingerprint(), requestId);
+        assertThat(MediaRuntime.matchesMultimodalCleanupTarget(parent, spec, cleanup, matching)).isTrue();
+        assertThat(MediaRuntime.matchesMultimodalCleanupTarget(parent, spec, cleanup, null)).isFalse();
+        var wrongTrigger = new ChildCleanupContext(cleanup.trigger(), parent.requestId(), null,
+                matching.jobId(), requestId, matching.requestFingerprint(), "other-request");
+        assertThat(MediaRuntime.matchesMultimodalCleanupTarget(parent, spec, wrongTrigger, matching)).isFalse();
+        var rebound = new ChildCleanupContext(cleanup.trigger(), parent.requestId(), null,
+                matching.jobId(), requestId, "sha256:" + "e".repeat(64), requestId);
+        assertThat(MediaRuntime.matchesMultimodalCleanupTarget(parent, spec, rebound, matching)).isFalse();
         assertThat(MediaRuntime.matchesMultimodalChildBinding(parent, requestId, childSpec,
                 new ProcessingJob("child", requestId, "other-tenant", "principal-a",
                         "stt-artifact", JobType.SPEECH_TO_TEXT, "stt", JobStatus.COMPLETED,
@@ -673,7 +688,8 @@ class MediaRuntimeMultimodalRestartTest {
                         "rights-1", "policy-1", "policy-v1",
                         MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                         MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                        "", "clock", 0, now.minusSeconds(1), now.plusSeconds(300));
+                        "", "clock", 0, now.minusSeconds(1), now.plusSeconds(300),
+                        request.sourceVersionId());
                 return new MediaSourceAuthorizationContracts.Decision(
                         MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
             }

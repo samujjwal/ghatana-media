@@ -15,10 +15,15 @@ import java.awt.image.BufferedImage;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,7 +82,8 @@ class MediaDevExplorerAnimationLiveIT {
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
-            launcher = startLauncher(services + java.io.File.pathSeparator + childClasspath, environment, log);
+            String classpath = services + java.io.File.pathSeparator + childClasspath;
+            launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
             String token = issueDevToken(tenant, principal);
 
@@ -130,12 +136,32 @@ class MediaDevExplorerAnimationLiveIT {
             assertThat(event.path("playbackAdvancedSeconds").asDouble()).as("the browser <video> advanced").isGreaterThan(0.3);
             assertThat(event.path("videoWidth").asInt()).isEqualTo(320);
 
-            // ---- independent readback of what the UI produced ----
+            stopLauncher(launcher);
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            token = issueDevToken(tenant, principal);
+
+            // ---- independent readback of what the UI produced, after restart ----
             assertThat(countArtifacts(tenant, principal, "video/mp4")).as("exactly one registered video: every refusal registered nothing")
                     .isEqualTo(videosBefore + 1);
             JsonNode reopened = get(port, tenant, token, "/dev/v1/animations/renders/" + event.path("renderId").asString(), 200);
             assertThat(reopened.path("manifest").path("frameSetSha256").asString()).isEqualTo(event.path("frameSetSha256").asString());
-            byte[] mp4 = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, event.path("videoId").asString()));
+            String videoId = event.path("videoId").asString();
+            String videoVersion = event.path("videoVersion").asString();
+            StoredArtifact stored = storedArtifact(POSTGRES, tenant, principal, videoId);
+            assertThat(reopened.path("video").path("artifactVersionId").asString()).isEqualTo(videoVersion);
+            assertThat(stored.versionId()).isEqualTo(videoVersion);
+            HttpRequest read = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                            + "/dev/v1/artifacts/" + videoId + "/content?versionId=" + videoVersion))
+                    .header("Authorization", "Bearer " + token)
+                    .header("X-Tenant-Id", tenant)
+                    .header("If-Match", "sha256:" + stored.sha256())
+                    .timeout(Duration.ofSeconds(20))
+                    .GET().build();
+            HttpResponse<byte[]> downloaded = HttpClient.newHttpClient().send(read, HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(downloaded.statusCode()).isEqualTo(200);
+            byte[] mp4 = downloaded.body();
+            assertThat(mp4).isEqualTo(s3Bytes(LOCALSTACK, bucket, stored));
             assertThat(sha256(mp4)).isEqualTo(event.path("videoSha256").asString());
             JsonNode videoProbe = probe(mp4, "mp4");
             assertThat(stream(videoProbe, "video").path("codec_name").asString()).isEqualTo("h264");

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>360 export preview · Media</title>
+  <link rel="stylesheet" href="/src/dev-rig.css">
+  <link rel="stylesheet" href="/src/dev-spatial-preview.css">
+</head>
+<body>
+  <main class="shell">
+    <h1>360 export preview</h1>
+    <p>DEV_ONLY · Open a registered full-sphere, mono equirectangular export with zero roll.</p>
+    <form id="spatial-open">
+      <label for="spatial-token">Short-lived DEV_ONLY bearer token</label>
+      <input id="spatial-token" type="password" autocomplete="off" required>
+      <label for="spatial-export-id">Known 360 export ID</label>
+      <input id="spatial-export-id" autocomplete="off" required>
+      <button type="submit">Open verified 360 export</button>
+    </form>
+    <p id="spatial-status" role="status" aria-live="polite"></p>
+    <section id="spatial-preview" aria-label="Verified 360 video" hidden>
+      <canvas id="spatial-canvas" width="480" height="270" role="img" aria-label="360 video viewport"></canvas>
+      <video id="spatial-video" preload="auto" muted playsinline hidden></video>
+      <label for="spatial-yaw">Yaw</label>
+      <input id="spatial-yaw" type="range" min="-180" max="180" step="any">
+      <label for="spatial-pitch">Pitch</label>
+      <input id="spatial-pitch" type="range" min="-90" max="90" step="any">
+      <label for="spatial-time">Video time</label>
+      <input id="spatial-time" type="range" min="0" step="0.01">
+      <button id="spatial-play" type="button">Play</button>
+      <button id="spatial-close" type="button">Close preview</button>
+    </section>
+  </main>
+  <script type="module" src="/src/dev-spatial-preview.ts"></script>
+</body>
+</html>

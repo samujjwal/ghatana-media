@@ -131,6 +131,7 @@ final class MediaDevReviewRoutes {
             return;
         }
         if (OPEN.matcher(path).matches() && "GET".equals(method)) {
+            if (!artifactRead(exchange, out)) return;
             List<Map<String, Object>> mine = new ArrayList<>();
             for (ReviewCaseRef assigned : reviews.casesAssignedTo(tenantId, principalId)) {
                 if (assigned.reviewSubjectRef().kind() != SubjectKind.ARTIFACT_VERSION) continue;

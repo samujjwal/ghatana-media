@@ -134,6 +134,19 @@ try {
   });
 
   await page.goto(`${baseUrl}/dev-project-timeline.html`);
+  await page.evaluate(() => {
+    const fetchHost = window.fetch.bind(window);
+    let dropped = false;
+    window.fetch = async (input, options) => {
+      const response = await fetchHost(input, options);
+      if (!dropped && options?.method === "POST" && new URL(String(input), location.href).pathname === "/dev/v1/projects") {
+        dropped = true;
+        window.committedCreate = { status: response.status, body: await response.json() };
+        throw new TypeError("Test: connection closed before delivering the committed create response");
+      }
+      return response;
+    };
+  });
   await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
   await page.getByRole("button", { name: "Read host context" }).click();
   try {
@@ -158,8 +171,11 @@ try {
   const title = "  Live host browser project 🎞  ";
   await page.getByLabel("Project title").fill(title);
   await page.getByRole("button", { name: "Create project", exact: true }).click();
-  await page.getByText(/Created DEV_ONLY project .* exact initial revision .* reopened\./u).waitFor();
-  const created = await jsonFrom(page.locator("#project-json"));
+  await page.getByText(/OUTCOME_UNKNOWN/u).waitFor();
+  const committed = await page.evaluate(() => window.committedCreate);
+  assert.equal(committed.status, 201, "the first request committed before its response was lost");
+  assert.equal(await page.locator("#project-json").isVisible(), false, "unconfirmed creation stays hidden");
+  const created = committed.body;
   const initialRevisionId = created.initialRevision.revisionId;
   const projectId = created.project.projectId;
   assert.equal(created.scope, "DEV_ONLY");

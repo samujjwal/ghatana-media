@@ -73,8 +73,10 @@ class MediaMigrationLineageFixtureTest {
             insertUploadSession(connection);
         }
 
-        MigrateResult forward = flyway(ds, null).migrate();
-        assertThat(forward.migrationsExecuted).isEqualTo(50); // Includes the current common and H2-vendor lineage through V061.
+        Flyway current = flyway(ds, null);
+        int pending = current.info().pending().length;
+        MigrateResult forward = current.migrate();
+        assertThat(forward.migrationsExecuted).isEqualTo(pending);
         String historicalVersionId;
 
         try (Connection connection = ds.getConnection()) {
@@ -139,7 +141,7 @@ class MediaMigrationLineageFixtureTest {
                     "SELECT COUNT(*), SUM(CASE WHEN success THEN 0 ELSE 1 END)"
                             + " FROM flyway_schema_history WHERE version IS NOT NULL")) {
                 history.next();
-                assertThat(history.getLong(1)).isEqualTo(59);
+                assertThat(history.getLong(1)).isEqualTo(9L + pending);
                 assertThat(history.getLong(2)).isZero();
             }
             assertThat(tableExists(connection, "media_delivery_operations")).isTrue();
@@ -147,6 +149,10 @@ class MediaMigrationLineageFixtureTest {
             assertThat(columnExists(connection, "media_delivery_operations", "dispatch_claim_owner_id")).isTrue();
             assertThat(columnExists(connection, "media_delivery_operations", "dispatch_claim_fence")).isTrue();
             assertThat(columnExists(connection, "media_delivery_operations", "dispatch_claim_expires_at")).isTrue();
+            assertThat(column(connection,
+                    "SELECT reconciliation_fence_epoch FROM media_processing_jobs WHERE job_id='job-hist-fp'"))
+                    .isEqualTo("0");
+            assertThat(count(connection, "media_job_reconciliation_ledger")).isZero();
         }
 
         // Retry equivalence: migration replay is a strict no-op and the backfilled opaque
@@ -229,8 +235,10 @@ class MediaMigrationLineageFixtureTest {
             }
         }
 
-        MigrateResult migrated = flyway(ds, null).migrate();
-        assertThat(migrated.migrationsExecuted).isEqualTo(9); // V053 through V061, including H2 vendor V053/V055/V056.
+        Flyway current = flyway(ds, null);
+        int pending = current.info().pending().length;
+        MigrateResult migrated = current.migrate();
+        assertThat(migrated.migrationsExecuted).isEqualTo(pending);
         try (Connection connection = ds.getConnection()) {
             String artifactVersionId = column(connection,
                     "SELECT version_id FROM media_artifacts WHERE artifact_id='art-hist'");

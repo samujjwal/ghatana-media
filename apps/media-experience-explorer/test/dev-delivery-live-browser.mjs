@@ -179,10 +179,29 @@ try {
   await gate("verified-delivered");
 
   // ---- 3. Duplicate export: idempotent replay, still one delivery. ----
+  const confirmedReceipt = await page.locator("#receipt-ref").textContent();
   await page.getByRole("button", { name: "Export", exact: true }).click();
   await page.locator("[data-ack-state='DELIVERED']").filter({ hasText: /Replay of an existing operation\s*yes/u }).waitFor({ timeout: 30_000 });
   emit("duplicate", { requestId: request(1) });
   await gate("verified-duplicate");
+
+  await page.reload();
+  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByLabel(/^Request id/u).fill(request(1));
+  const reopenRequests = apiRequests.length;
+  await page.getByRole("button", { name: "Refresh status" }).click();
+  await waitAck("DELIVERED");
+  assert.equal(await page.locator("#delivery-artifact-version").textContent(), versionId);
+  assert.equal(await page.locator("#receipt-ref").textContent(), confirmedReceipt);
+  assert.deepEqual(apiRequests.slice(reopenRequests), [
+    { method: "GET", path: `/dev/v1/exports/${request(1)}`, search: "" },
+  ]);
+  emit("reopened", {
+    digest: await page.locator("#delivery-artifact-digest").textContent(),
+    receipt: await page.locator("#receipt-ref").textContent(),
+  });
+  await gate("verified-reopened");
 
   // ---- 4. Destination credential revoked before the transfer: typed, nothing written ----
   await fill(request(2));
@@ -204,6 +223,15 @@ try {
   assert.equal(await page.locator("#received-bytes").textContent(), "0");
   emit("absent", { requestId: request(3) });
   await gate("verified-absent");
+  const resumePath = `/dev/v1/exports/${request(3)}/reconcile`;
+  const resumePosts = apiRequests.filter(({ method, path }) => method === "POST" && path === resumePath).length;
+  await page.getByLabel("Registered destination").selectOption("dev-local-directory");
+  assert.equal(await page.locator("#ack-state").count(), 0, "editing the destination clears the previous observation");
+  await page.getByRole("button", { name: "Reconcile and resume" }).click();
+  await page.locator("#delivery-error").filter({ hasText: /INVALID_RESPONSE/u }).waitFor();
+  assert.equal(apiRequests.filter(({ method, path }) => method === "POST" && path === resumePath).length, resumePosts,
+    "a readback for another selected destination must prevent a resume POST");
+  await page.getByLabel("Registered destination").selectOption("dev-http-receiver");
   await page.getByRole("button", { name: "Reconcile and resume" }).click();
   await waitAck("DELIVERED");
   emit("resumed", { requestId: request(3) });

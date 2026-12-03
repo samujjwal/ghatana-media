@@ -2,6 +2,7 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaErasureContracts.DeliveryRef;
 import com.ghatana.media.runtime.MediaErasureContracts.LocalWork;
+import com.ghatana.media.runtime.MediaErasureContracts.SpeechSpoolRef;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Key;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import org.junit.jupiter.api.Test;
@@ -21,25 +22,29 @@ class MediaDevErasureLocalCopiesTest {
     @TempDir Path directory;
 
     @Test
-    void theSpoolIsErasedByContentDigestIncludingAnOrphanedAudioFileAndNothingElse() throws Exception {
+    void erasesOnlyTheExactSynthesisCopyEvenWhenAnotherTenantHasIdenticalBytes() throws Exception {
         MediaDevSpeechSpool spool = new MediaDevSpeechSpool(directory);
-        byte[] erased = "erased synthesized audio".getBytes();
-        byte[] kept = "kept synthesized audio".getBytes();
-        spool.put("tts-erased", "fp", erased, Map.of("kind", "LOCAL_TTS_AUDIO"));
-        spool.put("tts-kept", "fp", kept, Map.of("kind", "LOCAL_TTS_AUDIO"));
-        // A crash between the audio write and the json write leaves an orphaned audio file.
-        Files.write(directory.resolve("orphan.wav"), erased);
+        byte[] audio = "identical synthesized audio".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String digest = MediaDevProjectRenderRuntime.sha256Hex(audio);
+        String ownerKey = MediaDevSpeechSpool.ownerRequestKey("tenant-a", "principal", "synthesis");
+        String foreignKey = MediaDevSpeechSpool.ownerRequestKey("tenant-b", "principal", "synthesis");
+        String sameTenantOtherRequest = MediaDevSpeechSpool.ownerRequestKey("tenant-a", "principal", "other-request");
+        for (String key : List.of(ownerKey, foreignKey, sameTenantOtherRequest)) {
+            spool.put(key, "fingerprint", audio, Map.of("kind", "LOCAL_TTS_AUDIO"));
+        }
+        // An interrupted sidecar write does not invalidate the authoritative exact request key.
+        Files.delete(directory.resolve(ownerKey + ".json"));
+        var copy = new SpeechSpoolRef("principal", "synthesis", digest);
 
-        List<String> removed = spool.eraseByDigests(Set.of(MediaDevProjectRenderRuntime.sha256Hex(erased)));
-
-        assertThat(removed).hasSize(2).containsOnly(MediaDevProjectRenderRuntime.sha256Hex(erased));
-        assertThat(spool.find("tts-erased")).isEmpty();
-        assertThat(directory.resolve("tts-erased.wav")).doesNotExist();
-        assertThat(directory.resolve("tts-erased.json")).doesNotExist();
-        assertThat(directory.resolve("orphan.wav")).doesNotExist();
-        assertThat(spool.find("tts-kept")).isPresent();
-        assertThat(spool.eraseByDigests(Set.of())).isEmpty();
-        assertThat(new MediaDevSpeechSpool(directory.resolve("absent")).eraseByDigests(Set.of("a".repeat(64)))).isEmpty();
+        assertThat(spool.eraseExact("tenant-a", copy)).contains(digest);
+        assertThat(spool.eraseExact("tenant-a", copy)).isEmpty();
+        assertThat(directory.resolve(ownerKey + ".wav")).doesNotExist();
+        assertThat(spool.find(foreignKey)).isPresent();
+        assertThat(spool.find(sameTenantOtherRequest)).isPresent();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> spool.eraseExact("tenant-b",
+                new SpeechSpoolRef("principal", "synthesis", "f".repeat(64))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("does not match");
+        assertThat(spool.find(foreignKey)).isPresent();
     }
 
     @Test

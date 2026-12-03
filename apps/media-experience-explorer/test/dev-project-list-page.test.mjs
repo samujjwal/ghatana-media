@@ -41,7 +41,7 @@ test("Find projects keeps search local and selects through the exact owner-scope
   assert.match(source, /More pages may contain a match/u);
   assert.match(source, /No matches in this observed snapshot/u);
   assert.match(source, /Head \$\{project\.headRevisionId\}/u);
-  assert.match(source, /openExistingProject\(client, context, projectId\)/u);
+  assert.match(source, /openExistingProject\(activeClient, activeContext, projectId\);\s+if \(client !== activeClient\) return;/u);
   assert.match(source, /select\.addEventListener\("click", \(\) => \{ void openProjectFromOwnerScope\(project\.projectId, project\.headRevisionId\); \}\)/u);
   assert.match(source, /currentRevision\.revisionId === observedHeadRevisionId/u);
   assert.match(source, /observed snapshot version \$\{observedHeadRevisionId\} is no longer current/u);

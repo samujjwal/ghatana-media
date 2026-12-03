@@ -217,11 +217,19 @@ class PostgresqlMediaErasureAuthorityTest {
                 assertThat(store.artifact(tenant, erased.artifactId())).as(erased.artifactId()).isEmpty();
                 assertThat(store.copyContent(tenant, OWNER, erased.artifactId(), erased.version(),
                         new ByteArrayOutputStream(), 1 << 20)).as("no bytes after the database commit").isEmpty();
-                assertThat(authority.tombstone(tenant, erased.artifactId())).isPresent();
+                assertThat(authority.tombstone(tenant, OWNER, erased.artifactId())).isPresent();
+                assertThat(authority.tombstone(tenant, OTHER, erased.artifactId())).isEmpty();
             }
             assertThat(authority.incomplete()).extracting(ErasureOperation::erasureId).contains("erase-1");
             // The window between phase one and two is crash-safe: reads fail even though objects are not yet deleted.
             assertThat(exists(admin, bucket, keys.getFirst())).isTrue();
+
+            var wrongOwner = new ErasureOperation(tenant, operation.erasureId(), OTHER, operation.rootArtifactId(),
+                    operation.phase(), operation.localWork(), true);
+            assertThatThrownBy(() -> authority.eraseObjects(wrongOwner))
+                    .isInstanceOfSatisfying(ErasureRefusedException.class,
+                            e -> assertThat(e.code()).isEqualTo("ERASURE_NOT_FOUND"));
+            for (String key : keys) assertThat(exists(admin, bucket, key)).isTrue();
 
             // Resume (a restarted process re-runs the operation by its id): objects removed, then verified absent.
             ErasureOperation resumed = authority.begin(tenant, OWNER, "erase-1", tree.source().artifactId(),
@@ -230,11 +238,21 @@ class PostgresqlMediaErasureAuthorityTest {
             ErasureOperation afterObjects = authority.eraseObjects(resumed);
             assertThat(afterObjects.phase()).isEqualTo(Phase.OBJECTS_ERASED);
             for (String key : keys) assertThat(exists(admin, bucket, key)).as(key).isFalse();
+            var wrongRoot = new ErasureOperation(tenant, afterObjects.erasureId(), OWNER, tree.unrelated().artifactId(),
+                    afterObjects.phase(), afterObjects.localWork(), true);
+            assertThatThrownBy(() -> authority.complete(wrongRoot, List.of()))
+                    .isInstanceOfSatisfying(ErasureRefusedException.class,
+                            e -> assertThat(e.code()).isEqualTo("ERASURE_NOT_FOUND"));
+            assertThat(authority.receipt(tenant, OWNER, afterObjects.erasureId()).orElseThrow().phase())
+                    .isEqualTo(Phase.OBJECTS_ERASED);
             ErasureReceipt receipt = authority.complete(afterObjects, List.of(
                     new ReceiptItem("LOCAL_SPOOL_ENTRY", 0, List.of())));
             assertThat(receipt.phase()).isEqualTo(Phase.COMPLETED);
             assertThat(authority.eraseObjects(afterObjects).phase()).isEqualTo(Phase.COMPLETED);
             assertThat(authority.complete(afterObjects, List.of()).items()).isEqualTo(receipt.items());
+            assertThatThrownBy(() -> authority.complete(wrongOwner, List.of()))
+                    .isInstanceOfSatisfying(ErasureRefusedException.class,
+                            e -> assertThat(e.code()).isEqualTo("ERASURE_NOT_FOUND"));
 
             // The receipt names kinds, counts and digests - never content.
             assertThat(receipt.items()).extracting(ReceiptItem::kind).contains("TRANSCRIPT", "WEBVTT", "CAPTION_VERSION",
@@ -280,6 +298,12 @@ class PostgresqlMediaErasureAuthorityTest {
             assertThatThrownBy(() -> authority.begin(tenant, OWNER, "erase-1", tree.unrelated().artifactId(),
                     AssuranceSource.DEV_ISSUED)).isInstanceOfSatisfying(ErasureRefusedException.class,
                     e -> assertThat(e.code()).isEqualTo("ERASURE_ID_REUSED"));
+            assertThatThrownBy(() -> authority.plan(tenant, OTHER, tree.source().artifactId()))
+                    .isInstanceOfSatisfying(ErasureRefusedException.class,
+                            e -> assertThat(e.code()).isEqualTo("ARTIFACT_NOT_FOUND"));
+            assertThatThrownBy(() -> authority.begin(tenant, OTHER, "erase-1", tree.source().artifactId(),
+                    AssuranceSource.DEV_ISSUED)).isInstanceOfSatisfying(ErasureRefusedException.class,
+                            e -> assertThat(e.code()).isEqualTo("ARTIFACT_NOT_FOUND"));
             assertThat(authority.incomplete()).isEmpty();
             for (String key : keys) admin.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
         } finally {

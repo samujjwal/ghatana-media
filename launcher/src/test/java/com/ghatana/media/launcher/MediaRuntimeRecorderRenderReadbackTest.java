@@ -8,12 +8,16 @@ import com.ghatana.media.runtime.MediaRecorderRenderContracts.UploadReceiptIdent
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
+import com.ghatana.media.runtime.MediaJobRequestFingerprint;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderPlanVersionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderProfileVersionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.JobRevisionRef;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.PlanIdentityRef;
@@ -60,6 +64,63 @@ class MediaRuntimeRecorderRenderReadbackTest {
             new AuthenticatedPrincipal(TENANT, PRINCIPAL, NOW);
 
     @Test
+    void producingRevisionRequiresExactRegisteredOutputOutcomeAndAcceptedPlan() throws Exception {
+        var rights = rightsReferences();
+        var sources = rights.stream().map(SourceRightsDecisionRef::exactSourceArtifactVersionRef).toList();
+        var typedInputs = sources.stream().map(RenderSourceArtifactVersionRef::toJsonValue).toList();
+        var revision = new MediaCanonicalJobSubmitRequest.ProjectRevisionRef(TENANT, "project-a", "revision-a");
+        var revisionValue = Map.of("objectType", "media.domain.project-revision", "identity",
+                Map.of("tenantId", TENANT, "projectId", revision.projectId(), "revisionId", revision.revisionId()));
+        String snapshotId = "snapshot-1";
+        String sourceMaterial = MediaJobRequestFingerprint.canonicalJson(Map.of(
+                "snapshotId", snapshotId, "artifactVersionRefs", typedInputs,
+                "projectBacked", true, "projectRevisionRef", revisionValue));
+        String sourceDigest = "sha256:" + java.util.HexFormat.of().formatHex(java.security.MessageDigest
+                .getInstance("SHA-256").digest(sourceMaterial.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        RecorderRenderResult result = result(rights, sourceDigest);
+        var authority = mock(MediaSourceAuthorizationContracts.Authority.class);
+        when(authority.ready()).thenReturn(true);
+        for (SourceRightsDecisionRef right : rights) {
+            when(authority.revalidatePersistedDecision(right, OWNER)).thenReturn(
+                    new MediaSourceAuthorizationContracts.Decision(Status.ALLOWED, evidence(right, OWNER)));
+        }
+        var artifacts = mock(MediaArtifactStore.class);
+        var output = result.artifactVersionRef();
+        try (RuntimeFixture fixture = runtime(renderJob(), Optional.of(result), authority, CLOCK, artifacts)) {
+            when(artifacts.artifact(TENANT, output)).thenReturn(Optional.of(
+                    registeredOutput(output, result.contentDigest(), "revision-a")));
+            assertThat(fixture.runtime().readRecorderOutputProducingRevision(output, OWNER)).isEmpty();
+
+            var accepted = new RenderSubmissionSnapshot(RenderSubmissionSnapshot.VERSION, REQUEST_ID, FINGERPRINT,
+                    RenderSubmissionSnapshot.OPERATION_REF, 1, result.resolvedPlanVersionRef(),
+                    new RenderSourceSnapshot(snapshotId, sources, sourceDigest, true,
+                            MediaJobRequestFingerprint.canonicalJson(revisionValue)),
+                    Map.of("confirmed", true), result.renderProfileVersionRef(), typedInputs, List.of(),
+                    Map.of("purpose", PURPOSE), result.expectedOutputSlotRef(), List.of());
+            org.mockito.Mockito.doReturn(Optional.of(accepted)).when(fixture.jobStore())
+                    .findRenderSubmissionSnapshot(TENANT, JOB_ID);
+            assertThat(fixture.runtime().readRecorderOutputProducingRevision(output, OWNER)).contains(revision);
+            var reviewer = new AuthenticatedPrincipal(TENANT, "different-reviewer", NOW);
+            assertThat(fixture.runtime().readRecorderOutputProducingRevision(output, reviewer)).isEmpty();
+
+            when(artifacts.artifact(TENANT, output)).thenReturn(Optional.of(
+                    registeredOutput(output, result.contentDigest(), "unrelated-revision")));
+            assertThat(fixture.runtime().readRecorderOutputProducingRevision(output, OWNER)).isEmpty();
+            var otherVersion = new MediaArtifactVersionReference(output.artifactId(), "other-version");
+            when(artifacts.artifact(TENANT, otherVersion)).thenReturn(Optional.of(
+                    registeredOutput(otherVersion, result.contentDigest(), "revision-a")));
+            assertThat(fixture.runtime().readRecorderOutputProducingRevision(otherVersion, OWNER)).isEmpty();
+        }
+    }
+
+    private static MediaArtifact registeredOutput(MediaArtifactVersionReference output, String sha256, String revision) {
+        return new MediaArtifact(TENANT, PRINCIPAL, output.artifactId(), output.versionId(), "recording.mp4",
+                "video/mp4", 100, sha256, "object-ref", "INTERNAL", NOW.minusSeconds(1), NOW.plusSeconds(300),
+                Map.of("renderSchema", "media.recorder.canonical-render-output.v1", "jobId", JOB_ID,
+                        "projectId", "project-a", "revisionId", revision));
+    }
+
+    @Test
     void publishesOnlyAfterEveryOrderedPersistedSourceDecisionIsExactlyRevalidated() throws Exception {
         List<SourceRightsDecisionRef> references = rightsReferences();
         RecorderRenderResult result = result(references);
@@ -83,6 +144,32 @@ class MediaRuntimeRecorderRenderReadbackTest {
             references.forEach(reference ->
                     order.verify(authority).revalidatePersistedDecision(reference, OWNER));
             verify(fixture.jobStore()).findRecorderRenderResult(TENANT, JOB_ID);
+        }
+    }
+
+    @Test
+    void directRecorderContentRequiresCurrentRightsForTheExactPublishedMember() throws Exception {
+        var rights = rightsReferences();
+        RecorderRenderResult result = result(rights);
+        var authority = mock(MediaSourceAuthorizationContracts.Authority.class);
+        when(authority.ready()).thenReturn(true);
+        for (SourceRightsDecisionRef reference : rights) {
+            when(authority.revalidatePersistedDecision(reference, OWNER)).thenReturn(
+                    new MediaSourceAuthorizationContracts.Decision(Status.ALLOWED, evidence(reference, OWNER)));
+        }
+        var exact = registeredOutput(result.artifactVersionRef(), result.contentDigest(), "revision-a");
+        try (RuntimeFixture fixture = runtime(renderJob(), Optional.of(result), authority)) {
+            assertThat(fixture.runtime().recorderOutputReadable(exact, OWNER)).isTrue();
+            assertThat(fixture.runtime().recorderOutputReadable(exact, null)).isFalse();
+            assertThat(fixture.runtime().recorderOutputReadable(
+                    registeredOutput(result.artifactVersionRef(), "0".repeat(64), "revision-a"), OWNER)).isFalse();
+            var wrongVersion = new MediaArtifactVersionReference(exact.artifactId(), "unregistered-version");
+            assertThat(fixture.runtime().recorderOutputReadable(
+                    registeredOutput(wrongVersion, result.contentDigest(), "revision-a"), OWNER)).isFalse();
+
+            when(authority.revalidatePersistedDecision(rights.getLast(), OWNER)).thenReturn(
+                    new MediaSourceAuthorizationContracts.Decision(Status.DENIED, null));
+            assertThat(fixture.runtime().recorderOutputReadable(exact, OWNER)).isFalse();
         }
     }
 
@@ -232,6 +319,15 @@ class MediaRuntimeRecorderRenderReadbackTest {
             Optional<RecorderRenderResult> result,
             MediaSourceAuthorizationContracts.Authority authority,
             Clock clock) throws Exception {
+        return runtime(job, result, authority, clock, null);
+    }
+
+    private static RuntimeFixture runtime(
+            ProcessingJob job,
+            Optional<RecorderRenderResult> result,
+            MediaSourceAuthorizationContracts.Authority authority,
+            Clock clock,
+            MediaArtifactStore artifactStore) throws Exception {
         var root = Files.createTempDirectory("media-recorder-result-readback-");
         var jobStore = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.JobStore());
         jobStore.create(job, FINGERPRINT);
@@ -239,7 +335,7 @@ class MediaRuntimeRecorderRenderReadbackTest {
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
-                new LocalMediaRuntimeSupport.FileArtifactStore(root), jobStore,
+                artifactStore == null ? new LocalMediaRuntimeSupport.FileArtifactStore(root) : artifactStore, jobStore,
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(2)),
                 MediaLifecyclePublisher.disabled(), List.of(), List.of(), List.of(), authority, null, clock);
@@ -284,6 +380,10 @@ class MediaRuntimeRecorderRenderReadbackTest {
     }
 
     private static RecorderRenderResult result(List<SourceRightsDecisionRef> rightsReferences) {
+        return result(rightsReferences, "sha256:" + "1".repeat(64));
+    }
+
+    private static RecorderRenderResult result(List<SourceRightsDecisionRef> rightsReferences, String sourceDigest) {
         var sources = rightsReferences.stream()
                 .map(SourceRightsDecisionRef::exactSourceArtifactVersionRef).toList();
         var outputRef = new MediaArtifactVersionReference("render-output", "output-version-1");
@@ -292,7 +392,7 @@ class MediaRuntimeRecorderRenderReadbackTest {
                 MediaRecorderRenderContracts.RECORDER_RENDER_RESULT_VERSION,
                 REQUEST_ID, FINGERPRINT, JOB_ID,
                 new JobRevisionRef(TENANT, JOB_ID, 2),
-                "snapshot-1", "sha256:" + "1".repeat(64), sources,
+                "snapshot-1", sourceDigest, sources,
                 new PlanIdentityRef(TENANT, "plan-1"),
                 new RenderPlanVersionRef(TENANT, "plan-1", "sha256:" + "2".repeat(64)),
                 "profile-1",

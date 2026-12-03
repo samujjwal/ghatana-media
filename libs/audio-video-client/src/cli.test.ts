@@ -154,6 +154,9 @@ globalThis.fetch = async (input, init = {}) => {
       status: 'OPEN', metadata: body.metadata };
     if (mode === 'upload-resume-success') session = { ...session, bytesReceived: 2, nextChunkIndex: 1 };
     if (mode === 'upload-resume-invalid-position') session = { ...session, bytesReceived: 2, nextChunkIndex: 0 };
+    if (mode === 'upload-completed-replay') {
+      session = { ...session, bytesReceived: body.expectedSizeBytes, nextChunkIndex: 1, status: 'COMPLETED' };
+    }
     return json(session, 201);
   }
   if (url.pathname.startsWith('/api/v1/artifacts/uploads/upload-a/chunks/') && request.method === 'PUT') {
@@ -1368,6 +1371,34 @@ describe('ghatanamedia-api-dev local-development executable', () => {
       const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
       expect(requests.map((request: { method: string; path: string }) => `${request.method} ${request.path}`)).toEqual([
         'GET /dev/v1/artifact-upload-policy', 'POST /api/v1/artifacts/uploads',
+      ]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a completed replay with the correct bytes but a different artifact classification', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-upload-completed-rebind-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const sourcePath = join(directory, 'source.bin');
+    const preload = await writeRouteFetchPreload(directory);
+    const bytes = Buffer.from('same content');
+    try {
+      await writeFile(sourcePath, bytes);
+      const result = await invokeDev(uploadCommand(localDevEndpoint, sourcePath), devOnlyToken,
+        routeFixtureEnvironment('upload-completed-replay', requestLogPath, {
+          artifact: { ...artifact, fileName: 'source.bin', contentType: 'application/octet-stream',
+            sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+            classification: 'PUBLIC', metadata: {} },
+        }), preload);
+      expect(result.status).not.toBe(0);
+      expect(result.stdout).toBe('');
+      expect(JSON.parse(result.stderr)).toMatchObject({ code: 'OUTCOME_UNKNOWN', uploadId: 'upload-a' });
+      const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests.map((request: { method: string; path: string }) => `${request.method} ${request.path}`)).toEqual([
+        'GET /dev/v1/artifact-upload-policy',
+        'POST /api/v1/artifacts/uploads',
+        'POST /api/v1/artifacts/uploads/upload-a/complete',
       ]);
     } finally {
       await rm(directory, { recursive: true, force: true });

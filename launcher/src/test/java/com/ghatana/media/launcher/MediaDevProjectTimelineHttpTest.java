@@ -3,7 +3,9 @@ package com.ghatana.media.launcher;
 import com.ghatana.media.production.timeline.InMemoryProjectTimelineStore;
 import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Scene;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Created;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Project;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectTimelineStore;
@@ -378,6 +380,39 @@ class MediaDevProjectTimelineHttpTest {
     }
 
     @Test
+    void createProjectReplayRejectsCoercedRequestIdentity() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-project-create-input-");
+        MediaRuntime mediaRuntime = runtime(root);
+        MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        HttpServer server = server(mediaRuntime, projects);
+        try {
+            String base = base(server);
+            String workspace = projects.workspaceId(TENANT, PRINCIPAL);
+            String route = "/dev/v1/projects";
+            Map<String, Object> exact = Map.of("selectedAuthorizedWorkspaceId", workspace,
+                    "title", "Local edit", "requestId", "101");
+            var first = send(base, "POST", route, JSON.writeValueAsString(exact),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(first.statusCode()).as(first.body()).isEqualTo(201);
+            String projectId = (String) object(read(first.body()).get("project")).get("projectId");
+
+            var coerced = send(base, "POST", route, JSON.writeValueAsString(Map.of(
+                    "selectedAuthorizedWorkspaceId", workspace, "title", "Local edit", "requestId", 101)),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(coerced.statusCode()).as(coerced.body()).isEqualTo(400);
+            assertThat(coerced.body()).doesNotContain(projectId);
+            var replay = send(base, "POST", route, JSON.writeValueAsString(exact),
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(replay.statusCode()).isEqualTo(200);
+            assertThat(object(read(replay.body()).get("project")).get("projectId")).isEqualTo(projectId);
+        } finally {
+            server.stop(0);
+            projects.close();
+            mediaRuntime.close();
+        }
+    }
+
+    @Test
     void devHostCreatesAndReopensProjectTimelineWithOwnerAndRevisionBoundaries() throws Exception {
         Path root = Files.createTempDirectory("media-dev-project-http-");
         MediaRuntime mediaRuntime = runtime(root);
@@ -684,8 +719,8 @@ class MediaDevProjectTimelineHttpTest {
     void exactEditReceiptIsReadOnlyAndOwnerScoped() throws Exception {
         Path root = Files.createTempDirectory("media-dev-project-edit-receipt-");
         MediaRuntime mediaRuntime = runtime(root);
-        MediaDevProjectTimelineRuntime projectRuntime =
-                new MediaDevProjectTimelineRuntime(new InMemoryManagedStore(), true);
+        InMemoryManagedStore store = new InMemoryManagedStore();
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(store, true);
         HttpServer server = server(mediaRuntime, projectRuntime);
         try {
             String base = base(server);
@@ -698,6 +733,9 @@ class MediaDevProjectTimelineHttpTest {
             Set<String> readOnly = Set.of("media:project:dev:read");
             String edit = JSON.writeValueAsString(Map.of("expectedHeadRevisionId", timelineBase,
                     "requestId", "request-edit", "edits", List.of(Map.of("type", "addScene", "sceneId", "one", "order", 0))));
+            var invalid = send(base, "POST", editPath + "?unexpected=true", edit,
+                    PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(invalid.statusCode()).as(invalid.body()).isEqualTo(400);
             var unknown = send(base, "POST", receiptPath, edit, PRINCIPAL, TENANT, readOnly, true);
             assertThat(unknown.statusCode()).as(unknown.body()).isEqualTo(200);
             assertThat(read(unknown.body())).isEqualTo(Map.of(
@@ -722,6 +760,30 @@ class MediaDevProjectTimelineHttpTest {
             assertThat(send(base, "POST", receiptPath, edit, PRINCIPAL, TENANT, Set.of("media:project:dev:write"), true)
                     .statusCode()).isEqualTo(403);
             assertThat(projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId()).isEqualTo(successor);
+            Actor owner = new Actor(TENANT, PRINCIPAL);
+            ProjectTimelineEngine ownerEngine = new ProjectTimelineEngine(store);
+            var other = ownerEngine.createProject(owner, "another-workspace", "Foreign workspace project",
+                    "foreign-workspace-create");
+            String otherProjectId = other.project().projectId();
+            String otherTimelineBase = ownerEngine.createTimeline(owner, otherProjectId,
+                    other.initialRevision().revisionId(), "timeline-main", "foreign-timeline-create").revisionId();
+            String otherEditPath = "/dev/v1/projects/" + otherProjectId + "/timelines/timeline-main/edits";
+            String otherEdit = edit.replace(timelineBase, otherTimelineBase)
+                    .replace("request-edit", "foreign-workspace-edit");
+            String otherHead = ownerEngine.edit(owner, otherProjectId, "timeline-main", otherTimelineBase,
+                    List.of(new ProjectTimelineEngine.AddScene(new Scene("one", 0))), "foreign-workspace-edit")
+                    .revisionId();
+            assertThat(send(base, "POST", otherEditPath + "/receipt", otherEdit, PRINCIPAL, TENANT, readOnly, true)
+                    .statusCode()).isEqualTo(404);
+            var foreignReplay = send(base, "POST", otherEditPath, otherEdit, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(foreignReplay.statusCode()).as(foreignReplay.body()).isEqualTo(404);
+            assertThat(foreignReplay.body()).doesNotContain(otherHead);
+            String newForeignEdit = otherEdit.replace(otherTimelineBase, otherHead)
+                    .replace("foreign-workspace-edit", "foreign-workspace-edit-2").replace("one", "two");
+            var foreignWrite = send(base, "POST", otherEditPath, newForeignEdit, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(foreignWrite.statusCode()).as(foreignWrite.body()).isEqualTo(404);
+            assertThat(ownerEngine.project(owner, otherProjectId).headRevisionId()).isEqualTo(otherHead);
+
         } finally {
             server.stop(0);
             projectRuntime.close();

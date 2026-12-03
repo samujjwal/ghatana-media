@@ -3,6 +3,14 @@ package com.ghatana.media.provider.aws;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureAttemptIdentity;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureClockMapping;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureInterval;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureUploadReservation;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureFinalizationReceipt;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CompletedCaptureAttempt;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.EncodedCaptureOutput;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Acquired;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Claim;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Entry;
@@ -13,6 +21,21 @@ import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.Replay;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.RequestLedger;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.State;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.LiveOutputConsentRefusedException;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Attestation;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Revocation;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.RevokeResult;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.StatementKind;
+import com.ghatana.media.runtime.MediaTimebase;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -23,13 +46,17 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -70,6 +97,315 @@ class PostgresqlMediaRequestLedgerTest {
 
     private static Key key() {
         return new Key("tenant-" + UUID.randomUUID(), "principal-1", "speech.transcribe", "req-" + UUID.randomUUID());
+    }
+
+    @Test
+    void livePairRollsBackBothRegistrationsWhenConsentRevokesAtCommit() throws Exception {
+        String bucket = "media-live-atomic-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        String tenant = "tenant-live-" + UUID.randomUUID();
+        String principal = "principal-live";
+        String session = "ls-0123456789abcdef01234567";
+        var beforeConsentLock = new AtomicReference<Runnable>();
+        try (var installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket), null,
+                connection -> (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                        Connection.class.getClassLoader(), new Class<?>[] { Connection.class }, (proxy, method, args) -> {
+                            if (method.getName().equals("prepareStatement") && args[0] instanceof String sql
+                                    && sql.contains("SELECT attesting_principal_id FROM media_rights_attestations")) {
+                                Runnable hook = beforeConsentLock.getAndSet(null);
+                                if (hook != null) hook.run();
+                            }
+                            try { return method.invoke(connection, args); }
+                            catch (java.lang.reflect.InvocationTargetException cause) { throw cause.getCause(); }
+                        }));
+             var artifacts = new S3PostgresqlMediaArtifactStore();
+             var rights = new PostgresqlMediaRightsAttestationStore()) {
+            byte[] sourceBytes = captureWave();
+            sourceBytes[sourceBytes.length - 1] = 1;
+            String sourceSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(sourceBytes));
+            var sourceUpload = artifacts.begin(new UploadRequest(tenant, principal, "source.wav", "audio/wav",
+                    sourceBytes.length, sourceSha, "INTERNAL", Duration.ofDays(1), Map.of()), "consent-source");
+            artifacts.append(tenant, principal, sourceUpload.uploadId(), 0, sourceBytes);
+            var source = artifacts.complete(tenant, principal, sourceUpload.uploadId());
+            String attestationId = "consent-1";
+            rights.append(new Attestation(tenant, attestationId, source.artifactId(), source.versionId(), source.sha256(),
+                    principal, Instant.now(), StatementKind.MEDIA_RIGHTS, Set.of(Scope.PROCESSING), "Controlled test fixture",
+                    "", "", Instant.now().plus(Duration.ofHours(1))));
+            var consent = new ResolutionRequest(tenant, source.artifactId(), source.versionId(), source.sha256(), Scope.PROCESSING);
+            List<String> attestations = List.of(attestationId);
+            byte[] wav = captureWave();
+            String wavSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(wav));
+            byte[] index = "{\"frames\":[]}".getBytes(StandardCharsets.UTF_8);
+            String wavKey = "dev-live:" + session + ":wav";
+            String indexKey = "dev-live:" + session + ":index";
+            var metadata = Map.<String, Object>of("purpose", "live-session-output", "scope", "DEV_ONLY",
+                    "liveSessionSchema", "media.dev.live-session.v1", "sessionId", session,
+                    "consentArtifactId", source.artifactId(), "consentArtifactVersionId", source.versionId(),
+                    "consentScope", "PROCESSING", "consentAttestationIds", attestations);
+            var wavMetadata = new HashMap<>(metadata);
+            wavMetadata.put("kind", "LIVE_SESSION_WAV");
+            var indexMetadata = new HashMap<>(metadata);
+            indexMetadata.put("kind", "LIVE_SESSION_PTS_INDEX");
+            indexMetadata.put("wavSha256", wavSha);
+            var wavRequest = new UploadRequest(tenant, principal, "live.wav", "audio/wav",
+                    wav.length, wavSha, "INTERNAL", Duration.ofDays(1), wavMetadata);
+            var indexRequest = new UploadRequest(tenant, principal, "live.json", "application/json",
+                    index.length, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(index)),
+                    "INTERNAL", Duration.ofDays(1), indexMetadata);
+            assertThatThrownBy(() -> artifacts.beginWithDisposition(wavRequest, wavKey))
+                    .isInstanceOf(SecurityException.class);
+            assertThatThrownBy(() -> artifacts.beginWithLifecycleIntent(indexRequest, indexKey, "INTERNAL", session))
+                    .isInstanceOf(SecurityException.class);
+            assertThatThrownBy(() -> artifacts.beginLiveSessionOutput(wavRequest, indexKey, "INTERNAL", session))
+                    .isInstanceOf(IllegalArgumentException.class);
+            var wavUpload = artifacts.beginLiveSessionOutput(wavRequest, wavKey, "INTERNAL", session).session();
+            var indexUpload = artifacts.beginLiveSessionOutput(indexRequest, indexKey, "INTERNAL", session).session();
+            artifacts.append(tenant, principal, wavUpload.uploadId(), 0, wav);
+            artifacts.append(tenant, principal, indexUpload.uploadId(), 0, index);
+
+            assertThatThrownBy(() -> artifacts.complete(tenant, principal, wavUpload.uploadId()))
+                    .isInstanceOf(SecurityException.class);
+            assertThatThrownBy(() -> artifacts.completeWithLifecycleIntent(tenant, principal, indexUpload.uploadId(),
+                    "INTERNAL")).isInstanceOf(SecurityException.class);
+            assertThat(artifacts.findUploadReceipt(tenant, principal, wavKey).orElseThrow().session().status())
+                    .isEqualTo(UploadStatus.OPEN);
+            assertThat(artifacts.findUploadReceipt(tenant, principal, indexKey).orElseThrow().session().status())
+                    .isEqualTo(UploadStatus.OPEN);
+
+            beforeConsentLock.set(() -> assertThat(rights.revoke(tenant, attestationId,
+                    new Revocation(principal, Instant.now(), "revoke before atomic publication"))).isEqualTo(RevokeResult.REVOKED));
+            assertThatThrownBy(() -> artifacts.completeLiveSessionOutputs(principal, session, wavUpload.uploadId(),
+                    indexUpload.uploadId(), consent, attestations)).isInstanceOf(LiveOutputConsentRefusedException.class);
+            assertThat(beforeConsentLock.get()).isNull();
+            for (String key : List.of(wavKey, indexKey)) {
+                var receipt = artifacts.findUploadReceipt(tenant, principal, key).orElseThrow();
+                assertThat(receipt.session().status()).isEqualTo(UploadStatus.ABORTED);
+                assertThat(receipt.artifact()).isEmpty();
+            }
+            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var query = connection.prepareStatement("""
+                         SELECT (SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?),
+                                (SELECT COUNT(*) FROM media_processing_lifecycle_outbox
+                                 WHERE tenant_id=? AND event_type='media.artifact.completed')
+                         """)) {
+                query.setString(1, tenant);
+                query.setString(2, tenant);
+                try (var rows = query.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getInt(1)).isEqualTo(1);
+                    assertThat(rows.getInt(2)).isZero();
+                }
+            }
+            assertThat(artifacts.complete(tenant, principal, sourceUpload.uploadId())).isEqualTo(source);
+        }
+    }
+
+    @Test
+    void reconciledDeliveryPackageStaysPrivateBeforeTerminalTransactionCommits() throws Exception {
+        String bucket = "media-reconcile-stage-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        String tenant = "tenant-" + UUID.randomUUID();
+        String principal = "principal-stage";
+        String attemptId = "media-attempt-v1:" + "a".repeat(64);
+        byte[] bytes = captureWave();
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        var request = new UploadRequest(tenant, principal, "recovered.wav", "audio/wav", bytes.length, digest,
+                "INTERNAL", Duration.ofHours(1), Map.of("derivation", "TRANSCODE", "attemptId", attemptId),
+                Instant.now().plus(Duration.ofHours(1)).truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
+        try (var installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var artifacts = new S3PostgresqlMediaArtifactStore()) {
+            var session = artifacts.beginReconciledDeliveryPackage(request, attemptId);
+            artifacts.append(tenant, principal, session.uploadId(), 0, bytes);
+            assertThatThrownBy(() -> artifacts.complete(tenant, principal, session.uploadId()))
+                    .isInstanceOf(SecurityException.class);
+            var staged = artifacts.stageReconciledDeliveryPackage(tenant, principal, session.uploadId());
+            var state = MediaAwsPostgresqlRuntimeState.acquire();
+            try (var connection = state.connection()) {
+                connection.setAutoCommit(false);
+                var packageArtifact = artifacts.registerReconciledDeliveryPackage(connection, staged);
+                assertThat(packageArtifact.sha256()).isEqualTo(digest);
+                assertThat(artifacts.artifact(tenant, packageArtifact.artifactId())).isEmpty();
+                connection.rollback();
+                assertThat(artifacts.artifact(tenant, packageArtifact.artifactId())).isEmpty();
+            } finally {
+                state.release();
+            }
+        }
+    }
+
+    @Test
+    void captureReservationPinsOneOwnerAndCanonicalUploadAcrossConcurrentClaimsAndRestart() throws Exception {
+        String bucket = "media-capture-reservation-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        var identity = new CaptureAttemptIdentity("tenant-" + UUID.randomUUID(), "run", "source", "attempt");
+        byte[] wave = captureWave();
+        String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(wave));
+        var reservation = captureReservation(identity, "principal-1", "capture-key", wave.length, sha256);
+        String uploadId;
+        CaptureFinalizationReceipt confirmed;
+        var reader = new AuthenticatedPrincipal(identity.tenantId(), "render-reader", Instant.now());
+        var currentReader = new AtomicBoolean(true);
+        PostgresqlMediaCaptureUploadReservations.CurrentCaptureReaderRights rights = (actor, purpose, receipt) ->
+                currentReader.get() && actor.equals(reader) && purpose.equals("render-purpose")
+                        && receipt.attempt().equals(reservation.attempt());
+        try (var installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var left = new PostgresqlMediaCaptureUploadReservations();
+             var right = new PostgresqlMediaCaptureUploadReservations();
+             var artifacts = new S3PostgresqlMediaArtifactStore();
+             var workers = Executors.newFixedThreadPool(2)) {
+            var first = workers.submit(() -> left.reserve(reservation));
+            var second = workers.submit(() -> right.reserve(reservation));
+            assertThat(List.of(first.get(), second.get())).containsExactlyInAnyOrder(
+                    PostgresqlMediaCaptureUploadReservations.ReserveResult.RESERVED,
+                    PostgresqlMediaCaptureUploadReservations.ReserveResult.REPLAYED);
+            assertThat(left.find(identity, "principal-2")).isEmpty();
+            assertThat(right.reserve(captureReservation(identity, "principal-2", "capture-key", wave.length, sha256)))
+                    .isEqualTo(PostgresqlMediaCaptureUploadReservations.ReserveResult.CONFLICT);
+            assertThat(right.reserve(captureReservation(identity, "principal-1", "changed-key", wave.length, sha256)))
+                    .isEqualTo(PostgresqlMediaCaptureUploadReservations.ReserveResult.CONFLICT);
+            assertThat(left.bindUpload(reservation, "unregistered-upload")).isFalse();
+
+            uploadId = artifacts.begin(reservation.canonicalUploadRequest(), reservation.uploadIdempotencyKey()).uploadId();
+            String otherUpload = artifacts.begin(reservation.canonicalUploadRequest(), "other-key").uploadId();
+            assertThat(right.bindUpload(reservation, otherUpload)).isFalse();
+            assertThat(right.bindUpload(reservation, uploadId)).isTrue();
+            assertThat(right.commitFinalReceipt(reservation)).isEmpty();
+
+            artifacts.append(identity.tenantId(), "principal-1", uploadId, 0, wave);
+            var artifact = artifacts.complete(identity.tenantId(), "principal-1", uploadId);
+            var exactArtifact = MediaArtifactVersionReference.from(artifact);
+            String expectedReceipt = "media-capture-registration:"
+                    + left.find(identity, "principal-1").orElseThrow().reservationFingerprint();
+            assertThat(left.findFinalReceipt(identity, expectedReceipt, exactArtifact, reader, "render-purpose", rights))
+                    .isEmpty();
+            assertThat(right.findFinalReceipt(identity, expectedReceipt, exactArtifact, reader, "render-purpose", rights))
+                    .isEmpty();
+            var leftFinal = workers.submit(() -> left.commitFinalReceipt(reservation));
+            var rightFinal = workers.submit(() -> right.commitFinalReceipt(reservation));
+            confirmed = leftFinal.get().orElseThrow();
+            assertThat(rightFinal.get()).contains(confirmed);
+            assertThat(confirmed.exactArtifactVersionRef()).isEqualTo(MediaArtifactVersionReference.from(artifact));
+            assertThat(confirmed.registrationReceiptRef().uploadSessionId()).isEqualTo(uploadId);
+            assertThat(confirmed.registrationReceiptRef().requestFingerprint()).isEqualTo(reservation.uploadRequestFingerprint());
+            assertThat(left.commitFinalReceipt(captureReservation(identity, "principal-2", "capture-key", wave.length, sha256))).isEmpty();
+        }
+        try (var installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var restarted = new PostgresqlMediaCaptureUploadReservations()) {
+            assertThat(restarted.reserve(reservation)).isEqualTo(PostgresqlMediaCaptureUploadReservations.ReserveResult.REPLAYED);
+            var saved = restarted.find(identity, "principal-1").orElseThrow();
+            assertThat(saved.reservation()).isEqualTo(reservation);
+            assertThat(saved.uploadId()).contains(uploadId);
+            assertThat(restarted.bindUpload(reservation, uploadId)).isTrue();
+            assertThat(restarted.bindUpload(reservation, "rebound-upload")).isFalse();
+            var exactArtifact = confirmed.exactArtifactVersionRef();
+            var receiptRef = confirmed.receiptRef();
+            assertThat(restarted.findFinalReceipt(identity, receiptRef, exactArtifact, reader, "render-purpose", rights))
+                    .contains(confirmed);
+            assertThat(restarted.findFinalReceipt(identity, "unrelated-receipt", exactArtifact, reader, "render-purpose", rights))
+                    .isEmpty();
+            var unrelatedVersion = new MediaArtifactVersionReference(exactArtifact.artifactId(), "other-version");
+            assertThat(restarted.findFinalReceipt(identity, receiptRef, unrelatedVersion, reader, "render-purpose", rights))
+                    .isEmpty();
+            var foreign = new AuthenticatedPrincipal("foreign", reader.principalId(), reader.authenticatedAt());
+            assertThat(restarted.findFinalReceipt(identity, receiptRef, exactArtifact, foreign, "render-purpose", rights))
+                    .isEmpty();
+            assertThat(restarted.findFinalReceipt(identity, receiptRef, exactArtifact, reader, "other-purpose", rights))
+                    .isEmpty();
+            currentReader.set(false);
+            assertThat(restarted.findFinalReceipt(identity, receiptRef, exactArtifact, reader, "render-purpose", rights))
+                    .isEmpty();
+            assertThat(restarted.commitFinalReceipt(reservation)).contains(confirmed);
+        }
+    }
+
+    @Test
+    void captureFinalizerRequiresCurrentExactRightsAndReplaysCanonicalRegistration() throws Exception {
+        String bucket = "media-capture-finalize-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        var identity = new CaptureAttemptIdentity("tenant-" + UUID.randomUUID(), "run", "source", "attempt");
+        byte[] wave = captureWave();
+        String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(wave));
+        var reservation = captureReservation(identity, "principal-1", "capture-key", wave.length, sha256);
+        var current = new AtomicBoolean();
+        CaptureFinalizationReceipt receipt;
+        try (var installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var reservations = new PostgresqlMediaCaptureUploadReservations();
+             var artifacts = new S3PostgresqlMediaArtifactStore()) {
+            var finalizer = new PostgresqlMediaCaptureFinalizer(reservations, artifacts,
+                    attempt -> current.get() && attempt.equals(reservation.attempt()));
+            assertThat(finalizer.finalizeCapture(reservation, wave)).isEmpty();
+            current.set(true);
+            byte[] tampered = wave.clone();
+            tampered[tampered.length - 1] ^= 1;
+            assertThat(finalizer.finalizeCapture(reservation, tampered)).isEmpty();
+            assertThat(reservations.find(identity, "principal-1")).isEmpty();
+            assertThat(artifacts.findUploadReceipt(identity.tenantId(), "principal-1", "capture-key")).isEmpty();
+
+            // Resume an owner upload whose bytes were already accepted before the finalizer returned.
+            assertThat(reservations.reserve(reservation))
+                    .isEqualTo(PostgresqlMediaCaptureUploadReservations.ReserveResult.RESERVED);
+            var session = artifacts.begin(reservation.canonicalUploadRequest(), reservation.uploadIdempotencyKey());
+            assertThat(reservations.bindUpload(reservation, session.uploadId())).isTrue();
+            artifacts.append(identity.tenantId(), "principal-1", session.uploadId(), 0, wave);
+
+            receipt = finalizer.finalizeCapture(reservation, wave).orElseThrow();
+            assertThat(receipt.registrationReceiptRef().uploadSessionId()).isEqualTo(session.uploadId());
+            var registered = artifacts.findUploadReceipt(identity.tenantId(), "principal-1", "capture-key").orElseThrow();
+            assertThat(receipt.exactArtifactVersionRef())
+                    .isEqualTo(MediaArtifactVersionReference.from(registered.artifact().orElseThrow()));
+        }
+        try (var installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var reservations = new PostgresqlMediaCaptureUploadReservations();
+             var artifacts = new S3PostgresqlMediaArtifactStore()) {
+            var finalizer = new PostgresqlMediaCaptureFinalizer(reservations, artifacts,
+                    attempt -> current.get() && attempt.equals(reservation.attempt()));
+            current.set(false);
+            assertThat(finalizer.finalizeCapture(reservation, wave)).isEmpty();
+            current.set(true);
+            assertThat(finalizer.finalizeCapture(reservation, wave)).contains(receipt);
+
+            var lostIdentity = new CaptureAttemptIdentity(identity.tenantId(), "run", "source", "lost-upload");
+            var lost = captureReservation(lostIdentity, "principal-1", "lost-key", wave.length, sha256);
+            var lostFinalizer = new PostgresqlMediaCaptureFinalizer(reservations, artifacts,
+                    attempt -> attempt.equals(lost.attempt()));
+            assertThat(reservations.reserve(lost))
+                    .isEqualTo(PostgresqlMediaCaptureUploadReservations.ReserveResult.RESERVED);
+            var lostUpload = artifacts.begin(lost.canonicalUploadRequest(), "lost-key");
+            assertThat(reservations.bindUpload(lost, lostUpload.uploadId())).isTrue();
+            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                         POSTGRES.getPassword());
+                 var delete = connection.prepareStatement("DELETE FROM media_upload_sessions WHERE tenant_id=? AND upload_id=?")) {
+                delete.setString(1, lostIdentity.tenantId());
+                delete.setString(2, lostUpload.uploadId());
+                assertThat(delete.executeUpdate()).isOne();
+            }
+            assertThat(lostFinalizer.finalizeCapture(lost, wave)).isEmpty();
+            assertThat(artifacts.findUploadReceipt(lostIdentity.tenantId(), "principal-1", "lost-key")).isEmpty();
+            assertThat(reservations.find(lostIdentity, "principal-1").orElseThrow().uploadId())
+                    .contains(lostUpload.uploadId());
+        }
+    }
+
+    private static CaptureUploadReservation captureReservation(
+            CaptureAttemptIdentity identity, String principal, String uploadKey, long sizeBytes, String sha256) {
+        var mapping = new CaptureClockMapping("capture-clock", MediaTimebase.FILM_24, 0,
+                new CaptureInterval(0, 24), MediaTimebase.AUDIO_48KHZ, 0,
+                new CaptureInterval(0, 48_000), List.of(), "measured-uncertainty", "owner-rounding");
+        var output = new EncodedCaptureOutput("profile", "v1", "wav", "pcm_s16le", sizeBytes, sha256, mapping);
+        var attempt = new CompletedCaptureAttempt(identity, principal, "session", "fence", "adapter",
+                "av1-source", "recorder", List.of("historical-rights"), output);
+        return new CaptureUploadReservation(attempt, uploadKey, new UploadRequest(identity.tenantId(), principal,
+                "capture.wav", "audio/wav", sizeBytes, sha256, "INTERNAL", Duration.ofDays(1), Map.of("purpose", "recorder")));
+    }
+
+    private static byte[] captureWave() {
+        int pcmBytes = 96_000;
+        return ByteBuffer.allocate(44 + pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
+                .put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(36 + pcmBytes)
+                .put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16)
+                .putShort((short) 1).putShort((short) 1).putInt(48_000).putInt(96_000)
+                .putShort((short) 2).putShort((short) 16)
+                .put("data".getBytes(StandardCharsets.US_ASCII)).putInt(pcmBytes).putShort((short) 1).array();
     }
 
     @Test
@@ -393,6 +729,7 @@ class PostgresqlMediaRequestLedgerTest {
         env.put("MEDIA_S3_REGION", LOCALSTACK.getRegion());
         env.put("MEDIA_S3_ENDPOINT", LOCALSTACK.getEndpoint().toString());
         env.put("MEDIA_S3_PATH_STYLE", "true");
+        env.put("MEDIA_S3_REQUEST_CHECKSUM_CALCULATION", "WHEN_REQUIRED");
         env.put("MEDIA_S3_ACCESS_KEY_REFERENCE", "secret:env:MEDIA_LEDGER_ACCESS");
         env.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_LEDGER_SECRET");
         env.put("MEDIA_LEDGER_ACCESS", LOCALSTACK.getAccessKey());

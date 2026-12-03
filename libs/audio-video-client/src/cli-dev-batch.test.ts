@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -244,6 +244,21 @@ describe('ghatanamedia-api-dev batch command confirmation boundary', () => {
     });
     await expect(readFile(logPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
+
+  it.skipIf(process.platform === 'win32')('rejects a confirmed FIFO plan without waiting for a writer or dispatching', async () => {
+    const fifo = join(directory, 'plan.fifo');
+    const requestLog = join(directory, 'fifo-requests.jsonl');
+    execFileSync('mkfifo', [fifo]);
+
+    const result = await invokePlan(fifo, `sha256:${'0'.repeat(64)}`, preload, { FIXTURE_LOG: requestLog });
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe('');
+    expect(JSON.parse(result.stderr)).toMatchObject({
+      schemaVersion: 'media.cli-error.v1', commandId: 'media.cli.local-development.batch.run',
+      code: 'BATCH_FILE_INVALID',
+    });
+    await expect(readFile(requestLog, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 15_000);
 
   it('reports a timed-out job read as OUTCOME_UNKNOWN in the child CLI JSON result', async () => {
     const plan = await writePlan('timeout-unknown.json', [batchItem('request-timeout', 5_000)]);

@@ -15,10 +15,15 @@ import java.awt.image.BufferedImage;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,7 +83,8 @@ class MediaDevExplorerRigLiveIT {
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
-            launcher = startLauncher(services + java.io.File.pathSeparator + childClasspath, environment, log);
+            String classpath = services + java.io.File.pathSeparator + childClasspath;
+            launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
             String token = issueDevToken(tenant, principal);
 
@@ -135,7 +141,12 @@ class MediaDevExplorerRigLiveIT {
                 assertThat(seek.path("errorPx").asDouble()).as("browser-decoded marker vs host projection at frame " + seek.path("frame")).isLessThanOrEqualTo(2.0);
             }
 
-            // ---- independent readback of what the UI produced ----
+            stopLauncher(launcher);
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            token = issueDevToken(tenant, principal);
+
+            // ---- independent readback of what the UI produced, after restart ----
             assertThat(countArtifacts(tenant, principal, "video/mp4")).as("exactly one registered video: every refusal registered nothing")
                     .isEqualTo(videosBefore + 1);
             JsonNode reopened = get(port, tenant, token, "/dev/v1/rigs/renders/" + event.path("renderId").asString(), 200);
@@ -147,7 +158,23 @@ class MediaDevExplorerRigLiveIT {
             assertThat(stream(videoProbe, "video").path("avg_frame_rate").asString()).isEqualTo("24/1");
             assertThat(stream(videoProbe, "video").path("width").asInt()).isEqualTo(320);
             assertThat(countArtifacts(tenant, principal, "model/gltf-binary")).as("exactly one registered GLB").isEqualTo(1);
-            byte[] glb = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, event.path("glbId").asString()));
+            String glbId = event.path("glbId").asString();
+            String glbVersion = event.path("glbVersion").asString();
+            StoredArtifact storedGlb = storedArtifact(POSTGRES, tenant, principal, glbId);
+            assertThat(storedGlb.versionId()).isEqualTo(glbVersion);
+            assertThat(reopened.path("glb").path("artifactVersionId").asString()).isEqualTo(glbVersion);
+            HttpRequest exactGlb = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                            + "/dev/v1/artifacts/" + glbId + "/content?versionId=" + glbVersion))
+                    .header("Authorization", "Bearer " + token)
+                    .header("X-Tenant-Id", tenant)
+                    .header("If-Match", "sha256:" + storedGlb.sha256())
+                    .timeout(Duration.ofSeconds(20))
+                    .GET().build();
+            HttpResponse<byte[]> downloaded = HttpClient.newHttpClient().send(exactGlb, HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(downloaded.statusCode()).isEqualTo(200);
+            assertThat(downloaded.headers().firstValue("Content-Type")).contains("model/gltf-binary");
+            byte[] glb = downloaded.body();
+            assertThat(glb).isEqualTo(s3Bytes(LOCALSTACK, bucket, storedGlb));
             assertThat(sha256(glb)).isEqualTo(event.path("glbSha256").asString());
             assertThat(java.nio.ByteBuffer.wrap(glb).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(0)).isEqualTo(0x46546c67);
             passed = true;

@@ -412,8 +412,28 @@ class MediaDevTranslatedDubbedVideoIT {
             live.restart();
             JsonNode reread = live.ownerGet("/dev/v1/dubs/" + dubId, 200);
             assertThat(reread.path("timing")).isEqualTo(timing);
-            assertThat(reread.path("outputs").path("audio").path("artifact").path("sha256").asString())
-                    .isEqualTo(dub.path("outputs").path("audio").path("artifact").path("sha256").asString());
+            HttpClient contentClient = HttpClient.newHttpClient();
+            for (String role : List.of("audio", "captions", "timing")) {
+                JsonNode ref = reread.path("outputs").path(role).path("artifact");
+                assertThat(ref).isEqualTo(dub.path("outputs").path(role).path("artifact"));
+                String outputId = ref.path("artifactId").asString();
+                String outputVersion = ref.path("artifactVersionId").asString();
+                String digest = ref.path("sha256").asString();
+                HttpRequest exact = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + live.port
+                                + "/dev/v1/artifacts/" + outputId + "/content?versionId=" + outputVersion))
+                        .header("Authorization", "Bearer " + live.ownerToken())
+                        .header("X-Tenant-Id", live.tenant)
+                        .header("If-Match", "sha256:" + digest)
+                        .timeout(Duration.ofSeconds(20))
+                        .GET().build();
+                HttpResponse<byte[]> download = contentClient.send(exact, HttpResponse.BodyHandlers.ofByteArray());
+                assertThat(download.statusCode()).as("exact download for %s", role).isEqualTo(200);
+                assertThat(sha256(download.body())).isEqualTo(digest);
+                assertThat(download.body()).isEqualTo(s3Bytes(LOCALSTACK, live.bucket,
+                        storedArtifact(POSTGRES, live.tenant, live.owner, outputId)));
+                if (role.equals("audio")) assertThat(download.body()).isEqualTo(dubWav);
+                if (role.equals("timing")) assertThat(JSON.readTree(download.body())).isEqualTo(timing);
+            }
             assertThat(live.ownerGet("/dev/v1/translations/" + revisedId, 200).path("segments")).isEqualTo(revised.path("segments"));
             int afterRestart = live.rows("dubSchema");
             JsonNode replayAfterRestart = live.ownerPost("/dev/v1/dubs", Map.of("requestId", "dub-" + live.run, "translatedArtifactId", revisedId,

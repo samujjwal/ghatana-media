@@ -92,7 +92,7 @@ export class MediaDevArtifactMetadataClient {
     this.transport = new MediaHttpTransport(config);
   }
 
-  public inspectArtifactVersion(artifactId: string, artifactVersionId: string): Promise<MediaArtifactVersionInspection> {
+  public inspectArtifactVersion(artifactId: string, artifactVersionId: string, signal?: AbortSignal): Promise<MediaArtifactVersionInspection> {
     if (!ARTIFACT_ID.test(artifactId) || !VERSION_ID.test(artifactVersionId) || DIGEST_VERSION.test(artifactVersionId)) {
       throw new TypeError("Canonical Media DEV_ONLY exact artifact and opaque version IDs are required.");
     }
@@ -100,7 +100,7 @@ export class MediaDevArtifactMetadataClient {
       "GET",
       `/dev/v1/artifacts/${encodeURIComponent(artifactId)}/metadata?versionId=${encodeURIComponent(artifactVersionId)}`,
       undefined,
-      { parse: (input) => parseInspection(input, { artifactId, artifactVersionId }) },
+      { parse: (input) => parseInspection(input, { artifactId, artifactVersionId }) }, signal,
     );
   }
 }

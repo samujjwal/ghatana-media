@@ -11,7 +11,9 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 
 import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -74,7 +76,8 @@ class MediaDevExplorerOfflineReconnectLiveIT {
             // A 30 s token must really expire at the host within the test, not 30 s later.
             environment.put("MEDIA_DEV_JWT_CLOCK_SKEW_SECONDS", "0");
             environment.put("MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED", "true");
-            launcher = startLauncher(services + java.io.File.pathSeparator + childClasspath, environment, log);
+            String classpath = services + java.io.File.pathSeparator + childClasspath;
+            launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
 
             Path script = repoRoot.resolve("apps/media-experience-explorer/test/dev-offline-reconnect-live-browser.mjs");
@@ -96,14 +99,19 @@ class MediaDevExplorerOfflineReconnectLiveIT {
             browser = builder.start();
 
             JsonNode event;
-            try (BufferedReader output = new BufferedReader(new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8))) {
-                FutureTask<String> lineTask = new FutureTask<>(output::readLine);
-                Thread reader = new Thread(lineTask, "media-dev-offline-browser-output");
-                reader.setDaemon(true);
-                reader.start();
-                String line = lineTask.get(600, TimeUnit.SECONDS);
-                assertThat(line).as("browser event; log=" + Files.readString(log)).isNotNull();
-                event = JSON.readTree(line);
+            try (BufferedReader output = new BufferedReader(new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
+                 BufferedWriter input = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
+                for (String phase : List.of("offline-draft-retained", "committed-edit-response-lost")) {
+                    JsonNode checkpoint = readBrowserEvent(output, log);
+                    assertThat(checkpoint.path("event").asString()).isEqualTo(phase);
+                    launcher.destroyForcibly();
+                    assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
+                    launcher = startLauncher(classpath, environment, log);
+                    awaitReady(launcher, port);
+                    input.write("host-restarted\n");
+                    input.flush();
+                }
+                event = readBrowserEvent(output, log);
             }
             assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();
             assertThat(browser.exitValue()).as("offline-reconnect browser script must pass; see " + log).isZero();
@@ -151,6 +159,16 @@ class MediaDevExplorerOfflineReconnectLiveIT {
             else System.err.println("Explorer offline-reconnect failure log retained at " + log);
             deleteTree(services);
         }
+    }
+
+    private static JsonNode readBrowserEvent(BufferedReader output, Path log) throws Exception {
+        FutureTask<String> lineTask = new FutureTask<>(output::readLine);
+        Thread reader = new Thread(lineTask, "media-dev-offline-browser-output");
+        reader.setDaemon(true);
+        reader.start();
+        String line = lineTask.get(600, TimeUnit.SECONDS);
+        assertThat(line).as("browser event; log=%s", log).isNotNull();
+        return JSON.readTree(line);
     }
 
     private static void stopProcessTree(Process process) throws InterruptedException {

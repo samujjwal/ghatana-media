@@ -88,6 +88,11 @@ class SourceGroundedCrossModalResultContractTest {
         Map<String, Object> invalidLength = validPointer();
         ((Map<String, Object>) invalidLength.get("payload")).put("declaredByteLength", 2_147_483_649L);
         assertInvalid(invalidLength, reportedContent(), REQUESTED_DIMENSIONS);
+
+        Map<String, Object> fractionalLength = validPointer();
+        ((Map<String, Object>) fractionalLength.get("payload")).put("declaredByteLength",
+                new java.math.BigDecimal("2147483647.999999999999999999"));
+        assertInvalid(fractionalLength, reportedContent(), REQUESTED_DIMENSIONS);
     }
 
     @Test

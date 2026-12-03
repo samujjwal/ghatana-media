@@ -51,15 +51,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
 /**
- * J-25: the four Media agent tools delegate, as the calling USER and under a scoped revocable grant, to REAL launcher
- * operations over HTTP (real PostgreSQL + S3, real CPU models, real FFmpeg): speech-to-text to Whisper, text-to-speech
- * to Kokoro, vision analysis to Florence-2, multimodal (vision-only) observation to the Florence-2 video tracker. For
- * each tool: a positive call whose exact effect is read back from the launcher's own state, a duplicate invocation with
- * no second effect, wrong-tenant denials, an out-of-scope denial, a killed-host ambiguous retry that reconciles to the
- * single real outcome without re-dispatching, revoked consent (the launcher's rights gate) and a revoked grant.
- *
- * <p>The attestations are TEST statements made through the real /dev/v1/rights routes by a synthetic test principal;
- * they prove the code path, not any real person's rights or consent.
+ * J-25 local launcher fixture: three Media tools delegate as the calling user under scoped revocable test grants
+ * to real Whisper, Kokoro and Florence-2 through HTTP, PostgreSQL and S3. The fixture checks exact readback, duplicate
+ * and interrupted invocations, tenant and source scope, revoked consent and revoked grants. The authored multimodal
+ * tool stays unavailable before dispatch. This fixture exercises local behavior with synthetic principals and
+ * attestations; hosted delegation, canonical multimodal execution and J-25 acceptance remain open.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
@@ -86,7 +82,7 @@ class MediaDevAgentDelegationIT extends EventloopTestBase {
     private AudioVideoToolHandlerFactory factory;
 
     @Test
-    void fourToolsDelegateToTheRealLauncherUnderRevocableGrants() throws Exception {
+    void threeToolsDelegateToTheRealLauncherAndCanonicalMultimodalRefusesDispatch() throws Exception {
         Path home = Path.of(System.getProperty("user.home"));
         Path root = home.resolve(".local/share/ghatana-media");
         Path models = root.resolve("models");
@@ -164,7 +160,9 @@ class MediaDevAgentDelegationIT extends EventloopTestBase {
             String clipVersion = clip.path("artifact").path("artifactVersionId").asString();
             byte[] video = TrackingVideoFixture.generate(ffmpeg, work, false);
             String videoId = upload(port, tenant, owner, issueToken(tenant, owner), run + "-video", "motion.mp4", "video/mp4", video);
-            String videoVersion = "sha256:" + sha256(video);
+            StoredArtifact videoSource = storedArtifact(POSTGRES, tenant, owner, videoId);
+            assertThat(videoSource.sha256()).isEqualTo(sha256(video));
+            String videoVersion = videoSource.versionId();
             String clipAttestation = attest(issueToken(tenant, owner), clipId, clipVersion);
             String videoAttestation = attest(issueToken(tenant, owner), videoId, videoVersion);
             // a second tenant with its own user and its own synthetic clip
@@ -183,7 +181,6 @@ class MediaDevAgentDelegationIT extends EventloopTestBase {
             grant("grant-stt-" + run, tenant, owner, STT, "speech.transcribe", Set.of(clipId), now);
             grant("grant-tts-" + run, tenant, owner, TTS, "speech.synthesize", Set.of(), now);
             grant("grant-vis-" + run, tenant, owner, VISION, "vision.analyze", Set.of(videoId), now);
-            grant("grant-mm-" + run, tenant, owner, MULTIMODAL, "vision.track", Set.of(videoId), now);
 
             int artifactsBefore = artifactCount();
 
@@ -251,42 +248,43 @@ class MediaDevAgentDelegationIT extends EventloopTestBase {
             outOfScopeDenied(VISION, run, clipId, clipVersion);
             ambiguousAfterResponse(VISION, "inv-vis-amb-" + run, videoId, videoVersion, "vision.analyze", 1, run);
 
-            // =============== MULTIMODAL (vision-only observation of the video) ===============
-            int beforeMm = artifactCount();
-            ToolExecutionResult mm = call(MULTIMODAL, "inv-mm-1-" + run, tenant, owner, videoId, videoVersion);
-            assertThat(mm.status()).as(String.valueOf(mm.failure())).isEqualTo(ToolExecutionStatus.SUCCESS);
-            assertThat(artifactCount()).isEqualTo(beforeMm + 1);
-            StoredArtifact mmRow = storedArtifact(POSTGRES, tenant, owner, (String) out(mm).get("resultArtifactId"));
-            JsonNode tracks = JSON.readTree(new String(s3Bytes(LOCALSTACK, bucket, mmRow), StandardCharsets.UTF_8));
-            assertThat(tracks.path("frames").size()).isEqualTo(2);
-            assertThat(tracks.path("model").path("id").asString()).contains("Florence-2");
-            assertThat(out(mm).get("samplingRateMsHonored")).isEqualTo(false);
-            assertOutcome(issueToken(tenant, owner), tenant, "vision.track", "inv-mm-1-" + run, "COMPLETED", 1);
-            duplicateIsSingleEffect(MULTIMODAL, "inv-mm-1-" + run, tenant, owner, videoId, videoVersion, mm);
-            wrongTenantDenied(MULTIMODAL, run, videoId, videoVersion, Set.of(videoId));
-            outOfScopeDenied(MULTIMODAL, run, clipId, clipVersion);
-            ambiguousAfterResponse(MULTIMODAL, "inv-mm-amb-" + run, videoId, videoVersion, "vision.track", 1, run);
+            // =============== MULTIMODAL (canonical admission boundary) ===============
+            int beforeRefusals = artifactCount();
+            String legacyInvocation = "inv-mm-legacy-" + run;
+            assertThatThrownBy(() -> call(MULTIMODAL, legacyInvocation, tenant, owner, videoId, videoVersion))
+                    .isInstanceOf(MediaToolExecutionBinder.InvocationReplayDeniedException.class);
+            assertThat(ledger.find(legacyInvocation)).isEmpty();
+            assertOutcome(issueToken(tenant, owner), tenant, "vision.track", legacyInvocation, "ABSENT", 0);
 
-            // Anything outside the grant stays a typed NOT_ADMITTED refusal (cross-modal transcription, diarization).
-            ToolExecutionResult fusion = runPromise(() -> factory.createAuthenticated(MULTIMODAL).handle(
-                    withInput(envelope(MULTIMODAL, "inv-mm-fusion-" + run, tenant, AGENT, videoId, videoVersion),
-                            Map.of("mediaArtifactId", videoId, "sourceArtifactVersion", videoVersion)),
-                    contract(envelope(MULTIMODAL, "x", tenant, AGENT, videoId, videoVersion)), principal(tenant, owner)));
-            assertThat(fusion.status()).isEqualTo(ToolExecutionStatus.FAILED);
-            assertThat(fusion.failure().code()).isEqualTo("MULTIMODAL_TRANSCRIPTION_NOT_ADMITTED");
+            String canonicalInvocation = "inv-mm-canonical-" + run;
+            var canonical = withInput(envelope(MULTIMODAL, canonicalInvocation, tenant, AGENT, videoId, videoVersion),
+                    Map.of("input1", Map.of("artifactType", "authorized-media-artifacts", "payload",
+                                    Map.of("artifactId", videoId, "versionId", videoVersion, "declaredMediaType", "video/mp4")),
+                            "input2", Map.of("artifactType", "analysis-request", "payload", Map.of(
+                                    "dimensions", List.of("visual", "speech"), "criteria", Map.of(
+                                            "subjectRefs", List.of(videoId + "@" + videoVersion),
+                                            "analysisMethodRef", "fixture-method", "profileRef", "fixture-profile",
+                                            "configurationDigest", "sha256:" + "a".repeat(64),
+                                            "purposeRef", "fixture-purpose")))));
+            assertThatThrownBy(() -> runPromise(() -> factory.createAuthenticated(MULTIMODAL).handle(
+                    canonical, contract(canonical), principal(tenant, owner))))
+                    .isInstanceOf(MediaToolExecutionBinder.InvocationReplayDeniedException.class);
+            assertThat(ledger.find(canonicalInvocation)).isEmpty();
+            assertOutcome(issueToken(tenant, owner), tenant, "vision.track", canonicalInvocation, "ABSENT", 0);
+
+            // Unsupported diarization is also refused before processing.
             ToolExecutionResult diarization = runPromise(() -> factory.createAuthenticated(STT).handle(
                     withInput(envelope(STT, "inv-stt-dia-" + run, tenant, AGENT, clipId, clipVersion),
                             Map.of("audioSource", Map.of("mediaArtifactId", clipId), "enableDiarization", true,
                                     "sourceArtifactVersion", clipVersion)),
                     contract(envelope(STT, "x", tenant, AGENT, clipId, clipVersion)), principal(tenant, owner)));
             assertThat(diarization.failure().code()).isEqualTo("STT_DIARIZATION_NOT_ADMITTED");
-            assertThat(artifactCount()).as("refusals have no effect").isEqualTo(beforeMm + 1 + 1);
+            assertThat(artifactCount()).as("refusals have no effect").isEqualTo(beforeRefusals);
 
             // =============== REVOKED CONSENT (the launcher's rights gate) ===============
             // Killed hosts whose launcher work completed but whose result was never recorded, BEFORE consent is revoked.
             killBeforeRecording(STT, "inv-stt-consent-amb-" + run, clipId, clipVersion);
             killBeforeRecording(VISION, "inv-vis-consent-amb-" + run, videoId, videoVersion);
-            killBeforeRecording(MULTIMODAL, "inv-mm-consent-amb-" + run, videoId, videoVersion);
             int beforeConsent = artifactCount();
             revokeAttestation(issueToken(tenant, owner), clipAttestation);
             ToolExecutionResult sttRevoked = call(STT, "inv-stt-consent-" + run, tenant, owner, clipId, clipVersion);
@@ -296,14 +294,10 @@ class MediaDevAgentDelegationIT extends EventloopTestBase {
             ToolExecutionResult visionRevoked = call(VISION, "inv-vis-consent-" + run, tenant, owner, videoId, videoVersion);
             assertThat(visionRevoked.status()).isEqualTo(ToolExecutionStatus.DENIED);
             assertThat(visionRevoked.failure().code()).startsWith("MEDIA_RIGHTS_");
-            ToolExecutionResult mmRevoked = call(MULTIMODAL, "inv-mm-consent-" + run, tenant, owner, videoId, videoVersion);
-            assertThat(mmRevoked.status()).isEqualTo(ToolExecutionStatus.DENIED);
-            assertThat(mmRevoked.failure().code()).startsWith("MEDIA_RIGHTS_");
             assertThat(artifactCount()).as("consent revoked: no effect").isEqualTo(beforeConsent);
             // Duplicates of RECORDED successes are re-checked by the launcher: a revoked consent withholds the result.
             for (Object[] duplicate : new Object[][]{{STT, "inv-stt-1-", clipId, clipVersion},
-                    {VISION, "inv-vis-1-", videoId, videoVersion}, {MULTIMODAL, "inv-mm-1-", videoId, videoVersion},
-                    {STT, "inv-stt-amb-", clipId, clipVersion}}) {
+                    {VISION, "inv-vis-1-", videoId, videoVersion}, {STT, "inv-stt-amb-", clipId, clipVersion}}) {
                 ToolExecutionResult withheld = call((String) duplicate[0], duplicate[1] + run, tenant, owner,
                         (String) duplicate[2], (String) duplicate[3]);
                 assertThat(withheld.status()).as(duplicate[1] + " duplicate after consent revocation")
@@ -314,8 +308,7 @@ class MediaDevAgentDelegationIT extends EventloopTestBase {
             }
             // Reconciliation of an ambiguous invocation is re-checked the same way and stays fenced.
             for (Object[] killed : new Object[][]{{STT, "inv-stt-consent-amb-", clipId, clipVersion},
-                    {VISION, "inv-vis-consent-amb-", videoId, videoVersion},
-                    {MULTIMODAL, "inv-mm-consent-amb-", videoId, videoVersion}}) {
+                    {VISION, "inv-vis-consent-amb-", videoId, videoVersion}}) {
                 ToolExecutionResult withheld = call((String) killed[0], killed[1] + run, tenant, owner,
                         (String) killed[2], (String) killed[3]);
                 assertThat(withheld.status()).isEqualTo(ToolExecutionStatus.DENIED);
@@ -326,8 +319,7 @@ class MediaDevAgentDelegationIT extends EventloopTestBase {
             assertThat(artifactCount()).as("withheld replays have no effect").isEqualTo(beforeConsent);
 
             // =============== REVOKED GRANT ===============
-            for (String[] toolGrant : new String[][]{{STT, "grant-stt-"}, {TTS, "grant-tts-"}, {VISION, "grant-vis-"},
-                    {MULTIMODAL, "grant-mm-"}}) {
+            for (String[] toolGrant : new String[][]{{STT, "grant-stt-"}, {TTS, "grant-tts-"}, {VISION, "grant-vis-"}}) {
                 assertThat(grants.revoke(toolGrant[1] + run, Instant.now())).isTrue();
                 boolean source = !TTS.equals(toolGrant[0]);
                 String id = STT.equals(toolGrant[0]) ? clipId : videoId;
@@ -343,7 +335,7 @@ class MediaDevAgentDelegationIT extends EventloopTestBase {
                     .isInstanceOf(MediaToolExecutionBinder.InvocationReplayDeniedException.class);
             assertThat(artifactCount()).as("revoked grant: no effect").isEqualTo(beforeConsent);
             passed = true;
-            System.out.println("J25_IT_PASSED run=" + run);
+            System.out.println("J25_LOCAL_DELEGATION_FIXTURE_PASSED run=" + run);
         } finally {
             if (launcher != null) stopLauncher(launcher);
             if (sidecar != null) { sidecar.destroy(); sidecar.waitFor(15, TimeUnit.SECONDS); sidecar.destroyForcibly(); }
@@ -490,7 +482,7 @@ class MediaDevAgentDelegationIT extends EventloopTestBase {
             case STT -> "speech.transcribe";
             case TTS -> "speech.synthesize";
             case VISION -> "vision.analyze";
-            default -> "vision.track";
+            default -> throw new IllegalArgumentException(toolId);
         };
     }
 

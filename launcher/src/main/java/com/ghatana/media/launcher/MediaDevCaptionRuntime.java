@@ -413,9 +413,13 @@ public final class MediaDevCaptionRuntime {
                 throw new CaptionRefusedException(422, "CAPTION_TIMING_INVALID",
                         "cue " + index + " starts before the previous cue ends; cues must be ordered and not overlap");
             }
-            String text = input.text() == null ? "" : input.text().replace("\r\n", "\n").replace('\r', '\n').strip();
-            if (text.isEmpty()) {
+            String text = input.text() == null ? "" : input.text();
+            if (text.isBlank()) {
                 throw new CaptionRefusedException(422, "CAPTION_TEXT_EMPTY", "cue " + index + " has no text");
+            }
+            if (text.startsWith("\n") || text.endsWith("\n") || text.contains("\n\n")) {
+                throw new CaptionRefusedException(422, "CAPTION_TEXT_INVALID",
+                        "cue " + index + " contains an empty WebVTT separator line");
             }
             if (text.indexOf('<') >= 0) {
                 throw new CaptionRefusedException(422, "CAPTION_MARKUP_NOT_SUPPORTED",
@@ -435,7 +439,6 @@ public final class MediaDevCaptionRuntime {
             if (text.length() > MediaDevWebVtt.MAX_CUE_TEXT_CHARS) {
                 throw new CaptionRefusedException(422, "CAPTION_LIMIT_EXCEEDED", "cue " + index + " text is too long");
             }
-            text = text.replaceAll("\n{2,}", "\n").replaceAll("[ \t]+\n", "\n");
             cues.add(new MediaDevWebVtt.Cue(input.startMillis(), input.endMillis(), text));
             previousEnd = input.endMillis();
         }

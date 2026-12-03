@@ -39,6 +39,7 @@ pdp1ResultEvidence:
       operationContractRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.record-version-review-decision
       purposeBindingStatus: J21_RELATED_ACTION_BOUND_AS_OUTCOME_EVIDENCE_NOT_STEP_TRANSITION
       exactSubject: The owner-issued reviewCaseId and reviewSubjectRef must identify the same exact immutable ArtifactVersionRef inspected by this journey; preserve requestId and exact target through reconciliation.
+      projectBackedOutputReviewBindingRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.record-version-review-decision/projectBackedOutputReviewBinding
       receiptMeaning: appendRecordId and ownerReceipt confirm only that the exact review record was appended to the owner-issued case; they do not imply HUMAN_REVIEW_APPROVAL, mutate the reviewed version, or authorize delivery.
       stateRefs: []
       transitionRef: null

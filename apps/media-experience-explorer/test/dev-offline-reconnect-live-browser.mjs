@@ -106,6 +106,7 @@ async function host(method, path, token, body) {
 
 const step = (name) => process.stderr.write(`[offline-journey] ${name}\n`);
 let browser;
+let restartInput;
 try {
   const baseUrl = `http://127.0.0.1:${vitePort}`;
   let ready = false;
@@ -278,6 +279,15 @@ try {
   assert.equal(apiRequests.length, requestsBeforeReload, "the offline reload must make no host call");
   assert.equal(await drafts().getByRole("button", { name: "Review and replay" }).isDisabled(), true, "replay is unavailable while offline");
 
+  restartInput = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const restartMessages = restartInput[Symbol.asyncIterator]();
+  const restartHost = async (event) => {
+    const restarted = restartMessages.next();
+    process.stdout.write(`${JSON.stringify({ event })}\n`);
+    assert.equal((await restarted).value, "host-restarted");
+  };
+  await restartHost("offline-draft-retained");
+
   // Reconnecting never replays by itself.
   await context.setOffline(false);
   await linkState().filter({ hasText: "Online" }).waitFor();
@@ -437,8 +447,19 @@ try {
   assert.equal(editPosts(projectId).filter((r) => r.body?.includes("ep2-a")).length, 1);
   assert.deepEqual(await headOf(projectId, freshOwner), committed);
   await page.unroute(receiptRoute, observeConflictingReceipt);
+  await restartHost("committed-edit-response-lost");
+  restartInput.close();
+  assert.deepEqual(await headOf(projectId, freshOwner), committed);
+  assert.equal(await requestIdOf("ep2-a"), rebasedRequestId);
   await draftItem("ep2-a").getByRole("button", { name: "Close review" }).click();
+  const exactReceipt = page.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname.endsWith(`/timelines/${timelineId}/edits/receipt`));
   await reviewDraft("ep2-a");
+  const response = await exactReceipt;
+  assert.equal(response.status(), 200);
+  assert.deepEqual(await response.json(), {
+    scope: "DEV_ONLY", outcome: "APPLIED", requestId: rebasedRequestId, revisionId: committed.head,
+  });
   await draftItem("ep2-a").getByText(/The host receipt confirms the original request in revision/u).waitFor();
   assert.equal(await draftItem("ep2-a").getByRole("button", { name: "Retry same requestId" }).count(), 0);
   await draftItem("ep2-a").getByRole("button", { name: "Confirm receipt and remove local draft" }).click();
@@ -541,6 +562,7 @@ try {
     consoleErrors: consoleMessages.length,
   })}\n`);
 } finally {
+  restartInput?.close();
   if (browser) await browser.close();
   if (viteProcess.exitCode === null) {
     viteProcess.kill("SIGTERM");

@@ -3,6 +3,9 @@ package com.ghatana.media.launcher;
 import com.ghatana.media.production.delivery.DeliveryOperationStore;
 import com.ghatana.media.production.delivery.InMemoryDeliveryOperationStore;
 import com.ghatana.media.production.delivery.MediaDeliveryEngine;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
@@ -39,10 +42,14 @@ import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * DEV_ONLY hosted export through the real HTTP host, the real {@link MediaDeliveryEngine} and the real
@@ -65,6 +72,38 @@ class MediaDevDeliveryHttpTest {
             PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
     private static final ObjectMapper JSON = JsonMapper.builder().build();
     private static final String DESTINATION = MediaDevDeliveryRuntime.DESTINATION_ID;
+
+    @Test
+    void ownerGrantStopsWhenAnExactVersionReturnsDifferentDigest() {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        RightsConsentResolver rights = mock(RightsConsentResolver.class);
+        when(rights.resolve(any())).thenReturn(new Resolution(Verdict.ADMITTED, Set.of(),
+                List.of("test-rights"), "test-resolver"));
+        Instant now = CLOCK.instant();
+        String artifactId = "test-artifact";
+        String versionId = "exact-version";
+        byte[] bytes = "original".getBytes(StandardCharsets.UTF_8);
+        String digest = com.ghatana.media.runtime.MediaCreationContracts.sha256(bytes);
+        var source = new MediaArtifact(TENANT, PRINCIPAL, artifactId, versionId, "source.mp4", "video/mp4",
+                bytes.length, digest.substring("sha256:".length()), "object", "INTERNAL",
+                now, now.plusSeconds(600), Map.of());
+        when(runtime.artifact(TENANT, PRINCIPAL, artifactId)).thenReturn(Optional.of(source));
+        var gate = new AtomicReference<MediaDevDeliveryRuntime.ReviewGate>(
+                MediaDevDeliveryHttpTest::testOnlyReviewAdmission);
+        var authorization = new MediaDevDeliveryRuntime.OwnerReadAuthorization(runtime, CLOCK::instant, rights, gate);
+        var request = new MediaDeliveryEngine.ExportRequest(TENANT, PRINCIPAL, "digest-rebind",
+                new MediaDeliveryEngine.Artifact(TENANT, artifactId, versionId, digest, bytes), DESTINATION);
+        var grant = authorization.authorize(request);
+        assertThat(grant).isNotNull();
+        assertThat(authorization.isCurrent(grant, now)).isTrue();
+
+        var rebound = new MediaArtifact(TENANT, PRINCIPAL, artifactId, versionId, source.fileName(),
+                source.contentType(), source.sizeBytes(), "a".repeat(64), source.objectReference(),
+                source.classification(), source.createdAt(), source.expiresAt(), source.metadata());
+        when(runtime.artifact(TENANT, PRINCIPAL, artifactId)).thenReturn(Optional.of(rebound));
+        assertThat(authorization.isCurrent(grant, now)).isFalse();
+        assertThat(authorization.authorize(request)).isNull();
+    }
 
     @Test
     void confirmsOnlyFromReadbackReplaysDuplicatesAndConflictsOnReuse() throws Exception {

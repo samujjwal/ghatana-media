@@ -281,10 +281,12 @@ try {
   await violation.waitFor({ timeout: 15_000 });
   assert.ok((await violation.textContent()).includes("limit-1"), await violation.textContent());
   assert.equal(await page.locator("table[data-trace]").count(), 0);
-  // the same constraint with a limit the pass satisfies is a validated COMPLETED pass that reports it
-  await page.locator("#f-constraints-0-limit-value").fill("0.2");
+  // The same constraint accepts a centimetre limit and reports both quantities in SI metres.
+  await page.locator("#f-constraints-0-limit-value").fill("20");
+  await page.locator("#f-constraints-0-limit-unit").selectOption("cm");
   const satisfied = await run(201);
   assert.equal(satisfied.body.outcome, "COMPLETED");
+  assert.deepEqual(satisfied.sent.scenario.constraints[0].limit, { value: 20, unit: "cm" });
   const constraintsTable = page.locator("table[data-constraints]");
   await constraintsTable.waitFor({ timeout: 15_000 });
   const constraintTrace = satisfied.body.result.trace;
@@ -292,8 +294,12 @@ try {
   assert.ok(constrainedX >= 0);
   const sampleMaximum = Math.max(...constraintTrace.rows.map((row) => row[constrainedX]));
   assert.ok(sampleMaximum <= 0.2);
+  assert.equal(satisfied.body.result.verification.constraints[0].limitSi, 0.2);
   assert.equal(satisfied.body.result.verification.constraints[0].observedSi, sampleMaximum);
-  assert.ok(Math.abs(Number(await constraintsTable.locator("tbody tr td").last().textContent()) - sampleMaximum) < 1e-9);
+  const constraintCells = await constraintsTable.locator("tbody tr td").allTextContents();
+  assert.match(constraintCells[2], /^at most 0\.20* m$/u);
+  assert.match(constraintCells[3], / m$/u);
+  assert.ok(Math.abs(Number.parseFloat(constraintCells[3]) - sampleMaximum) < 1e-9);
   await page.locator("#f-constrain").uncheck();
 
   // Reopen each constrained run without executing the solver again.
@@ -301,12 +307,19 @@ try {
   for (const stored of [satisfied.body, violated.body]) {
     const path = `/dev/v1/simulations/${stored.simulationId}`;
     const readback = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+    const registeredReport = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/dev/v1/artifacts/${stored.resultArtifact.artifactId}/content`
+      && response.request().method() === "GET" && response.ok());
     await page.locator("#sim-reopen-id").fill(stored.simulationId);
     await page.getByRole("button", { name: "Reopen stored result" }).click();
     const receipt = await (await readback).json();
     assert.equal(receipt.replayed, true);
     assert.deepEqual(receipt.resultArtifact, stored.resultArtifact);
     assert.deepEqual(receipt.result, stored.result);
+    const content = await registeredReport;
+    assert.equal(new URL(content.url()).searchParams.get("versionId"), stored.resultArtifact.artifactVersionId);
+    assert.equal(content.request().headers()["if-match"], `sha256:${stored.resultArtifact.sha256}`);
+    assert.equal(sha256Of(await content.body()), stored.resultArtifact.sha256);
     const storedView = page.locator(`[data-sim-result][data-outcome='${stored.outcome}']`);
     await storedView.locator("[data-replayed]").waitFor();
     assert.equal(await storedView.locator("[data-simulation-id]").textContent(), stored.simulationId);
@@ -315,12 +328,32 @@ try {
   await page.locator("[data-reason-code='CONSTRAINT_VIOLATED']").waitFor();
   assert.equal(await page.locator("[data-trace], [data-observables], [data-verified-plot]").count(), 0);
 
+  // Alter only the inline constraint report. The registered result is still available at its exact version.
+  const satisfiedRoute = `**/dev/v1/simulations/${satisfied.body.simulationId}`;
+  const substituteReport = async (route) => {
+    const response = await route.fetch();
+    const receipt = await response.json();
+    receipt.result.verification.constraints[0].observedSi = 0.15;
+    await route.fulfill({ response, json: receipt });
+  };
+  await page.route(satisfiedRoute, substituteReport);
+  await page.locator("#sim-reopen-id").fill(satisfied.body.simulationId);
+  try {
+    await page.getByRole("button", { name: "Reopen stored result" }).click();
+    await page.getByText(/The reopened report does not match the exact registered result/u).waitFor();
+    assert.equal(await page.locator("[data-sim-result], [data-constraints], [data-verified-plot]").count(), 0);
+    assert.equal(apiRequests.filter((entry) => entry.method === "POST").length, constraintPosts);
+  } finally {
+    await page.unroute(satisfiedRoute, substituteReport);
+  }
+
   // A corrupt abstention must not pass as an authoritative stored view.
   const violatedRoute = `**/dev/v1/simulations/${violated.body.simulationId}`;
   const leakTrace = (route) => route.fulfill({ json: {
     ...violated.body, replayed: true, result: { ...violated.body.result, trace: satisfied.body.result.trace },
   } });
   await page.route(violatedRoute, leakTrace);
+  await page.locator("#sim-reopen-id").fill(violated.body.simulationId);
   try {
     await page.getByRole("button", { name: "Reopen stored result" }).click();
     await page.locator('[data-failure-code="INVALID_RESPONSE"]').waitFor();

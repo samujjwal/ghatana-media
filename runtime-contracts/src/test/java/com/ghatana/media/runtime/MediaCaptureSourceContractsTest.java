@@ -2,7 +2,12 @@ package com.ghatana.media.runtime;
 
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.AdapterEligibility;
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.AdapterProbe;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureAttemptIdentity;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureClockMapping;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureInterval;
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureRequest;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CompletedCaptureAttempt;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.EncodedCaptureOutput;
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.CapturedBytes;
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureSourceKind;
 import com.ghatana.media.runtime.MediaCaptureSourceContracts.Eligibility;
@@ -12,7 +17,9 @@ import com.ghatana.media.runtime.MediaCaptureSourceContracts.ProbeResult;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractList;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -34,6 +41,37 @@ class MediaCaptureSourceContractsTest {
             String frameClockRef) {
         return new CapturedBytes(sourceIdentity, purposeRef, exactRightsScope,
                 sourceVersionRef, frameClockRef, new byte[]{1}, 1);
+    }
+
+    @Test
+    void completedAttemptRetainsExactOwnerClockAndEncodedIdentity() {
+        var discontinuities = new ArrayList<>(List.of("owner-discontinuity-1"));
+        var rights = new ArrayList<>(List.of("rights-decision-1"));
+        var clock = new CaptureClockMapping("presentation-clock", MediaTimebase.NTSC_29_97, -10,
+                new CaptureInterval(-10, 20), MediaTimebase.MPEG_TS_90KHZ, 0,
+                new CaptureInterval(0, 90_090), discontinuities, "owner-uncertainty-1", "owner-rounding-policy-1");
+        String byteDigest = "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a";
+        var output = new EncodedCaptureOutput("recorder-profile", "profile-v1", "mp4", "h264", 1, byteDigest, clock);
+        var key = new CaptureAttemptIdentity("tenant-1", "run-1", "source-1", "attempt-1");
+        var completed = new CompletedCaptureAttempt(key, "principal", "session", "fence", "adapter",
+                "av1-source-1", "purpose", rights, output);
+        discontinuities.clear();
+        rights.clear();
+
+        assertThat(completed.attemptIdentity()).isEqualTo(key);
+        assertThat(completed.sourceVersion()).isEqualTo("av1-source-1");
+        assertThat(completed.rightsDecisionRefs()).containsExactly("rights-decision-1");
+        assertThat(completed.encodedOutput().clockMapping().discontinuities()).containsExactly("owner-discontinuity-1");
+        assertThat(clock.sourceInterval().startInclusive()).isEqualTo(-10);
+        assertThat(clock.encodedTimebaseOrSampleRate()).isEqualTo(MediaTimebase.MPEG_TS_90KHZ);
+        assertThat(output.matchesBytes(new byte[]{1})).isTrue();
+        assertThat(output.matchesBytes(new byte[]{2})).isFalse();
+        assertThat(output.matchesBytes(new byte[]{1, 2})).isFalse();
+        assertThatThrownBy(() -> new CompletedCaptureAttempt(key, "principal", "session", "fence", "adapter",
+                "sha256:" + byteDigest, "purpose", List.of("rights"), output)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new CaptureInterval(5, 5)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new EncodedCaptureOutput("recorder-profile", "v1", "mp4", "h264", 1,
+                "sha256:" + byteDigest, clock)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

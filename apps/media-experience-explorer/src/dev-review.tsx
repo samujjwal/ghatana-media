@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { createDevReviewClient, DevReviewHostError, type DevReviewClient } from "./dev-review-client";
+import { createDevReviewClient, DevReviewHostError, requireDevReviewDecisionReadback, type DevReviewClient, type DevReviewResponse } from "./dev-review-client";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Json = any;
@@ -49,6 +49,7 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
   const pending = useRef(0);
   const shownCase = useRef<{ id: string; subject: string } | null>(null);
   const observation = useRef(0);
+  const decisionAttempt = useRef<{ key: string; requestId: string } | null>(null);
   const [message, setMessage] = useState("");
   const [playback, setPlayback] = useState("");
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
@@ -78,10 +79,13 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
     } finally { pending.current -= 1; if (pending.current === 0) setBusy(false); }
   }, []);
 
-  const loadCase = useCallback(async (caseId: string, expectedSubject?: string) => {
+  const loadCase = useCallback(async (
+    caseId: string, expectedSubject?: string, verifyReadback?: (response: DevReviewResponse) => string,
+  ) => {
     const sequence = ++observation.current;
     await guard(async () => {
-      const { body: found, status } = await client.getCase(caseId);
+      const response = await client.getCase(caseId);
+      const { body: found, status } = response;
       const previous = shownCase.current;
       const wanted = expectedSubject ?? (previous?.id === caseId ? previous.subject : undefined);
       if (wanted !== undefined && found.subject.reference !== wanted) {
@@ -89,11 +93,12 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
       }
       const versions = (await client.getVersions(caseId)).body;
       if (sequence !== observation.current) return;
+      const message = verifyReadback?.(response) ?? `Opened the review of version ${found.lineage?.versionNumber ?? 1}.`;
       if (shownCase.current?.id !== caseId) { setVideoUrl(null); setPlayback(""); }
       shownCase.current = { id: caseId, subject: found.subject.reference };
       setCase(found);
       setLineage(versions.lineageId ? versions : null);
-      setMessage(`Opened the review of version ${found.lineage?.versionNumber ?? 1}.`);
+      setMessage(message);
     });
   }, [client, guard]);
 
@@ -156,9 +161,22 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
     event.preventDefault();
     if (!kase) return;
     await guard(async () => {
-      await client.decide(kase.reviewCaseId, { requestId: requestId("decision"), expectedCaseRevision: kase.caseRevision, decision, reason, confirmed, scope });
-      await refresh(kase.reviewCaseId);
-      setMessage(`Decision ${decision} recorded for this exact version (DEV_ONLY, not an approval).`);
+      const intent = {
+        caseId: kase.reviewCaseId, subjectReference: kase.subject.reference, expectedCaseRevision: kase.caseRevision,
+        decision, reason, scope, principalId: principal,
+      };
+      const key = JSON.stringify({ ...intent, confirmed });
+      if (decisionAttempt.current?.key !== key) decisionAttempt.current = { key, requestId: requestId("decision") };
+      const savedRequestId = decisionAttempt.current.requestId;
+      setMessage("Recording and verifying the decision for this exact version…");
+      const receipt = await client.decide(intent.caseId, {
+        requestId: savedRequestId, expectedCaseRevision: intent.expectedCaseRevision, decision, reason, confirmed, scope,
+      });
+      await loadCase(intent.caseId, intent.subjectReference, (readback) => {
+        requireDevReviewDecisionReadback(receipt, readback, { ...intent, requestId: savedRequestId });
+        decisionAttempt.current = null;
+        return `Decision ${decision} recorded for this exact version (DEV_ONLY, not an approval).`;
+      });
     });
   };
 

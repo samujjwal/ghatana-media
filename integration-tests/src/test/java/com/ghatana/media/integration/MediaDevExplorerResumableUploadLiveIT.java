@@ -44,6 +44,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 @Tag("integration")
 class MediaDevExplorerResumableUploadLiveIT {
     private static final long CHUNK = 512 * 1024;
+    private static final long RESUMED_CHUNK = 256 * 1024;
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -210,6 +211,8 @@ class MediaDevExplorerResumableUploadLiveIT {
             String uploadId = null;
             long bytesReceived = -1;
             int index = 0;
+            int offset = 0;
+            boolean resumed = false;
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     if (uploadId == null) {
@@ -218,16 +221,20 @@ class MediaDevExplorerResumableUploadLiveIT {
                     }
                     assertThat(rows.getString("upload_id")).isEqualTo(uploadId);
                     assertThat(rows.getInt("chunk_index")).isEqualTo(index);
-                    assertThat(rows.getLong("size_bytes")).isEqualTo(CHUNK);
-                    int start = Math.toIntExact(index * CHUNK);
+                    int size = rows.getInt("size_bytes");
+                    if (size == RESUMED_CHUNK) resumed = true;
+                    assertThat(size).isEqualTo(resumed ? RESUMED_CHUNK : CHUNK);
+                    assertThat(offset + size).isLessThan(expected.length);
                     assertThat(rows.getString("sha256")).isEqualTo(
-                            sha256(Arrays.copyOfRange(expected, start, start + Math.toIntExact(CHUNK))));
+                            sha256(Arrays.copyOfRange(expected, offset, offset + size)));
+                    offset += size;
                     index++;
                 }
             }
             assertThat(uploadId).isNotBlank();
             assertThat(index).isGreaterThanOrEqualTo(3);
-            assertThat(bytesReceived).isEqualTo(index * CHUNK);
+            assertThat(resumed).isTrue();
+            assertThat(bytesReceived).isEqualTo(offset);
             return new RetainedPrefix(uploadId, bytesReceived);
         }
     }

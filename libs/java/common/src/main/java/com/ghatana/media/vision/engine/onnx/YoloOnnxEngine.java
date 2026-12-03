@@ -65,20 +65,10 @@ public final class YoloOnnxEngine implements VisionEngine {
 
             this.environment = OrtEnvironment.getEnvironment();
 
-            OrtSession.SessionOptions options = new OrtSession.SessionOptions();
-            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-
-            // Configure GPU if enabled
-            if (config.useGpu()) {
-                try {
-                    options.addCUDA(0);
-                    LOG.info("CUDA execution provider enabled for YOLO");
-                } catch (OrtException e) {
-                    LOG.warning("CUDA not available for YOLO, using CPU: " + e.getMessage());
-                }
+            try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
+                OnnxSessionConfiguration.configure(options, 0, config.useGpu(), LOG, "YOLO");
+                this.session = environment.createSession(config.modelPath().toString(), options);
             }
-
-            this.session = environment.createSession(config.modelPath().toString(), options);
 
             LOG.info("YOLOv8 model loaded. Input info: " + session.getInputInfo().values().iterator().next());
 

@@ -1,4 +1,5 @@
-import { readRigGlbDocument } from "../src/dev-rig-glb.ts";
+import { matchesRigGlbExport, readRigGlbDocument } from "../src/dev-rig-glb.ts";
+import { readRigPreview, rigPreviewGeometry } from "../src/dev-rig-preview.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -91,6 +92,52 @@ test("GLB readback refuses incomplete or mismatched animation binary chunks", ()
   assert.deepEqual(readRigGlbDocument(glb(staticRig)), staticRig);
   assert.deepEqual(readRigGlbDocument(glb(animatedRig, 4)), animatedRig);
   assert.throws(() => readRigGlbDocument(glb(animatedRig)), /Invalid GLB binary chunk/u);
+  for (const declarations of [{ animations: [{ channels: [{}] }] }, { accessors: [{}] }, { bufferViews: [{}] }]) {
+    assert.throws(() => readRigGlbDocument(glb({ ...staticRig, ...declarations })), /Invalid GLB binary chunk/u);
+  }
+  const paddedRig = { ...staticRig, buffers: [{ byteLength: 5 }] };
+  const paddedGlb = glb(paddedRig, 8);
+  assert.deepEqual(readRigGlbDocument(paddedGlb), paddedRig);
+  paddedGlb[paddedGlb.length - 1] = 1;
+  assert.throws(() => readRigGlbDocument(paddedGlb), /Invalid GLB binary chunk padding/u);
   assert.throws(() => readRigGlbDocument(glb(animatedRig, 4, 8)), /Invalid GLB binary chunk length/u);
   assert.throws(() => readRigGlbDocument(glb(staticRig, 4)), /Invalid GLB binary chunk length/u);
+});
+
+
+test("verified rig GLB declarations match the render's coordinate frame, loss and exact source versions", () => {
+  const coordinateFrame = {
+    frameRef: "frame:media-dev-rig", frameVersionRef: "v1", handedness: "RIGHT_HANDED", upAxis: "Y",
+    axisDirections: ["POS_X", "POS_Y", "POS_Z"], positionUnitRef: "urn:media:spatial:unit:metre:v1",
+    orientationUnitRef: "urn:media:spatial:orientation:unit-quaternion-xyzw:v1",
+  };
+  const glbExport = {
+    sourceProjectRevisionRef: "source-revision", timeEncoding: "FLOAT32_SECONDS", lossDisposition: "FLOAT32_APPROXIMATION",
+    sourceVersions: [{ tenantId: "tenant", artifactId: "asset", versionId: "asset-version" }],
+  };
+  const glb = { nodes: [], extras: { mediaSpatial: { ...coordinateFrame, ...glbExport } } };
+  assert.equal(matchesRigGlbExport(glb, { coordinateFrame, glbExport }), true);
+  assert.equal(matchesRigGlbExport(glb, { coordinateFrame: { ...coordinateFrame, frameVersionRef: "v2" }, glbExport }), false);
+  assert.equal(matchesRigGlbExport(glb, { coordinateFrame, glbExport: { ...glbExport, lossDisposition: "LOSSLESS" } }), false);
+  assert.equal(matchesRigGlbExport(glb, { coordinateFrame, glbExport: {
+    ...glbExport, sourceVersions: [{ ...glbExport.sourceVersions[0], versionId: "different-version" }],
+  } }), false);
+});
+
+
+test("local GLB skeleton preview bounds unsupported geometry and cyclic hierarchies", () => {
+  const bytes = new Uint8Array();
+  const doc = {
+    asset: { generator: "Ghatana Media bounded spatial rig" }, scene: 0, scenes: [{ nodes: [0] }],
+    nodes: [
+      { name: "root", children: [1], translation: [0, 0, 0], rotation: [0, 0, 0, 1] },
+      { name: "child", translation: [1, 0, 0], rotation: [0, 0, 0, 1] },
+    ],
+  };
+  const rig = readRigPreview(bytes, doc);
+  assert.deepEqual(rigPreviewGeometry(rig, 0, 0), { points: [0, 0, 0.9, 0], lines: [0, 0, 0.9, 0] });
+  assert.throws(() => readRigPreview(bytes, { ...doc, meshes: [{}] }), /Unsupported rig GLB preview/u);
+  assert.throws(() => readRigPreview(bytes, {
+    ...doc, scenes: [{ nodes: [] }], nodes: [doc.nodes[0], { ...doc.nodes[1], children: [0] }],
+  }), /Unsupported rig GLB preview/u);
 });

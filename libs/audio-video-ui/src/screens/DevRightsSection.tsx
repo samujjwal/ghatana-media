@@ -31,6 +31,18 @@ const SCOPE_LABEL: Readonly<Record<DevRightsScope, string>> = {
 
 type Pending = "list" | "create" | "open" | "confirm" | "revoke" | null;
 
+function matchesInspectedStatement(current: DevRightsAttestation, observed: DevRightsAttestation): boolean {
+  const immutableFields = [
+    "attestationId", "artifactId", "artifactVersionId", "contentSha256", "attestingPrincipalId",
+    "attestedAt", "statementKind", "basis", "supportingDocumentArtifactRef", "requestedConfirmerPrincipalId",
+    "expiresAt", "requiresSecondPersonConfirmation",
+  ] as const;
+  const scopes = new Set(current.scopes);
+  return immutableFields.every((key) => current[key] === observed[key])
+    && scopes.size === observed.scopes.length && new Set(observed.scopes).size === scopes.size
+    && observed.scopes.every((scope) => scopes.has(scope));
+}
+
 /**
  * DEV_ONLY rights and consent. The uploader states rights and consent for one exact artifact version; a second
  * person confirms before any voice or likeness use or external delivery; either of them can revoke. Who, when and
@@ -140,7 +152,10 @@ export function DevRightsSection({ outputs, locked, artifact, idPrefix = "" }: D
       const response = await outputs.confirmRightsAttestation!(target.attestationId, note.trim() ? { note: note.trim() } : {});
       if (response.status !== 200) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected status.");
       const next = parseRightsAttestation(response.body);
-      if (next.attestationId !== target.attestationId) throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Statement identity mismatch.");
+      if (!matchesInspectedStatement(target, next) || next.status !== "CONFIRMED"
+        || !next.confirmation || next.confirmation.confirmingPrincipalId !== principalId || next.revocation !== null) {
+        throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Confirmation does not match the inspected statement and confirmer.");
+      }
       setNote(""); setActSure(false);
       setOpened((current) => current && current.attestationId === next.attestationId ? next : current);
       setMessage(`Confirmed statement ${next.attestationId} as ${next.confirmation?.confirmingPrincipalId ?? "unknown"}. It covers exactly ${next.artifactVersionId}.`);
@@ -155,7 +170,10 @@ export function DevRightsSection({ outputs, locked, artifact, idPrefix = "" }: D
       const response = await outputs.revokeRightsAttestation!(target.attestationId, { reason: reason.trim() });
       if (response.status !== 200) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected status.");
       const next = parseRightsAttestation(response.body);
-      if (next.attestationId !== target.attestationId || next.status !== "REVOKED") throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Statement is not revoked.");
+      if (!matchesInspectedStatement(target, next) || next.status !== "REVOKED"
+        || !next.revocation || next.revocation.revokedByPrincipalId !== principalId) {
+        throw new DevOutputsHostError("INVALID_RESPONSE", 200, "Revocation does not match the inspected statement and revoking principal.");
+      }
       setReason(""); setActSure(false);
       setOpened((current) => current && current.attestationId === next.attestationId ? next : current);
       setMessage(`Revoked statement ${next.attestationId} by ${next.revocation?.revokedByPrincipalId ?? "unknown"}.`);

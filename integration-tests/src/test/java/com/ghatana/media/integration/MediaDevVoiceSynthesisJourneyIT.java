@@ -167,6 +167,28 @@ class MediaDevVoiceSynthesisJourneyIT {
             assertThat(replay.path("replayed").asBoolean()).isTrue();
             assertThat(replay.path("artifact").path("artifactVersionId").asString()).isEqualTo(audioVersion);
             assertThat(countArtifacts(POSTGRES, tenant, owner, "audio/wav")).isEqualTo(wavCount);
+            try (var connection = java.sql.DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var update = connection.prepareStatement("""
+                         UPDATE media_artifacts SET metadata_json=jsonb_set(metadata_json::jsonb,
+                             '{locale}',to_jsonb(CAST(? AS text)))::text
+                         WHERE tenant_id=? AND artifact_id=?
+                         """)) {
+                update.setString(2, tenant);
+                update.setString(3, synthesized.path("artifact").path("artifactId").asString());
+                update.setString(1, "en-GB");
+                assertThat(update.executeUpdate()).isEqualTo(1);
+                try {
+                    var rebound = synth(port, host, token, Map.of("requestId", requestId, "text", SENTENCE,
+                            "voice", "am_michael", "locale", "en"));
+                    assertThat(rebound.statusCode()).as(rebound.body()).isEqualTo(409);
+                    assertThat(errorCode(rebound)).isEqualTo("REQUEST_OUTPUT_UNAVAILABLE");
+                    assertThat(countArtifacts(POSTGRES, tenant, owner, "audio/wav")).isEqualTo(wavCount);
+                } finally {
+                    update.setString(1, "en");
+                    assertThat(update.executeUpdate()).isEqualTo(1);
+                }
+            }
             // A different request under the same identifier is refused, never merged.
             HttpResponse<String> reused = synth(port, host, token, Map.of("requestId", requestId, "text", "A different sentence.",
                     "voice", "am_michael", "locale", "en"));
@@ -192,7 +214,7 @@ class MediaDevVoiceSynthesisJourneyIT {
                             Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                             Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main", "trackKind", "VIDEO", "order", 0),
                             Map.of("type", "putClip", "clip", Map.of("clipId", "clip-still", "sceneId", "scene-main", "trackId", "video-main",
-                                    "source", Map.of("artifactId", pngId, "artifactVersionId", "sha256:" + sha256(png)),
+                                    "source", Map.of("artifactId", pngId, "artifactVersionId", storedArtifact(POSTGRES, tenant, owner, pngId).versionId()),
                                     "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(1, "SOURCE_PRESENTATION"),
                                     "storyStart", time(0, "STORY"), "storyDuration", time(ticks, "STORY"))),
                             Map.of("type", "addTrack", "trackId", "audio-voice", "sceneId", "scene-main", "trackKind", "AUDIO", "order", 1),

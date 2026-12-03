@@ -164,7 +164,17 @@ export function DevCompositeRenderPanel({ composite, locked = false, newRequestI
     setStatus("Rendering with FFmpeg. The result is shown only after the host verifies and registers it.");
     await guard("render", async () => {
       try {
-        const view = parseCompositeRender(await composite.render({ requestId, ...request }));
+        const response = await composite.render({ requestId, ...request });
+        const unmatched = () => new DevCompositeHostError("OUTCOME_UNKNOWN", response.status,
+          "The host did not confirm a master for the exact render request. Retry the unchanged request to reconcile.");
+        let view: CompositeRenderView;
+        try { view = parseCompositeRender(response); }
+        catch { throw unmatched(); }
+        if (view.projectId !== request.projectId || view.revisionId !== request.revisionId || view.timelineId !== request.timelineId
+          || view.requestId !== requestId || view.width !== request.width || view.height !== request.height
+          || view.framesPerSecond !== request.framesPerSecond || response.status !== (view.replayed ? 200 : 201)) {
+          throw unmatched();
+        }
         if (alive.current) { setResult(view); setStatus(view.replayed ? "Render replayed (already registered)." : "Render registered."); }
       } finally { activeRequest.current = null; }
     });

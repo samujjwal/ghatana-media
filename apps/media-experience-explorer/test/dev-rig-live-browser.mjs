@@ -111,7 +111,7 @@ try {
   }
   assert.equal(ready, true, `Vite did not serve the actual rig page:\n${viteOutput}`);
 
-  browser = await chromium.launch({ headless: true, args: ["--autoplay-policy=no-user-gesture-required"] });
+  browser = await chromium.launch({ headless: true, args: ["--autoplay-policy=no-user-gesture-required", "--enable-unsafe-swiftshader"] });
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -330,6 +330,29 @@ try {
   const glbText = await result.locator("[data-glb-status]").textContent();
   assert.ok(glbText.includes(created.glb.sha256) && glbText.includes("3 nodes (elbow, shoulder, wrist)") && glbText.includes("6 animation channels")
     && glbText.includes("RIGHT_HANDED POS_X/POS_Y/POS_Z"), glbText);
+  const skeleton = result.locator('canvas[data-rig-glb-preview="ready"]');
+  await skeleton.waitFor({ state: "visible" });
+  const restFrame = await skeleton.screenshot();
+  const visibleJointsAndLinks = await page.evaluate(async (png) => {
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (character) => character.charCodeAt(0))],
+      { type: "image/png" }));
+    const pixels = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = pixels.getContext("2d");
+    context.drawImage(bitmap, 0, 0);
+    const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+    let visible = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] < 120 && data[i + 1] > 210 && data[i + 2] > 195) visible++;
+    }
+    bitmap.close();
+    return visible;
+  }, restFrame.toString("base64"));
+  assert.ok(visibleJointsAndLinks > 120, `WebGL draws visible joints and links, got ${visibleJointsAndLinks} pixels`);
+  await result.getByLabel("GLB animation time").fill("1");
+  const animatedFrame = await skeleton.screenshot();
+  assert.notEqual(sha256Of(animatedFrame), sha256Of(restFrame), "scrubbing registered GLB animation changes the rendered pose");
+  await result.getByLabel("GLB orbit angle").fill("100");
+  assert.notEqual(sha256Of(await skeleton.screenshot()), sha256Of(animatedFrame), "orbit changes the visible projection");
 
   // 11. The same spec again is a replay under the same request identifier: no second set of artifacts.
   post = renderPost();
@@ -432,6 +455,20 @@ try {
     await page.unroute(reopenedRoute);
   }
 
+  // Keep the original GLB version and bytes while changing the reopened manifest's coordinate declaration.
+  await page.route(reopenedRoute, async (route) => {
+    const response = await route.fetch();
+    const received = await response.json();
+    received.manifest.coordinateFrame.frameVersionRef = "different-frame-version";
+    await route.fulfill({ response, json: received });
+  });
+  await page.getByRole("button", { name: "Reopen render" }).click();
+  await result.getByRole("button", { name: "Verify the GLB export" }).click();
+  await result.getByText(/The GLB coordinate frame, source versions or conversion do not match/u).waitFor();
+  assert.equal(await result.locator("canvas[data-rig-glb-preview]").count(), 0);
+  assert.equal(await result.getByRole("link", { name: "Download verified GLB" }).count(), 0);
+  await page.unroute(reopenedRoute);
+
   const submitRoute = "**/dev/v1/rigs/renders";
   await page.route(submitRoute, async (route) => {
     const response = await route.fetch();
@@ -462,7 +499,7 @@ try {
   assert.equal(sha256Of(Buffer.from(await independent.arrayBuffer())), created.video.sha256);
   process.stdout.write(`${JSON.stringify({
     event: "rigged", renderId: created.renderId, videoId: created.video.artifactId, videoSha256: created.video.sha256,
-    glbId: created.glb.artifactId, glbSha256: created.glb.sha256, frameSetSha256: created.manifest.frameSetSha256,
+    glbId: created.glb.artifactId, glbVersion: created.glb.artifactVersionId, glbSha256: created.glb.sha256, frameSetSha256: created.manifest.frameSetSha256,
     playbackDurationSeconds: playback.duration, playbackAdvancedSeconds: playback.advanced, videoWidth: playback.width,
     videoHeight: playback.height, seeks, requestIds: renderBodies.map((entry) => entry.requestId),
   })}\n`);

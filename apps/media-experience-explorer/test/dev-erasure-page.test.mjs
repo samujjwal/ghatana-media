@@ -44,7 +44,8 @@ test("erasure page is DEV_ONLY, memory-token only, same-origin and calls only th
   assert.match(html, /not the same as revoking a rights statement/u);
   assert.match(html, /No quality, rights, approval or production claim/u);
   assert.match(source, /DevErasurePanel/u);
-  assert.match(source, /bearerToken: \(\) => bearerToken \?\? ""/u);
+  assert.match(source, /bearerToken: \(\) => connection === attempt \? raw : ""/u);
+  assert.match(source, /connection\?\.abort\(\)/u);
   assert.match(source, /const origin = window\.location\.origin/u);
   assert.doesNotMatch(source + adapter, /localStorage|sessionStorage|indexedDB/u);
   for (const route of ["/dev/v1/erasure-plans/${encodeURIComponent(artifactId)}", "\"/dev/v1/erasures\"", "/dev/v1/erasures/${encodeURIComponent(erasureId)}",

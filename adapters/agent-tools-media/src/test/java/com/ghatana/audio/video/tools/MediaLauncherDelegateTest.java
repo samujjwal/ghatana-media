@@ -44,7 +44,7 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
     private static final String TENANT = "tenant-d";
     private static final String USER = "user-d";
     private static final String AGENT = "agent-d";
-    private static final String VERSION = "sha256:" + "b".repeat(64);
+    private static final String VERSION = "av1-fixture-exact-version";
     private static final Instant NOW = Instant.parse("2026-11-15T10:00:00Z");
 
     @TempDir Path dir;
@@ -69,7 +69,13 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
                 bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             }
             boolean get = "GET".equals(exchange.getRequestMethod());
-            byte[] body = (get ? outcome.get() : postBody.get()).getBytes(StandardCharsets.UTF_8);
+            String responseBody = postBody.get();
+            if (get) {
+                String path = exchange.getRequestURI().getPath();
+                String requestId = path.substring(path.lastIndexOf('/') + 1);
+                responseBody = outcome.get().replace("@requestId@", requestId);
+            }
+            byte[] body = responseBody.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(get ? 200 : postStatus.get()[0], body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
@@ -272,6 +278,13 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
                 .isEqualTo(MediaToolExecutionBinder.LogicalOutcome.OUTCOME_UNKNOWN);
     }
 
+    private static String requestOutcome(String state, String lane, String requestId) {
+        return """
+                {"schema":"media.dev.request-outcome.v1","scope":"DEV_ONLY","lane":"%s",
+                 "requestId":"%s","state":"%s","outputs":[]}
+                """.formatted(lane, requestId, state);
+    }
+
     @Test
     void ambiguousInvocationReconcilesOnlyFromTheLaunchersRecordedOutcomeAndNeverBlindlyRedispatches() {
         grant("g-1", "av.speech-to-text", "speech.transcribe", Set.of("a1"));
@@ -284,13 +297,20 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
 
         // still in flight or never claimed: stays unknown, and only the read-only outcome route is touched
         for (String state : List.of("IN_PROGRESS", "ABSENT")) {
-            outcome.set("{\"state\":\"" + state + "\"}");
+            outcome.set(requestOutcome(state, "speech.transcribe", "@requestId@"));
             assertThatThrownBy(() -> run(binder(ledger), e)).isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
         }
         assertThat(seen).allMatch(request -> request.startsWith("GET /dev/v1/request-outcomes/speech.transcribe/agtool-"));
 
         // completed: the single recorded outcome is fetched by replay and becomes the invocation's durable result
-        outcome.set("{\"state\":\"COMPLETED\",\"outputs\":[{}]}");
+        outcome.set(requestOutcome("COMPLETED", "speech.transcribe", "another-request"));
+        assertThatThrownBy(() -> run(binder(ledger), e))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        outcome.set(requestOutcome("RELEASED", "speech.synthesize", "@requestId@"));
+        assertThatThrownBy(() -> run(binder(ledger), e))
+                .isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
+        assertThat(seen).noneMatch(request -> request.startsWith("POST"));
+        outcome.set(requestOutcome("COMPLETED", "speech.transcribe", "@requestId@"));
         postStatus.set(new int[]{200});
         postBody.set("{\"text\":\"hello\",\"cueCount\":1,\"replayed\":true}");
         ToolExecutionResult reconciled = run(binder(ledger), e);
@@ -310,7 +330,7 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
         ToolExecutionEnvelope e = envelope("av.speech-to-text", "inv-rel", sttInput("a1"));
         postStatus.set(new int[]{500});
         assertThatThrownBy(() -> run(binder(ledger), e)).isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
-        outcome.set("{\"state\":\"RELEASED\"}");
+        outcome.set(requestOutcome("RELEASED", "speech.transcribe", "@requestId@"));
         ToolExecutionResult result = run(binder(ledger), e);
         assertThat(result.status()).isEqualTo(ToolExecutionStatus.FAILED);
         assertThat(result.failure().code()).isEqualTo("MEDIA_REQUEST_RELEASED_NO_EFFECT");
@@ -324,7 +344,7 @@ class MediaLauncherDelegateTest extends EventloopTestBase {
         postStatus.set(new int[]{500});
         assertThatThrownBy(() -> run(binder(ledger), e)).isInstanceOf(MediaToolExecutionBinder.OutcomeUnknownException.class);
         grants.revoke("g-1", NOW);
-        outcome.set("{\"state\":\"COMPLETED\"}");
+        outcome.set(requestOutcome("COMPLETED", "speech.transcribe", "@requestId@"));
         seen.clear();
         assertThatThrownBy(() -> run(binder(ledger), e)).isInstanceOf(MediaToolExecutionBinder.InvocationReplayDeniedException.class);
         assertThat(seen).isEmpty();

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,6 +23,7 @@ import java.util.Set;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -101,10 +103,55 @@ class MediaDevFfmpegTranscodeProviderTest {
     }
 
     @Test
+    void verifiesActualAudioProfileBeforeAcceptingOutputMetadata() throws Exception {
+        var narrowFlac = MediaDevFfmpegTranscodeProvider.params(
+                Map.of("container", "flac", "sampleRateHz", 8_000, "channels", 1));
+        String probe = """
+                codec_name=flac
+                sample_rate=8000
+                channels=1
+                duration=1.000000
+                format_name=flac
+                """;
+        assertThat(MediaDevFfmpegTranscodeProvider.verifiedAudioMetadata(probe, narrowFlac))
+                .containsEntry("codec", "flac").containsEntry("durationMillis", 1_000L);
+        for (String mismatched : List.of(
+                probe.replace("sample_rate=8000", "sample_rate=16000"),
+                probe.replace("channels=1", "channels=2"),
+                probe.replace("codec_name=flac", "codec_name=pcm_s16le"),
+                probe.replace("format_name=flac", "format_name=wav"),
+                probe.replace("channels=1", ""))) {
+            assertThatThrownBy(() -> MediaDevFfmpegTranscodeProvider.verifiedAudioMetadata(mismatched, narrowFlac))
+                    .isInstanceOf(IOException.class).hasMessageContaining("requested audio profile");
+        }
+        assertThatThrownBy(() -> MediaDevFfmpegTranscodeProvider.verifiedAudioMetadata(probe + "channels=1\n", narrowFlac))
+                .isInstanceOf(IOException.class).hasMessageContaining("ambiguous");
+    }
+
+    @Test
     void anOperationThatNeverStartedIsProvenNoEffectAndNothingIsInvented() throws Exception {
         ProviderAttemptObservation observed = observe(query("job-never", FINGERPRINT));
         assertThat(observed.finality()).isEqualTo(AttemptFinality.NO_EFFECT_PROVEN);
         assertThat(observed.result()).isEmpty();
+    }
+
+    @Test
+    void nonRegularReceiptOrBeginMarkerKeepsReconciliationUnknownAndPreservesEvidence() throws Exception {
+        for (String markerName : List.of("receipt.json", "begin.json")) {
+            ProviderAttemptQuery query = query("job-marker-directory-" + markerName, FINGERPRINT);
+            Path operation = dir(query);
+            Path marker = Files.createDirectories(operation.resolve(markerName));
+            Path partial = operation.resolve("out.part");
+            Files.writeString(partial, "partial");
+
+            ProviderAttemptObservation observed = observe(query);
+
+            assertThat(observed.finality()).as("non-regular %s", markerName).isEqualTo(AttemptFinality.UNKNOWN);
+            assertThat(observed.result()).isEmpty();
+            assertThat(operation).isDirectory();
+            assertThat(marker).isDirectory();
+            assertThat(Files.readString(partial)).isEqualTo("partial");
+        }
     }
 
     @Test

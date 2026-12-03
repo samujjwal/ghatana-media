@@ -99,9 +99,10 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
             if (limit < 1 || limit > 100) throw invalid("limit must be between 1 and 100");
             requireScope(scope);
             try (Connection connection = state.connection()) {
-                FeedHead head = feedHead(connection, scope.tenantId());
-                ensureNoUnpositionedP1(connection, scope.tenantId());
                 CheckpointRow checkpoint = readCheckpoint(connection, scope);
+                FeedHead head = feedHead(connection, scope.tenantId());
+                ensureCheckpointWithinHead(checkpoint, head);
+                ensureNoUnpositionedP1(connection, scope.tenantId());
                 long after = checkpoint.position() == 0
                         ? Math.max(0, head.retainedFromPosition() - 1) : checkpoint.position();
                 long snapshot = head.lastPosition();
@@ -129,10 +130,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                 List<FeedRecord> records = new ArrayList<>(raw.size());
                 List<String> fingerprints = new ArrayList<>(raw.size());
                 for (RawRecord row : raw) {
-                    MediaLifecycleEvent event = deserializeEvent(row.payload());
-                    if (!scope.tenantId().equals(event.tenantId())) {
-                        throw unavailable("native feed event tenant does not match the requested tenant");
-                    }
+                    MediaLifecycleEvent event = validatedEvent(scope.tenantId(), row);
                     MediaNativeLifecycleFeedRecord record = MediaNativeLifecycleFeedRecord.fromInternal(event, redactor);
                     records.add(new FeedRecord(row.position(), record));
                     fingerprints.add(sha256(row.payload()));
@@ -161,8 +159,9 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
             ensureReady();
             requireScope(scope);
             try (Connection connection = state.connection()) {
-                FeedHead head = feedHead(connection, scope.tenantId());
                 CheckpointRow checkpoint = readCheckpoint(connection, scope);
+                FeedHead head = feedHead(connection, scope.tenantId());
+                ensureCheckpointWithinHead(checkpoint, head);
                 if (checkpoint.position() < head.retainedFromPosition() - 1) {
                     if (checkpoint.version() != 0 || checkpoint.position() != 0) {
                         throw reset("checkpoint is below the retained native feed floor");
@@ -192,6 +191,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                 try {
                     CheckpointRow checkpoint = lockCheckpoint(connection, scope);
                     FeedHead head = feedHead(connection, scope.tenantId());
+                    ensureCheckpointWithinHead(checkpoint, head);
                     if (checkpoint.position() < head.retainedFromPosition() - 1) {
                         if (checkpoint.version() != 0 || checkpoint.position() != 0) {
                             throw reset("checkpoint is below the retained native feed floor");
@@ -202,6 +202,12 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                     if (applied > 0) {
                         if (ack.expectedVersion() != receipt.checkpointVersion()) {
                             throw new FeedException(Failure.CONFLICT, "replayed receipt expectedVersion does not match its page");
+                        }
+                        if (applied - 1 != receipt.checkpointVersion() || checkpoint.version() < applied
+                                || checkpoint.position() < receipt.to()
+                                || (checkpoint.version() == applied && checkpoint.position() != receipt.to())
+                                || checkpoint.position() - receipt.to() < checkpoint.version() - applied) {
+                            throw unavailable("applied delivery receipt is inconsistent with the durable checkpoint");
                         }
                         connection.commit();
                         return checkpoint(scope, checkpoint.version(), checkpoint.position(), head.lastPosition());
@@ -440,6 +446,13 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
 
         private record PersistedAttemptOutputManifest(String attemptId, List<String> outputVersionRefs) { }
 
+        /** Read the checkpoint first so a concurrent ACK cannot place it beyond an earlier sampled head. */
+        private static void ensureCheckpointWithinHead(CheckpointRow checkpoint, FeedHead head) {
+            if (checkpoint.position() > head.lastPosition()) {
+                throw unavailable("native lifecycle checkpoint is ahead of the durable feed head");
+            }
+        }
+
         private Checkpoint checkpoint(Scope scope, long version, long position, long snapshot) {
             String cursor = position == 0 ? "" : sign(new CursorClaims(
                     "C", scope.tenantId(), scope.principalId(), FAMILY, 50, REVISION,
@@ -512,15 +525,17 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
             long count = receipt.to() - receipt.from() + 1;
             if (count < 1 || count > 100 || expectedHashes.length != count) throw invalid("receipt range is invalid");
             try (PreparedStatement query = connection.prepareStatement(
-                    "SELECT native_position,payload_json FROM media_processing_lifecycle_outbox "
+                    "SELECT native_position,payload_json,event_id,event_type FROM media_processing_lifecycle_outbox "
                             + "WHERE tenant_id=? AND native_position>=? AND native_position<=? ORDER BY native_position")) {
                 query.setString(1, tenant); query.setLong(2, receipt.from()); query.setLong(3, receipt.to());
                 try (ResultSet rows = query.executeQuery()) {
                     long position = receipt.from();
                     int index = 0;
                     while (rows.next()) {
-                        String payload = rows.getString("payload_json");
-                        if (rows.getLong("native_position") != position++ || !expectedHashes[index++].equals(sha256(payload))) {
+                        RawRecord row = rawRecord(rows);
+                        validatedEvent(tenant, row);
+                        if (index >= expectedHashes.length || row.position() != position++
+                                || !expectedHashes[index++].equals(sha256(row.payload()))) {
                             throw invalid("receipt does not match immutable native feed rows");
                         }
                     }
@@ -533,7 +548,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                 throws SQLException {
             List<RawRecord> records = new ArrayList<>();
             try (PreparedStatement query = connection.prepareStatement(
-                    "SELECT native_position,payload_json,event_type FROM media_processing_lifecycle_outbox "
+                    "SELECT native_position,payload_json,event_id,event_type FROM media_processing_lifecycle_outbox "
                             + "WHERE tenant_id=? AND native_position>? AND native_position<=? "
                             + "ORDER BY native_position LIMIT ?")) {
                 query.setString(1, tenant); query.setLong(2, after); query.setLong(3, snapshot); query.setInt(4, limit);
@@ -541,11 +556,25 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                     while (rows.next()) {
                         String type = rows.getString("event_type");
                         if (!P1_TYPES.contains(type)) throw unavailable("native position is attached to an unknown event type");
-                        records.add(new RawRecord(rows.getLong("native_position"), rows.getString("payload_json")));
+                        records.add(rawRecord(rows));
                     }
                 }
             }
             return records;
+        }
+
+        private static RawRecord rawRecord(ResultSet row) throws SQLException {
+            return new RawRecord(row.getLong("native_position"), row.getString("payload_json"),
+                    row.getString("event_id"), row.getString("event_type"));
+        }
+
+        private MediaLifecycleEvent validatedEvent(String tenant, RawRecord row) {
+            MediaLifecycleEvent event = deserializeEvent(row.payload());
+            if (!tenant.equals(event.tenantId()) || !event.eventId().equals(row.eventId())
+                    || !event.eventType().equals(row.eventType()) || !P1_TYPES.contains(row.eventType())) {
+                throw unavailable("native feed event identity does not match its outbox row");
+            }
+            return event;
         }
 
         private FeedHead feedHead(Connection connection, String tenant) throws SQLException {
@@ -689,7 +718,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
     }
 
     private record FeedHead(long lastPosition, long retainedFromPosition) { }
-    private record RawRecord(long position, String payload) { }
+    private record RawRecord(long position, String payload, String eventId, String eventType) { }
     private record CheckpointRow(long version, long position) { }
     private record CursorClaims(String kind, String tenant, String principal, String family, int limit,
                                 String revision, long after, long snapshot, long expiresAt) { }

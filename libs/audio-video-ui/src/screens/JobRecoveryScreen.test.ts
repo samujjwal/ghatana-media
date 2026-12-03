@@ -131,6 +131,39 @@ describe("JobRecoveryScreen canonical read", () => {
     expect(headers.get("x-principal-id")).toBe("principal-1");
   });
 
+  it("keeps retry locked after an unknown provider outcome and stale reconciliation reads", async () => {
+    const invoke = vi.fn(async () => ({ status: "request-acknowledged" as const, requestId: "retry-request" }));
+    const canonicalJobReadClient = { getJob: vi.fn()
+      .mockResolvedValueOnce(canonicalJob({ status: "OUTCOME_UNKNOWN", version: 9, failureCode: "PROCESSING_OUTCOME_UNKNOWN" }))
+      .mockResolvedValueOnce(canonicalJob({ status: "FAILED", version: 8 }))
+      .mockResolvedValueOnce(canonicalJob({ status: "FAILED", version: 9 }))
+      .mockResolvedValueOnce(canonicalJob({ status: "FAILED", version: 10 })) };
+    render(React.createElement(JobRecoveryScreen, {
+      ...baseProps, canonicalJobReadClient, actionPort: { invoke },
+      actions: [{ id: "media.action.retry-job", label: "Retry job", enabled: true, subjectRefs: ["job:job-canonical-17"] }],
+    }));
+    const refresh = screen.getByRole("button", { name: "Refresh canonical status" });
+    const retry = screen.getByRole("button", { name: "Retry job" });
+    const read = async (count: number): Promise<void> => {
+      fireEvent.click(refresh);
+      await waitFor(() => {
+        expect(canonicalJobReadClient.getJob).toHaveBeenCalledTimes(count);
+        expect(refresh).toHaveProperty("disabled", false);
+      });
+    };
+    for (const count of [1, 2, 3]) {
+      await read(count);
+      expect(screen.getByText("PROCESSING_OUTCOME_UNKNOWN")).toBeTruthy();
+      expect(retry).toHaveProperty("disabled", true);
+      fireEvent.click(retry);
+    }
+    expect(invoke).not.toHaveBeenCalled();
+
+    await read(4);
+    expect(screen.getByText("Terminal status observed: FAILED (version 10).")).toBeTruthy();
+    expect(retry).toHaveProperty("disabled", false);
+  });
+
   it("distinguishes denied, unknown, and server-reported unknown outcomes", async () => {
     const deniedClient: CanonicalJobReadClient = {
       getJob: vi.fn(async () => { throw Object.assign(new Error("forbidden"), { statusCode: 403 }); }),

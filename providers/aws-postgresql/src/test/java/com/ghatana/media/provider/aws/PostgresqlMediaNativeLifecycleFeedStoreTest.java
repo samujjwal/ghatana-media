@@ -331,9 +331,76 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                 assertThatThrownBy(() -> store.acknowledge(scope,
                         new MediaNativeLifecycleFeedContracts.CheckpointAck(0, firstPage.deliveryReceipt() + "x")))
                         .isInstanceOf(MediaNativeLifecycleFeedContracts.FeedException.class);
+
+                try (var connection = state.connection();
+                     var update = connection.prepareStatement("""
+                             UPDATE media_lifecycle_native_checkpoints SET native_position=2
+                             WHERE tenant_id=? AND principal_id=?
+                             """)) {
+                    update.setString(1, tenant);
+                    update.setString(2, principal);
+                    assertThat(update.executeUpdate()).isEqualTo(1);
+                }
+                assertThatThrownBy(() -> store.readCheckpoint(scope))
+                        .isInstanceOfSatisfying(FeedException.class,
+                                failure -> assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
+                assertThatThrownBy(() -> store.acknowledge(scope, ack))
+                        .isInstanceOfSatisfying(FeedException.class,
+                                failure -> assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
+                try (var connection = state.connection();
+                     var checkpointUpdate = connection.prepareStatement("""
+                             UPDATE media_lifecycle_native_checkpoints SET checkpoint_version=?,native_position=?
+                             WHERE tenant_id=? AND principal_id=?
+                             """);
+                     var receiptUpdate = connection.prepareStatement("""
+                             UPDATE media_lifecycle_native_ack_receipts SET applied_checkpoint_version=?
+                             WHERE tenant_id=? AND principal_id=? AND from_position=1 AND to_position=1
+                             """)) {
+                    checkpointUpdate.setString(3, tenant);
+                    checkpointUpdate.setString(4, principal);
+                    receiptUpdate.setString(2, tenant);
+                    receiptUpdate.setString(3, principal);
+                    checkpointUpdate.setLong(1, 1);
+                    checkpointUpdate.setLong(2, 1);
+                    assertThat(checkpointUpdate.executeUpdate()).isEqualTo(1);
+                    receiptUpdate.setLong(1, 2);
+                    assertThat(receiptUpdate.executeUpdate()).isEqualTo(1);
+                    assertAckReplayUnavailable(store, scope, ack);
+                    assertThat(store.readCheckpoint(scope).version()).isEqualTo(1);
+                    receiptUpdate.setLong(1, 1);
+                    assertThat(receiptUpdate.executeUpdate()).isEqualTo(1);
+
+                    connection.setAutoCommit(false);
+                    PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(),
+                            acceptedEvent("event-native-next-" + suffix, tenant, principal, "next-job-" + suffix),
+                            state.lifecycleIdentifierRedactor());
+                    connection.commit();
+                    connection.setAutoCommit(true);
+                    var next = store.pull(scope, 10, "");
+                    var nextCheckpoint = store.acknowledge(scope, new MediaNativeLifecycleFeedContracts.CheckpointAck(
+                            next.checkpointVersion(), next.deliveryReceipt()));
+                    assertThat(nextCheckpoint.version()).isEqualTo(2);
+                    assertThat(nextCheckpoint.nativePosition()).isEqualTo(2);
+                    var historicalReplay = store.acknowledge(scope, ack);
+                    assertThat(historicalReplay.version()).isEqualTo(2);
+                    assertThat(historicalReplay.nativePosition()).isEqualTo(2);
+
+                    checkpointUpdate.setLong(1, 2);
+                    checkpointUpdate.setLong(2, 1);
+                    assertThat(checkpointUpdate.executeUpdate()).isEqualTo(1);
+                    assertAckReplayUnavailable(store, scope, ack);
+                    assertThat(store.readCheckpoint(scope).nativePosition()).isEqualTo(1);
+                }
             }
             } finally { state.release(); }
         }
+    }
+
+    private static void assertAckReplayUnavailable(MediaNativeLifecycleFeedContracts.Store store,
+            MediaNativeLifecycleFeedContracts.Scope scope, MediaNativeLifecycleFeedContracts.CheckpointAck ack) {
+        assertThatThrownBy(() -> store.acknowledge(scope, ack))
+                .isInstanceOfSatisfying(FeedException.class,
+                        failure -> assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
     }
 
     @Test
@@ -531,6 +598,26 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                         update.setString(1, tenant);
                         assertThat(update.executeUpdate()).isEqualTo(1);
                         assertThat(store.pull(scope, 1, "").deliveryReceipt()).isNotBlank();
+                    }
+                    var exactPage = store.pull(scope, 1, "");
+                    try (var update = connection.prepareStatement("""
+                            UPDATE media_processing_lifecycle_outbox SET event_type=?
+                            WHERE tenant_id=? AND native_position=1
+                            """)) {
+                        update.setString(1, "media.job.completed");
+                        update.setString(2, tenant);
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                        assertThatThrownBy(() -> store.pull(scope, 1, ""))
+                                .isInstanceOfSatisfying(FeedException.class,
+                                        failure -> assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
+                        assertThatThrownBy(() -> store.acknowledge(scope,
+                                new MediaNativeLifecycleFeedContracts.CheckpointAck(
+                                        exactPage.checkpointVersion(), exactPage.deliveryReceipt())))
+                                .isInstanceOfSatisfying(FeedException.class,
+                                        failure -> assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
+                        assertThat(store.readCheckpoint(scope).version()).isZero();
+                        update.setString(1, "media.job.accepted");
+                        assertThat(update.executeUpdate()).isEqualTo(1);
                     }
                     delete.setString(1, tenant);
                     for (long position : List.of(2L, 3L, 1L)) {

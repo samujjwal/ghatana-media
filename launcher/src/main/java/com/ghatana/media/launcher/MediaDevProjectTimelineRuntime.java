@@ -2,12 +2,15 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.media.production.timeline.ProjectTimelineEngine;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.Edit;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.CurrentRegisteredCreditAuthority;
 import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
 import com.ghatana.media.runtime.ManagedProjectTimelineStore;
 import com.ghatana.media.runtime.MediaDevProjectTimelineStoreFactory;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Created;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Project;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectListResult;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectListUnknown;
@@ -144,7 +147,17 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
     public Revision editTimeline(String tenantId, String principalId, String projectId, String timelineId,
                                  String expectedHeadRevisionId, List<Edit> edits, String requestId) {
         ensureOpen();
-        return engine.edit(actor(tenantId, principalId), projectId, timelineId, expectedHeadRevisionId, edits, requestId);
+        Actor actor = actor(tenantId, principalId);
+        requireEditWorkspace(actor, projectId);
+        return engine.edit(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId);
+    }
+
+    Revision attachRegisteredCredit(String tenantId, String principalId, String projectId, String timelineId,
+                                    String expectedHeadRevisionId, Clip credit, String requestId,
+                                    CurrentRegisteredCreditAuthority authority) {
+        ensureOpen();
+        return engine.attachRegisteredCredit(actor(tenantId, principalId), projectId, timelineId,
+                expectedHeadRevisionId, credit, requestId, authority);
     }
 
     boolean editReceiptEnabled() { return editReceiptEnabled; }
@@ -152,8 +165,17 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
     Revision readEditReceipt(String tenantId, String principalId, String projectId, String timelineId,
                              String expectedHeadRevisionId, List<Edit> edits, String requestId) {
         ensureOpen();
-        return engine.readEditReceipt(actor(tenantId, principalId), projectId, timelineId,
-                expectedHeadRevisionId, edits, requestId);
+        Actor actor = actor(tenantId, principalId);
+        requireEditWorkspace(actor, projectId);
+        return engine.readEditReceipt(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId);
+    }
+
+    private void requireEditWorkspace(Actor actor, String projectId) {
+        Project project = engine.project(actor, projectId);
+        if (!actor.principalId().equals(project.ownerPrincipalId())
+                || !developmentWorkspaceId(actor).equals(project.workspaceId())) {
+            throw new ProjectNotFoundException();
+        }
     }
 
     public Revision restoreRevision(String tenantId, String principalId, String projectId,
@@ -166,6 +188,14 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
                                     String expectedHeadRevisionId, String targetRevisionId, String requestId) {
         ensureOpen();
         return engine.restore(actor(tenantId, principalId), projectId, expectedHeadRevisionId, targetRevisionId, requestId);
+    }
+
+    Revision restoreRevision(String tenantId, String principalId, String projectId, String expectedHeadRevisionId,
+                             String targetRevisionId, String requestId,
+                             java.util.function.Consumer<Revision> validateTarget) {
+        ensureOpen();
+        return engine.restore(actor(tenantId, principalId), projectId, expectedHeadRevisionId, targetRevisionId,
+                requestId, validateTarget);
     }
 
     public static String developmentWorkspaceId(String tenantId, String principalId) {

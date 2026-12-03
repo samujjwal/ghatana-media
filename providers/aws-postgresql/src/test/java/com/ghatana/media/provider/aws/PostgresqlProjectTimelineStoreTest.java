@@ -2,31 +2,30 @@ package com.ghatana.media.provider.aws;
 
 import com.ghatana.media.runtime.MediaProjectTimelineContracts;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.AuthoredTextKind;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.AuthoredTextSegment;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Created;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.IdempotencyConflictException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectAccessDeniedException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RevisionConflictException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Scene;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddAuthoredText;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddScene;
-import org.flywaydb.core.Flyway;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddTrack;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.RemoveAuthoredText;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.parallel.ResourceLock;
 import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.S3Configuration;
-import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -42,7 +41,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @Testcontainers(disabledWithoutDocker = true)
-@ResourceLock("MediaAwsPostgresqlRuntimeState")
 class PostgresqlProjectTimelineStoreTest {
     private static final int MAX_CONTAINER_CPUS = 4;
     private static final Pattern CPU_SET_ENTRY = Pattern.compile("^([0-9]+)(?:-([0-9]+))?$");
@@ -50,9 +48,6 @@ class PostgresqlProjectTimelineStoreTest {
 
     @Container static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
             DockerImageName.parse("postgres:16-alpine"))
-            .withCreateContainerCmdModifier(command -> command.withCpusetCpus(CONTAINER_CPU_SET));
-    @Container static final LocalStackContainer LOCALSTACK = new LocalStackContainer(
-            DockerImageName.parse("localstack/localstack:3.8")).withServices("s3")
             .withCreateContainerCmdModifier(command -> command.withCpusetCpus(CONTAINER_CPU_SET));
 
     private static String configuredContainerCpuSet() {
@@ -82,7 +77,7 @@ class PostgresqlProjectTimelineStoreTest {
             long rangeDifference = last - first;
             if (rangeDifference >= MAX_CONTAINER_CPUS - selectedCpuCount) {
                 throw new IllegalArgumentException("GHATANA_CPUSET may select at most " + MAX_CONTAINER_CPUS
-                        + " CPUs for PostgreSQL and LocalStack containers");
+                        + " CPUs for the PostgreSQL container");
             }
             selectedCpuCount += (int) (rangeDifference + 1);
         }
@@ -165,20 +160,16 @@ class PostgresqlProjectTimelineStoreTest {
             Actor actor = new Actor("tenant-a", "principal-a");
             var created = fixture.store.create(actor, "workspace-a", "My project", "request-1",
                     "project-1", "revision-1");
-            // Hold the isolated test runtime while replacing only the store adapter instance.
-            MediaAwsPostgresqlRuntimeState heldState = MediaAwsPostgresqlRuntimeState.acquire();
-            try {
-                fixture.store.close();
-                try (PostgresqlProjectTimelineStore restarted = new PostgresqlProjectTimelineStore()) {
-                    assertThat(restarted.project(actor, "project-1")).isEqualTo(created.project());
-                    assertThat(restarted.revision(actor, "project-1", "revision-1")).isEqualTo(created.initialRevision());
-                    var replay = restarted.create(actor, "workspace-a", "My project", "request-1",
-                            "ignored-project", "ignored-revision");
-                    assertThat(replay.createdNow()).isFalse();
-                    assertThat(replay.project()).isEqualTo(created.project());
-                    assertThat(replay.initialRevision()).isEqualTo(created.initialRevision());
-                }
-            } finally { heldState.release(); }
+            fixture.store.close();
+            try (PostgresqlProjectTimelineStore restarted = fixture.reopen()) {
+                assertThat(restarted.project(actor, "project-1")).isEqualTo(created.project());
+                assertThat(restarted.revision(actor, "project-1", "revision-1")).isEqualTo(created.initialRevision());
+                var replay = restarted.create(actor, "workspace-a", "My project", "request-1",
+                        "ignored-project", "ignored-revision");
+                assertThat(replay.createdNow()).isFalse();
+                assertThat(replay.project()).isEqualTo(created.project());
+                assertThat(replay.initialRevision()).isEqualTo(created.initialRevision());
+            }
         }
     }
 
@@ -196,24 +187,21 @@ class PostgresqlProjectTimelineStoreTest {
             Revision edited = engine.edit(actor, created.project().projectId(), "timeline-replay",
                     timeline.revisionId(), edit, "timeline-edit-replay");
 
-            MediaAwsPostgresqlRuntimeState heldState = MediaAwsPostgresqlRuntimeState.acquire();
-            try {
-                fixture.store.close();
-                try (PostgresqlProjectTimelineStore restarted = new PostgresqlProjectTimelineStore()) {
-                    ProjectTimelineEngine restartedEngine = new ProjectTimelineEngine(restarted,
-                            () -> "must-not-be-used-for-replay");
-                    assertThat(restartedEngine.createTimeline(actor, created.project().projectId(),
-                            created.initialRevision().revisionId(), "timeline-replay", "timeline-create-replay"))
-                            .isEqualTo(timeline);
-                    assertThat(restartedEngine.edit(actor, created.project().projectId(), "timeline-replay",
-                            timeline.revisionId(), edit, "timeline-edit-replay")).isEqualTo(edited);
-                    assertThatThrownBy(() -> restartedEngine.edit(actor, created.project().projectId(), "timeline-replay",
-                            timeline.revisionId(), List.of(new AddScene(new Scene("different-scene", 0))), "timeline-edit-replay"))
-                            .isInstanceOf(MediaProjectTimelineContracts.IdempotencyConflictException.class);
-                    assertThat(restarted.project(actor, created.project().projectId()).headRevisionId())
-                            .isEqualTo(edited.revisionId());
-                }
-            } finally { heldState.release(); }
+            fixture.store.close();
+            try (PostgresqlProjectTimelineStore restarted = fixture.reopen()) {
+                ProjectTimelineEngine restartedEngine = new ProjectTimelineEngine(restarted,
+                        () -> "must-not-be-used-for-replay");
+                assertThat(restartedEngine.createTimeline(actor, created.project().projectId(),
+                        created.initialRevision().revisionId(), "timeline-replay", "timeline-create-replay"))
+                        .isEqualTo(timeline);
+                assertThat(restartedEngine.edit(actor, created.project().projectId(), "timeline-replay",
+                        timeline.revisionId(), edit, "timeline-edit-replay")).isEqualTo(edited);
+                assertThatThrownBy(() -> restartedEngine.edit(actor, created.project().projectId(), "timeline-replay",
+                        timeline.revisionId(), List.of(new AddScene(new Scene("different-scene", 0))), "timeline-edit-replay"))
+                        .isInstanceOf(MediaProjectTimelineContracts.IdempotencyConflictException.class);
+                assertThat(restarted.project(actor, created.project().projectId()).headRevisionId())
+                        .isEqualTo(edited.revisionId());
+            }
         }
     }
 
@@ -304,18 +292,15 @@ class PostgresqlProjectTimelineStoreTest {
             assertThat(fixture.store.project(actor, created.project().projectId()).headRevisionId())
                     .isEqualTo(winner.revisionId());
 
-            MediaAwsPostgresqlRuntimeState heldState = MediaAwsPostgresqlRuntimeState.acquire();
-            try {
-                fixture.store.close();
-                try (PostgresqlProjectTimelineStore restarted = new PostgresqlProjectTimelineStore()) {
-                    ProjectTimelineEngine restartedEngine = new ProjectTimelineEngine(restarted,
-                            () -> "must-not-be-used-for-readback");
-                    assertThat(restartedEngine.currentRevision(actor, created.project().projectId()))
-                            .isEqualTo(winner);
-                    assertThat(restarted.revision(actor, created.project().projectId(), timeline.revisionId()))
-                            .isEqualTo(timeline);
-                }
-            } finally { heldState.release(); }
+            fixture.store.close();
+            try (PostgresqlProjectTimelineStore restarted = fixture.reopen()) {
+                ProjectTimelineEngine restartedEngine = new ProjectTimelineEngine(restarted,
+                        () -> "must-not-be-used-for-readback");
+                assertThat(restartedEngine.currentRevision(actor, created.project().projectId()))
+                        .isEqualTo(winner);
+                assertThat(restarted.revision(actor, created.project().projectId(), timeline.revisionId()))
+                        .isEqualTo(timeline);
+            }
         }
     }
 
@@ -526,52 +511,102 @@ class PostgresqlProjectTimelineStoreTest {
             assertThat(engine.project(fixtureActor, projectId).headRevisionId()).isEqualTo(child.revisionId());
             assertThat(fixture.store.revision(fixtureActor, projectId, initialRevisionId).timelines()).isEmpty();
 
-            MediaAwsPostgresqlRuntimeState heldState = MediaAwsPostgresqlRuntimeState.acquire();
-            try {
-                fixture.store.close();
-                try (PostgresqlProjectTimelineStore restartedStore = new PostgresqlProjectTimelineStore()) {
-                    AtomicInteger restartIds = new AtomicInteger();
-                    ProjectTimelineEngine restartedEngine = new ProjectTimelineEngine(restartedStore,
-                            () -> "j01-restarted-id-" + restartIds.incrementAndGet());
+            fixture.store.close();
+            try (PostgresqlProjectTimelineStore restartedStore = fixture.reopen()) {
+                AtomicInteger restartIds = new AtomicInteger();
+                ProjectTimelineEngine restartedEngine = new ProjectTimelineEngine(restartedStore,
+                        () -> "j01-restarted-id-" + restartIds.incrementAndGet());
 
-                    assertThat(restartedEngine.project(fixtureActor, projectId).headRevisionId())
-                            .isEqualTo(child.revisionId());
-                    assertThat(restartedStore.revision(fixtureActor, projectId, child.revisionId()))
-                            .isEqualTo(child);
-                    assertThat(restartedStore.commit(fixtureActor, projectId, timelineCreated.revisionId(),
-                            child.revisionId(), child.timelines())).isEqualTo(child);
-                    assertThat(restartedEngine.project(fixtureActor, projectId).headRevisionId())
-                            .isEqualTo(child.revisionId());
-                    assertThatThrownBy(() -> restartedStore.commit(fixtureActor, projectId,
-                            timelineCreated.revisionId(), child.revisionId(), List.of()))
-                            .isInstanceOf(IllegalStateException.class)
-                            .hasMessage("revision identity was replayed with a different payload");
-                    assertThat(restartedStore.revision(fixtureActor, projectId, initialRevisionId).timelines()).isEmpty();
+                assertThat(restartedEngine.project(fixtureActor, projectId).headRevisionId())
+                        .isEqualTo(child.revisionId());
+                assertThat(restartedStore.revision(fixtureActor, projectId, child.revisionId()))
+                        .isEqualTo(child);
+                assertThat(restartedStore.commit(fixtureActor, projectId, timelineCreated.revisionId(),
+                        child.revisionId(), child.timelines())).isEqualTo(child);
+                assertThat(restartedEngine.project(fixtureActor, projectId).headRevisionId())
+                        .isEqualTo(child.revisionId());
+                assertThatThrownBy(() -> restartedStore.commit(fixtureActor, projectId,
+                        timelineCreated.revisionId(), child.revisionId(), List.of()))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("revision identity was replayed with a different payload");
+                assertThat(restartedStore.revision(fixtureActor, projectId, initialRevisionId).timelines()).isEmpty();
 
-                    var restartReplay = restartedEngine.createProject(fixtureActor, "workspace-j01-fixture",
-                            "J-01 test project", "j01-create-request-1");
-                    assertThat(restartReplay.createdNow()).isFalse();
-                    assertThat(restartReplay.project()).isEqualTo(created.project());
-                    assertThat(restartReplay.initialRevision()).isEqualTo(created.initialRevision());
+                var restartReplay = restartedEngine.createProject(fixtureActor, "workspace-j01-fixture",
+                        "J-01 test project", "j01-create-request-1");
+                assertThat(restartReplay.createdNow()).isFalse();
+                assertThat(restartReplay.project()).isEqualTo(created.project());
+                assertThat(restartReplay.initialRevision()).isEqualTo(created.initialRevision());
 
-                    assertThatThrownBy(() -> restartedEngine.edit(fixtureActor, projectId, "timeline-j01", initialRevisionId,
-                            List.of(new AddScene(new Scene("scene-j01-stale", 1)))))
-                            .isInstanceOf(RevisionConflictException.class);
-                    assertThat(restartedEngine.project(fixtureActor, projectId).headRevisionId())
-                            .isEqualTo(child.revisionId());
-                    assertThat(restartedStore.revision(fixtureActor, projectId, child.revisionId()).timelines()
-                            .getFirst().graph().scenes()).containsExactly(new Scene("scene-j01-authored", 0));
+                assertThatThrownBy(() -> restartedEngine.edit(fixtureActor, projectId, "timeline-j01", initialRevisionId,
+                        List.of(new AddScene(new Scene("scene-j01-stale", 1)))))
+                        .isInstanceOf(RevisionConflictException.class);
+                assertThat(restartedEngine.project(fixtureActor, projectId).headRevisionId())
+                        .isEqualTo(child.revisionId());
+                assertThat(restartedStore.revision(fixtureActor, projectId, child.revisionId()).timelines()
+                        .getFirst().graph().scenes()).containsExactly(new Scene("scene-j01-authored", 0));
 
-                    assertThatThrownBy(() -> restartedStore.commit(fixtureActor, projectId, initialRevisionId,
-                            "j01-stale-store-revision", created.initialRevision().timelines()))
-                            .isInstanceOf(RevisionConflictException.class);
-                    assertThat(restartedEngine.project(fixtureActor, projectId).headRevisionId())
-                            .isEqualTo(child.revisionId());
-                    assertThatThrownBy(() -> restartedStore.revision(fixtureActor, projectId,
-                            "j01-stale-store-revision")).isInstanceOf(ProjectNotFoundException.class);
-                }
-            } finally {
-                heldState.release();
+                assertThatThrownBy(() -> restartedStore.commit(fixtureActor, projectId, initialRevisionId,
+                        "j01-stale-store-revision", created.initialRevision().timelines()))
+                        .isInstanceOf(RevisionConflictException.class);
+                assertThat(restartedEngine.project(fixtureActor, projectId).headRevisionId())
+                        .isEqualTo(child.revisionId());
+                assertThatThrownBy(() -> restartedStore.revision(fixtureActor, projectId,
+                        "j01-stale-store-revision")).isInstanceOf(ProjectNotFoundException.class);
+            }
+        }
+    }
+
+    @Test
+    void authoredTitleAndCreditsRetainExactRevisionAndReplayAfterRestart() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            Actor owner = new Actor("tenant-authored", "editor-authored");
+            ProjectTimelineEngine engine = new ProjectTimelineEngine(fixture.store, () -> UUID.randomUUID().toString());
+            var created = engine.createProject(owner, "workspace-authored", "Recorder", "create-authored");
+            String projectId = created.project().projectId();
+            String timelineId = "timeline-authored";
+            var empty = engine.createTimeline(owner, projectId, created.initialRevision().revisionId(), timelineId);
+            var layer = engine.edit(owner, projectId, timelineId, empty.revisionId(), List.of(
+                    new AddScene(new Scene("story", 0)),
+                    new AddTrack(new Track("text-layer", "story", TrackKind.OVERLAY, 0))));
+            var title = new AuthoredTextSegment("title-edit", "text-layer", AuthoredTextKind.TITLE,
+                    "text-v1", "en-US", new RationalTime(0, 1, 1, Clock.STORY),
+                    new RationalTime(3, 2, 1, Clock.STORY), "layout-v1", "font-v1", List.of("rights-text-v1"));
+            var credits = new AuthoredTextSegment("credits-edit", "text-layer", AuthoredTextKind.CREDITS,
+                    "credits-v2", "en-US", new RationalTime(3, 2, 1, Clock.STORY),
+                    new RationalTime(5, 1, 1, Clock.STORY), "layout-v2", "font-v2",
+                    List.of("rights-text-v2", "rights-font-v2"));
+            List<ProjectTimelineEngine.Edit> edits = List.of(new AddAuthoredText(credits), new AddAuthoredText(title));
+            var authored = engine.edit(owner, projectId, timelineId, layer.revisionId(), edits, "commit-authored");
+            assertThat(authored.timelines().getFirst().graph().authoredTextSegments()).containsExactly(title, credits);
+
+            fixture.store.close();
+            try (var reopened = fixture.reopen()) {
+                ProjectTimelineEngine restarted = new ProjectTimelineEngine(reopened, () -> UUID.randomUUID().toString());
+                assertThat(restarted.edit(owner, projectId, timelineId, layer.revisionId(), edits, "commit-authored"))
+                        .isEqualTo(authored);
+                assertThatThrownBy(() -> restarted.edit(owner, projectId, timelineId, layer.revisionId(),
+                        List.of(new AddAuthoredText(title)), "commit-authored"))
+                        .isInstanceOf(IdempotencyConflictException.class);
+                assertThatThrownBy(() -> restarted.edit(owner, projectId, timelineId, layer.revisionId(),
+                        List.of(new AddAuthoredText(title)), "stale-authored"))
+                        .isInstanceOf(RevisionConflictException.class);
+                assertThatThrownBy(() -> restarted.revision(new Actor(owner.tenantId(), "other-editor"),
+                        projectId, authored.revisionId())).isInstanceOf(ProjectAccessDeniedException.class);
+                var overlap = new AuthoredTextSegment("overlapping-title", "text-layer", title.kind(),
+                        title.approvedTextVersionRef(), title.locale(), title.storyStart(), title.storyDuration(),
+                        title.layoutRef(), title.typographyRef(), title.sourceRightsDecisionRefs());
+                assertThatThrownBy(() -> restarted.edit(owner, projectId, timelineId, authored.revisionId(),
+                        List.of(new AddAuthoredText(overlap)), "overlapping-title"))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("overlap");
+                var successor = restarted.edit(owner, projectId, timelineId, authored.revisionId(),
+                        List.of(new RemoveAuthoredText("title-edit", "text-layer")), "remove-title");
+                assertThat(successor.timelines().getFirst().graph().authoredTextSegments()).containsExactly(credits);
+                var restored = restarted.restore(owner, projectId, successor.revisionId(), authored.revisionId());
+                assertThat(restored.timelines().getFirst().graph().authoredTextSegments()).containsExactly(title, credits);
+                assertThat(restarted.revision(owner, projectId, authored.revisionId()))
+                        .isEqualTo(authored);
+                assertThat(restarted.revision(owner, projectId, layer.revisionId())
+                        .timelines().getFirst().graph().authoredTextSegments()).isEmpty();
             }
         }
     }
@@ -649,60 +684,35 @@ class PostgresqlProjectTimelineStoreTest {
     private record CreateAttempt(Created created, boolean conflict) { }
 
     private static Fixture openFixture() throws Exception {
-        String bucket = "media-timeline-" + UUID.randomUUID().toString().replace("-", "");
-        String schema = "media_timeline_" + UUID.randomUUID().toString().replace("-", "");
-        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-             var create = connection.createStatement()) {
-            create.execute("CREATE SCHEMA " + schema);
-        }
-        try (S3Client client = S3Client.builder().endpointOverride(LOCALSTACK.getEndpoint())
-                .region(Region.of(LOCALSTACK.getRegion()))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(
-                        LOCALSTACK.getAccessKey(), LOCALSTACK.getSecretKey())))
-                .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build()).build()) {
-            client.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
-        }
-        AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket, schema));
+        String schema = "media_dev_timeline_" + UUID.randomUUID().toString().replace("-", "");
         try {
-            // Test-only V030 is an isolated projection migration; allow its test schema after current V031.
-            Flyway.configure().dataSource(scopedJdbcUrl(schema), POSTGRES.getUsername(), POSTGRES.getPassword())
-                    .locations("classpath:db/media-runtime", MediaRuntimeMigrations.vendorLocation(MediaRuntimeMigrations.POSTGRESQL), "classpath:db/media-project-timeline")
-                    .outOfOrder(true)
-                    .load().migrate();
-            return new Fixture(installed, new PostgresqlProjectTimelineStore(), schema);
+            return new Fixture(openTimelineStore(schema), schema);
         } catch (RuntimeException failure) {
-            installed.close();
-            dropSchema(schema);
+            try { dropSchema(schema); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
         }
     }
 
-    private record Fixture(AutoCloseable installed, PostgresqlProjectTimelineStore store,
-                           String schema) implements AutoCloseable {
+    private record Fixture(PostgresqlProjectTimelineStore store, String schema) implements AutoCloseable {
+        PostgresqlProjectTimelineStore reopen() {
+            return openTimelineStore(schema);
+        }
+
         @Override public void close() throws Exception {
-            try { store.close(); } finally {
-                try { installed.close(); } finally { dropSchema(schema); }
-            }
+            try { store.close(); } finally { dropSchema(schema); }
         }
     }
 
-    private static Map<String, String> environment(String bucket, String schema) {
-        Map<String, String> env = new HashMap<>();
-        env.put("MEDIA_RUNTIME_ENVIRONMENT", "test");
-        env.put("MEDIA_POSTGRES_JDBC_URL", scopedJdbcUrl(schema));
-        env.put("MEDIA_POSTGRES_USER", POSTGRES.getUsername());
-        env.put("MEDIA_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_TIMELINE_DB_PASSWORD");
-        env.put("MEDIA_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
-        env.put("MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver");
-        env.put("MEDIA_S3_BUCKET", bucket);
-        env.put("MEDIA_S3_REGION", LOCALSTACK.getRegion());
-        env.put("MEDIA_S3_ENDPOINT", LOCALSTACK.getEndpoint().toString());
-        env.put("MEDIA_S3_PATH_STYLE", "true");
-        env.put("MEDIA_S3_ACCESS_KEY_REFERENCE", "secret:env:MEDIA_TIMELINE_ACCESS");
-        env.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_TIMELINE_SECRET");
-        env.put("MEDIA_TIMELINE_ACCESS", LOCALSTACK.getAccessKey());
-        env.put("MEDIA_TIMELINE_SECRET", LOCALSTACK.getSecretKey());
-        return env;
+    private static PostgresqlProjectTimelineStore openTimelineStore(String schema) {
+        return new PostgresqlProjectTimelineStore(PostgresqlDevProjectTimelinePersistenceState.create(Map.of(
+                "MEDIA_RUNTIME_ENVIRONMENT", "dev",
+                "MEDIA_DEV_IDENTITY_ENABLED", "true",
+                "MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true",
+                "MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl(),
+                "MEDIA_PROJECT_TIMELINE_SCHEMA", schema,
+                "MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername(),
+                "MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_TIMELINE_DB_PASSWORD",
+                "MEDIA_TIMELINE_DB_PASSWORD", POSTGRES.getPassword())));
     }
 
     private static String scopedJdbcUrl(String schema) {

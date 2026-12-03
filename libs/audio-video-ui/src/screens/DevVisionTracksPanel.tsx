@@ -1,7 +1,7 @@
 import React from "react";
 import {
   DevVisionHostError, describeVisionFailure, parseVisionTracksDocument,
-  type DevVisionHostResponse, type DevVisionPort, type VisionTracksDocument,
+  type DevVisionHostResponse, type DevVisionPort, type DevVisionTrackRequest, type VisionTracksDocument,
 } from "./devVisionTracks";
 import { DevContentError, describeContentFailure, readVerifiedContent, type DevArtifactContentReader } from "./devArtifactContent";
 import { VisionTrackOverlay } from "./VisionTrackOverlay";
@@ -84,7 +84,7 @@ export function DevVisionTracksPanel({ vision, locked = false, newRequestId = de
 
   async function load(
     response: DevVisionHostResponse, via: Loaded["via"], lane: "track" | "reopen",
-    expected: { readonly outputId: string } | Pick<VisionTracksDocument["source"], "artifactId" | "artifactVersionId">,
+    expected: { readonly outputId: string } | DevVisionTrackRequest,
   ): Promise<void> {
     const view = parseOutputView(response.body);
     const source = view.source;
@@ -104,6 +104,10 @@ export function DevVisionTracksPanel({ vision, locked = false, newRequestId = de
     if (document.source.artifactId !== source.artifactId || document.source.artifactVersionId !== source.artifactVersionId
       || document.source.sha256 !== source.sha256 || document.source.contentType !== source.contentType) {
       throw new DevVisionHostError("TRACKS_LINEAGE_MISMATCH", 200, "The tracks document names a different source than its registered lineage.");
+    }
+    if (!("outputId" in expected) && (document.requestId !== expected.requestId || document.frames.length > expected.maxFrames)) {
+      throw new DevVisionHostError("TRACKS_REQUEST_MISMATCH", response.status,
+        "The tracking document does not match the submitted request identity or frame limit. Retry with the same request identity.");
     }
     setLane(lane, { kind: "busy", text: "Verifying the exact source video bytes…" });
     const video = await readVerifiedContent(reader, { artifactId: document.source.artifactId, artifactVersionId: document.source.artifactVersionId, contentType: document.source.contentType, sizeBytes: null, sha256: document.source.sha256 });
@@ -134,9 +138,9 @@ export function DevVisionTracksPanel({ vision, locked = false, newRequestId = de
     setPending(true);
     setLane("track", { kind: "busy", text: "Tracking the exact source version with the local model…" });
     try {
-      const source = { artifactId: form.artifactId.trim(), artifactVersionId: form.artifactVersionId.trim() };
-      const response = await vision.track({ requestId: attempt.current.requestId, ...source, maxFrames });
-      await load(response, response.status === 200 ? "replayed" : "created", "track", source);
+      const request = { requestId: attempt.current.requestId, artifactId: form.artifactId.trim(), artifactVersionId: form.artifactVersionId.trim(), maxFrames };
+      const response = await vision.track(request);
+      await load(response, response.status === 200 ? "replayed" : "created", "track", request);
     } catch (error) {
       fail("track", error);
     } finally {

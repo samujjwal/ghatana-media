@@ -59,6 +59,8 @@ final class LocalAckReceiver implements AutoCloseable {
     private volatile int revokeAfterStoredParts = -1;
     private volatile int dropAckAfterStoreRemaining;
     private volatile int dropBeforeStoreRemaining;
+    private final java.util.concurrent.atomic.AtomicBoolean quoteNextPartOffset =
+            new java.util.concurrent.atomic.AtomicBoolean();
     private volatile int wrongKeySignatures;
     private volatile int wrongKeySkip;
     private volatile java.util.function.Consumer<PartWrite> afterPartStored;
@@ -94,6 +96,7 @@ final class LocalAckReceiver implements AutoCloseable {
     void afterPartStored(java.util.function.Consumer<PartWrite> hook) { afterPartStored = hook; }
     void dropAckAfterStore(int times) { dropAckAfterStoreRemaining = times; }
     void dropBeforeStore(int times) { dropBeforeStoreRemaining = times; }
+    void quoteNextPartOffset() { quoteNextPartOffset.set(true); }
     void signWithWrongKey(int skipSigned, int times) { wrongKeySkip = skipSigned; wrongKeySignatures = times; }
     void corruptStoredObjectOnComplete(boolean on) { corruptOnComplete = on; }
     void claimIdentity(String other) { identity = other; }
@@ -191,9 +194,11 @@ final class LocalAckReceiver implements AutoCloseable {
             exchange.close();
             return;
         }
+        String nextOffset = Integer.toString(offset + body.length);
+        if (quoteNextPartOffset.getAndSet(false)) nextOffset = "\"" + nextOffset + "\"";
         String json = "{\"v\":1,\"kind\":\"PART\",\"identity\":\"" + identity + "\",\"destinationId\":\"dev-http-receiver\","
                 + "\"objectKey\":\"" + key + "\",\"nonce\":\"" + nonce + "\",\"offset\":" + offset
-                + ",\"nextOffset\":" + (offset + body.length) + ",\"partSha256\":\"" + partSha + "\",\"ackId\":\""
+                + ",\"nextOffset\":" + nextOffset + ",\"partSha256\":\"" + partSha + "\",\"ackId\":\""
                 + UUID.randomUUID() + "\"}";
         respond(exchange, 200, json.getBytes(StandardCharsets.UTF_8), null, true);
     }

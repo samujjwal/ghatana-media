@@ -1,9 +1,9 @@
 import "./dev-project-timeline-react";
 import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, readOidcConfig } from "./oidc-login";
-import { openExistingProject } from "./dev-open-project";
+import { openCreatedProjectWorkspace, openExistingProject } from "./dev-open-project";
 import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
 import type { DevProjectOutputsPort } from "@audio-video/ui/screens";
-import { readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "./dev-offline-workspace";
+import { observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "./dev-offline-workspace";
 import {
   MediaDevProjectTimelineError,
   MediaDevProjectTimelineClient,
@@ -30,18 +30,18 @@ const byId = <T extends HTMLElement>(id: string): T => {
 
 /** Reports every head the page observes so offline drafts are always authored against the last known head. */
 class ObservingClient extends MediaDevProjectTimelineClient {
-  constructor(options: DevProjectTimelineClientOptions, private readonly observe: (revision: DevProjectRevision) => void) { super(options); }
+  constructor(options: DevProjectTimelineClientOptions, private readonly observe: (revision: DevProjectRevision, currentRead: boolean) => void) { super(options); }
   override async getProject(projectId: string, signal?: AbortSignal): Promise<DevProjectRead> {
-    const read = await super.getProject(projectId, signal); this.observe(read.currentRevision); return read;
+    const read = await super.getProject(projectId, signal); this.observe(read.currentRevision, true); return read;
   }
   override async createTimeline(projectId: string, request: CreateDevTimelineRequest, signal?: AbortSignal): Promise<DevRevisionRead> {
-    const read = await super.createTimeline(projectId, request, signal); this.observe(read.revision); return read;
+    const read = await super.createTimeline(projectId, request, signal); this.observe(read.revision, false); return read;
   }
   override async editTimeline(projectId: string, timelineId: string, request: EditDevTimelineRequest, signal?: AbortSignal): Promise<DevRevisionRead> {
-    const read = await super.editTimeline(projectId, timelineId, request, signal); this.observe(read.revision); return read;
+    const read = await super.editTimeline(projectId, timelineId, request, signal); this.observe(read.revision, false); return read;
   }
   override async restoreRevision(projectId: string, request: RestoreDevProjectRevisionRequest, signal?: AbortSignal): Promise<DevRevisionRead> {
-    const read = await super.restoreRevision(projectId, request, signal); this.observe(read.revision); return read;
+    const read = await super.restoreRevision(projectId, request, signal); this.observe(read.revision, false); return read;
   }
 }
 
@@ -97,10 +97,10 @@ let openProject: DevProject | null = null;
 let openTimelineIds: readonly string[] = [];
 const restoreClient = new ObservingClient({ baseUrl: origin, bearerToken: () => bearerToken ?? "" }, observeHead);
 
-function observeHead(revision: DevProjectRevision): void {
+function observeHead(revision: DevProjectRevision, currentRead: boolean): void {
   const pointer = readOfflineWorkspacePointer();
   const project = openProject ?? pointer?.project ?? null;
-  if (!project || project.projectId !== revision.projectId || project.tenantId !== revision.tenantId) return;
+  if (!project || !observesOfflineHead(project, revision, currentRead)) return;
   openProject = openProject ? { ...openProject, headRevisionId: revision.revisionId } : null;
   const timelineIds = revision.timelines.map((item) => item.graph.timelineId);
   if (openProject) openTimelineIds = timelineIds;
@@ -146,8 +146,15 @@ connectForm.addEventListener("submit", async (event) => {
 
 /** Shared by the pasted DEV_ONLY token and the OIDC sign-in: the host decides what the token is worth. */
 async function connectWithToken(token: string): Promise<void> {
-  try { client = new ObservingClient({ baseUrl: origin, bearerToken: () => bearerToken ?? "" }, observeHead); }
+  let connectedClient: ObservingClient;
+  try {
+    connectedClient = new ObservingClient({
+      baseUrl: origin,
+      bearerToken: () => client === connectedClient ? bearerToken ?? "" : "",
+    }, (revision, currentRead) => { if (client === connectedClient) observeHead(revision, currentRead); });
+  }
   catch (error) { announce(errorMessage(error), "error"); return; }
+  client = connectedClient;
   bearerToken = token;
   tokenInput.value = "";
   tokenInput.disabled = true;
@@ -156,7 +163,8 @@ async function connectWithToken(token: string): Promise<void> {
   forgetButton.disabled = false;
   announce("Reading DEV_ONLY host context…");
   try {
-    const verifiedContext = await client.getContext();
+    const verifiedContext = await connectedClient.getContext();
+    if (client !== connectedClient) return;
     if (context && (context.tenantId !== verifiedContext.tenantId
       || context.principalId !== verifiedContext.principalId
       || context.selectedAuthorizedWorkspaceId !== verifiedContext.selectedAuthorizedWorkspaceId)) {
@@ -167,12 +175,14 @@ async function connectWithToken(token: string): Promise<void> {
     setConnected(true);
     reviewerPanel.hidden = false;
     reviewerRoot.dispatchEvent(new CustomEvent<DevProjectOutputsPort | null>("media-dev-reviewer", {
-      detail: createDevProjectOutputsClient({ origin, bearerToken: () => bearerToken ?? "", principalId: context.principalId }),
+      detail: createDevProjectOutputsClient({
+        origin, bearerToken: () => client === connectedClient ? bearerToken ?? "" : "", principalId: context.principalId,
+      }),
     }));
     announce(`Connected to the local host. Scope: ${context.scope}.`, "success");
     void loadProjectPage(true);
     projectTitleInput.focus();
-  } catch (error) { announce(errorMessage(error), "error"); }
+  } catch (error) { if (client === connectedClient) announce(errorMessage(error), "error"); }
 }
 
 // Optional OIDC sign-in, shown only when an issuer and client id are configured at build/dev-server start.
@@ -255,40 +265,59 @@ replayProjectButton.addEventListener("click", async () => {
 });
 
 async function createProject(request: ProjectRequest, replay: boolean): Promise<void> {
-  if (!client) return;
+  const activeClient = client;
+  const activeContext = context;
+  if (!activeClient || !activeContext) return;
   setBusy(true);
   announce(replay ? "Replaying the same project create request…" : "Creating project…");
   const reconcilingUnknownCreate = replay && unresolvedProjectCreate;
   let createAcknowledged = false;
+  let initialRevisionVerified = false;
   try {
-    const result: DevProjectCreated = await client.createProject(request);
+    const result: DevProjectCreated = await activeClient.createProject(request);
+    if (client !== activeClient) return;
     createAcknowledged = true;
     if (result.scope !== "DEV_ONLY" || result.project.workspaceId !== request.selectedAuthorizedWorkspaceId) throw new Error("Host response did not match the DEV_ONLY workspace request.");
-    const exactRevision = await client.getRevision(result.project.projectId, result.initialRevision.revisionId);
+    const exactRevision = await activeClient.getRevision(result.project.projectId, result.initialRevision.revisionId);
+    if (client !== activeClient) return;
     if (exactRevision.scope !== "DEV_ONLY" || exactRevision.revision.projectId !== result.project.projectId
       || exactRevision.revision.tenantId !== result.project.tenantId || exactRevision.revision.revisionId !== result.project.headRevisionId
       || exactRevision.revision.revisionId !== result.initialRevision.revisionId || exactRevision.revision.timelines.length !== 0) {
       throw new Error("The exact initial project revision could not be confirmed.");
     }
+    initialRevisionVerified = true;
+    const workspace = await openCreatedProjectWorkspace(activeClient, activeContext, result, exactRevision.revision);
+    if (client !== activeClient) return;
     unresolvedProjectCreate = false;
     renderJson(projectResult, projectJson, result);
     workspacePanel.hidden = false;
     hideReviewerPanel();
-    rememberOpenedWorkspace(result.project, exactRevision.revision);
+    rememberOpenedWorkspace(workspace.project, workspace.currentRevision);
     workspaceRoot.dispatchEvent(new CustomEvent<WorkspaceDetail>("media-dev-project-timeline", {
-      detail: { client, project: result.project, revision: exactRevision.revision, outputs: createDevProjectOutputsClient({ origin, bearerToken: () => bearerToken ?? "", principalId: context?.principalId }), principalId: context?.principalId ?? "" },
+      detail: {
+        client: activeClient, project: workspace.project, revision: workspace.currentRevision,
+        outputs: createDevProjectOutputsClient({
+          origin, bearerToken: () => client === activeClient ? bearerToken ?? "" : "", principalId: activeContext.principalId,
+        }),
+        principalId: activeContext.principalId,
+      },
     }));
-    announce(`${result.createdNow ? "Created" : "Replayed"} DEV_ONLY project ${result.project.projectId}; exact initial revision ${exactRevision.revision.revisionId} reopened.`, "success");
+    const currentHead = workspace.currentRevision.revisionId;
+    const headNote = currentHead === exactRevision.revision.revisionId ? "" : ` Opened current head ${currentHead}.`;
+    announce(`${result.createdNow ? "Created" : "Replayed"} DEV_ONLY project ${result.project.projectId}; exact initial revision ${exactRevision.revision.revisionId} reopened.${headNote}`, "success");
     void loadProjectPage(true);
   } catch (error) {
+    if (client !== activeClient) return;
     unresolvedProjectCreate = reconcilingUnknownCreate || createAcknowledged || (error instanceof MediaDevProjectTimelineError
       && (error.code === "OUTCOME_UNKNOWN" || error.code === "INVALID_RESPONSE"));
-    announce(createAcknowledged
-      ? "Project creation was acknowledged, but its exact initial revision could not be reopened. Replay the same request to reconcile it."
+    announce(initialRevisionVerified
+      ? "The initial revision was verified, but the current project head could not be opened. Replay the same request to reconcile it."
+      : createAcknowledged
+        ? "Project creation was acknowledged, but its exact initial revision could not be reopened. Replay the same request to reconcile it."
       : reconcilingUnknownCreate
         ? `The original project creation remains OUTCOME_UNKNOWN. Replay the same request to reconcile it. ${errorMessage(error)}`
         : errorMessage(error), "error");
-  } finally { setBusy(false); }
+  } finally { if (client === activeClient) setBusy(false); }
 }
 
 openProjectForm.addEventListener("submit", async (event) => {
@@ -422,11 +451,14 @@ function updateProjectListControls(): void {
 }
 
 async function openProjectFromOwnerScope(projectId: string, observedHeadRevisionId?: string): Promise<void> {
-  if (!client || !context) return;
+  const activeClient = client;
+  const activeContext = context;
+  if (!activeClient || !activeContext) return;
   setBusy(true);
   announce("Reading the selected project from the host before opening it…");
   try {
-    const result = await openExistingProject(client, context, projectId);
+    const result = await openExistingProject(activeClient, activeContext, projectId);
+    if (client !== activeClient) return;
     if (!result.ok) { announce(result.message, "error"); return; }
     const { project, currentRevision } = result.read;
     renderJson(projectResult, projectJson, result.read);
@@ -434,7 +466,13 @@ async function openProjectFromOwnerScope(projectId: string, observedHeadRevision
     hideReviewerPanel();
     rememberOpenedWorkspace(project, currentRevision);
     workspaceRoot.dispatchEvent(new CustomEvent<WorkspaceDetail>("media-dev-project-timeline", {
-      detail: { client, project, revision: currentRevision, outputs: createDevProjectOutputsClient({ origin, bearerToken: () => bearerToken ?? "", principalId: context.principalId }), principalId: context.principalId },
+      detail: {
+        client: activeClient, project, revision: currentRevision,
+        outputs: createDevProjectOutputsClient({
+          origin, bearerToken: () => client === activeClient ? bearerToken ?? "" : "", principalId: activeContext.principalId,
+        }),
+        principalId: activeContext.principalId,
+      },
     }));
     if (observedHeadRevisionId === undefined) {
       announce(`Opened existing DEV_ONLY project ${project.projectId}; current head revision ${currentRevision.revisionId} read from the host.`, "success");
@@ -443,8 +481,8 @@ async function openProjectFromOwnerScope(projectId: string, observedHeadRevision
     } else {
       announce(`Opened existing DEV_ONLY project ${project.projectId}; current head revision ${currentRevision.revisionId} read from the host. The observed snapshot version ${observedHeadRevisionId} is no longer current.`, "success");
     }
-  } catch (error) { announce(errorMessage(error), "error"); }
-  finally { setBusy(false); }
+  } catch (error) { if (client === activeClient) announce(errorMessage(error), "error"); }
+  finally { if (client === activeClient) setBusy(false); }
 }
 
 function renderContext(value: DevProjectContext): void {

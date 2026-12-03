@@ -14,7 +14,11 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -340,7 +344,17 @@ class MediaDevQualityOptimizationIT {
             JsonNode lineageAfter = get(port, tenant, token, LINEAGES + "lin-" + run, 200);
             assertThat(lineageAfter.path("head").path("artifactVersionId").asString()).isEqualTo(sourceVersion);
             assertThat(lineageAfter.path("events").size()).isEqualTo(3);
-            assertThat(get(port, tenant, token, OPTIMIZATIONS + "/" + reportId, 200).path("report")).isEqualTo(report);
+            JsonNode reopened = get(port, tenant, token, OPTIMIZATIONS + "/" + reportId, 200);
+            assertThat(reopened.path("report")).isEqualTo(report);
+            assertThat(reopened.path("chosen")).isEqualTo(created.path("chosen"));
+            assertThat(reopened.path("reportArtifact")).isEqualTo(created.path("reportArtifact"));
+            assertThat(exactContent(port, tenant, token, sourceId, sourceVersion, sha256(source))).isEqualTo(source);
+            assertThat(exactContent(port, tenant, token, chosenId, chosenVersion, chosenSha))
+                    .isEqualTo(independentByCrf.get(chosenAttempt.path("crf").asInt()));
+            JsonNode reopenedReport = reopened.path("reportArtifact");
+            assertThat(JSON.readTree(exactContent(port, tenant, token, reportId,
+                    reopenedReport.path("artifactVersionId").asString(), reopenedReport.path("sha256").asString())))
+                    .isEqualTo(record);
             JsonNode twin = post(port, tenant, token, OPTIMIZATIONS, request("twin-" + run, "lin-twin-" + run, sourceId,
                     sourceVersion, minBytes("ssim", 0.90), 16, 40, 6), 201);
             assertThat(twin.path("report")).isEqualTo(report);
@@ -497,6 +511,21 @@ class MediaDevQualityOptimizationIT {
         body.put("target", target);
         body.put("search", Map.of("crfMin", crfMin, "crfMax", crfMax, "maxAttempts", attempts));
         return body;
+    }
+
+    private static byte[] exactContent(int port, String tenant, String token, String id, String version, String sha)
+            throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/dev/v1/artifacts/"
+                        + id + "/content?versionId=" + version))
+                .header("Authorization", "Bearer " + token)
+                .header("X-Tenant-Id", tenant)
+                .header("If-Match", "sha256:" + sha)
+                .timeout(Duration.ofSeconds(20))
+                .GET().build();
+        HttpResponse<byte[]> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(response.statusCode()).as("exact artifact content for %s", id).isEqualTo(200);
+        assertThat(sha256(response.body())).isEqualTo(sha);
+        return response.body();
     }
 
     private static String attest(int port, String tenant, String token, String artifactId, String version) throws Exception {

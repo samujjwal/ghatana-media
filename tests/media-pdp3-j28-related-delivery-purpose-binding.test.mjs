@@ -13,6 +13,7 @@ const journey = readYaml(`${p3}/journey-contracts/export-spatial-media-with-form
 const purposes = readYaml(`${p3}/journey-purpose-bindings.yaml`);
 const versionBindings = readYaml(`${p3}/step-version-binding-contracts.yaml`);
 const channels = readYaml(`${p3}/journey-channel-contract-bindings.yaml`);
+const expectedBindingCount = 133;
 
 test("J28 purpose-binds a conditional exact-version delivery request without claiming destination receipt", () => {
   const p0Journey = p0.journeys.find(({ id }) => id === "J-28");
@@ -45,7 +46,8 @@ test("J28 purpose-binds a conditional exact-version delivery request without cla
   assert.equal(related.runtimeAdmission, "NOT_ADMITTED");
   assert.equal(related.transport, "UNBOUND");
   assert.equal(related.externalAcceptance, "PENDING");
-  assert.equal(purposes.recordCount, 130);
+  assert.equal(purposes.recordCount, expectedBindingCount);
+  assert.equal(purposes.records.length, expectedBindingCount);
   assert.equal(journey.steps.length, 4);
 });
 
@@ -113,7 +115,9 @@ test("J28 contract reconciles the related delivery action and preserves its exac
     assert.equal(edge.deferredDependencies[0].blocksJourneySuccess, true);
   }
   assert.ok(acknowledgment.operationRefs.includes("media.operation.action.reconcile-delivery-acknowledgment"));
-  assert.equal(purposes.recordCount, 130);
-  assert.equal(versionBindings.recordCount, 130);
+  assert.equal(purposes.recordCount, expectedBindingCount);
+  assert.equal(purposes.records.length, expectedBindingCount);
+  assert.equal(versionBindings.recordCount, expectedBindingCount);
+  assert.equal(versionBindings.records.length, expectedBindingCount);
   assert.equal(journey.steps.length, 4);
 });

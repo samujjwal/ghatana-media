@@ -1,7 +1,7 @@
 import React from "react";
 import { isOpaqueArtifactVersionId } from "./devCaptions";
 import {
-  describeDubbingFailure, parseDubbingCapabilities, parseDubView, parseTranslationView,
+  describeDubbingFailure, matchesRegisteredDubTiming, parseDubbingCapabilities, parseDubView, parseTranslationView,
   type DevDubbingPort, type DubbingCapabilities, type DubbingFailure, type DubbingTimingSegment, type DubView, type TranslationView,
 } from "./devDubbing";
 import { describeContentFailure, readVerifiedContent, type RegisteredArtifact } from "./devArtifactContent";
@@ -59,10 +59,15 @@ type Playback = { readonly phase: "idle" } | { readonly phase: "loading" }
   | { readonly phase: "verified"; readonly audioUrl: string; readonly captionsUrl: string; readonly text: string }
   | { readonly phase: "failed"; readonly text: string };
 
-/** Loads the dub audio and its captions through the verified-content reader: playback starts only after both digests match. */
-function DubPlayback({ reader, audio, captions, language, locked }: {
+/** Exposes playback after verifying the registered audio, captions and timing document. */
+function DubPlayback({ reader, audio, captions, timing, timingDocument, language, locked }: {
   readonly reader: DevDubbingPort["readArtifactContent"];
-  readonly audio: RegisteredArtifact; readonly captions: RegisteredArtifact; readonly language: string; readonly locked: boolean;
+  readonly audio: RegisteredArtifact;
+  readonly captions: RegisteredArtifact;
+  readonly timing: RegisteredArtifact;
+  readonly timingDocument: DubView["timingDocument"];
+  readonly language: string;
+  readonly locked: boolean;
 }): React.ReactElement {
   const [state, setState] = React.useState<Playback>({ phase: "idle" });
   const urls = React.useRef<string[]>([]);
@@ -76,14 +81,22 @@ function DubPlayback({ reader, audio, captions, language, locked }: {
     setState({ phase: "loading" });
     try {
       const options = { readArtifactContent: reader };
-      const [audioBytes, captionBytes] = await Promise.all([readVerifiedContent(options, audio), readVerifiedContent(options, captions)]);
+      const [audioBytes, captionBytes, timingBytes] = await Promise.all([
+        readVerifiedContent(options, audio), readVerifiedContent(options, captions), readVerifiedContent(options, timing),
+      ]);
+      let registered: unknown;
+      try { registered = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(timingBytes.bytes)); }
+      catch { /* Invalid registered JSON is refused along with a mismatched timing projection. */ }
+      if (!matchesRegisteredDubTiming(registered, timingDocument)) {
+        if (alive.current) setState({ phase: "failed", text: "The timing shown does not match the registered timing document. Playback is unavailable." });
+        return;
+      }
+      if (!alive.current) return;
       const audioUrl = URL.createObjectURL(new Blob([audioBytes.bytes as BlobPart], { type: audioBytes.contentType }));
       const captionsUrl = URL.createObjectURL(new Blob([captionBytes.bytes as BlobPart], { type: captionBytes.contentType }));
       urls.current.push(audioUrl, captionsUrl);
-      if (alive.current) {
-        setState({ phase: "verified", audioUrl, captionsUrl,
-          text: `Bytes verified against the registered versions: audio SHA-256 ${audioBytes.sha256} (${audioBytes.bytes.byteLength} bytes), captions SHA-256 ${captionBytes.sha256}.` });
-      }
+      setState({ phase: "verified", audioUrl, captionsUrl,
+        text: `Bytes verified against the registered versions: audio SHA-256 ${audioBytes.sha256} (${audioBytes.bytes.byteLength} bytes), captions SHA-256 ${captionBytes.sha256}, timing SHA-256 ${timingBytes.sha256}.` });
     } catch (error) {
       const shown = describeContentFailure(error);
       if (alive.current) setState({ phase: "failed", text: `${shown.code}: ${shown.text}` });
@@ -95,7 +108,7 @@ function DubPlayback({ reader, audio, captions, language, locked }: {
       Load dubbed audio and captions (verify bytes first)</button></p>}
     <p role={state.phase === "failed" ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={state.phase === "loading"} data-playback-status>
       {state.phase === "idle" && "Dubbed audio not loaded."}
-      {state.phase === "loading" && "Reading the audio and captions and verifying their SHA-256…"}
+      {state.phase === "loading" && "Reading the audio, captions and timing metadata and verifying their SHA-256…"}
       {state.phase === "verified" && state.text}
       {state.phase === "failed" && state.text}
     </p>
@@ -215,8 +228,10 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
     const request = { translatedArtifactId: working.artifact.artifactId, translatedArtifactVersionId: working.artifact.artifactVersionId,
       voice, overflowPolicy: policy };
     const requestId = attemptFor("dub", JSON.stringify(request));
+    setDub(null);
     await run("dub", async () => {
-      const view = parseDubView(await dubbing.dub({ requestId, ...request }));
+      const submitted = { requestId, ...request };
+      const view = parseDubView(await dubbing.dub(submitted), submitted);
       if (alive.current) setDub(view);
     });
   };
@@ -351,8 +366,8 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
         <dt>Timing metadata</dt><dd><code>{dub.timingArtifact.artifactId}</code></dd>
       </dl>
       <p>Disclosure: this is synthetic speech with a stock voice and an unreviewed machine or human-revised translation. Disclose it as synthetic when you share it.</p>
-      <DubPlayback key={dub.audio.artifactVersionId} reader={dubbing.readArtifactContent} audio={dub.audio} captions={dub.captions}
-        language={working.targetLanguage} locked={locked} />
+      <DubPlayback key={dub.timingArtifact.artifactVersionId} reader={dubbing.readArtifactContent} audio={dub.audio} captions={dub.captions}
+        timing={dub.timingArtifact} timingDocument={dub.timingDocument} language={working.targetLanguage} locked={locked} />
     </section>}
   </section>;
 }

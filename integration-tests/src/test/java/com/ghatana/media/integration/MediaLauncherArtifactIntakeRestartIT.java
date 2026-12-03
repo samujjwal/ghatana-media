@@ -120,6 +120,9 @@ class MediaLauncherArtifactIntakeRestartIT {
             int port;
             try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
             Map<String, String> environment = environment(bucket, port);
+            // This canonical host must not inherit optional DEV model composition from a mixed test run.
+            environment.put("MEDIA_DEV_RENDER_FFMPEG", "");
+            environment.put("MEDIA_LOCAL_VISION_MODELS_ROOT", "");
             services = Files.createTempDirectory("media-launcher-upload-services-");
             installChildServiceDescriptors(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
@@ -129,7 +132,7 @@ class MediaLauncherArtifactIntakeRestartIT {
             String token = authenticatedJwt(PRINCIPAL, TENANT, JWT_SECRET);
 
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
 
             byte[] completeBytes = syntheticWav();
             byte[] first = java.util.Arrays.copyOfRange(completeBytes, 0, 128);
@@ -163,7 +166,7 @@ class MediaLauncherArtifactIntakeRestartIT {
             stopLauncher(launcher);
             launcher = null;
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
 
             HttpResponse<String> resumed = send(port, TENANT, token, "GET",
                     "/api/v1/artifacts/uploads/" + uploadId, "", "application/json", null);
@@ -290,8 +293,10 @@ class MediaLauncherArtifactIntakeRestartIT {
             assertThat(durableArtifact.path("sizeBytes").asLong()).isEqualTo(completeBytes.length);
             objectReference = durableArtifact.path("objectReference").asString();
 
-            // This exercises the explicitly local diagnostic provider only. Its result
-            // records artifact identity and deliberately does not read or transform media.
+            // The local diagnostic provider returns inline metadata, so TRANSCODE must refuse
+            // to publish a completed job without a verified delivery package.
+            long artifactsBeforeDiagnostic = countRows(
+                    "SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", TENANT);
             String jobRequestId = "artifact-intake-diagnostic-" + run;
             String jobRequest = """
                     {"requestId":"%s","tenantId":"%s","principalId":"%s",
@@ -314,19 +319,24 @@ class MediaLauncherArtifactIntakeRestartIT {
                         "", "application/json", null);
                 assertThat(jobReadback.statusCode()).as(jobReadback.body()).isEqualTo(200);
                 JsonNode observed = JSON.readTree(jobReadback.body());
-                if ("COMPLETED".equals(observed.path("status").asString())) {
+                if ("FAILED".equals(observed.path("status").asString())) {
                     diagnosticOutcome = observed;
                     break;
                 }
                 assertThat(observed.path("status").asString())
-                        .as("diagnostic job must remain in a recognized nonterminal state while polling")
+                        .as("diagnostic job must remain in a recognized nonterminal state while polling: %s",
+                                observed)
                         .isIn("ACCEPTED", "RUNNING");
                 Thread.sleep(100);
             }
             assertThat(diagnosticOutcome).as("durable diagnostic job outcome").isNotNull();
             assertThat(diagnosticOutcome.path("providerId").asString()).isEqualTo("local-diagnostic");
-            assertThat(diagnosticOutcome.path("result").path("diagnostic").asBoolean()).isTrue();
-            assertThat(diagnosticOutcome.path("result").path("rawMediaRead").asBoolean()).isFalse();
+            assertThat(diagnosticOutcome.path("failureCode").asText())
+                    .isEqualTo("DELIVERY_PACKAGE_REGISTRATION_FAILED");
+            assertThat(diagnosticOutcome.path("result").has("transcodeResult")).isFalse();
+            assertThat(diagnosticOutcome.path("result").has("outputVersionRefs")).isFalse();
+            assertThat(countRows("SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", TENANT))
+                    .isEqualTo(artifactsBeforeDiagnostic);
 
             long artifactsBeforeCorruptUpload = countRows(
                     "SELECT COUNT(*) FROM media_artifacts WHERE tenant_id=?", TENANT);
@@ -347,7 +357,7 @@ class MediaLauncherArtifactIntakeRestartIT {
             stopLauncher(launcher);
             launcher = null;
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             HttpResponse<String> completionReplay = send(port, TENANT, token, "POST",
                     "/api/v1/artifacts/uploads/" + uploadId + "/complete", "", "application/json", null);
             assertThat(completionReplay.statusCode()).as(completionReplay.body()).isEqualTo(201);
@@ -384,11 +394,10 @@ class MediaLauncherArtifactIntakeRestartIT {
             assertThat(recoveredJob.path("artifactId").asString()).isEqualTo(artifactId);
             assertThat(recoveredJob.path("expectedArtifactVersion").asString())
                     .isEqualTo("sha256:" + expectedDigest);
-            assertThat(recoveredJob.path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(recoveredJob.path("status").asString()).isEqualTo("FAILED");
             assertThat(recoveredJob.path("providerId").asString()).isEqualTo("local-diagnostic");
+            assertThat(recoveredJob.path("failureCode")).isEqualTo(diagnosticOutcome.path("failureCode"));
             assertThat(recoveredJob.path("result")).isEqualTo(diagnosticOutcome.path("result"));
-            assertThat(recoveredJob.path("result").path("diagnostic").asBoolean()).isTrue();
-            assertThat(recoveredJob.path("result").path("rawMediaRead").asBoolean()).isFalse();
 
             // A syntactically valid WAV with a deliberately false expected digest must never
             // produce an artifact receipt. The upload ID remains the reconciliation identity;
@@ -424,7 +433,7 @@ class MediaLauncherArtifactIntakeRestartIT {
             stopLauncher(launcher);
             launcher = null;
             launcher = startLauncher(classpath, environment, log);
-            awaitReady(launcher, port);
+            awaitReady(launcher, port, log);
             HttpResponse<String> rejectedAppend = sendBytes(port, TENANT, token, "PUT",
                     "/api/v1/artifacts/uploads/" + rejectedUploadId + "/chunks/1",
                     new byte[] { 1, 2, 3 });
@@ -809,6 +818,10 @@ class MediaLauncherArtifactIntakeRestartIT {
         env.put("MEDIA_JWT_ISSUER", "https://issuer.example");
         env.put("MEDIA_JWT_AUDIENCE", "ghatana-runtime");
         env.put("MEDIA_LAUNCHER_TEST_JWT_SECRET", JWT_SECRET);
+        env.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_TEST_FEED_TOKEN_KEY");
+        env.put("MEDIA_LAUNCHER_TEST_FEED_TOKEN_KEY", "media-launcher-test-feed-token-key-" + bucket);
+        env.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_TEST_REDACTION_KEY");
+        env.put("MEDIA_LAUNCHER_TEST_REDACTION_KEY", "media-launcher-test-redaction-key-" + bucket);
         return env;
     }
 
@@ -818,10 +831,6 @@ class MediaLauncherArtifactIntakeRestartIT {
         env.put("MEDIA_PROFILE", "dev");
         env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_JWT_SECRET);
-        env.put("MEDIA_LIFECYCLE_FEED_TOKEN_KEY_REFERENCE", "secret:env:MEDIA_DEV_FINALIZE_FEED_TOKEN_KEY");
-        env.put("MEDIA_DEV_FINALIZE_FEED_TOKEN_KEY", "media-dev-finalize-feed-token-key-" + bucket);
-        env.put("MEDIA_LIFECYCLE_REDACTION_KEY_REFERENCE", "secret:env:MEDIA_DEV_FINALIZE_REDACTION_KEY");
-        env.put("MEDIA_DEV_FINALIZE_REDACTION_KEY", "media-dev-finalize-redaction-key-" + bucket);
         return env;
     }
 
@@ -869,9 +878,20 @@ class MediaLauncherArtifactIntakeRestartIT {
     }
 
     private static void awaitReady(Process process, int port) throws Exception {
+        awaitReady(process, port, null);
+    }
+
+    private static void awaitReady(Process process, int port, Path log) throws Exception {
         long deadline = System.nanoTime() + java.time.Duration.ofMinutes(2).toNanos();
         while (System.nanoTime() < deadline) {
-            if (!process.isAlive()) throw new AssertionError("MediaLauncher exited: " + process.exitValue());
+            if (!process.isAlive()) {
+                String tail = "";
+                if (log != null) {
+                    List<String> lines = Files.readAllLines(log);
+                    tail = "\n" + String.join("\n", lines.subList(Math.max(0, lines.size() - 30), lines.size()));
+                }
+                throw new AssertionError("MediaLauncher exited: " + process.exitValue() + tail);
+            }
             try {
                 HttpResponse<String> response = HttpClient.newHttpClient().send(
                         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/health/ready"))

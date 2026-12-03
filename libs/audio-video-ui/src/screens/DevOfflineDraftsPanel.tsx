@@ -99,12 +99,19 @@ export function DevOfflineDraftsPanel(props: DevOfflineDraftsPanelProps): React.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, project.tenantId, project.projectId, principalId, indexedDB, crypto]);
 
+  const connectionGeneration = React.useRef(0);
+  const invalidateConnection = React.useCallback((): void => {
+    connectionGeneration.current += 1;
+    setReviews({});
+    setLink("offline");
+  }, []);
+
   React.useEffect(() => {
-    const goOffline = (): void => { setLink("offline"); setMessage("Offline. Edits can be saved as encrypted drafts; none are sent."); };
+    const goOffline = (): void => { invalidateConnection(); setMessage("Offline. Edits can be saved as encrypted drafts; none are sent."); };
     const goOnline = (): void => { setLink("online"); setMessage("Back online. Drafts are not sent automatically; use Review and replay on each one."); };
     window.addEventListener("offline", goOffline); window.addEventListener("online", goOnline);
     return () => { window.removeEventListener("offline", goOffline); window.removeEventListener("online", goOnline); };
-  }, []);
+  }, [invalidateConnection]);
 
   const refresh = async (): Promise<void> => { if (controller) setDrafts(await controller.list()); };
   const noteFailure = (error: unknown): string => {
@@ -114,17 +121,21 @@ export function DevOfflineDraftsPanel(props: DevOfflineDraftsPanelProps): React.
     }
     const refusal = refusalFor(error);
     if (refusal) return `REFUSED (${refusal.status} ${refusal.reason}): ${refusal.message}`;
-    if (isConnectivityFailure(error)) { setLink("offline"); return "The Media host could not be reached. Working offline; drafts stay on this device."; }
+    if (isConnectivityFailure(error)) { invalidateConnection(); return "The Media host could not be reached. Working offline; drafts stay on this device."; }
     return error instanceof Error ? error.message : "Request failed.";
   };
 
   const probe = async (): Promise<void> => {
     setBusy(true);
+    const generation = connectionGeneration.current;
     try {
       const read = await client.getProject(project.projectId);
+      if (generation !== connectionGeneration.current) return;
       setBase(read.project.headRevisionId); setLink("online");
       setMessage(`Connected. Project head is ${read.project.headRevisionId}. Drafts are not sent automatically.`);
-    } catch (error) { setMessage(noteFailure(error)); }
+    } catch (error) {
+      if (generation === connectionGeneration.current) setMessage(noteFailure(error));
+    }
     finally { setBusy(false); }
   };
 
@@ -150,19 +161,24 @@ export function DevOfflineDraftsPanel(props: DevOfflineDraftsPanelProps): React.
   const review = async (draft: TimelineDraft): Promise<void> => {
     if (!controller) return;
     setBusy(true);
+    const generation = connectionGeneration.current;
     try {
       const result = await controller.review(draft.editId);
+      if (generation !== connectionGeneration.current) return;
       setReviews((current) => ({ ...current, [draft.editId]: result })); setLink("online");
       setMessage(`Reviewing draft ${draft.requestId}: base ${draft.baseRevisionId}, current head ${result.headRevisionId}. Nothing was sent.`);
-    } catch (error) { setMessage(noteFailure(error)); }
+    } catch (error) {
+      if (generation === connectionGeneration.current) setMessage(noteFailure(error));
+    }
     finally { setBusy(false); }
   };
 
   const confirm = async (draft: TimelineDraft): Promise<void> => {
     const reviewed = reviews[draft.editId];
-    if (!controller || !reviewed) return;
+    if (!controller || !reviewed || link === "offline") return;
     setBusy(true);
     try {
+      const generation = connectionGeneration.current;
       const outcome = await controller.replay(reviewed);
       setOutcomes((current) => ({ ...current, [draft.editId]: outcome }));
       setReviews((current) => { const { [draft.editId]: _gone, ...rest } = current; return rest; });
@@ -170,9 +186,13 @@ export function DevOfflineDraftsPanel(props: DevOfflineDraftsPanelProps): React.
       if (outcome.kind === "REVISION_CONFLICT") setBase(outcome.currentHeadRevisionId);
       setMessage(describeOutcome(outcome));
       await refresh();
-      if (outcome.kind === "REVISION_CONFLICT" || outcome.kind === "OUTCOME_UNKNOWN") {
+      if (generation === connectionGeneration.current &&
+          (outcome.kind === "REVISION_CONFLICT" || outcome.kind === "OUTCOME_UNKNOWN")) {
         // Show both versions (or the reconciliation) straight away. This is a read; nothing is sent.
-        try { const again = await controller.review(draft.editId); setReviews((current) => ({ ...current, [draft.editId]: again })); }
+        try {
+          const again = await controller.review(draft.editId);
+          if (generation === connectionGeneration.current) setReviews((current) => ({ ...current, [draft.editId]: again }));
+        }
         catch { /* the explicit Review button remains */ }
       }
     } catch (error) { setMessage(noteFailure(error)); }

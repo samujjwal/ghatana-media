@@ -203,6 +203,7 @@ export interface DubView {
   readonly captions: RegisteredArtifact;
   readonly timingArtifact: RegisteredArtifact;
   readonly timing: DubbingTiming;
+  readonly timingDocument: Readonly<Json>;
   readonly replayed: boolean;
   readonly note: string | null;
 }
@@ -232,7 +233,7 @@ export function parseDubbingTimingSegments(value: unknown): DubbingTimingSegment
   return out;
 }
 
-export function parseDubView(response: DevDubbingHostResponse): DubView {
+export function parseDubView(response: DevDubbingHostResponse, request?: DevDubbingDubRequest): DubView {
   const bad = (): never => { throw new DevDubbingHostError("INVALID_RESPONSE", response.status, "The host returned an invalid dub view."); };
   const body = response.body;
   if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.outputs) || !isRecord(body.timing)) return bad();
@@ -247,16 +248,48 @@ export function parseDubView(response: DevDubbingHostResponse): DubView {
     || !timingArtifact || timingArtifact.contentType !== "application/json" || dubId !== timingArtifact.artifactId
     || new Set([audio.artifactId, captions.artifactId, timingArtifact.artifactId]).size !== 3
     || !segments || segments.length === 0) return bad();
+  if (request) {
+    const matchesSettings = (record: Json): boolean => record.requestId === request.requestId
+      && (request.voice === undefined || record.voice === request.voice)
+      && (request.overflowPolicy === undefined || record.overflowPolicy === request.overflowPolicy);
+    const matchesOutput = (value: unknown): boolean => {
+      const lineage = isRecord(value) && isRecord(value.lineage) ? value.lineage : null;
+      const source = isRecord(lineage?.translatedTranscript) ? lineage.translatedTranscript : null;
+      return lineage !== null && matchesSettings(lineage) && source?.artifactId === request.translatedArtifactId
+        && source.artifactVersionId === request.translatedArtifactVersionId;
+    };
+    if (!matchesSettings(body.timing) || ![outputs.audio, outputs.captions, outputs.timing].every(matchesOutput)) {
+      throw new DevDubbingHostError("DUB_OUTCOME_UNKNOWN", response.status, "The outputs do not match the submitted dub request.");
+    }
+  }
   const totals = isRecord(body.timing.totals) ? body.timing.totals : {};
   const lip = isRecord(body.timing.lipTiming) ? body.timing.lipTiming : {};
   return {
     dubId, audio, captions, timingArtifact, replayed: body.replayed === true, note: str(body.note),
+    timingDocument: body.timing,
     timing: {
       voice: str(body.timing.voice), overflowPolicy: str(body.timing.overflowPolicy), segments,
       trackDurationMillis: finite(totals.trackDurationMillis), tempoAdjustedCount: finite(totals.tempoAdjustedCount),
       overflowCount: finite(totals.overflowCount), lipTimingNote: str(lip.note),
     },
   };
+}
+
+/** A registered and digest-checked timing document must describe exactly the same output as the host projection. */
+export function matchesRegisteredDubTiming(actual: unknown, expected: unknown): boolean {
+  if (!isRecord(actual) || actual.schema !== "media.dev.dub-timing.v1") return false;
+  return sameTimingValue(actual, expected);
+}
+
+function sameTimingValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((item, index) => sameTimingValue(item, right[index]));
+  }
+  if (!isRecord(left) || !isRecord(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length
+    && keys.every((key) => Object.hasOwn(right, key) && sameTimingValue(left[key], right[key]));
 }
 
 export type DubbingFailureTone = "denied" | "unsupported" | "unknown" | "unavailable" | "invalid" | "overflow";

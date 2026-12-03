@@ -155,7 +155,7 @@ public final class HttpMediaStreamingProvider implements MediaStreamingProvider 
 
     @Override
     public void closeSession(StreamContext context) {
-        if (!client.configured()) return;
+        client.requireConfigured();
         java.util.Objects.requireNonNull(context, "context");
         requireTerminationGovernance(context);
         String sessionKey = sessionKey(context.session().tenantId(), context.session().sessionId());
@@ -176,8 +176,13 @@ public final class HttpMediaStreamingProvider implements MediaStreamingProvider 
                         .timeout(client.timeout())
                         .POST(HttpRequest.BodyPublishers.ofString("{}"))
                         .build();
-                client.send(request).thenAccept(response ->
-                        client.requireSuccess(response, "Media stream close")).join();
+                client.send(request).thenAccept(response -> {
+                    client.requireSuccess(response, "Media stream close");
+                    int status = response.statusCode();
+                    if (status != 200 && status != 204) {
+                        throw new IllegalStateException("Media stream close is not confirmed by status " + status);
+                    }
+                }).join();
             } catch (java.util.concurrent.CompletionException failure) {
                 throw new IllegalStateException(
                         "Unable to close Media stream provider session", failure.getCause());

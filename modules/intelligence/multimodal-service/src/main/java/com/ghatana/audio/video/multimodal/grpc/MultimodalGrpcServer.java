@@ -17,7 +17,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
-import java.util.Set;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -92,12 +91,11 @@ public final class MultimodalGrpcServer extends AudioVideoGrpcServerBase {
             MultimodalGrpcService service,
             BooleanSupplier sttProviderReady,
             BooleanSupplier visionProviderReady) {
-        AudioVideoHealthService readiness = new AudioVideoHealthService(
+        AudioVideoHealthService readiness = AudioVideoHealthService.withRequiredChecks(
                 "multimodal-service",
                 MetricsCollectorFactory.create(new SimpleMeterRegistry()),
-                Set.of("stt-provider", "vision-provider"));
-        readiness.registerCheck("stt-provider", sttProviderReady::getAsBoolean);
-        readiness.registerCheck("vision-provider", visionProviderReady::getAsBoolean);
+                Map.of("stt-provider", sttProviderReady::getAsBoolean,
+                        "vision-provider", visionProviderReady::getAsBoolean));
         service.setReadinessProbe(readiness::isServing);
         return readiness;
     }
@@ -186,17 +184,6 @@ public final class MultimodalGrpcServer extends AudioVideoGrpcServerBase {
     }
 
     static int parsePort(String configured) {
-        int port;
-        try {
-            port = configured == null || configured.isBlank()
-                    ? DEFAULT_PORT
-                    : Integer.parseInt(configured.trim());
-        } catch (NumberFormatException failure) {
-            throw new IllegalArgumentException("MULTIMODAL_GRPC_PORT must be an integer", failure);
-        }
-        if (port < 1 || port > 65_535) {
-            throw new IllegalArgumentException("MULTIMODAL_GRPC_PORT must be between 1 and 65535");
-        }
-        return port;
+        return parseConfiguredPort(configured, "MULTIMODAL_GRPC_PORT", DEFAULT_PORT);
     }
 }

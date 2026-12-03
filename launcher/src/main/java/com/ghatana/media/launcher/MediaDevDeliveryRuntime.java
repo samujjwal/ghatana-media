@@ -206,22 +206,7 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
         // attestation for these exact source bytes. Replaying an already destination-confirmed operation is a read.
         boolean alreadyConfirmed = existing.map(found -> found.status() == MediaDeliveryEngine.Status.DESTINATION_CONFIRMED)
                 .orElse(false);
-        if (!alreadyConfirmed) {
-            ReviewGate gate = reviewGate.get();
-            if (gate == null) throw reviewAuthorityUnavailable();
-            MediaDevReviewRuntime.DeliveryAdmission admission;
-            try {
-                admission = gate.check(tenantId, principalId, exportRequest.artifact().artifactId(),
-                        exportRequest.artifact().versionRef());
-            } catch (RuntimeException unavailable) {
-                throw reviewAuthorityUnavailable();
-            }
-            if (admission == null) throw reviewAuthorityUnavailable();
-            if (!admission.admitted()) throw new ReviewNotAdmittedException(admission);
-            Resolution resolution = externalDelivery(rights, tenantId, exportRequest.artifact().artifactId(),
-                    exportRequest.artifact().versionRef(), exportRequest.artifact().digest());
-            if (!resolution.admitted()) throw new RightsNotAdmittedException(resolution);
-        }
+        if (!alreadyConfirmed) requireDeliveryAdmission(exportRequest);
         boolean replayed = existing.isPresent();
         DeliveryResult result = engine.export(exportRequest);
         // Only a retry reconciles: a first call that ended unconfirmed reports that honestly (202).
@@ -230,6 +215,23 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
             result = engine.reconcileAndResume(exportRequest);
         }
         return new Outcome(result, replayed);
+    }
+
+    private void requireDeliveryAdmission(ExportRequest request) {
+        ReviewGate gate = reviewGate.get();
+        if (gate == null) throw reviewAuthorityUnavailable();
+        MediaDevReviewRuntime.DeliveryAdmission admission;
+        try {
+            admission = gate.check(request.tenantId(), request.principalId(), request.artifact().artifactId(),
+                    request.artifact().versionRef());
+        } catch (RuntimeException unavailable) {
+            throw reviewAuthorityUnavailable();
+        }
+        if (admission == null) throw reviewAuthorityUnavailable();
+        if (!admission.admitted()) throw new ReviewNotAdmittedException(admission);
+        Resolution resolution = externalDelivery(rights, request.tenantId(), request.artifact().artifactId(),
+                request.artifact().versionRef(), request.artifact().digest());
+        if (!resolution.admitted()) throw new RightsNotAdmittedException(resolution);
     }
 
     private static ReviewNotAdmittedException reviewAuthorityUnavailable() {
@@ -293,10 +295,11 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
         Resolution resolution = externalDelivery(rights, tenantId, existing.artifactId(), existing.versionRef(),
                 existing.artifactDigest());
         if (!resolution.admitted()) throw new RightsNotAdmittedException(resolution);
-        var observed = receiver.inspect(exportRequest(tenantId, principalId, export));
+        ExportRequest snapshot = exportRequest(tenantId, principalId, export);
+        var observed = receiver.inspect(snapshot);
         if (observed.finding() == MediaDevHttpReceiverDestination.Finding.ACK_VERIFIED) {
-            // The destination already holds exactly these bytes: the engine records its signed receipt; nothing is sent.
-            return Optional.of(export(tenantId, principalId, export));
+            requireDeliveryAdmission(snapshot);
+            return Optional.of(new Outcome(engine.reconcileOnly(snapshot), true));
         }
         return Optional.of(new Outcome(existing, true));
     }
@@ -333,8 +336,8 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
      * DEV_ONLY host grant: the principal passed the permission check and can read exactly this artifact
      * version. It is short-lived and re-validated per chunk; it is not a production transfer authority.
      */
-    private record OwnerReadAuthorization(MediaRuntime runtime, Supplier<Instant> clock, RightsConsentResolver rights,
-                                          java.util.concurrent.atomic.AtomicReference<ReviewGate> reviewGate)
+    record OwnerReadAuthorization(MediaRuntime runtime, Supplier<Instant> clock, RightsConsentResolver rights,
+                                  java.util.concurrent.atomic.AtomicReference<ReviewGate> reviewGate)
             implements MediaDeliveryEngine.AuthorizationPort {
         private boolean reviewAdmits(String tenantId, String principalId, String artifactId, String versionId) {
             ReviewGate gate = reviewGate.get();
@@ -347,7 +350,8 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
         }
 
         @Override public TransferAuthorization authorize(ExportRequest request) {
-            if (!readable(request)) return null;
+            if (!readable(request.tenantId(), request.principalId(), request.artifact().artifactId(),
+                    request.artifact().versionRef(), request.artifact().digest())) return null;
             if (!reviewAdmits(request.tenantId(), request.principalId(), request.artifact().artifactId(),
                     request.artifact().versionRef())) return null;
             // Re-resolved for every operation (including retries and reconciliation): a revocation stops the transfer.
@@ -363,15 +367,19 @@ final class MediaDevDeliveryRuntime implements AutoCloseable {
 
         @Override public Boolean isCurrent(TransferAuthorization grant, Instant now) {
             if (!reviewAdmits(grant.tenantId(), grant.principalId(), grant.artifactId(), grant.versionRef())) return false;
-            return runtime.artifact(grant.tenantId(), grant.principalId(), grant.artifactId())
-                    .map(found -> found.versionId().equals(grant.versionRef())).orElse(false)
+            return readable(grant.tenantId(), grant.principalId(), grant.artifactId(), grant.versionRef(),
+                            grant.artifactDigest())
                     && externalDelivery(rights, grant.tenantId(), grant.artifactId(), grant.versionRef(),
                             grant.artifactDigest()).admitted();
         }
 
-        private boolean readable(ExportRequest request) {
-            return runtime.artifact(request.tenantId(), request.principalId(), request.artifact().artifactId())
-                    .map(found -> found.versionId().equals(request.artifact().versionRef())).orElse(false);
+        private boolean readable(String tenantId, String principalId, String artifactId, String versionRef,
+                                 String digest) {
+            return runtime.artifact(tenantId, principalId, artifactId)
+                    .filter(found -> tenantId.equals(found.tenantId()) && principalId.equals(found.principalId())
+                            && artifactId.equals(found.artifactId()) && versionRef.equals(found.versionId())
+                            && digest.equals("sha256:" + found.sha256()))
+                    .isPresent();
         }
     }
 

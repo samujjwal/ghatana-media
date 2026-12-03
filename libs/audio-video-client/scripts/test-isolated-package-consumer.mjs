@@ -1010,22 +1010,27 @@ async function verifyInstalledConsumer(zodVersion) {
   const uploadSourcePath = path.join(consumerRoot, 'source.bin');
   await writeFile(uploadSourcePath, uploadBytes);
   const packedDevUploadLog = path.join(consumerRoot, 'packed-dev-upload.jsonl');
-  const packedDevUpload = spawnSync(process.execPath, ['--import', cliFetchFixture, cliDev,
-    'artifact', 'upload', '--endpoint', 'http://127.0.0.1:8093', '--tenant', 'tenant-a',
-    '--principal', 'principal-a', '--file', uploadSourcePath, '--content-type', 'application/octet-stream',
-    '--classification', 'INTERNAL', '--retention', 'P30D', '--idempotency-key', 'fixture-upload-request'], {
-    cwd: consumerRoot,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      GHATANA_MEDIA_BEARER_TOKEN: uploadDevToken,
-      GHATANA_MEDIA_CLI_TEST_FETCH_MODE: 'upload-success',
-      GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: uploadDevToken,
-      GHATANA_MEDIA_CLI_TEST_UPLOAD_SHA256: uploadSha256,
-      GHATANA_MEDIA_CLI_TEST_ARTIFACT: JSON.stringify(uploadArtifact),
-      GHATANA_MEDIA_CLI_TEST_LOG: packedDevUploadLog,
+  const runPackedDevUpload = (mode, log) => spawnSync(
+    path.join(consumerRoot, 'node_modules/.bin/ghatanamedia-api-dev'),
+    ['artifact', 'upload', '--endpoint', 'http://127.0.0.1:8093', '--tenant', 'tenant-a',
+      '--principal', 'principal-a', '--file', uploadSourcePath, '--content-type', 'application/octet-stream',
+      '--classification', 'INTERNAL', '--retention', 'P30D', '--idempotency-key', 'fixture-upload-request'],
+    {
+      cwd: consumerRoot,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        NODE_OPTIONS: `--import=${JSON.stringify(cliFetchFixture)}`,
+        GHATANA_MEDIA_BEARER_TOKEN: uploadDevToken,
+        GHATANA_MEDIA_CLI_TEST_FETCH_MODE: mode,
+        GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: uploadDevToken,
+        GHATANA_MEDIA_CLI_TEST_UPLOAD_SHA256: uploadSha256,
+        GHATANA_MEDIA_CLI_TEST_ARTIFACT: JSON.stringify(uploadArtifact),
+        GHATANA_MEDIA_CLI_TEST_LOG: log,
+      },
     },
-  });
+  );
+  const packedDevUpload = runPackedDevUpload('upload-success', packedDevUploadLog);
   assert.equal(packedDevUpload.status, 0, 'installed local-development CLI must complete and read back an uploaded artifact');
   assert.deepEqual(JSON.parse(packedDevUpload.stdout.trim()), {
     schemaVersion: 'media.cli-result.v1',
@@ -1050,6 +1055,22 @@ async function verifyInstalledConsumer(zodVersion) {
       ? request.tenant === null && request.principal === null
       : request.tenant === 'tenant-a' && request.principal === 'principal-a')));
   assert.equal(JSON.stringify(packedDevUploadRequests).includes(uploadDevToken), false);
+
+  const invalidCheckpointLog = path.join(consumerRoot, 'packed-dev-upload-invalid-checkpoint.jsonl');
+  const invalidCheckpoint = runPackedDevUpload('upload-invalid-checkpoint', invalidCheckpointLog);
+  assert.equal(invalidCheckpoint.status, 1);
+  assert.equal(invalidCheckpoint.stdout, '');
+  const checkpointError = JSON.parse(invalidCheckpoint.stderr.trim());
+  assert.equal(checkpointError.code, 'OUTCOME_UNKNOWN');
+  assert.equal(checkpointError.commandId, 'media.cli.local-development.artifact.upload');
+  assert.equal(checkpointError.uploadId, 'upload-a');
+  assert.equal(invalidCheckpoint.stderr.includes(uploadDevToken), false);
+  const checkpointRequests = (await readFile(invalidCheckpointLog, 'utf8')).trim().split('\n')
+    .map(line => JSON.parse(line));
+  assert.deepEqual(checkpointRequests.map(({ method, path: requestPath }) => `${method} ${requestPath}`), [
+    'GET /dev/v1/artifact-upload-policy',
+    'POST /api/v1/artifacts/uploads',
+  ]);
 
   const args = ['artifact', 'inspect', '--endpoint', 'http://127.0.0.1:1', '--tenant', 'fixture-tenant',
     '--principal', 'fixture-principal', '--artifact', 'fixture-artifact'];

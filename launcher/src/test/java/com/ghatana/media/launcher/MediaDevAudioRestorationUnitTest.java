@@ -6,18 +6,175 @@ import com.ghatana.media.launcher.MediaDevAudioRestorationRuntime.Dehum;
 import com.ghatana.media.launcher.MediaDevAudioRestorationRuntime.Denoise;
 import com.ghatana.media.launcher.MediaDevAudioRestorationRuntime.Normalize;
 import com.ghatana.media.launcher.MediaDevAudioRestorationRuntime.Operations;
+import com.ghatana.media.launcher.MediaDevAudioRestorationRuntime.CompareRequest;
+import com.ghatana.media.launcher.MediaDevAudioRestorationRuntime.RestoreRequest;
+import com.ghatana.media.launcher.MediaDevAudioRestorationRuntime.VersionRef;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Reason;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /** Pure-Java checks of the J-07 audio lane: typed operations, WAV parsing, metric math and verdict honesty. */
 class MediaDevAudioRestorationUnitTest {
     private static final int RATE = 16_000;
+
+    @Test
+    void restoreWithRevokedSourceAndComparisonWithRevokedReferenceReadNoAudioBytes() throws Exception {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var rights = mock(RightsConsentResolver.class);
+        var registrar = mock(MediaDevProjectRenderRuntime.OutputRegistrar.class);
+        MediaArtifact source = artifact("source", "a", Map.of());
+        MediaArtifact reference = artifact("reference", "b", Map.of());
+        MediaArtifact restored = artifact("restored", "c", Map.of(
+                "restorationSchema", MediaDevAudioRestorationRuntime.SCHEMA_RESTORATION,
+                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
+                        "sha256", source.sha256())));
+        for (MediaArtifact artifact : List.of(source, restored, reference)) {
+            when(runtime.artifact("tenant", "owner", artifact.artifactId())).thenReturn(Optional.of(artifact));
+        }
+        var revoked = new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), "fixture");
+        var allowed = new Resolution(Verdict.ADMITTED, Set.of(), List.of("source-attestation"), "fixture");
+        when(rights.resolve(rightsRequest(source))).thenReturn(revoked, allowed);
+        when(rights.resolve(rightsRequest(reference))).thenReturn(revoked);
+
+        var metrics = new SimpleMeterRegistry();
+        try {
+            when(runtime.devAdmission()).thenReturn(new MediaDevRenderAdmission(metrics, 1, 1));
+            var audio = new MediaDevAudioRestorationRuntime(runtime, registrar, rights,
+                    MediaDevRequestLedger.inMemory(), null, Path.of("/unused-fixture-encoder"), null, Duration.ofSeconds(2));
+            var restore = new RestoreRequest("restore-id", source.artifactId(), source.versionId(),
+                    new Operations(null, null, new Denoise(12, -50, false), null));
+            assertThatThrownBy(() -> audio.restore("tenant", "owner", restore))
+                    .isInstanceOfSatisfying(AudioRefusedException.class,
+                            refused -> assertThat(refused.code()).isEqualTo("RIGHTS_DECISION_REVOKED"));
+            var compare = new CompareRequest("compare-id", new VersionRef(source.artifactId(), source.versionId()),
+                    new VersionRef(restored.artifactId(), restored.versionId()),
+                    new VersionRef(reference.artifactId(), reference.versionId()), null);
+            assertThatThrownBy(() -> audio.compare("tenant", "owner", compare))
+                    .isInstanceOfSatisfying(AudioRefusedException.class,
+                            refused -> assertThat(refused.code()).isEqualTo("RIGHTS_DECISION_REVOKED"));
+        } finally {
+            metrics.close();
+        }
+        verify(runtime, never()).copyArtifactContent(any(), any(), any(), any(), any(), anyLong());
+        verifyNoInteractions(registrar);
+    }
+
+    @Test
+    void comparisonRejectsRestorationOfAnotherOpaqueSourceVersionWithTheSameDigest() throws Exception {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var rights = mock(RightsConsentResolver.class);
+        var registrar = mock(MediaDevProjectRenderRuntime.OutputRegistrar.class);
+        MediaArtifact source = artifact("source", "a", Map.of());
+        MediaArtifact restored = artifact("restored", "c", Map.of(
+                "restorationSchema", MediaDevAudioRestorationRuntime.SCHEMA_RESTORATION,
+                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", "different-source-version",
+                        "sha256", source.sha256())));
+        when(runtime.artifact("tenant", "owner", source.artifactId())).thenReturn(Optional.of(source));
+        when(runtime.artifact("tenant", "owner", restored.artifactId())).thenReturn(Optional.of(restored));
+        var metrics = new SimpleMeterRegistry();
+        try {
+            when(runtime.devAdmission()).thenReturn(new MediaDevRenderAdmission(metrics, 1, 1));
+            var audio = new MediaDevAudioRestorationRuntime(runtime, registrar, rights,
+                    MediaDevRequestLedger.inMemory(), null, Path.of("/unused-fixture-encoder"), null, Duration.ofSeconds(2));
+            var compare = new CompareRequest("compare-id", new VersionRef(source.artifactId(), source.versionId()),
+                    new VersionRef(restored.artifactId(), restored.versionId()), null, null);
+            assertThatThrownBy(() -> audio.compare("tenant", "owner", compare))
+                    .isInstanceOfSatisfying(AudioRefusedException.class, refused -> {
+                        assertThat(refused.status()).isEqualTo(422);
+                        assertThat(refused.code()).isEqualTo("COMPARISON_LINEAGE_MISMATCH");
+                    });
+        } finally {
+            metrics.close();
+        }
+        verify(runtime, never()).copyArtifactContent(any(), any(), any(), any(), any(), anyLong());
+        verifyNoInteractions(rights, registrar);
+    }
+
+    @Test
+    void rejectsOversizedSourceAndUnsupportedReferenceBeforeOpeningAnyAudio() throws Exception {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var rights = mock(RightsConsentResolver.class);
+        var registrar = mock(MediaDevProjectRenderRuntime.OutputRegistrar.class);
+        MediaArtifact source = artifact("source", "a", Map.of());
+        MediaArtifact oversized = artifact("oversized", "b", "audio/wav",
+                MediaDevAudioRestorationRuntime.MAX_SOURCE_BYTES + 1L, Map.of());
+        MediaArtifact reference = artifact("reference", "c", "audio/mpeg", 512, Map.of());
+        MediaArtifact restored = artifact("restored", "d", Map.of(
+                "restorationSchema", MediaDevAudioRestorationRuntime.SCHEMA_RESTORATION,
+                "source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
+                        "sha256", source.sha256())));
+        var allowed = new Resolution(Verdict.ADMITTED, Set.of(), List.of("fixture-attestation"), "fixture");
+        for (MediaArtifact artifact : List.of(source, oversized, reference, restored)) {
+            when(runtime.artifact("tenant", "owner", artifact.artifactId())).thenReturn(Optional.of(artifact));
+        }
+        when(rights.resolve(any())).thenReturn(allowed);
+
+        var metrics = new SimpleMeterRegistry();
+        when(runtime.devAdmission()).thenReturn(new MediaDevRenderAdmission(metrics, 1, 1));
+        var audio = new MediaDevAudioRestorationRuntime(runtime, registrar, rights,
+                MediaDevRequestLedger.inMemory(), null, Path.of("/unused-fixture-encoder"), null, Duration.ofSeconds(2));
+        var restore = new RestoreRequest("restore-id", oversized.artifactId(), oversized.versionId(),
+                new Operations(null, null, new Denoise(12, -50, false), null));
+        assertThatThrownBy(() -> audio.restore("tenant", "owner", restore))
+                .isInstanceOfSatisfying(AudioRefusedException.class, refused -> {
+                    assertThat(refused.status()).isEqualTo(422);
+                    assertThat(refused.code()).isEqualTo("AUDIO_LIMIT_EXCEEDED");
+                });
+        var compare = new CompareRequest("compare-id", new VersionRef(source.artifactId(), source.versionId()),
+                new VersionRef(restored.artifactId(), restored.versionId()),
+                new VersionRef(reference.artifactId(), reference.versionId()), null);
+        assertThatThrownBy(() -> audio.compare("tenant", "owner", compare))
+                .isInstanceOfSatisfying(AudioRefusedException.class, refused -> {
+                    assertThat(refused.status()).isEqualTo(422);
+                    assertThat(refused.code()).isEqualTo("SOURCE_FORMAT_NOT_SUPPORTED");
+                });
+
+        verify(runtime, never()).copyArtifactContent(any(), any(), any(), any(), any(), anyLong());
+        verifyNoInteractions(registrar);
+    }
+
+    private static MediaArtifact artifact(String id, String digestCharacter, Map<String, Object> metadata) {
+        return artifact(id, digestCharacter, "audio/wav", 512, metadata);
+    }
+
+    private static MediaArtifact artifact(String id, String digestCharacter, String contentType, long size,
+                                          Map<String, Object> metadata) {
+        return new MediaArtifact("tenant", "owner", id, id + ".wav", contentType, size,
+                digestCharacter.repeat(64), "test:" + id, "INTERNAL", Instant.EPOCH,
+                Instant.EPOCH.plusSeconds(3_600), metadata);
+    }
+
+    private static ResolutionRequest rightsRequest(MediaArtifact artifact) {
+        return new ResolutionRequest(artifact.tenantId(), artifact.artifactId(), artifact.versionId(),
+                artifact.sha256(), Scope.PROCESSING);
+    }
 
     private static MediaDevAudioWav.Pcm tone(double hz, double amplitude, int frames) {
         short[] samples = new short[frames];

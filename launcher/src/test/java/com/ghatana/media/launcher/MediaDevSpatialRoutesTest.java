@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -82,4 +83,34 @@ class MediaDevSpatialRoutesTest {
             assertThat(resolved.get().contentSha256()).isEqualTo(artifact.sha256());
         }
     }
+
+    @Test
+    void spatialReadbackRequiresExactSourceParentAndResultDigests() {
+        MediaArtifact source = artifact("source", "a".repeat(64), Map.of());
+        Map<String, Object> sourceRef = MediaDevVideoRuntime.sourceRef(source);
+        String outputDigest = "b".repeat(64);
+        MediaDevSpatialRuntime.requireExactLineage(artifact("export", outputDigest, Map.of(
+                "source", sourceRef, "parent", sourceRef, "resultSha256", outputDigest)), source);
+
+        var mismatchedSource = new java.util.LinkedHashMap<>(sourceRef);
+        mismatchedSource.put("sha256", "c".repeat(64));
+        var mismatchedParent = new java.util.LinkedHashMap<>(sourceRef);
+        mismatchedParent.put("artifactVersionId", MediaArtifact.issueVersionId());
+        for (Map<String, Object> lineage : List.<Map<String, Object>>of(
+                Map.of("source", mismatchedSource, "parent", sourceRef, "resultSha256", outputDigest),
+                Map.of("source", sourceRef, "parent", mismatchedParent, "resultSha256", outputDigest),
+                Map.of("source", sourceRef, "parent", sourceRef, "resultSha256", "d".repeat(64)))) {
+            assertThatThrownBy(() -> MediaDevSpatialRuntime.requireExactLineage(
+                    artifact("export", outputDigest, lineage), source))
+                    .isInstanceOfSatisfying(MediaDevVideoRuntime.VideoRefusedException.class,
+                            failure -> assertThat(failure.code()).isEqualTo("SPATIAL_LINEAGE_INVALID"));
+        }
+    }
+
+    private static MediaArtifact artifact(String id, String digest, Map<String, Object> metadata) {
+        Instant at = Instant.parse("2026-12-01T00:00:00Z");
+        return new MediaArtifact(TENANT, PRINCIPAL, id, MediaArtifact.issueVersionId(), id + ".mp4",
+                "video/mp4", 4, digest, "fixture:" + id, "INTERNAL", at, at.plusSeconds(60), metadata);
+    }
+
 }

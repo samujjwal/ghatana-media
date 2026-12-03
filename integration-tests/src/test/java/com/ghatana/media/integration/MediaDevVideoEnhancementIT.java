@@ -14,10 +14,14 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -379,6 +383,22 @@ class MediaDevVideoEnhancementIT {
                     .isEqualTo(enhancedBytes);
             assertThat(get(port, tenant, token, COMPARISONS + "/" + comparisonId, 200).path("artifact").path("sha256")
                     .asString()).isEqualTo(comparisonRow.sha256());
+            HttpClient readback = HttpClient.newHttpClient();
+            for (var expected : Map.of(enhancedId, enhancedRow, comparisonId, comparisonRow).entrySet()) {
+                String id = expected.getKey();
+                StoredArtifact exact = expected.getValue();
+                String path = "/dev/v1/artifacts/" + id + "/content?versionId=" + exact.versionId();
+                HttpRequest read = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                        .header("Authorization", "Bearer " + token)
+                        .header("X-Tenant-Id", tenant)
+                        .header("If-Match", "sha256:" + exact.sha256())
+                        .timeout(Duration.ofSeconds(20))
+                        .GET().build();
+                HttpResponse<byte[]> download = readback.send(read, HttpResponse.BodyHandlers.ofByteArray());
+                assertThat(download.statusCode()).as(path).isEqualTo(200);
+                assertThat(download.body()).as("original measured bytes after restart").isEqualTo(id.equals(enhancedId) ? enhancedBytes : comparisonBytes);
+            }
+
             // Revoked enhanced version: even a replay of its comparison is refused (rights are re-resolved every call).
             HttpResponse<String> replayRevoked = send(port, tenant, token, "POST", COMPARISONS, JSON.writeValueAsString(compareBody));
             assertThat(replayRevoked.statusCode()).as(replayRevoked.body()).isEqualTo(403);

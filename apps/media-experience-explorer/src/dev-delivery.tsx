@@ -58,6 +58,12 @@ function DeliveryPanel({ client }: { client: DevDeliveryClient }): React.ReactEl
     }
   }
   const ready = requestId.trim() !== "" && artifactId.trim() !== "" && versionId.trim() !== "";
+  const selected = {
+    artifactId: artifactId.trim() || undefined,
+    artifactVersionId: versionId.trim() || undefined,
+    destinationId: artifactId.trim() || versionId.trim() ? destination : undefined,
+  };
+  const clearObservation = () => { setView(null); setError(null); };
   const matchingView = view?.requestId === requestId.trim() ? view : null;
   const settled = matchingView?.ackState === "DELIVERED";
 
@@ -68,19 +74,19 @@ function DeliveryPanel({ client }: { client: DevDeliveryClient }): React.ReactEl
         <label htmlFor="export-request">Request id (the idempotency identity of this delivery)</label>
         <input id="export-request" type="text" value={requestId} disabled={busy} onChange={(event) => { setRequestId(event.target.value); setView(null); setError(null); }} autoComplete="off" required />
         <label htmlFor="export-artifact">Artifact id</label>
-        <input id="export-artifact" type="text" value={artifactId} disabled={busy} onChange={(event) => setArtifactId(event.target.value)} autoComplete="off" required />
+        <input id="export-artifact" type="text" value={artifactId} disabled={busy} onChange={(event) => { setArtifactId(event.target.value); clearObservation(); }} autoComplete="off" required />
         <label htmlFor="export-version">Exact artifact version ID (opaque; for example av1_output_01)</label>
-        <input id="export-version" type="text" value={versionId} disabled={busy} onChange={(event) => setVersionId(event.target.value)} autoComplete="off" required />
+        <input id="export-version" type="text" value={versionId} disabled={busy} onChange={(event) => { setVersionId(event.target.value); clearObservation(); }} autoComplete="off" required />
         <label htmlFor="export-destination">Registered destination</label>
-        <select id="export-destination" value={destination} disabled={busy} onChange={(event) => setDestination(event.target.value)}>
+        <select id="export-destination" value={destination} disabled={busy} onChange={(event) => { setDestination(event.target.value); clearObservation(); }}>
           <option value="dev-http-receiver">dev-http-receiver (signed-ACK local receiver)</option>
           <option value="dev-local-directory">dev-local-directory (read-back local directory)</option>
         </select>
         <div className="actions">
           <button type="submit" disabled={!ready || busy}>Export</button>
-          <button type="button" disabled={requestId.trim() === "" || busy} onClick={() => void run(() => client.read(requestId.trim()))}>Refresh status</button>
-          <button type="button" disabled={requestId.trim() === "" || busy || settled} onClick={() => void run(() => client.reconcile(requestId.trim(), false))}>Reconcile (read destination only)</button>
-          <button type="button" disabled={requestId.trim() === "" || busy || settled} onClick={() => void run(() => client.reconcile(requestId.trim(), true))}>Reconcile and resume</button>
+          <button type="button" disabled={requestId.trim() === "" || busy} onClick={() => void run(() => client.read(requestId.trim(), selected))}>Refresh status</button>
+          <button type="button" disabled={requestId.trim() === "" || busy || settled} onClick={() => void run(() => client.reconcile(requestId.trim(), false, selected))}>Reconcile (read destination only)</button>
+          <button type="button" disabled={requestId.trim() === "" || busy || settled} onClick={() => void run(() => client.reconcile(requestId.trim(), true, selected))}>Reconcile and resume</button>
         </div>
       </form>
       <div id="delivery-result" role="status" aria-live="polite">
@@ -97,6 +103,7 @@ function DeliveryPanel({ client }: { client: DevDeliveryClient }): React.ReactEl
               <dt>Request</dt><dd>{matchingView.requestId}</dd>
               <dt>Artifact</dt><dd>{matchingView.artifactId}</dd>
               <dt>Artifact version</dt><dd id="delivery-artifact-version">{matchingView.artifactVersionId}</dd>
+              <dt>Artifact SHA-256</dt><dd id="delivery-artifact-digest">{matchingView.artifactDigest}</dd>
               <dt>Destination</dt><dd>{matchingView.destinationId}</dd>
               <dt>Ledger status</dt><dd id="ledger-status">{matchingView.status}</dd>
               <dt>Bytes acknowledged by the destination</dt><dd id="acknowledged-bytes">{matchingView.acknowledgedBytes}</dd>
@@ -117,27 +124,35 @@ const connectButton = byId<HTMLFormElement>("connect-form").querySelector<HTMLBu
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
 const status = byId<HTMLParagraphElement>("connection-status");
 const root: Root = createRoot(byId<HTMLDivElement>("delivery-root"));
-let bearerToken: string | null = null;
+let connection: AbortController | null = null;
 
-const forget = (): void => { bearerToken = null; root.render(null); };
+const forget = (): void => { connection?.abort(); connection = null; root.render(null); };
 byId<HTMLFormElement>("connect-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const raw = tokenInput.value.trim();
-  if (!raw) return;
-  bearerToken = raw;
+  if (!raw || connection) return;
+  const attempt = new AbortController();
+  connection = attempt;
   tokenInput.value = "";
   tokenInput.disabled = true;
   connectButton.disabled = true;
   disconnectButton.disabled = false;
   status.textContent = "Validating DEV_ONLY identity…";
   try {
-    const response = await fetch(`${origin}/dev/v1/context`, { headers: { Authorization: `Bearer ${bearerToken}` } });
+    const response = await fetch(`${origin}/dev/v1/context`, {
+      headers: { Authorization: `Bearer ${raw}` }, signal: attempt.signal,
+      credentials: "omit", redirect: "error", cache: "no-store",
+    });
     if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "DEV_ONLY identity was denied." : `Host context failed (${response.status}).`);
     const context: unknown = await response.json();
     if (!context || typeof context !== "object" || (context as { scope?: unknown }).scope !== "DEV_ONLY") throw new TypeError("Host returned an invalid DEV_ONLY context.");
+    if (connection !== attempt) return;
     status.textContent = "Connected to local DEV_ONLY host. Exports are subject to the host's owner, delivery and rights permissions.";
-    root.render(<DeliveryPanel client={createDevDeliveryClient({ origin, bearerToken: () => bearerToken ?? "" })} />);
+    root.render(<DeliveryPanel client={createDevDeliveryClient({
+      origin, bearerToken: () => connection === attempt ? raw : "", signal: attempt.signal,
+    })} />);
   } catch (error) {
+    if (connection !== attempt) return;
     forget();
     status.textContent = error instanceof Error ? error.message : "Unable to connect.";
     tokenInput.disabled = false; connectButton.disabled = false; disconnectButton.disabled = true;

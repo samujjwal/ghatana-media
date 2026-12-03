@@ -94,7 +94,7 @@ export function DevErasurePanel({ erasure, locked = false, newRequestId = defaul
   async function place(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     if (disabled || !plan || !holdReason.trim()) return;
-    setPending(true); setFailure(null);
+    setPending(true); setFailure(null); setPlan(null); setConfirming(false);
     setMessage("Placing the legal hold…");
     try {
       const response = await erasure.placeHold({ requestId: newRequestId(), artifactId: plan.rootArtifactId, reason: holdReason.trim() });
@@ -109,7 +109,7 @@ export function DevErasurePanel({ erasure, locked = false, newRequestId = defaul
   async function release(hold: LegalHoldView): Promise<void> {
     const reason = (releaseReasons[hold.holdId] ?? "").trim();
     if (disabled || !plan || !reason) return;
-    setPending(true); setFailure(null);
+    setPending(true); setFailure(null); setPlan(null); setConfirming(false);
     setMessage("Releasing the legal hold…");
     try {
       const response = await erasure.releaseHold(hold.holdId, reason);

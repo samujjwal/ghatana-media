@@ -85,7 +85,7 @@ final class MediaDelegatedPlans {
         if (!Set.of("default", "enhanced", "telephony").contains(input.getOrDefault("model", "default")))
             throw new IllegalArgumentException("INVALID_MODEL");
         String artifactId = AgentToolInput.sourceArtifactId(source);
-        String version = AgentToolInput.sourceVersion(input);
+        String version = launcherSourceVersion(input, artifactId);
         if (diarization) throw new NotAdmittedException("STT_DIARIZATION_NOT_ADMITTED");
         if (!"default".equals(input.getOrDefault("model", "default"))) throw new NotAdmittedException("STT_MODEL_TIER_NOT_ADMITTED");
         Map<String, Object> body = new LinkedHashMap<>();
@@ -163,7 +163,7 @@ final class MediaDelegatedPlans {
         Object confidence = input.getOrDefault("confidenceThreshold", 0.5);
         if (!(confidence instanceof Number n) || !Double.isFinite(n.doubleValue()) || n.doubleValue() < 0 || n.doubleValue() > 1)
             throw new IllegalArgumentException("INVALID_CONFIDENCE_THRESHOLD");
-        String version = AgentToolInput.sourceVersion(input);
+        String version = launcherSourceVersion(input, artifactId);
         Set<String> tasks = new LinkedHashSet<>();
         for (Object type : types) {
             switch ((String) type) {
@@ -182,6 +182,17 @@ final class MediaDelegatedPlans {
         body.put("tasks", new ArrayList<>(tasks));
         return new MediaLauncherDelegate.Call(MediaLauncherDelegate.Operation.VISION_ANALYZE, artifactId, body,
                 view -> visionOutput(view, artifactId, version, "analysis"));
+    }
+
+    private static String launcherSourceVersion(Map<String, Object> input, String artifactId) {
+        Object value = input.get(MediaToolJobBridge.SOURCE_VERSION_FIELD);
+        if (value == null) throw new IllegalArgumentException("SOURCE_VERSION_REQUIRED");
+        if (!(value instanceof String version)) throw new IllegalArgumentException("SOURCE_VERSION_INVALID");
+        try {
+            return new com.ghatana.media.runtime.MediaArtifactVersionReference(artifactId, version).versionId();
+        } catch (IllegalArgumentException malformed) {
+            throw new IllegalArgumentException("SOURCE_VERSION_INVALID");
+        }
     }
 
     private static MediaLauncherDelegate.Call multimodal(ToolExecutionEnvelope envelope, ToolContract contract) {

@@ -16,7 +16,40 @@ interface SlotRow { referenceId: string; x: string; height: string; tintColor: s
 interface Failure { code: string; message: string; path?: string; details?: Json }
 
 const MAX_SCENE_BYTES = 2 * 1024 * 1024;
+const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const SHA256 = /^[0-9a-f]{64}$/u;
 const requestId = (prefix: string): string => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+function orderedJson(value: unknown): string {
+  return JSON.stringify(value, (_, entry: unknown) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return entry;
+    const record = entry as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]));
+  });
+}
+
+export function readRegenerationProof(response: unknown, runId: string, manifestScenes: readonly Json[]): Json {
+  const proof = response as Json | null;
+  const invalid = (): never => {
+    throw new ReferenceScenesHostError("INVALID_RESPONSE", 200, "Regeneration proof does not match the verified run and its stored scenes.");
+  };
+  if (proof?.schema !== "media.dev.reference-scene-regeneration.v1" || proof.scope !== "DEV_ONLY"
+      || proof.runId !== runId || proof.rightsRechecked !== true || proof.artifactsCreated !== 0
+      || typeof proof.byteIdentical !== "boolean" || !Array.isArray(proof.scenes)
+      || proof.scenes.length !== manifestScenes.length || manifestScenes.length === 0) return invalid();
+  for (const [index, row] of proof.scenes.entries()) {
+    const expected = manifestScenes[index];
+    if (row?.index !== index || expected?.index !== index
+        || row.manifestCanonicalPngSha256 !== expected.canonicalPngSha256
+        || ![row.manifestCanonicalPngSha256, row.regeneratedCanonicalPngSha256, row.storedArtifactMinusTagSha256]
+          .every((digest) => typeof digest === "string" && SHA256.test(digest))
+        || typeof row.manifestMatches !== "boolean" || typeof row.metricsMatch !== "boolean"
+        || row.storedBytesMatch !== (row.regeneratedCanonicalPngSha256 === row.storedArtifactMinusTagSha256)
+        || (row.manifestMatches && row.regeneratedCanonicalPngSha256 !== row.manifestCanonicalPngSha256)
+        || (proof.byteIdentical && !(row.manifestMatches && row.storedBytesMatch && row.metricsMatch))) return invalid();
+  }
+  return proof;
+}
 
 const describe = (error: unknown): Failure => {
   if (error instanceof DevContentError) {
@@ -146,6 +179,23 @@ export function ReferenceScenesPanel({ scenes, readContent }: { scenes: Referenc
         || !Array.isArray(view.manifest.scenes) || view.manifest.scenes.length !== view.scenes.length) {
         throw new ReferenceScenesHostError("INVALID_RESPONSE", 200, "The host did not return the requested scene set.");
       }
+      const manifest = view.manifestArtifact;
+      if (typeof view.runId !== "string" || !OPAQUE_ID.test(view.runId) || manifest?.artifactId !== view.runId
+          || typeof manifest.artifactVersionId !== "string" || !OPAQUE_ID.test(manifest.artifactVersionId)
+          || /^(?:sha256:)?[0-9a-f]{64}$/u.test(manifest.artifactVersionId)
+          || typeof manifest.sha256 !== "string" || !SHA256.test(manifest.sha256)
+          || manifest.contentType !== "application/json" || !Number.isSafeInteger(manifest.sizeBytes) || manifest.sizeBytes < 1) {
+        throw new ReferenceScenesHostError("INVALID_RESPONSE", 200, "The registered continuity manifest identity is invalid.");
+      }
+      const { bytes: manifestBytes } = await readVerifiedContent({ readArtifactContent: readContent }, manifest,
+        { maxBytes: MAX_SCENE_BYTES });
+      let storedManifest: unknown;
+      try { storedManifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes)); }
+      catch { throw new ReferenceScenesHostError("INVALID_RESPONSE", 200, "The registered continuity manifest is not valid JSON."); }
+      if (orderedJson(storedManifest) !== orderedJson(view.manifest)) {
+        throw new ReferenceScenesHostError("MANIFEST_REPORT_MISMATCH", 200,
+          "The registered continuity manifest disagrees with the host report. Retry the same request to reconcile.");
+      }
       setAnnounce(`Verifying ${view.scenes.length} registered scenes.`);
       const verified: Uint8Array[] = [];
       for (const [index, scene] of (view.scenes as Json[]).entries()) {
@@ -176,9 +226,10 @@ export function ReferenceScenesPanel({ scenes, readContent }: { scenes: Referenc
 
   const regenerate = async (): Promise<void> => {
     if (!run) return;
-    setBusy(true); setFailure(null);
+    setBusy(true); setFailure(null); setProof(null);
     try {
-      const result = await scenes.regenerate(run.runId) as Json;
+      const response = await scenes.regenerate(run.runId);
+      const result = readRegenerationProof(response, run.runId, run.manifest.scenes);
       setProof(result);
       setAnnounce(result.byteIdentical ? "Regeneration is byte-identical to the stored scenes." : "Regeneration DIFFERS from the stored scenes.");
     } catch (error) { fail(error); } finally { setBusy(false); }

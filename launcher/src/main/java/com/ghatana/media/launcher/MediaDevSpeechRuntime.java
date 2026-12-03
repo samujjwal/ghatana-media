@@ -619,24 +619,37 @@ public final class MediaDevSpeechRuntime {
         // retry after success replays that output (also after a restart or after the byte cache evicted it) and a
         // different request under the same requestId is refused. The spool below is only the byte cache that lets a
         // retry after a crash between synthesis and registration register the SAME bytes without synthesizing again.
-        String spoolKey = MediaDevProjectRenderRuntime.sha256Hex(
-                (tenantId + "\u0000" + principalId + "\u0000" + request.requestId()).getBytes(StandardCharsets.UTF_8));
+        String spoolKey = MediaDevSpeechSpool.ownerRequestKey(tenantId, principalId, request.requestId());
         String spoolFingerprint = MediaDevProjectRenderRuntime.sha256Hex((request.voice() + "\u0000" + request.locale()
                 + "\u0000" + request.speakingRate() + "\u0000" + request.text()).getBytes(StandardCharsets.UTF_8));
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.speech.synthesize.v1", request.voice(),
                 request.locale(), request.speakingRate(), request.text());
         return ledger.run(tenantId, principalId, LANE_SYNTHESIZE, request.requestId(), fingerprint,
-                outputs -> {
-                    OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("audio")).findFirst()
-                            .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_SYNTHESIZE));
-                    return reopen(tenantId, principalId, ref.artifactId())
-                            .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
-                            .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_SYNTHESIZE));
-                },
+                outputs -> replaySynthesis(tenantId, principalId, request, outputs),
                 () -> produceSynthesis(tenantId, principalId, request, synthesizer, rights, spoolKey, spoolFingerprint),
                 output -> List.of(new OutputRef("audio", output.artifact().artifactId(),
                         output.artifact().versionId())),
                 () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
+    }
+
+    private SpeechOutput replaySynthesis(String tenantId, String principalId, SynthesizeRequest request,
+                                          List<OutputRef> outputs) {
+        if (outputs.size() != 1 || !"audio".equals(outputs.getFirst().role())) {
+            throw MediaDevRequestLedger.outputUnavailable(LANE_SYNTHESIZE);
+        }
+        OutputRef ref = outputs.getFirst();
+        String textDigest = MediaDevProjectRenderRuntime.sha256Hex(request.text().getBytes(StandardCharsets.UTF_8));
+        return reopen(tenantId, principalId, ref.artifactId())
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref)
+                        && "audio/wav".equals(found.artifact().contentType())
+                        && KIND_SYNTHESIS.equals(found.lineage().get("kind"))
+                        && request.requestId().equals(found.lineage().get("requestId"))
+                        && request.voice().equals(found.lineage().get("voice"))
+                        && request.locale().equals(found.lineage().get("locale"))
+                        && textDigest.equals(found.lineage().get("inputTextSha256"))
+                        && found.lineage().get("speakingRate") instanceof Number rate
+                        && request.speakingRate() == rate.doubleValue())
+                .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_SYNTHESIZE));
     }
 
     private SpeechOutput produceSynthesis(String tenantId, String principalId, SynthesizeRequest request,

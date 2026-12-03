@@ -21,12 +21,12 @@ const statusBody = (over: { ready?: boolean } = {}): unknown => ({
   primitives: ["RECTANGLE", "ELLIPSE", "LINE", "RASTER_ASSET"], easings: ["LINEAR", "EASE_IN", "EASE_OUT", "EASE_IN_OUT"],
   encoder: { codec: "libx264", defaultCrf: 14, minCrf: 10, maxCrf: 30 }, rightsAuthority: { ready: true, scope: "PROCESSING" },
 });
-const artifact = (id: string, c: string, type: string): Record<string, unknown> => ({ artifactId: id, artifactVersionId: `av1_${id}_version_1`,
+const artifact = (id: string, c: string, type: string) => ({ artifactId: id, artifactVersionId: `av1_${id}_version_1`,
   contentType: type, sizeBytes: 5, sha256: hex(c) });
-const renderBody = (replayed = false, frames = 3): unknown => ({
+const renderBody = (replayed = false, frames = 3) => ({
   schema: "media.dev.animation-render.v1", scope: "DEV_ONLY", renderId: "manifest-1", replayed, note: "DEV_ONLY",
   video: artifact("video-1", "b", "video/mp4"), manifestArtifact: artifact("manifest-1", "c", "application/json"),
-  manifest: { profile: { width: 320, height: 180, fpsNumerator: 24, fpsDenominator: 1, frameCount: frames }, frameSetSha256: hex("d"),
+  manifest: { video: artifact("video-1", "b", "video/mp4"), profile: { width: 320, height: 180, fpsNumerator: 24, fpsDenominator: 1, frameCount: frames }, frameSetSha256: hex("d"),
     encoder: { crf: 14, tool: "ffmpeg 7.0.2" }, assets: [],
     verification: { codec: "h264", pixelFormat: "yuv420p", averageFrameRate: "24/1", timeBase: "1/12816", ptsExact: true },
     frames: Array.from({ length: frames }, (_, index) => ({ index, ptsNumerator: String(index), ptsDenominator: "24", ptsTicks: index * 534,
@@ -146,6 +146,29 @@ describe("DevAnimationPanel", () => {
     expect((port.render.mock.calls[2]![0] as { requestId: string }).requestId).toBe("anim-req-2");
   });
 
+  it.each([
+    { artifactId: "other-video" },
+    { artifactVersionId: "av1_other_video" },
+    { sha256: hex("a") },
+  ])("withholds playback when the render and manifest name different videos %j", async (mismatch) => {
+    const body = renderBody();
+    Object.assign(body.manifest.video, mismatch);
+    const requestRender = vi.fn().mockImplementationOnce(() => ok(201, body))
+      .mockImplementationOnce(() => ok(200, renderBody(true)));
+    const readArtifactContent = vi.fn();
+    await mounted(fakePort({ render: requestRender, readArtifactContent }));
+    fireEvent.click(screen.getByRole("button", { name: "Render" }));
+
+    await screen.findByText("OUTCOME_UNKNOWN");
+    expect(document.querySelector("[data-render-result]")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Load the video/u })).toBeNull();
+    expect(readArtifactContent).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Render" }));
+    await screen.findByRole("heading", { name: "Render result" });
+    expect(requestRender.mock.calls[1]![0]).toEqual(requestRender.mock.calls[0]![0]);
+  });
+
   it("reopens a stored render without submitting and rejects mismatched readback", async () => {
     const port = fakePort({ reopen: vi.fn(() => ok(200, renderBody(true))) });
     await mounted(port);
@@ -222,8 +245,9 @@ describe("DevAnimationPanel", () => {
     const bytes = new TextEncoder().encode("12345");
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     const sha = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-    const body = renderBody() as { video: Record<string, unknown> };
+    const body = renderBody();
     body.video = { ...body.video, sha256: sha, artifactVersionId: "av1_video_opaque_version_1" };
+    body.manifest.video = body.video;
     URL.createObjectURL = vi.fn(() => "blob:video") as never;
     URL.revokeObjectURL = vi.fn() as never;
     const port = fakePort({ render: vi.fn(() => ok(201, body)), readArtifactContent: vi.fn(() => Promise.resolve({ status: 200, contentType: "video/mp4", bytes })) });
@@ -254,27 +278,33 @@ describe("DevAnimationPanel", () => {
     expect(document.querySelector("video")).toBeNull();
   });
 
-  it.each([false, true])("downloads the registered frame manifest only after verification (tampered=%s)", async (tampered) => {
-    const bytes = new TextEncoder().encode("[123]");
+  it.each(["matching", "tampered", "contradictory"])("downloads only a matching registered frame manifest (%s)", async (scenario) => {
+    const body = renderBody();
+    const stored = scenario === "contradictory" ? { ...body.manifest, frameSetSha256: hex("a") } : body.manifest;
+    const bytes = new TextEncoder().encode(JSON.stringify(stored));
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     const sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-    const body = renderBody() as { manifestArtifact: Record<string, unknown> };
-    body.manifestArtifact = { ...body.manifestArtifact, artifactVersionId: "av1_manifest_opaque", sha256 };
+    body.manifestArtifact = { ...body.manifestArtifact, artifactVersionId: "av1_manifest_opaque", sizeBytes: bytes.length, sha256 };
     URL.createObjectURL = vi.fn(() => "blob:manifest") as never;
     URL.revokeObjectURL = vi.fn() as never;
     const reader = vi.fn(() => Promise.resolve({ status: 200, contentType: "application/json",
-      bytes: tampered ? new TextEncoder().encode("[456]") : bytes }));
+      bytes: scenario === "tampered" ? bytes.map((value, index) => index === 0 ? 0 : value) : bytes }));
     await mounted(fakePort({ render: vi.fn(() => ok(201, body)), readArtifactContent: reader }));
     fireEvent.click(screen.getByRole("button", { name: "Render" }));
     const load = await screen.findByRole("button", { name: /Load the frame manifest/u });
     expect(screen.queryByRole("link", { name: "Download verified frame manifest" })).toBeNull();
     fireEvent.click(load);
-    await waitFor(() => expect(document.querySelector(`[data-manifest-state=${tampered ? "failed" : "verified"}]`)).toBeTruthy());
+    const matching = scenario === "matching";
+    await waitFor(() => expect(document.querySelector(`[data-manifest-state=${matching ? "verified" : "failed"}]`)).toBeTruthy());
     expect(reader).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       artifactId: "manifest-1", artifactVersionId: "av1_manifest_opaque", sha256,
     }));
     const link = screen.queryByRole("link", { name: "Download verified frame manifest" });
-    expect(link?.getAttribute("download")).toBe(tampered ? undefined : "frame-manifest.json");
+    expect(link?.getAttribute("download")).toBe(matching ? "frame-manifest.json" : undefined);
+    if (scenario === "contradictory") {
+      expect(screen.getByRole("alert").textContent).toContain("MANIFEST_REPORT_MISMATCH");
+      expect(document.querySelector("[data-frame-table]")).toBeNull();
+    }
   });
 
 });

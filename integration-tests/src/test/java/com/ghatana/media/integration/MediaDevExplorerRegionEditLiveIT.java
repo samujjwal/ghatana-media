@@ -197,8 +197,21 @@ class MediaDevExplorerRegionEditLiveIT {
             List<Map<String, Object>> rows = versionRows(tenant, lineageId);
             assertThat(rows).extracting(r -> r.get("kind")).as("the denied edit appended nothing").containsExactly("BASE", "EDIT", "UNDO", "EDIT");
             assertThat(countArtifacts(tenant, principal, "video/mp4")).isEqualTo(videosBefore + 2);
-            StoredArtifact editedRow = storedArtifact(POSTGRES, tenant, principal, last.path("editedArtifactId").asString());
-            byte[] edited = s3Bytes(LOCALSTACK, bucket, editedRow);
+            String editedId = last.path("editedArtifactId").asString();
+            String editedVersion = last.path("editedArtifactVersionId").asString();
+            StoredArtifact editedRow = storedArtifact(POSTGRES, tenant, principal, editedId);
+            assertThat(editedRow.versionId()).isEqualTo(editedVersion);
+            HttpRequest content = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                            + "/dev/v1/artifacts/" + editedId + "/content?versionId=" + editedVersion))
+                    .header("Authorization", "Bearer " + token)
+                    .header("X-Tenant-Id", tenant)
+                    .header("If-Match", "sha256:" + editedRow.sha256())
+                    .timeout(Duration.ofSeconds(20))
+                    .GET().build();
+            HttpResponse<byte[]> download = HttpClient.newHttpClient().send(content, HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(download.statusCode()).isEqualTo(200);
+            byte[] edited = download.body();
+            assertThat(edited).isEqualTo(s3Bytes(LOCALSTACK, bucket, editedRow));
             assertThat(sha256(edited)).isEqualTo(last.path("editedSha256").asString()).isEqualTo(editedRow.sha256());
             assertThat(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, videoId))).as("the original never changed").isEqualTo(video);
             Path editedFile = work.resolve("edited.mp4");

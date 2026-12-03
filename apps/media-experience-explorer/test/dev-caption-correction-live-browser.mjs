@@ -248,6 +248,16 @@ try {
   await openCaption(page, v2);
   await page.locator("#caption-review").filter({ hasText: /Accepted by an assigned reviewer for this exact version/u }).waitFor();
   assert.match(await page.locator("#caption-review").textContent(), /not an approval/u);
+  // A stale observation cannot lend its historical acceptance flag to a current caption read.
+  await page.route(`**/dev/v1/captions/${v2}`, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    assert.equal(body.review.acceptedByAssignedReviewer, true);
+    await route.fulfill({ response, json: { ...body, review: { ...body.review, currentness: "STALE" } } });
+  }, { times: 1 });
+  await openCaption(page, v2);
+  await page.locator("#caption-review").filter({ hasText: /Not accepted for use \(latest decision ACCEPT, stale\)/u }).waitFor();
+  assert.equal(await page.getByLabel("Cue 1 text").inputValue(), humanText2);
   // The earlier version is not accepted: review binds the exact version.
   await openCaption(page, v1);
   assert.match(await page.locator("#caption-review").textContent(), /Not accepted for use/u);

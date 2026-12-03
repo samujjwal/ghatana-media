@@ -33,9 +33,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
@@ -57,8 +57,8 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * <p>Probing is bounded: the observation is cached for a short TTL, one refresh runs at a time (callers during a
- * refresh wait for it and share its result), probes run on a pool capped at {@code maxConcurrentProbes} and each probe
- * has a hard deadline after which that provider is reported UNAVAILABLE with {@code PROBE_TIMEOUT}.
+ * refresh wait for it and share its result), and probes run on a pool capped at {@code maxConcurrentProbes}.
+ * Each refresh has one deadline. Providers still outstanding at that deadline are UNAVAILABLE with {@code PROBE_TIMEOUT}.
  * {@code productionEligible} is always false: this catalog never asserts production eligibility. The view contains no
  * filesystem path, endpoint or token; production-like profiles additionally omit device names and runtime versions.</p>
  */
@@ -136,7 +136,7 @@ final class MediaDevProviderCatalog {
     private final Clock clock;
     private final boolean detailed;
     private final Consumer<Entry> onObservation;
-    private final ExecutorService pool;
+    private final ThreadPoolExecutor pool;
     private final ReentrantLock refreshLock = new ReentrantLock();
     private final Duration probeDeadline;
     private volatile Snapshot snapshot;
@@ -154,11 +154,12 @@ final class MediaDevProviderCatalog {
         this.detailed = !productionLike;
         this.probeDeadline = Objects.requireNonNull(probeDeadline, "probeDeadline");
         this.onObservation = onObservation == null ? entry -> { } : onObservation;
-        this.pool = Executors.newFixedThreadPool(maxConcurrentProbes, runnable -> {
-            Thread thread = new Thread(runnable, "media-dev-provider-probe");
-            thread.setDaemon(true);
-            return thread;
-        });
+        this.pool = new ThreadPoolExecutor(maxConcurrentProbes, maxConcurrentProbes, 0, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(), runnable -> {
+                    Thread thread = new Thread(runnable, "media-dev-provider-probe");
+                    thread.setDaemon(true);
+                    return thread;
+                });
     }
 
     /** Number of completed refreshes; a test and operations aid for the bounded-probing contract. */
@@ -166,13 +167,13 @@ final class MediaDevProviderCatalog {
 
     /**
      * The catalog view. A cached observation younger than the TTL is returned as is; otherwise exactly one caller
-     * refreshes and the others wait for that refresh and reuse it. If the refresh does not finish in time the stale
-     * view is returned with {@code stale=true}; with no previous view the call is refused as busy.
+     * refreshes and the others wait for that refresh and reuse it. A caller that cannot obtain a current observation
+     * gets the typed busy response.
      */
     Map<String, Object> view() {
         Snapshot current = snapshot;
         if (current == null || expired(current)) {
-            current = refresh(current);
+            current = refresh();
         }
         return render(current);
     }
@@ -181,7 +182,7 @@ final class MediaDevProviderCatalog {
         return System.nanoTime() - value.takenNanos() >= ttl.toNanos();
     }
 
-    private Snapshot refresh(Snapshot previous) {
+    private Snapshot refresh() {
         boolean locked;
         try {
             locked = refreshLock.tryLock(probeDeadline.toMillis() * 2 + 1_000, TimeUnit.MILLISECONDS);
@@ -189,22 +190,20 @@ final class MediaDevProviderCatalog {
             Thread.currentThread().interrupt();
             locked = false;
         }
-        if (!locked) {
-            if (previous != null) return previous;
-            throw new CatalogBusyException();
-        }
+        if (!locked) throw new CatalogBusyException();
+        List<Future<Entry>> futures = new ArrayList<>();
         try {
             Snapshot again = snapshot;
             if (again != null && !expired(again)) return again; // another caller refreshed while this one waited
             Instant checkedAt = clock.instant();
-            List<Future<Entry>> futures = new ArrayList<>();
-            for (Probe probe : probes) futures.add(pool.submit(() -> probeOne(probe, checkedAt)));
+            long deadline = System.nanoTime() + probeDeadline.toNanos();
+            for (Probe probe : probes) futures.add(pool.submit(() -> probeOne(probe, checkedAt, deadline)));
             List<Entry> entries = new ArrayList<>();
             for (int i = 0; i < probes.size(); i++) {
                 Probe probe = probes.get(i);
                 Entry entry;
                 try {
-                    entry = futures.get(i).get(probeDeadline.toMillis(), TimeUnit.MILLISECONDS);
+                    entry = futures.get(i).get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
                 } catch (TimeoutException late) {
                     futures.get(i).cancel(true);
                     entry = new Entry(probe.provider(), probe.kind(),
@@ -214,8 +213,7 @@ final class MediaDevProviderCatalog {
                             Observation.of(State.UNAVAILABLE, "PROBE_FAILED"), checkedAt, 0);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                    entry = new Entry(probe.provider(), probe.kind(),
-                            Observation.of(State.UNAVAILABLE, "PROBE_INTERRUPTED"), checkedAt, 0);
+                    throw new CatalogBusyException();
                 }
                 entries.add(entry);
             }
@@ -227,23 +225,30 @@ final class MediaDevProviderCatalog {
             }
             return fresh;
         } finally {
+            futures.forEach(future -> future.cancel(true));
+            pool.purge();
             refreshLock.unlock();
         }
     }
 
-    private Entry probeOne(Probe probe, Instant checkedAt) {
+    private Entry probeOne(Probe probe, Instant checkedAt, long deadline) {
         long started = System.nanoTime();
+        if (started - deadline >= 0) {
+            return new Entry(probe.provider(), probe.kind(), Observation.of(State.UNAVAILABLE, "PROBE_TIMEOUT"),
+                    checkedAt, 0);
+        }
         Observation observation;
         try {
             observation = probe.observe();
         } catch (RuntimeException failure) {
             observation = Observation.of(State.UNAVAILABLE, "PROBE_FAILED");
         }
+        if (System.nanoTime() - deadline >= 0) observation = Observation.of(State.UNAVAILABLE, "PROBE_TIMEOUT");
         return new Entry(probe.provider(), probe.kind(), observation, checkedAt,
                 (System.nanoTime() - started) / 1_000_000);
     }
 
-    /** Typed refusal when no observation exists and a refresh could not start in time. */
+    /** Typed refusal when a caller cannot obtain a current observation within its wait budget. */
     static final class CatalogBusyException extends RuntimeException {
         CatalogBusyException() { super("the provider catalog is being refreshed; retry shortly", null, false, false); }
     }
@@ -499,6 +504,10 @@ final class MediaDevProviderCatalog {
                 return identity.build(worker.running() ? State.DEGRADED : State.UNAVAILABLE,
                         worker.running() ? "WORKER_HEALTH_UNREACHABLE" : "WORKER_NOT_RUNNING", "");
             }
+            return observeHealth(identity, health, elapsed);
+        }
+
+        static Observation observeHealth(Observation.Builder identity, String health, long elapsed) {
             Map<String, Object> body;
             try {
                 body = JSON.readValue(health, new TypeReference<Map<String, Object>>() { });
@@ -511,6 +520,11 @@ final class MediaDevProviderCatalog {
                 identity.voices = Set.of();
                 return identity.build(State.WITHDRAWN, "WORKER_REFUSED", String.valueOf(body.getOrDefault("reason", "")));
             }
+            if (!Boolean.TRUE.equals(body.get("verified"))
+                    || !matchesVoiceInventory(identity.voices, body.get("voices"))) {
+                identity.voices = Set.of();
+                return identity.build(State.NOT_ADMITTED, "WORKER_INVENTORY_NOT_VERIFIED", "");
+            }
             String reported = String.valueOf(body.getOrDefault("device", "unknown"));
             String name = String.valueOf(body.getOrDefault("cudaDevice", ""));
             identity.device = device(reported.startsWith("cuda") ? "GPU" : "cpu".equals(reported) ? "CPU" : "UNKNOWN",
@@ -519,6 +533,17 @@ final class MediaDevProviderCatalog {
             if (body.get("deviceNote") != null) identity.extras.put("deviceNote", String.valueOf(body.get("deviceNote")));
             return identity.build(elapsed > SLOW_PROBE.toMillis() ? State.DEGRADED : State.READY,
                     elapsed > SLOW_PROBE.toMillis() ? "PROBE_SLOW" : "VERIFIED_AND_PROBED", "");
+        }
+
+        private static boolean matchesVoiceInventory(Set<String> expected, Object inventory) {
+            if (expected.isEmpty() || !(inventory instanceof List<?> voices) || voices.size() != expected.size()) {
+                return false;
+            }
+            Set<String> observed = new TreeSet<>();
+            for (Object entry : voices) {
+                if (!(entry instanceof String voice) || !observed.add(voice)) return false;
+            }
+            return observed.equals(expected);
         }
     }
 
@@ -625,7 +650,8 @@ final class MediaDevProviderCatalog {
             long elapsed = (System.nanoTime() - started) / 1_000_000;
             var ffmpegVersion = FFMPEG_VERSION.matcher(ffmpegText.lines().findFirst().orElse(""));
             var ffprobeVersion = FFMPEG_VERSION.matcher(ffprobeText.lines().findFirst().orElse(""));
-            if (!ffmpegVersion.find() || !ffprobeVersion.find()) {
+            if (!ffmpegVersion.find() || !"ffmpeg".equals(ffmpegVersion.group(1))
+                    || !ffprobeVersion.find() || !"ffprobe".equals(ffprobeVersion.group(1))) {
                 return Observation.of(State.UNAVAILABLE, "TOOL_OUTPUT_UNRECOGNIZED");
             }
             identity.modelId = "ffmpeg-toolchain";

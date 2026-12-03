@@ -57,6 +57,7 @@ test("the live page is accessible, strict-CSP clean and never stores the token",
   assert.doesNotMatch(script, /localStorage|sessionStorage|indexedDB|document\.cookie/u, "the token stays in page memory");
   assert.doesNotMatch(script, /getUserMedia/u, "no microphone is opened by this page");
   assert.match(script, /credentials: "omit"/u);
-  assert.match(script, /bearerToken = null/u);
+  assert.match(script, /connection\?\.controller\.abort\(\)/u);
+  assert.match(script, /connection = null/u);
   assert.match(await read("src/dev-live-capture-worklet.js"), /registerProcessor\("live-capture"/u);
 });

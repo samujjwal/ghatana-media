@@ -9,6 +9,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.JsonNode;
 
+import java.math.BigDecimal;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -25,6 +26,7 @@ import static com.ghatana.media.integration.MediaDevCompositeSupport.*;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.JSON;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.storedArtifact;
 import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.ffmpeg;
+import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.ffprobe;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.sha256;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
@@ -80,11 +82,20 @@ class MediaDevMultitrackCompositeIT {
                         assertThat(Double.parseDouble(stream.path("duration").asString())).isBetween(3.95, 4.05);
                     }
                     case "subtitle" -> { subtitle++; assertThat(stream.path("codec_name").asString()).isEqualTo("mov_text"); }
-                    default -> { }
+                    default -> throw new AssertionError("An unplanned stream was multiplexed into the master: " + stream);
                 }
             }
             assertThat(new int[] {video, audio, subtitle}).containsExactly(1, 1, 1);
             assertThat(Double.parseDouble(probe.path("format").path("duration").asString())).isBetween(3.99, 4.05);
+            JsonNode presentedFrames = JSON.readTree(run(ffprobe(), "-v", "error", "-select_streams", "v:0",
+                    "-show_frames", "-show_entries", "frame=best_effort_timestamp_time", "-of", "json",
+                    mp4.toString())).path("frames");
+            assertThat(presentedFrames).hasSize(100);
+            for (int i = 0; i < presentedFrames.size(); i++) {
+                assertThat(new BigDecimal(presentedFrames.get(i).path("best_effort_timestamp_time").asString()))
+                        .as("presentation time for frame %d", i)
+                        .isEqualByComparingTo(BigDecimal.valueOf(i * 40L, 3));
+            }
 
             // each clip's content at its timeline position (the 30 fps 640x360 source conformed with letterbox bars)
             int[][] expected = {{5, 0, 255, 0}, {24, 0, 255, 0}, {25, 0, 0, 255}, {49, 0, 0, 255}, {50, 255, 255, 255},
@@ -130,22 +141,52 @@ class MediaDevMultitrackCompositeIT {
             JsonNode reopened = host.ownerGet("/dev/v1/composite-renders/" + renderId, 200);
             assertThat(reopened.path("artifact").path("sha256").asString()).isEqualTo(body.path("artifact").path("sha256").asString());
             assertThat(reopened.path("lineage").path("sources")).hasSize(6);
+            assertThat(reopened.path("artifact")).isEqualTo(body.path("artifact"));
+            assertThat(host.artifactBytes(renderId)).isEqualTo(bytes);
             assertThat(host.owner("POST", "/dev/v1/composite-renders", request(placed, "j18-main", "BOTH")).statusCode()).isEqualTo(200);
             assertThat(host.renderRows("j18-main")).isEqualTo(1);
             assertThat(host.other("GET", "/dev/v1/composite-renders/" + renderId, null).statusCode()).isEqualTo(404);
             assertThat(host.foreignTenant("GET", "/dev/v1/composite-renders/" + renderId, null).statusCode()).isEqualTo(404);
 
+            // A distinct grade produces different registered bytes and affects the program before the overlay.
+            Map<String, Object> gradedRequest = request(placed, "j18-graded", "BOTH");
+            gradedRequest.put("color", Map.of("brightness", 0.2));
+            JsonNode graded = host.ownerPost("/dev/v1/composite-renders", gradedRequest, 201);
+            String gradedId = graded.path("renderId").asString();
+            assertThat(gradedId).isNotEqualTo(renderId);
+            byte[] gradedBytes = host.artifactBytes(gradedId);
+            assertThat(sha256(gradedBytes)).isEqualTo(graded.path("artifact").path("sha256").asString())
+                    .isNotEqualTo(sha256(bytes));
+            Path gradedMp4 = host.work.resolve("graded-master.mp4");
+            Files.write(gradedMp4, gradedBytes);
+            var gradedFrame = frame(gradedMp4, 99);
+            int gradedBlack = gradedFrame.getRGB(250, 60);
+            assertThat((gradedBlack >>> 16) & 255).as("the brightness grade lifts the black program frame")
+                    .isGreaterThan(20);
+            assertThat(nearly(gradedFrame, 30, 110, 255, 0, 255)).as("graphics are composited after the grade").isTrue();
+
             // erasure follows sources[]: erasing the narration erases the finished master
             JsonNode plan = host.ownerGet("/dev/v1/erasure-plans/" + placed.narration(), 200);
             Map<String, String> kinds = new java.util.TreeMap<>();
             for (JsonNode node : plan.path("artifacts")) kinds.put(node.path("artifactId").asString(), node.path("kind").asString());
-            assertThat(kinds).containsEntry(renderId, "RENDER");
+            assertThat(kinds).containsEntry(renderId, "RENDER").containsEntry(gradedId, "RENDER");
             HttpResponse<String> erased = host.owner("POST", "/dev/v1/erasures", Map.of("erasureId", "j18-erase-" + host.run,
                     "artifactId", placed.narration(), "confirm", true));
             assertThat(erased.statusCode()).as(erased.body()).isEqualTo(201);
             assertThat(host.owner("GET", "/dev/v1/composite-renders/" + renderId, null).statusCode()).as("the master went with its source")
                     .isEqualTo(404);
             assertThat(host.renderRows("j18-main")).isZero();
+            host.restart();
+            for (String requestId : List.of("j18-main", "j18-after-erasure")) {
+                HttpResponse<String> erasedSource = host.owner("POST", "/dev/v1/composite-renders",
+                        request(placed, requestId, "BOTH"));
+                assertThat(erasedSource.statusCode()).as(erasedSource.body()).isEqualTo(404);
+                assertThat(JSON.readTree(erasedSource.body()).path("error").path("code").asString())
+                        .isEqualTo("SOURCE_VERSION_NOT_FOUND");
+                assertThat(host.renderRows(requestId)).isZero();
+            }
+            assertThat(host.owner("GET", "/dev/v1/composite-renders/" + gradedId, null).statusCode()).isEqualTo(404);
+            assertThat(host.artifactBytes(placed.a())).isEqualTo(media.videoA());
             host.passed = true;
         }
     }

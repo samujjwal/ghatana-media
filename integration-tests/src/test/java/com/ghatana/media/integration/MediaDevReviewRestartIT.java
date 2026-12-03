@@ -32,7 +32,6 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.DriverManager;
 import java.time.Duration;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -100,11 +99,14 @@ class MediaDevReviewRestartIT {
             String head = createdBody.path("initialRevision").path("revisionId").asString();
             HttpResponse<String> timeline = send(port, tenant, token, "POST",
                     "/dev/v1/projects/" + projectId + "/timelines",
-                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", head, "timelineId", "timeline-main")));
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", head, "timelineId", "timeline-main",
+                            "requestId", "review-timeline-" + run)));
+            assertThat(timeline.statusCode()).as(timeline.body()).isEqualTo(201);
             head = JSON.readTree(timeline.body()).path("revision").path("revisionId").asString();
             String editPath = "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits";
             HttpResponse<String> edited = send(port, tenant, token, "POST", editPath, JSON.writeValueAsString(Map.of(
-                    "expectedHeadRevisionId", head, "edits", List.of(
+                    "expectedHeadRevisionId", head, "requestId", "review-timeline-initial-edit-" + run,
+                    "edits", List.of(
                             Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                             Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main",
                                     "trackKind", "VIDEO", "order", 0),
@@ -170,7 +172,8 @@ class MediaDevReviewRestartIT {
 
             // A material project edit: the head moves, so the ACCEPT on the earlier revision must go stale.
             HttpResponse<String> changed = send(port, tenant, token, "POST", editPath, JSON.writeValueAsString(Map.of(
-                    "expectedHeadRevisionId", revisionId, "edits", List.of(
+                    "expectedHeadRevisionId", revisionId, "requestId", "review-timeline-successor-edit-" + run,
+                    "edits", List.of(
                             Map.of("type", "addScene", "sceneId", "scene-two", "order", 1)))));
             assertThat(changed.statusCode()).as(changed.body()).isEqualTo(201);
 
@@ -327,36 +330,8 @@ class MediaDevReviewRestartIT {
     }
 
     private static Map<String, String> environment(String bucket, int port, String schema) {
-        Map<String, String> env = new HashMap<>();
-        env.put("MEDIA_RUNTIME_ENABLED", "true");
-        env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
-        env.put("MEDIA_PROFILE", "dev");
-        env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
+        Map<String, String> env = MediaDevLiveFixtures.environment(POSTGRES, LOCALSTACK, bucket, port, schema);
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
-        env.put("MEDIA_HTTP_PORT", Integer.toString(port));
-        env.put("MEDIA_LOCAL_PROVIDER_ENABLED", "true");
-        env.put("MEDIA_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
-        env.put("MEDIA_POSTGRES_USER", POSTGRES.getUsername());
-        env.put("MEDIA_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_LAUNCHER_DB_PASSWORD");
-        env.put("MEDIA_LAUNCHER_DB_PASSWORD", POSTGRES.getPassword());
-        env.put("MEDIA_POSTGRES_DRIVER", "org.postgresql.Driver");
-        env.put("MEDIA_POSTGRES_POOL_SIZE", "4");
-        env.put("MEDIA_S3_BUCKET", bucket);
-        env.put("MEDIA_S3_ENDPOINT", LOCALSTACK.getEndpointOverride(S3).toString());
-        env.put("MEDIA_S3_REGION", LOCALSTACK.getRegion());
-        env.put("MEDIA_S3_PATH_STYLE", "true");
-        env.put("MEDIA_S3_REQUEST_CHECKSUM_CALCULATION", "WHEN_REQUIRED");
-        env.put("MEDIA_S3_ACCESS_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_ACCESS");
-        env.put("MEDIA_S3_SECRET_KEY_REFERENCE", "secret:env:MEDIA_LAUNCHER_SECRET");
-        env.put("MEDIA_LAUNCHER_ACCESS", LOCALSTACK.getAccessKey());
-        env.put("MEDIA_LAUNCHER_SECRET", LOCALSTACK.getSecretKey());
-        env.put("MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true");
-        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
-        env.put("MEDIA_PROJECT_TIMELINE_SCHEMA", schema);
-        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername());
-        env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE",
-                "secret:env:MEDIA_PROJECT_TIMELINE_DB_PASSWORD");
-        env.put("MEDIA_PROJECT_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
         env.put("MEDIA_DEV_REVIEW_ENABLED", "true");
         return env;
     }

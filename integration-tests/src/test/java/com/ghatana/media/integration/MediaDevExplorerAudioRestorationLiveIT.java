@@ -102,10 +102,13 @@ class MediaDevExplorerAudioRestorationLiveIT {
             String sourceId = upload(port, tenant, principal, token, "j07-ui-degraded-" + run, "degraded.wav", "audio/wav", degradedBytes);
             var sourceArtifact = storedArtifact(POSTGRES, tenant, principal, sourceId);
             String sourceVersion = sourceArtifact.versionId();
+            Map<String, String> attestations = new HashMap<>();
             for (String[] target : new String[][] {{sourceId, sourceVersion}, {cleanId, cleanVersion}}) {
-                post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", target[0], "artifactVersionId", target[1],
-                        "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
-                        "basis", "TEST: synthetic Kokoro clip and its test-generated degradation; no real person or rights"), 201);
+                JsonNode attestation = post(port, tenant, token, "/dev/v1/rights/attestations",
+                        Map.of("artifactId", target[0], "artifactVersionId", target[1],
+                                "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
+                                "basis", "TEST: synthetic Kokoro clip and its test-generated degradation; no real person or rights"), 201);
+                attestations.put(target[0], attestation.path("attestationId").asString());
             }
 
             Path repoRoot = findMediaRepoRoot();
@@ -193,6 +196,20 @@ class MediaDevExplorerAudioRestorationLiveIT {
             assertArtifactReadback(tenant, principal, bucket, cleanId, cleanArtifact, cleanBytes);
             assertArtifactReadback(tenant, principal, bucket, restoredId, restoredArtifact, restoredBytes);
             assertThat(countArtifacts(POSTGRES, tenant, principal, "audio/wav")).as("clean + source + one restoration").isEqualTo(3);
+            String comparisonRequest = event.path("comparisonRequest").toString();
+            String submitPath = "/dev/v1/audio/comparisons";
+            var allowedReplay = send(port, tenant, token, "POST", submitPath, comparisonRequest);
+            assertThat(allowedReplay.statusCode()).as(allowedReplay.body()).isEqualTo(200);
+            assertThat(JSON.readTree(allowedReplay.body()).path("artifact")).isEqualTo(comparison.path("artifact"));
+            int reportsBefore = countArtifacts(POSTGRES, tenant, principal, "application/json");
+            assertThat(attestations.get(sourceId)).isNotBlank();
+            post(port, tenant, token, "/dev/v1/rights/attestations/" + attestations.get(sourceId) + "/revoke",
+                    Map.of("reason", "TEST: revoke processing rights before replaying the exact A/B request"), 200);
+            var deniedReplay = send(port, tenant, token, "POST", submitPath, comparisonRequest);
+            assertThat(deniedReplay.statusCode()).as(deniedReplay.body()).isEqualTo(403);
+            assertThat(JSON.readTree(deniedReplay.body()).path("error").path("code").asString())
+                    .isEqualTo("RIGHTS_DECISION_REVOKED");
+            assertThat(countArtifacts(POSTGRES, tenant, principal, "application/json")).isEqualTo(reportsBefore);
             browser = null;
             passed = true;
         } finally {

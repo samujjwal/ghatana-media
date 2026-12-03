@@ -881,6 +881,9 @@ public final class MediaRuntimeContracts {
             Map<String, Object> plan) {
         public static final String SPEC_VERSION = "media.multimodal-operation-spec.v1";
         public static final String PARAMETERS_KEY = "multimodalOperation";
+        public static final String LOCAL_DELEGATING_PROVIDER_ID = "media-multimodal-delegating";
+        public static final String SOURCE_GROUNDED_OPERATION_REF =
+                "media.operation.capability.media-multimodal-observe-source-grounded";
         public static final int MAX_CHILDREN = 8;
         private static final int MAX_SERIALIZED_CHILD_PARAMETERS = 8_192;
         private static final int MAX_SERIALIZED_PLAN = 8_192;
@@ -896,8 +899,7 @@ public final class MediaRuntimeContracts {
                 "media.multimodal.associate.speaker-face",
                         "media.operation.capability.media-multimodal-associate-speaker-face",
                 "media.multimodal.relate.scene-audio", "media.operation.capability.media-multimodal-relate-scene-audio",
-                "media.multimodal.observe.source-grounded",
-                        "media.operation.capability.media-multimodal-observe-source-grounded");
+                "media.multimodal.observe.source-grounded", SOURCE_GROUNDED_OPERATION_REF);
         private static final java.util.Set<JobType> ADMITTED_CHILD_JOB_TYPES =
                 java.util.Set.of(JobType.SPEECH_TO_TEXT, JobType.VISION);
 
@@ -2006,7 +2008,12 @@ public final class MediaRuntimeContracts {
             return CancellationOutcome.UNSUPPORTED;
         }
 
-        /** Explicit parent-request cascade; cleanup stop signals must use {@link #cancelChild(String)}. */
+        /** Exact orchestration cleanup; carries no canonical cancellation-request identity or finality proof. */
+        default CancellationOutcome cancelChild(ChildCleanupContext cleanup) {
+            return cancelChild(cleanup.childJobId());
+        }
+
+        /** Explicit parent-request cascade with its separately committed request identity. */
         default CancellationOutcome cancelChild(String jobId, ParentCancellationContext parentRequest) {
             return cancelChild(jobId);
         }
@@ -2014,6 +2021,28 @@ public final class MediaRuntimeContracts {
         /** Reconstructs the durable multimodal operation spec for the parent job. */
         default Optional<MultimodalOperationSnapshot> operationSnapshot(String jobId) {
             return Optional.empty();
+        }
+    }
+
+    public enum ChildCleanupTrigger { TIMEOUT, PARTIAL_FANOUT, AMBIGUOUS_SUBMISSION, AMBIGUOUS_READBACK,
+        PARENT_STOP_SIGNAL, SCHEDULER_UNAVAILABLE }
+
+    /** The observed orchestration trigger and exact child identity; an attempt is absent on legacy in-process calls. */
+    public record ChildCleanupContext(ChildCleanupTrigger trigger, String parentRequestId,
+            ProviderAttemptContext parentAttempt, String childJobId, String childRequestId, String childFingerprint,
+            String triggerChildRequestId) {
+        public static final String NO_DISPATCH_RESULT_KEY = "multimodalCleanupNoDispatch";
+
+        public ChildCleanupContext {
+            java.util.Objects.requireNonNull(trigger, "trigger");
+            parentRequestId = required(parentRequestId, "parentRequestId");
+            childJobId = required(childJobId, "childJobId");
+            childRequestId = required(childRequestId, "childRequestId");
+            childFingerprint = required(childFingerprint, "childFingerprint");
+            triggerChildRequestId = optional(triggerChildRequestId);
+            if (parentAttempt != null && !parentRequestId.equals(parentAttempt.requestId())) {
+                throw new IllegalArgumentException("cleanup parent request does not match the provider attempt");
+            }
         }
     }
 
@@ -2817,11 +2846,32 @@ public final class MediaRuntimeContracts {
         }
     }
 
+    /** Exact consent-backed pair publication refused at the artifact owner's commit boundary. */
+    public static final class LiveOutputConsentRefusedException extends RuntimeException {
+        public LiveOutputConsentRefusedException() { super("Live-session consent is no longer current at publication"); }
+    }
+
     public interface MediaArtifactStore extends AutoCloseable {
         String storeId();
+
+        default MediaRecorderCreditRegistration.Receipt registerRecorderCredit(
+                MediaRecorderCreditRegistration.Request request, byte[] png,
+                MediaRecorderCreditRegistration.Authority authority) {
+            throw new UnsupportedOperationException("Exact recorder credit registration is unavailable");
+        }
+
+        default Optional<MediaRecorderCreditRegistration.Receipt> findRecorderCreditRegistration(
+                MediaRecorderCreditRegistration.Request request, MediaRecorderCreditRegistration.Authority authority) {
+            throw new UnsupportedOperationException("Exact recorder credit registration readback is unavailable");
+        }
         UploadSession begin(UploadRequest request, String idempotencyKey);
         default UploadBeginResult beginWithDisposition(UploadRequest request, String idempotencyKey) {
             throw new UnsupportedOperationException("Atomic upload begin disposition is not supported by this store");
+        }
+        /** Trusted runtime registration of one exact provider attempt's immutable delivery package. */
+        default UploadBeginResult beginDeliveryPackage(
+                UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {
+            throw new UnsupportedOperationException("Attempt-scoped delivery package registration is not supported");
         }
         /** Creates the upload and its native upload-started intent together; a replay emits no new intent. */
         default UploadBeginResult beginWithLifecycleIntent(
@@ -2854,6 +2904,19 @@ public final class MediaRuntimeContracts {
             return append(tenantId, principalId, uploadId, chunkIndex, bytes);
         }
         MediaArtifact complete(String tenantId, String principalId, String uploadId);
+        /** DEV_ONLY. Starts an output that can only be published through paired live-session completion. */
+        default UploadBeginResult beginLiveSessionOutput(
+                UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {
+            throw new UnsupportedOperationException("Private live-session output staging is unavailable");
+        }
+
+        /** DEV_ONLY. Publishes the WAV and its index together after checking the exact durable consent under lock. */
+        default List<MediaArtifact> completeLiveSessionOutputs(
+                String principalId, String sessionId, String wavUploadId, String indexUploadId,
+                MediaRightsConsentContracts.ResolutionRequest consent, List<String> attestationIds) {
+            throw new UnsupportedOperationException("Atomic consent-bound live output completion is unavailable");
+        }
+
         default UploadCompletionResult completeWithDisposition(String tenantId, String principalId, String uploadId) {
             throw new UnsupportedOperationException("Atomic upload completion disposition is not supported by this store");
         }
@@ -3066,6 +3129,12 @@ public final class MediaRuntimeContracts {
                 MediaLifecycleEvent acceptedEvent) {
             throw new UnsupportedOperationException("durable transcode submission snapshot persistence is not supported");
         }
+        /** Atomically reserves the first canonical attempt with typed transcode acceptance, without a worker lease. */
+        default ProcessingJob createTranscodeJob(
+                ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
+                MediaTranscodeSubmissionSnapshot.ReservationFacts reservation, MediaLifecycleEvent acceptedEvent) {
+            throw new UnsupportedOperationException("durable transcode pre-worker reservation is not supported");
+        }
         /** Reads an accepted snapshot from the internal job owner. Legacy transcode jobs have no snapshot. */
         default Optional<MediaTranscodeSubmissionSnapshot> findTranscodeSubmissionSnapshot(String tenantId, String jobId) {
             return Optional.empty();
@@ -3139,6 +3208,20 @@ public final class MediaRuntimeContracts {
                 ProcessingJob accepted, ProcessingJob running, JobLease lease,
                 int attemptNumber, String requestFingerprint) {
             throw new UnsupportedOperationException("atomic running transition and attempt creation is not supported");
+        }
+        /** Activates or reclaims the same typed transcode attempt. The host supplies current owner decisions. */
+        default JobLease activateTranscodeReservation(
+                ProcessingJob expected, MediaTranscodeSubmissionSnapshot snapshot,
+                MediaTranscodeSubmissionSnapshot.ReservationFacts reservation,
+                MediaTranscodeSubmissionSnapshot.DispatchAuthority authority, String ownerId, Instant expiresAt) {
+            throw new UnsupportedOperationException("typed transcode reservation activation is not supported");
+        }
+        /** Records the one durable pre-effect marker. A retry cannot acquire permission to cross the provider boundary. */
+        default void markTranscodeEffectStarted(
+                ProcessingJob running, MediaTranscodeSubmissionSnapshot snapshot,
+                MediaTranscodeSubmissionSnapshot.ReservationFacts reservation,
+                MediaTranscodeSubmissionSnapshot.DispatchAuthority authority, JobLease lease) {
+            throw new UnsupportedOperationException("typed transcode effect marker is not supported");
         }
         /**
          * Atomically records the canonical local-render attempt and its stable output slot before mux dispatch.
@@ -3263,6 +3346,22 @@ public final class MediaRuntimeContracts {
                 MediaLifecycleEvent lifecycleEvent) {
             throw new UnsupportedOperationException("pre-dispatch finality is not supported");
         }
+        /** Atomically fails an ACCEPTED job only if no lease has ever been issued and no attempt exists. */
+        default ProcessingJob failUnclaimedJob(ProcessingJob expected, ProcessingJob failed) {
+            throw new UnsupportedOperationException("guarded pre-claim failure is not supported");
+        }
+        /** Atomically cancels an exact, never-claimed child. Empty conveys no owner no-dispatch proof. */
+        default Optional<ProcessingJob> cancelUnclaimedMultimodalChild(ProcessingJob child,
+                                                                      ChildCleanupContext cleanup) {
+            return Optional.empty();
+        }
+
+        /** Owner-only recovery of a local single-child operation with exact durable proof of no child dispatch. */
+        default boolean reconcileExpiredSingleChildNoDispatch(ProcessingJob parent, ProcessingJob failed,
+                                                               ProcessingJob child, MediaLifecycleEvent event) {
+            return false;
+        }
+
         default ProcessingJob reconcileExpired(
                 ProcessingJob expected, ProcessingJob terminal, MediaLifecycleEvent lifecycleEvent) {
             return update(expected, terminal);
@@ -3365,6 +3464,11 @@ public final class MediaRuntimeContracts {
         }
         /** Whether this store atomically persists the stream-open event with session creation. */
         default boolean supportsAtomicStreamOpenedLifecycleEvent() { return false; }
+        /**
+         * Claims the only provider close dispatch for this exact session snapshot.
+         * Durable implementations must keep the claim across process restarts, including when the outcome is unknown.
+         */
+        default boolean reserveProviderClose(StreamSession expected) { return !durable(); }
         /** Whether this store atomically persists the stream-close intent with the CLOSED transition. */
         default boolean supportsAtomicStreamClosedLifecycleEvent() { return false; }
         /** Commits the CLOSED transition and its native intent together when supported. */

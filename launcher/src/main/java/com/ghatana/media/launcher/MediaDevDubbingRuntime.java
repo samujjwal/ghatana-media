@@ -420,11 +420,19 @@ final class MediaDevDubbingRuntime {
     // ---- readback ----
 
     private Dub replay(String tenantId, String principalId, List<OutputRef> outputs) {
+        if (outputs.size() != 3) throw MediaDevRequestLedger.outputUnavailable(LANE_DUB);
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("timing")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_DUB));
         return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> MediaDevRequestLedger.matchesOutput(found.timing().artifact(), ref))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.timing().artifact(), ref)
+                        && matchesRole(outputs, "audio", found.audio().artifact())
+                        && matchesRole(outputs, "captions", found.captions().artifact()))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_DUB));
+    }
+
+    private static boolean matchesRole(List<OutputRef> outputs, String role, MediaArtifact artifact) {
+        return outputs.stream().anyMatch(ref -> role.equals(ref.role())
+                && MediaDevRequestLedger.matchesOutput(artifact, ref));
     }
 
     /** Reopens a dub from its timing artifact id: the siblings are named by the timing lineage. */
@@ -432,10 +440,12 @@ final class MediaDevDubbingRuntime {
         Optional<MediaDevDubSupport.Output> timing = support.reopen(tenantId, principalId, timingArtifactId, "dubSchema",
                 SCHEMA, LINEAGE_KEYS).filter(output -> KIND_TIMING.equals(output.lineage().get("kind")));
         if (timing.isEmpty()) return Optional.empty();
-        Map<?, ?> siblings = (Map<?, ?>) timing.get().lineage().get("siblings");
-        if (siblings == null) return Optional.empty();
-        Optional<MediaDevDubSupport.Output> audio = sibling(tenantId, principalId, siblings.get("audio"));
-        Optional<MediaDevDubSupport.Output> captions = sibling(tenantId, principalId, siblings.get("captions"));
+        Map<String, Object> lineage = timing.get().lineage();
+        if (!(lineage.get("siblings") instanceof Map<?, ?> siblings)) return Optional.empty();
+        Optional<MediaDevDubSupport.Output> audio =
+                sibling(tenantId, principalId, siblings.get("audio"), KIND_AUDIO, lineage);
+        Optional<MediaDevDubSupport.Output> captions =
+                sibling(tenantId, principalId, siblings.get("captions"), KIND_CAPTIONS, lineage);
         if (audio.isEmpty() || captions.isEmpty()) return Optional.empty();
         JsonNode document = support.readDocument(tenantId, principalId, timing.get().artifact());
         Map<String, Object> asMap = MediaDevDubSupport.JSON.convertValue(document,
@@ -443,10 +453,18 @@ final class MediaDevDubbingRuntime {
         return Optional.of(new Dub(audio.get(), captions.get(), timing.get(), asMap));
     }
 
-    private Optional<MediaDevDubSupport.Output> sibling(String tenantId, String principalId, Object ref) {
+    private Optional<MediaDevDubSupport.Output> sibling(
+            String tenantId, String principalId, Object ref, String kind, Map<String, Object> timingLineage) {
         if (!(ref instanceof Map<?, ?> map) || !(map.get("artifactId") instanceof String id)
-                || !(map.get("artifactVersionId") instanceof String version)) return Optional.empty();
+                || !(map.get("artifactVersionId") instanceof String version)
+                || !(map.get("sha256") instanceof String digest)) return Optional.empty();
         return support.reopen(tenantId, principalId, id, "dubSchema", SCHEMA, LINEAGE_KEYS)
-                .filter(output -> output.artifact().versionId().equals(version));
+                .filter(output -> output.artifact().versionId().equals(version)
+                        && output.artifact().sha256().equals(digest)
+                        && kind.equals(output.lineage().get("kind"))
+                        && timingLineage.get("requestId") instanceof String requestId
+                        && requestId.equals(output.lineage().get("requestId"))
+                        && timingLineage.get("translatedTranscript") instanceof Map<?, ?> translation
+                        && translation.equals(output.lineage().get("translatedTranscript")));
     }
 }

@@ -54,7 +54,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 class MediaDevGroundedAnswerRestartIT {
     private static final String ANSWERS = "/dev/v1/grounded-answers";
     private static final String NARRATION = "Quarterly revenue grew by twelve percent, driven by strong demand in Europe.";
-    private static final String QUESTION = "What does the narrator say about revenue, and what object is detected on the slide? Cite the boxed object evidence for the second answer.";
+    private static final String QUESTION = "What does the narrator say about revenue, and what title is printed on the slide? Cite transcript evidence for the revenue and visual evidence for the title.";
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -188,14 +188,31 @@ class MediaDevGroundedAnswerRestartIT {
             JsonNode answer = document.path("answer");
             assertThat(answer.path("status").asString()).isIn("GROUNDED", "PARTIALLY_GROUNDED");
             assertThat(answer.path("claims").size()).as("at least one claim cites valid evidence").isGreaterThanOrEqualTo(1);
-            // The real children produced the evidence the answer is built from.
-            String allText = evidenceText(document).toLowerCase(Locale.ROOT);
-            assertThat(allText).as("Whisper heard the narration").contains("revenue").containsAnyOf("twelve", "12");
+            var claims = answer.path("claims").valueStream().toList();
+            assertThat(claims).as("the revenue claim cites what Whisper heard").anySatisfy(claim -> {
+                assertThat(claim.path("text").asString().toLowerCase(Locale.ROOT))
+                        .contains("revenue").containsAnyOf("twelve", "12");
+                assertThat(citedEvidence(document, claim)).anySatisfy(item -> {
+                    assertThat(item.path("kind").asString()).isEqualTo("TRANSCRIPT_SEGMENT");
+                    assertThat(item.path("text").asString().toLowerCase(Locale.ROOT))
+                            .contains("revenue").containsAnyOf("twelve", "12");
+                });
+            });
+            assertThat(claims).as("the slide title claim cites what Florence saw").anySatisfy(claim -> {
+                assertThat(claim.path("text").asString().toLowerCase(Locale.ROOT)).contains("quarterly report");
+                assertThat(citedEvidence(document, claim)).anySatisfy(item -> {
+                    assertThat(item.path("kind").asString()).isIn("FRAME", "FRAME_TEXT");
+                    assertThat(item.path("frame").path("ptsTicks").isIntegralNumber()).isTrue();
+                    assertThat(item.path("text").asString().toLowerCase(Locale.ROOT)).contains("quarterly report");
+                });
+            });
             Set<String> offered = new LinkedHashSet<>();
-            document.path("evidenceOffered").forEach(item -> offered.add(item.asString()));
-            assertThat(document.path("evidence").valueStream().anyMatch(item -> offered.contains(item.path("evidenceId").asString())
-                    && Set.of("FRAME_TEXT", "FRAME_OBJECT").contains(item.path("kind").asString()) && item.has("box")))
-                    .as("the answer model received real boxed Florence evidence bound to a source frame").isTrue();
+            document.path("evidenceOffered").forEach(id -> offered.add(id.asString()));
+            assertThat(document.path("evidence").valueStream().anyMatch(item ->
+                    offered.contains(item.path("evidenceId").asString())
+                            && Set.of("FRAME_TEXT", "FRAME_OBJECT").contains(item.path("kind").asString())
+                            && item.has("box")))
+                    .as("the answer model received boxed Florence evidence bound to a source frame").isTrue();
             JsonNode children = document.path("children");
             assertThat(children.get(0).path("status").asString()).isEqualTo("COMPLETED");
             assertThat(children.get(1).path("status").asString()).isEqualTo("COMPLETED");
@@ -295,6 +312,12 @@ class MediaDevGroundedAnswerRestartIT {
             assertThat(unavailable.body()).contains("GROUNDED_UNAVAILABLE").contains("\"outcome\":\"UNAVAILABLE\"");
             assertThat(groundedRows(tenant)).isEqualTo(3);
 
+            // An unavailable inference provider does not stop owner readback of already committed evidence.
+            JsonNode whileDown = get(port, tenant, token, ANSWERS + "/" + answerId, 200);
+            assertThat(whileDown.path("document")).isEqualTo(document);
+            assertThat(whileDown.path("artifact").path("artifactVersionId").asString()).isEqualTo(row.versionId());
+            assertThat(groundedRows(tenant)).isEqualTo(3);
+
             // ---- restart: sidecar back on the same endpoint, launcher restarted; readback and resume ----
             sidecar = startSidecar(python, sidecarScript, models, sidecarPort, sidecarToken, home, work.resolve("sidecar.log"));
             awaitSidecar(sidecar, sidecarPort, sidecarToken);
@@ -309,6 +332,17 @@ class MediaDevGroundedAnswerRestartIT {
             assertThat(reopened.path("lineage").path("source").path("artifactVersionId").asString()).isEqualTo(version);
             assertThat(reopened.path("lineage").path("sourceClockId").asString())
                     .isEqualTo(document.path("sourceClock").path("clockId").asString());
+            HttpRequest exactReport = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                            + "/dev/v1/artifacts/" + answerId + "/content?versionId=" + row.versionId()))
+                    .header("Authorization", "Bearer " + token)
+                    .header("X-Tenant-Id", tenant)
+                    .header("If-Match", "sha256:" + row.sha256())
+                    .timeout(Duration.ofSeconds(20))
+                    .GET().build();
+            HttpResponse<byte[]> downloaded = HttpClient.newHttpClient().send(exactReport, HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(downloaded.statusCode()).isEqualTo(200);
+            assertThat(downloaded.body()).as("exact stored evidence document after restart").isEqualTo(stored);
+
             String otherToken = issueDevToken(tenant, "someone-else-" + run);
             assertThat(send(port, tenant, otherToken, "GET", ANSWERS + "/" + answerId, null).statusCode()).isEqualTo(404);
             JsonNode otherOutcome = get(port, tenant, otherToken,
@@ -415,10 +449,12 @@ class MediaDevGroundedAnswerRestartIT {
         }
     }
 
-    private static String evidenceText(JsonNode document) {
-        StringBuilder text = new StringBuilder();
-        for (JsonNode item : document.path("evidence")) text.append(item.path("text").asString()).append(' ');
-        return text.toString();
+    private static List<JsonNode> citedEvidence(JsonNode document, JsonNode claim) {
+        Set<String> cited = new LinkedHashSet<>();
+        claim.path("evidenceIds").forEach(id -> cited.add(id.asString()));
+        return document.path("evidence").valueStream()
+                .filter(item -> cited.contains(item.path("evidenceId").asString()))
+                .toList();
     }
 
     // ---- helpers ----

@@ -53,7 +53,15 @@ public record MediaJobView(
         return new MediaJobView(
                 job.jobId(), job.requestId(), job.tenantId(), job.principalId(), job.artifactId(),
                 job.jobType(), job.providerId(), job.status(), logicalStatus,
-                job.createdAt(), job.startedAt(), job.completedAt(), job.result(), job.failureCode(),
+                job.createdAt(), job.startedAt(), job.completedAt(), externalResult(job), job.failureCode(),
                 job.version(), job.expectedArtifactVersion(), job.requestFingerprint());
+    }
+
+    public static Map<String, Object> externalResult(ProcessingJob job) {
+        Map<String, Object> result = job.result();
+        if (!result.containsKey(MediaRuntimeContracts.ChildCleanupContext.NO_DISPATCH_RESULT_KEY)) return result;
+        Map<String, Object> publicResult = new java.util.LinkedHashMap<>(result);
+        publicResult.remove(MediaRuntimeContracts.ChildCleanupContext.NO_DISPATCH_RESULT_KEY);
+        return Map.copyOf(publicResult);
     }
 }

@@ -113,11 +113,42 @@ try {
     const path = new URL(request.url()).pathname;
     if (path.startsWith("/dev/v1/")) apiRequests.push({ method: request.method(), path, body: request.postData(), headers: request.headers() });
   });
+  const obsoleteToken = "discarded-test-connection";
+  const releaseObsoleteContext = Promise.withResolvers();
+  await page.addInitScript((discardedToken) => {
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      if (!String(input).endsWith("/dev/v1/context")
+          || new Headers(init?.headers).get("Authorization") !== `Bearer ${discardedToken}`) {
+        return originalFetch(input, init);
+      }
+      const response = await originalFetch(input, { ...init, signal: undefined });
+      const readJson = response.json.bind(response);
+      response.json = async () => {
+        const result = await readJson();
+        setTimeout(() => { document.body.dataset.obsoleteContextConsumed = "true"; }, 0);
+        return result;
+      };
+      return response;
+    };
+  }, obsoleteToken);
+  await page.route("**/dev/v1/context", async (route) => {
+    if (route.request().headers().authorization !== `Bearer ${obsoleteToken}`) return route.continue();
+    await releaseObsoleteContext.promise;
+    await route.fulfill({ json: { scope: "DEV_ONLY" } });
+  });
 
   // 1. Connect and read the engine status FROM THE HOST. Vite may re-optimize dependencies on a cold cache and reload the
   // page once; warm it first, then connect (retrying a connect that a late reload interrupted).
   await page.goto(`${baseUrl}/dev-audio-restoration.html`, { waitUntil: "networkidle" });
   await page.reload({ waitUntil: "networkidle" });
+  const obsoleteContextRequest = page.waitForRequest((request) =>
+    new URL(request.url()).pathname === "/dev/v1/context"
+      && request.headers().authorization === `Bearer ${obsoleteToken}`);
+  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(obsoleteToken);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await obsoleteContextRequest;
+  await page.locator("#disconnect").click();
   let statusResponse;
   for (let attempt = 1; ; attempt += 1) {
     if (attempt > 1) await page.goto(`${baseUrl}/dev-audio-restoration.html`, { waitUntil: "networkidle" });
@@ -132,6 +163,10 @@ try {
   assert.equal(status.engine.ready, true, "the real FFmpeg engine must be ready on this host");
   assert.equal(status.transcriptDiff.ready, true, "the real Whisper model must be ready on this host");
   await page.locator("[data-audio-engine-status]").getByText(/is ready/u).waitFor({ timeout: 10_000 });
+  releaseObsoleteContext.resolve();
+  await page.locator("body[data-obsolete-context-consumed=true]").waitFor();
+  assert.ok(apiRequests.filter((request) => request.path === "/dev/v1/audio/status")
+    .every((request) => request.headers.authorization === `Bearer ${token}`));
   assert.ok((await page.locator("[data-audio-engine-status]").textContent()).includes(status.engine.version), "the engine version shown is the host's");
 
   // 2. Accessible names and live regions.
@@ -292,7 +327,10 @@ try {
     declip: { threshold: 10 }, dehum: { frequencyHz: 50 }, denoise: { reductionDb: 20, noiseFloorDb: -40, trackNoise: true },
   });
   assert.equal(restoreBodies[0].operations.normalize, undefined, "normalization was not requested");
-  assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
+  const obsoleteRequests = apiRequests.filter((entry) => entry.headers.authorization === `Bearer ${obsoleteToken}`);
+  assert.deepEqual(obsoleteRequests.map(({ path }) => path), ["/dev/v1/context"]);
+  assert.ok(apiRequests.filter((entry) => !obsoleteRequests.includes(entry))
+    .every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");
@@ -328,6 +366,7 @@ try {
     event: "restored",
     restored: { artifactId: restored.artifact.artifactId, artifactVersionId: restored.artifact.artifactVersionId, sha256: restored.artifact.sha256 },
     comparisonId: compared.outputId,
+    comparisonRequest: compareResponse.request().postDataJSON(),
     snrSource: metrics.source.snrDb, snrRestored: metrics.restored.snrDb,
     clippedSource: metrics.source.clippedSamples, clippedRestored: metrics.restored.clippedSamples,
     verdict: compared.report.verdict.overall, playbackSeconds: playback.time, durationSeconds: durationA,

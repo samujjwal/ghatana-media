@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createDemoPlayerState,
   demoCaptionAt,
@@ -79,6 +79,11 @@ const BASE: InteractiveDemoManifest = {
 };
 
 const originalNavigatorOnline = Object.getOwnPropertyDescriptor(window.navigator, "onLine");
+
+beforeEach(() => {
+  // jsdom does not decode media. Tests emitting loadedmetadata model a finite file unless they specify a bad duration.
+  vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(10);
+});
 
 afterEach(() => {
   if (originalNavigatorOnline) Object.defineProperty(window.navigator, "onLine", originalNavigatorOnline);
@@ -714,16 +719,19 @@ describe("interactive demo player", () => {
     expect(screen.getByRole("status").textContent).toContain("trust attestation mismatch");
   });
 
-  it("leaves playback unavailable when decoded duration ends before the authored scene", () => {
-    const { container } = render(
-      React.createElement(InteractiveDemoPlayer, { manifest: BASE, verificationPort: testAuthority(BASE) }),
-    );
-    const video = container.querySelector("video")!;
-    Object.defineProperty(video, "duration", { value: 0.999 });
-    fireEvent.loadedMetadata(video);
-    expect(screen.getByRole("status").textContent).toContain("media playback failed");
-    expect(container.querySelector("video")).toBeNull();
-  });
+  it.each([0.999, Number.POSITIVE_INFINITY, Number.NaN])(
+    "leaves playback unavailable when decoded duration cannot prove the authored scene (%s)",
+    (duration) => {
+      const { container } = render(
+        React.createElement(InteractiveDemoPlayer, { manifest: BASE, verificationPort: testAuthority(BASE) }),
+      );
+      const video = container.querySelector("video")!;
+      Object.defineProperty(video, "duration", { value: duration });
+      fireEvent.loadedMetadata(video);
+      expect(screen.getByRole("status").textContent).toContain("media playback failed");
+      expect(container.querySelector("video")).toBeNull();
+    },
+  );
 
   it("stops at the authored scene boundary without choosing a branch and reports media failure", () => {
     const { rerender } = render(React.createElement(InteractiveDemoPlayer, {
@@ -804,6 +812,15 @@ describe("interactive demo player", () => {
     Object.defineProperty(video, "seeking", { configurable: true, get: () => true });
     fireEvent.change(seek, { target: { value: "750" } });
     expect(video.currentTime).toBe(0.75);
+    expect((screen.getByRole("button", { name: "Play Introduction" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Native events from the previous position may arrive while a newer seek is in flight.
+    video.currentTime = 0.5;
+    fireEvent.timeUpdate(video);
+    fireEvent.ended(video);
+    expect((seek as HTMLInputElement).value).toBe("750");
+    video.currentTime = 0.75;
+    fireEvent.seeked(video);
     expect((screen.getByRole("button", { name: "Play Introduction" }) as HTMLButtonElement).disabled).toBe(true);
 
     Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 0.75 });

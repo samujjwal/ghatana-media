@@ -413,6 +413,40 @@ test('capture finalization binds one authorized attempt to exact registered medi
   assert.match(registration.unprovenRegistration, /No recorder source is exposed/u);
 });
 
+test('PXD-289 reads the capture receipt selected by an exact committed VIDEO occurrence', () => {
+  const path = '.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml';
+  const recorder = readYaml(path);
+  const capture = recorder.objects.find(({ id }) => id === 'media.recorder.capture-source').finalizationBinding;
+  const binding = capture.renderPlanConsumption;
+  assert.equal(binding.owner, 'existing-project-revision-and-timeline-owner');
+  assert.deepEqual(binding.occurrenceIdentity, [
+    'tenantId', 'projectId', 'revisionId', 'timelineId', 'timelineSemanticVersionId', 'clipId',
+  ]);
+  assert.deepEqual(binding.provenance.bindingFields, ['occurrenceIdentity', 'provenanceClass', 'exactArtifactVersionRef']);
+  assert.deepEqual(binding.provenance.captureOnlyFields,
+    ['runId', 'sourceId', 'captureAttemptId', 'captureFinalizationReceiptRef']);
+  assert.match(binding.provenance.applicability, /RECORDER_CAPTURE requires this receipt/u);
+  assert.match(binding.provenance.applicability, /OTHER_REGISTERED_VIDEO uses the existing exact-artifact/u);
+  assert.match(binding.provenance.applicability, /absent classification.*cannot establish either provenance class/u);
+  assert.match(binding.provenance.committedSelection, /Caller input.*artifact-only reverse lookup.*supply no producer selection/u);
+  assert.match(binding.provenance.successorRule, /changed clip source or producer binding requires a successor revision/u);
+  assert.deepEqual(binding.ownerReceiptReadback.selector, [
+    'tenantId', ...binding.provenance.captureOnlyFields, 'exactArtifactVersionRef',
+  ]);
+  assert.match(binding.ownerReceiptReadback.authority, /authenticates the plan reader.*checks current disclosure/u);
+  assert.match(binding.ownerReceiptReadback.exactMatch, /already committed capture receipt.*authoritative existing registration/u);
+  assert.match(binding.ownerReceiptReadback.exactMatch, /clip source interval.*supported encoded presentation clock/u);
+  assert.match(binding.ownerReceiptReadback.result, /stale, mismatched or uncertain evidence leaves the recorder source unresolved/u);
+  assert.match(binding.ownerReceiptReadback.effectBoundary, /Do not reserve, begin or complete uploads, invoke final receipt commit/u);
+
+  const design = readYaml('.product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml');
+  const consumer = design.pdp0AcceptanceCaseProjection.groups.find(({ id }) => id === 'media.recorder.p2.group.pipe.v1')
+    .finalRenderInteraction.producerReceiptConsumption;
+  assert.equal(consumer.capturePlanConsumptionRef,
+    `${path}#objects/@id=media.recorder.capture-source/finalizationBinding/renderPlanConsumption`);
+  assert.equal(consumer.runtimeStatus, 'NOT_ADMITTED');
+});
+
 test('PXD-289 host readiness projects both exact producer receipts through the existing recorder interaction', () => {
   const p2Path = '.product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml';
   const interfaceSource = readYaml(p2Path);

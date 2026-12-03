@@ -10,9 +10,14 @@ import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -471,6 +476,19 @@ class MediaDevMasterIT {
             JsonNode replayAfterRestart = master(port, tenant, token, "master-" + run, placements, null, -16.0, -1.0, 200);
             assertThat(replayAfterRestart.path("masterId").asString()).isEqualTo(master.path("masterId").asString());
             assertThat(replayAfterRestart.path("report").path("measurement").path("integratedLufs").asDouble()).isEqualTo(hostLufs);
+            JsonNode publishedAfterRestart = get(port, tenant, token, MASTERS + "/" + master.path("masterId").asString(), 200);
+            assertThat(publishedAfterRestart.path("wav")).isEqualTo(master.path("wav"));
+            assertThat(publishedAfterRestart.path("flac")).isEqualTo(master.path("flac"));
+            assertPublishedAudio(port, tenant, token, publishedAfterRestart.path("wav"), wav, "audio/wav");
+            String flacPath = assertPublishedAudio(port, tenant, token, publishedAfterRestart.path("flac"), flac, "audio/flac");
+            String wavVersion = URLEncoder.encode(master.path("wav").path("artifactVersionId").asString(), StandardCharsets.UTF_8);
+            String wrongFlacVersion = flacPath.substring(0, flacPath.indexOf('=') + 1) + wavVersion
+                    + flacPath.substring(flacPath.indexOf('&'));
+            HttpResponse<String> wrongVersionResponse = send(port, tenant, token, "GET", wrongFlacVersion, null);
+            assertThat(wrongVersionResponse.statusCode()).as(wrongVersionResponse.body()).isEqualTo(412);
+            assertThat(JSON.readTree(wrongVersionResponse.body()).path("error").path("code").asString())
+                    .isEqualTo("ARTIFACT_VERSION_ID_MISMATCH");
+
             JsonNode toneAfterRestart = stem(port, tenant, token, "tone-restart-" + run, new LinkedHashMap<>(Map.of("kind", "TONE", "durationMs", 300,
                     "frequencyHz", 440.0, "attackMs", 5, "releaseMs", 20, "amplitudeDb", -6.0)), 201);
             assertThat(sha(toneAfterRestart)).as("identical bytes after a launcher restart").isEqualTo(sha(tone));
@@ -530,6 +548,25 @@ class MediaDevMasterIT {
     }
 
     // ---------------------------------------------------------------------------------------------- requests
+
+    private static String assertPublishedAudio(int port, String tenant, String token, JsonNode artifact,
+                                               byte[] expected, String contentType) throws Exception {
+        String artifactId = URLEncoder.encode(artifact.path("artifactId").asString(), StandardCharsets.UTF_8);
+        String versionId = URLEncoder.encode(artifact.path("artifactVersionId").asString(), StandardCharsets.UTF_8);
+        String digest = URLEncoder.encode("sha256:" + artifact.path("sha256").asString(), StandardCharsets.UTF_8);
+        String path = "/dev/v1/artifacts/" + artifactId + "/content?versionId=" + versionId + "&version=" + digest;
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("Authorization", "Bearer " + token)
+                .header("X-Tenant-Id", tenant)
+                .timeout(Duration.ofSeconds(15))
+                .GET()
+                .build();
+        HttpResponse<byte[]> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(response.statusCode()).as(path).isEqualTo(200);
+        assertThat(response.headers().firstValue("Content-Type")).contains(contentType);
+        assertThat(response.body()).as("exact published version bytes").isEqualTo(expected);
+        return path;
+    }
 
     private static JsonNode stem(int port, String tenant, String token, String requestId, Map<String, Object> spec, int status) throws Exception {
         HttpResponse<String> response = send(port, tenant, token, "POST", STEMS, JSON.writeValueAsString(Map.of("requestId", requestId, "spec", spec)));

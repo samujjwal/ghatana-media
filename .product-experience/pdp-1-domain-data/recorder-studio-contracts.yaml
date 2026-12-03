@@ -46,6 +46,21 @@ objects:
         artifactVersionRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version
         fields: [receiptRef, tenantId, principalId, runId, captureSessionRef, captureAttemptId, captureFenceRef, sourceId, sourceVersion, purposeRef, rightsDecisionRefs, encodedOutput, uploadId, exactArtifactVersionRef, registrationReceiptRef]
         owner: Reuse the existing Media artifact owner for durable bytes and exact tenant, artifact, and opaque version identity. The capture owner binds its receipt to that exact artifact registration and verifies both through durable readback before exposing a source version.
+      renderPlanConsumption:
+        owner: existing-project-revision-and-timeline-owner
+        occurrenceIdentity: [tenantId, projectId, revisionId, timelineId, timelineSemanticVersionId, clipId]
+        provenance:
+          applicability: Only a VIDEO occurrence whose committed source provenance is RECORDER_CAPTURE requires this receipt. An owner-classified OTHER_REGISTERED_VIDEO uses the existing exact-artifact and current-authority checks, including the admitted legacy DEV fixture path. A VIDEO track kind, absent classification or generic upload receipt cannot establish either provenance class.
+          bindingFields: [occurrenceIdentity, provenanceClass, exactArtifactVersionRef]
+          captureOnlyFields: [runId, sourceId, captureAttemptId, captureFinalizationReceiptRef]
+          committedSelection: The project revision owner reads the producer selection committed for this exact clip occurrence. For RECORDER_CAPTURE it binds the exact capture attempt and receipt reference to the same registered artifact version as the clip. Caller input, another clip or revision, artifact-only reverse lookup and a current-head fallback supply no producer selection.
+          successorRule: A changed clip source or producer binding requires a successor revision. Replay uses the committed selection for the exact requested revision and occurrence.
+        ownerReceiptReadback:
+          selector: [tenantId, runId, sourceId, captureAttemptId, captureFinalizationReceiptRef, exactArtifactVersionRef]
+          authority: The capture owner authenticates the plan reader in the same tenant and checks current disclosure and recorder-render purpose, exact source-use rights, applicable consent and permitted signals. The producer principal remains part of the recorded receipt identity. Its historical permissions do not grant access to the plan reader.
+          exactMatch: Read an already committed capture receipt and the authoritative existing registration. Require the selected receipt reference, attempt, fence, exact registered artifact version, byte length, SHA-256 and registration receipt to agree. Verify the clip source interval against the receipt's supported encoded presentation clock without changing its placement.
+          result: Supply the exact receipt binding to the existing resolved-plan owner only after the committed selection, receipt, registration, clock and current authority agree. Denied, unavailable, stale, mismatched or uncertain evidence leaves the recorder source unresolved.
+          effectBoundary: Read existing state only. Do not reserve, begin or complete uploads, invoke final receipt commit, re-encode, recapture, or publish. Reconcile uncertainty through the original producer owner outside plan resolution.
       idempotency:
         identity: [tenantId, runId, sourceId, captureAttemptId]
         replay: An exact repeat returns the same durable receipt and artifact version subject to current read authority. A changed actor, purpose, source version, fence, encoded output, or artifact binding for the same attempt conflicts and cannot register a second output.
@@ -80,6 +95,11 @@ objects:
         artifactRegistrationRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.artifact.output.register.v1
         candidate: An explicitly authorized compiler may stage private bytes bound to the exact committed revision, ordered segment material, approved typography and layout, immutable profile, byte length, and SHA-256.
         receipt: Separately authorized registration through the artifact owner binds the same candidate and original request to an exact artifact version and durable registration receipt. Verify the join before using the artifact and reconcile uncertain registration by original request identity before any new effect.
+      registeredCreditSuccessor:
+        base: Exact authorized revision R and its immutable timeline snapshot supply all compilation inputs.
+        successor: The existing project timeline owner commits R′ by expected-head CAS. Its direct parent is R. The selected timeline graph differs only by the added CREDIT clip on an existing CREDIT track; the authored segments, layer order, VIDEO timing, and all other graph inputs remain exact. Retain the authored snapshot and immutable registration references.
+        receiptJoin: Bind the compilation revision R, private candidate digest, original registration request, exact registered artifact/version, and durable registration receipt to the CREDIT clip. The clip version must equal the receipt version and canonical artifact-owner readback. Attach or resolve only through a trusted owner that validates these exact identities and current project, text, font, and source rights for the requested purpose.
+        refusal: Refuse stale base, missing or uncertain receipt, changed graph inputs, a non-direct successor, mismatched artifact or candidate, and absent or revoked current authority. A legacy registered CREDIT clip is distinct and cannot substitute for authored credits.
       recorderCreditProjection:
         preparationProfileRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#canonicalOperationProposals/records/@id=media.recorder.operation.scene.compile.v1/creditSlateCandidatePreparation
         planRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan/creditSlate

@@ -32,6 +32,7 @@ public final class PcmStemMixer {
     public static final int MAX_STEM_PCM_BYTES = MAX_FRAMES * CHANNELS * (BITS_PER_SAMPLE / 8);
     private static final int TRUE_PEAK_OVERSAMPLE = 4;
     private static final int TRUE_PEAK_KERNEL_RADIUS = 4;
+    private static final SincPhase[] TRUE_PEAK_PHASES = createSincPhases();
     private static final int ANNEX_2_FIR_PHASES = 4;
     private static final int ANNEX_2_FIR_TAPS = 12;
     private static final String TRUE_PEAK_METHOD_ID = "itu-r-bs.1770-5-annex-2-4x-fir-plus-sample-peak-estimate";
@@ -459,35 +460,46 @@ public final class PcmStemMixer {
             for (int frame = 0; frame < frames; frame++) {
                 double current = samples.sample(frame, channel);
                 peak = Math.max(peak, Math.abs(current));
-                for (int step = 1; step < TRUE_PEAK_OVERSAMPLE; step++) {
-                    double position = frame + step / (double) TRUE_PEAK_OVERSAMPLE;
-                    peak = Math.max(peak, Math.abs(interpolateSinc(samples, frames, channel, position)));
+                for (SincPhase phase : TRUE_PEAK_PHASES) {
+                    peak = Math.max(peak, Math.abs(interpolateSinc(samples, frames, channel, frame, phase)));
                 }
             }
         }
         return peak;
     }
 
-    private static double interpolateSinc(SampleReader samples, int frames, int channel, double position) {
-        int center = (int) Math.floor(position);
-        double weighted = 0;
-        double weightTotal = 0;
-        for (int index = center - TRUE_PEAK_KERNEL_RADIUS + 1;
-             index <= center + TRUE_PEAK_KERNEL_RADIUS; index++) {
-            double offset = index - position;
-            if (Math.abs(offset) >= TRUE_PEAK_KERNEL_RADIUS) continue;
-            double windowPosition = offset / TRUE_PEAK_KERNEL_RADIUS;
-            double window = 0.42 + 0.5 * Math.cos(Math.PI * windowPosition)
-                    + 0.08 * Math.cos(2.0 * Math.PI * windowPosition);
-            double sinc = Math.abs(offset) < 1e-12 ? 1.0
-                    : Math.sin(Math.PI * offset) / (Math.PI * offset);
-            double weight = window * sinc;
-            int sourceFrame = Math.max(0, Math.min(frames - 1, index));
-            weighted += samples.sample(sourceFrame, channel) * weight;
-            weightTotal += weight;
+    private static SincPhase[] createSincPhases() {
+        SincPhase[] phases = new SincPhase[TRUE_PEAK_OVERSAMPLE - 1];
+        for (int step = 1; step < TRUE_PEAK_OVERSAMPLE; step++) {
+            double position = step / (double) TRUE_PEAK_OVERSAMPLE;
+            double[] weights = new double[2 * TRUE_PEAK_KERNEL_RADIUS];
+            double weightTotal = 0;
+            for (int tap = 0; tap < weights.length; tap++) {
+                double offset = tap - TRUE_PEAK_KERNEL_RADIUS + 1 - position;
+                double windowPosition = offset / TRUE_PEAK_KERNEL_RADIUS;
+                double window = 0.42 + 0.5 * Math.cos(Math.PI * windowPosition)
+                        + 0.08 * Math.cos(2.0 * Math.PI * windowPosition);
+                double sinc = Math.sin(Math.PI * offset) / (Math.PI * offset);
+                weights[tap] = window * sinc;
+                weightTotal += weights[tap];
+            }
+            phases[step - 1] = new SincPhase(weights, weightTotal);
         }
-        return weightTotal == 0.0 ? samples.sample(center, channel) : weighted / weightTotal;
+        return phases;
     }
+
+    private static double interpolateSinc(
+            SampleReader samples, int frames, int channel, int center, SincPhase phase) {
+        double weighted = 0;
+        int first = center - TRUE_PEAK_KERNEL_RADIUS + 1;
+        for (int tap = 0; tap < phase.weights().length; tap++) {
+            int sourceFrame = Math.max(0, Math.min(frames - 1, first + tap));
+            weighted += samples.sample(sourceFrame, channel) * phase.weights()[tap];
+        }
+        return weighted / phase.weightTotal();
+    }
+
+    private record SincPhase(double[] weights, double weightTotal) { }
 
     private static double estimateTruePeak(byte[] pcm, int frames) {
         return estimateTruePeak(frames, (frame, channel) ->

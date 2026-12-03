@@ -5,6 +5,7 @@ import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddScene;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddTrack;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.Edit;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.PutClip;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureAttemptIdentity;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
@@ -21,6 +22,8 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackSemanticRole;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.VideoProvenanceClass;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.VideoSourceProvenance;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -45,6 +48,50 @@ class PostgresqlDevProjectTimelineStoreFactoryTest {
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
+
+    @Test
+    void ownerCaptureClipProvenanceIsImmutableAndPartOfTheRevisionEditFingerprint() throws Exception {
+        String schema = "media_dev_" + UUID.randomUUID().toString().replace("-", "");
+        try (var store = new PostgresqlDevProjectTimelineStoreFactory().createDevOnly(environment(schema))) {
+            var engine = new ProjectTimelineEngine(store);
+            Actor actor = new Actor("tenant-capture-origin", "timeline-owner");
+            var created = engine.createProject(actor, WORKSPACE, "Capture", "create-capture");
+            String project = created.project().projectId();
+            var timeline = engine.createTimeline(actor, project, created.initialRevision().revisionId(), "timeline");
+            var source = new SourceVersion("registered-video", "capture-version");
+            var origin = new CaptureAttemptIdentity(actor.tenantId(), "run", "capture-source", "attempt");
+            var provenance = new VideoSourceProvenance(VideoProvenanceClass.RECORDER_CAPTURE, origin, "receipt-first");
+            var start = new RationalTime(0, 30, 1, Clock.SOURCE_PRESENTATION);
+            var end = new RationalTime(150, 30, 1, Clock.SOURCE_PRESENTATION);
+            var startStory = new RationalTime(0, 30, 1, Clock.STORY);
+            var duration = new RationalTime(150, 30, 1, Clock.STORY);
+            var plain = new Clip("clip", "scene", "video", source, start, end, startStory, duration);
+            var bound = new Clip("clip", "scene", "video", source, start, end, startStory, duration, provenance);
+            var legacy = engine.edit(actor, project, "timeline", timeline.revisionId(), List.of(
+                    new AddScene(new Scene("scene", 0)), new AddTrack(new Track("video", "scene", TrackKind.VIDEO, 0)),
+                    new PutClip(plain)), "legacy-clip");
+            var owner = engine.edit(actor, project, "timeline", legacy.revisionId(), List.of(new PutClip(bound)), "capture-clip");
+            assertThat(engine.revision(actor, project, owner.revisionId()).timelines().getFirst().graph().clips())
+                    .containsExactly(bound);
+            assertThat(engine.revision(actor, project, legacy.revisionId()).timelines().getFirst().graph().clips())
+                    .containsExactly(plain);
+            assertThat(engine.edit(actor, project, "timeline", legacy.revisionId(), List.of(new PutClip(bound)), "capture-clip"))
+                    .isEqualTo(owner);
+
+            var changed = new VideoSourceProvenance(VideoProvenanceClass.RECORDER_CAPTURE, origin, "receipt-second");
+            var changedClip = new Clip("clip", "scene", "video", source, start, end, startStory, duration, changed);
+            assertThatThrownBy(() -> engine.edit(actor, project, "timeline", legacy.revisionId(),
+                    List.of(new PutClip(changedClip)), "capture-clip")).isInstanceOf(IdempotencyConflictException.class);
+            assertThatThrownBy(() -> engine.edit(actor, project, "timeline", owner.revisionId(),
+                    List.of(new PutClip(plain)), "strip-provenance")).isInstanceOf(IllegalArgumentException.class);
+            var foreignOrigin = new CaptureAttemptIdentity("foreign", origin.runId(), origin.sourceId(), origin.captureAttemptId());
+            var foreign = new VideoSourceProvenance(VideoProvenanceClass.RECORDER_CAPTURE, foreignOrigin, "receipt-first");
+            var foreignClip = new Clip("clip", "scene", "video", source, start, end, startStory, duration, foreign);
+            assertThatThrownBy(() -> engine.edit(actor, project, "timeline", owner.revisionId(),
+                    List.of(new PutClip(foreignClip)), "foreign-provenance")).isInstanceOf(IllegalArgumentException.class);
+            assertThat(engine.currentRevision(actor, project)).isEqualTo(owner);
+        }
+    }
 
     @Test
     void devOnlyStoreUsesIsolatedSchemaAndPersistsRevisionAcrossStoreRestart() throws Exception {

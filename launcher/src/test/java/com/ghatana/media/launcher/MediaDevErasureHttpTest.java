@@ -142,6 +142,11 @@ class MediaDevErasureHttpTest {
             assertThat(fixture.send("GET", "/dev/v1/erasures/e-1", null, OWNER, FULL, 200).body()).contains("COMPLETED");
             assertThat(fixture.send("GET", "/dev/v1/erasures/e-1", null, OTHER, FULL, 404).body()).contains("ERASURE_NOT_FOUND");
 
+            assertThat(fixture.send("GET", "/dev/v1/captions/root", null, OTHER, FULL, 404).body())
+                    .doesNotContain("ARTIFACT_ERASED", "e-1");
+            assertThat(fixture.send("GET", "/dev/v1/erasure-plans/root", null, OTHER, FULL, 404).body())
+                    .contains("ARTIFACT_NOT_FOUND").doesNotContain("e-1");
+
             // Erased ids answer a typed 410 on every artifact-bearing read; the unrelated tree is untouched.
             for (String path : List.of("/dev/v1/artifacts/child-2/content", "/dev/v1/speech/outputs/child-1",
                     "/dev/v1/captions/root", "/dev/v1/vision/outputs/child-1", "/dev/v1/grounded-answers/child-2",
@@ -205,7 +210,7 @@ class MediaDevErasureHttpTest {
         private List<Node> tree(String principal, String root) {
             Node rootNode = nodes.get(root);
             if (rootNode == null || !rootNode.owner().equals(principal)) {
-                Tombstone erased = tombstones.get(root);
+                Tombstone erased = tombstone(TENANT, principal, root).orElse(null);
                 if (erased != null) {
                     throw new ErasureRefusedException(410, "ARTIFACT_ERASED", "erased", Map.of("erasureId", erased.erasureId()));
                 }
@@ -294,7 +299,11 @@ class MediaDevErasureHttpTest {
             return Optional.ofNullable(receipts.get(erasureId)).filter(r -> r.requestedBy().equals(principalId));
         }
         @Override public List<ErasureOperation> incomplete() { return List.of(); }
-        @Override public Optional<Tombstone> tombstone(String t, String artifactId) { return Optional.ofNullable(tombstones.get(artifactId)); }
+        @Override public Optional<Tombstone> tombstone(String t, String principal, String artifactId) {
+            Tombstone tombstone = tombstones.get(artifactId);
+            return tombstone != null && receipt(t, principal, tombstone.erasureId()).isPresent()
+                    ? Optional.of(tombstone) : Optional.empty();
+        }
         @Override public void close() { }
     }
 

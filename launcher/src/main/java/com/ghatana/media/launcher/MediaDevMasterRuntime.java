@@ -10,6 +10,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -577,10 +578,18 @@ final class MediaDevMasterRuntime {
     }
 
     private MasterResult replayMaster(String tenantId, String principalId, List<OutputRef> outputs) {
+        if (outputs.size() != 3 || outputs.stream().map(OutputRef::role).distinct().count() != 3) {
+            throw MediaDevRequestLedger.outputUnavailable(LANE_MASTER);
+        }
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("report")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_MASTER));
         return reopenMaster(tenantId, principalId, ref.artifactId())
-                .filter(found -> MediaDevRequestLedger.matchesOutput(found.report(), ref))
+                .filter(found -> outputs.stream().allMatch(output -> switch (output.role()) {
+                    case "report" -> MediaDevRequestLedger.matchesOutput(found.report(), output);
+                    case "wav" -> MediaDevRequestLedger.matchesOutput(found.wav(), output);
+                    case "flac" -> MediaDevRequestLedger.matchesOutput(found.flac(), output);
+                    default -> false;
+                }))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_MASTER));
     }
 
@@ -589,19 +598,57 @@ final class MediaDevMasterRuntime {
                 .filter(artifact -> SCHEMA_MASTER.equals(artifact.metadata().get("masterSchema"))
                         && KIND_REPORT.equals(artifact.metadata().get("kind")));
         if (report.isEmpty()) return Optional.empty();
-        if (!(report.get().metadata().get("siblings") instanceof Map<?, ?> siblings)) return Optional.empty();
-        Optional<MediaArtifact> wav = sibling(tenantId, principalId, siblings.get("wav"), KIND_WAV);
-        Optional<MediaArtifact> flac = sibling(tenantId, principalId, siblings.get("flac"), KIND_FLAC);
+        MediaArtifact saved = report.orElseThrow();
+        if (!(saved.metadata().get("siblings") instanceof Map<?, ?> siblings)
+                || !(saved.metadata().get("specSha256") instanceof String specSha)
+                || !specSha.matches("[0-9a-f]{64}")) return Optional.empty();
+        Optional<MediaArtifact> wav = sibling(tenantId, principalId, siblings.get("wav"), KIND_WAV, specSha);
+        Optional<MediaArtifact> flac = sibling(tenantId, principalId, siblings.get("flac"), KIND_FLAC, specSha);
         if (wav.isEmpty() || flac.isEmpty()) return Optional.empty();
-        return Optional.of(new MasterResult(wav.get(), flac.get(), report.get(),
-                readDocument(tenantId, principalId, report.get()), true));
+
+        Map<String, Object> document = readDocument(tenantId, principalId, saved);
+        if (!SCHEMA_REPORT.equals(document.get("schema")) || !specSha.equals(document.get("specSha256"))
+                || !(document.get("outputs") instanceof Map<?, ?> outputs)
+                || !matchesDocumentOutput(outputs.get("wav"), wav.orElseThrow())
+                || !matchesDocumentOutput(outputs.get("flac"), flac.orElseThrow())
+                || !matchesPublishedMeasurement(document, saved, wav.orElseThrow(), flac.orElseThrow())) {
+            return Optional.empty();
+        }
+        return Optional.of(new MasterResult(wav.orElseThrow(), flac.orElseThrow(), saved, document, true));
     }
 
-    private Optional<MediaArtifact> sibling(String tenantId, String principalId, Object ref, String kind) {
-        if (!(ref instanceof Map<?, ?> map) || !(map.get("artifactId") instanceof String id)
-                || !(map.get("artifactVersionId") instanceof String version)) return Optional.empty();
+    private static boolean matchesPublishedMeasurement(
+            Map<String, Object> document, MediaArtifact report, MediaArtifact wav, MediaArtifact flac) {
+        JsonNode measurement = JSON.valueToTree(document.get("measurement"));
+        if (!measurement.isObject()) return false;
+        java.util.Comparator<JsonNode> equivalentValues = (left, right) -> {
+            if (left.isNumber() && right.isNumber()) return left.decimalValue().compareTo(right.decimalValue());
+            return left.equals(right) ? 0 : 1;
+        };
+        return measurement.equals(equivalentValues, JSON.valueToTree(report.metadata().get("measurement")))
+                && measurement.equals(equivalentValues, JSON.valueToTree(wav.metadata().get("measurement")))
+                && measurement.equals(equivalentValues, JSON.valueToTree(flac.metadata().get("measurement")));
+    }
+
+    private Optional<MediaArtifact> sibling(String tenantId, String principalId, Object ref, String kind, String specSha) {
+        if (!(ref instanceof Map<?, ?> map) || !(map.get("artifactId") instanceof String id)) return Optional.empty();
         return runtime.artifact(tenantId, principalId, id)
-                .filter(artifact -> artifact.versionId().equals(version) && kind.equals(artifact.metadata().get("kind")));
+                .filter(artifact -> matchesArtifactReference(map, artifact) && kind.equals(artifact.metadata().get("kind"))
+                        && SCHEMA_MASTER.equals(artifact.metadata().get("masterSchema"))
+                        && specSha.equals(artifact.metadata().get("specSha256")));
+    }
+
+    private static boolean matchesDocumentOutput(Object value, MediaArtifact artifact) {
+        return value instanceof Map<?, ?> ref && matchesArtifactReference(ref, artifact)
+                && artifact.contentType().equals(ref.get("contentType"))
+                && ref.get("bytes") instanceof Number bytes
+                && bytes.longValue() == artifact.sizeBytes() && bytes.doubleValue() == artifact.sizeBytes();
+    }
+
+    private static boolean matchesArtifactReference(Map<?, ?> ref, MediaArtifact artifact) {
+        return artifact.artifactId().equals(ref.get("artifactId"))
+                && artifact.versionId().equals(ref.get("artifactVersionId"))
+                && artifact.sha256().equals(ref.get("sha256"));
     }
 
     private Map<String, Object> readDocument(String tenantId, String principalId, MediaArtifact report) {
@@ -612,7 +659,12 @@ final class MediaDevMasterRuntime {
         try {
             runtime.copyArtifactContent(tenantId, principalId, report.artifactId(), report.version(), content,
                     MAX_DOCUMENT_BYTES).orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
-            return JSON.readValue(content.toByteArray(), new TypeReference<LinkedHashMap<String, Object>>() { });
+            byte[] bytes = content.toByteArray();
+            if (bytes.length != report.sizeBytes()
+                    || !report.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))) {
+                throw new IOException("Stored master report bytes do not match its exact artifact");
+            }
+            return JSON.readValue(bytes, new TypeReference<LinkedHashMap<String, Object>>() { });
         } catch (IOException | RuntimeException unreadable) {
             if (unreadable instanceof MediaDevProjectRenderRuntime.SourceVersionUnavailableException missing) throw missing;
             throw new MasterRefusedException(422, "MASTER_REPORT_INVALID", "the stored report is not a readable JSON document", Map.of());

@@ -5,6 +5,9 @@ import static com.ghatana.media.production.review.ReviewContracts.*;
 import com.ghatana.media.production.review.ManagedReviewStore;
 import com.ghatana.media.production.review.ReviewAssignmentStore;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -12,6 +15,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -109,6 +113,48 @@ public final class PostgresqlReviewStore implements ManagedReviewStore, ReviewAs
                                          long expectedRevision, String requestId, String fingerprint,
                                          Supplier<String> appendRecordId, String authorityVersion,
                                          Payload payload, Instant createdAt) {
+        return appendWithReplayAndLazyId(actor, ref, expectedRevision, requestId, fingerprint, appendRecordId,
+                authorityVersion, payload, createdAt, null);
+    }
+
+    @Override
+    public StoreAppendResult appendProjectBackedDecision(Actor actor, ReviewCaseRef ref, long expectedRevision,
+                                                         String requestId, String fingerprint, Supplier<String> appendRecordId,
+                                                         String authorityVersion, DecisionRecord decision, Instant createdAt,
+                                                         ProducingProjectRevision producing) {
+        verifyProjectBinding(actor, ref, producing);
+        if (fingerprint == null || !fingerprint.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("invalid review fingerprint");
+        }
+        String boundFingerprint = projectBackedFingerprint(fingerprint, ref, producing, expectedRevision);
+        return appendWithReplayAndLazyId(actor, ref, expectedRevision, requestId, boundFingerprint, appendRecordId,
+                authorityVersion, decision, createdAt, producing);
+    }
+
+    @Override
+    public Currentness observeProjectBackedHead(Actor actor, ReviewCaseRef ref, ProducingProjectRevision producing) {
+        ensureOpen();
+        verifyProjectBinding(actor, ref, producing);
+        try (Connection connection = state.connection()) {
+            verifyCase(connection, ref, false);
+            return projectHead(connection, producing, false);
+        } catch (SQLException unavailable) {
+            return Currentness.UNKNOWN;
+        }
+    }
+
+    private static void verifyProjectBinding(Actor actor, ReviewCaseRef ref, ProducingProjectRevision producing) {
+        Objects.requireNonNull(producing, "producing");
+        if (!actor.tenantId().equals(ref.tenantId()) || !ref.tenantId().equals(producing.tenantId())
+                || !ref.reviewSubjectRef().equals(producing.exactOutput())) {
+            throw new ReviewCaseMismatchException();
+        }
+    }
+
+    private StoreAppendResult appendWithReplayAndLazyId(Actor actor, ReviewCaseRef ref, long expectedRevision,
+                                                        String requestId, String fingerprint, Supplier<String> appendRecordId,
+                                                        String authorityVersion, Payload payload, Instant createdAt,
+                                                        ProducingProjectRevision producing) {
         ensureOpen(); Objects.requireNonNull(actor); Objects.requireNonNull(ref); Objects.requireNonNull(payload);
         Objects.requireNonNull(appendRecordId);
         Objects.requireNonNull(createdAt);
@@ -120,7 +166,9 @@ public final class PostgresqlReviewStore implements ManagedReviewStore, ReviewAs
             try {
                 verifyCase(c, ref, true);
                 StoreAppendResult replay = replay(c, actor, ref, requestId, fingerprint);
+                // Historical replay stays available to the reauthorizing caller without a second append.
                 if (replay != null) { c.commit(); return replay; }
+                if (producing != null) requireCurrentProjectHead(c, producing);
                 long actual = revision(c, ref);
                 if (actual != expectedRevision) throw new ReviewConflictException(expectedRevision, actual);
                 if (expectedRevision == Long.MAX_VALUE) throw new ReviewRevisionOverflowException();
@@ -147,6 +195,42 @@ public final class PostgresqlReviewStore implements ManagedReviewStore, ReviewAs
                 throw failure;
             }
         } catch (SQLException failure) { throw persistence("review append", failure); }
+    }
+
+    private static void requireCurrentProjectHead(Connection connection, ProducingProjectRevision producing) {
+        Currentness currentness = projectHead(connection, producing, true);
+        if (currentness == Currentness.STALE) throw new StaleReviewException();
+        if (currentness != Currentness.CURRENT) throw new ReviewUnavailableException();
+    }
+
+    private static Currentness projectHead(Connection connection, ProducingProjectRevision producing, boolean lock) {
+        try (PreparedStatement query = connection.prepareStatement("""
+                SELECT head_revision_id FROM media_timeline_projects
+                WHERE tenant_id=? AND project_id=?
+                """ + (lock ? " FOR UPDATE" : ""))) {
+            query.setString(1, producing.tenantId());
+            query.setString(2, producing.projectId());
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) return Currentness.UNKNOWN;
+                return producing.revisionId().equals(row.getString(1)) ? Currentness.CURRENT : Currentness.STALE;
+            }
+        } catch (SQLException unavailable) {
+            return Currentness.UNKNOWN;
+        }
+    }
+
+    private static String projectBackedFingerprint(String fingerprint, ReviewCaseRef ref,
+                                                    ProducingProjectRevision producing, long expectedRevision) {
+        // All explicit identities use the opaque-ID grammar and cannot contain the delimiter.
+        String material = String.join("\u0000", "project-backed-review-v1", fingerprint,
+                ref.reviewCaseId(), producing.exactOutput().objectId(), producing.exactOutput().versionId(),
+                producing.projectId(), producing.revisionId(), Long.toString(expectedRevision));
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(material.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 unavailable", unavailable);
+        }
     }
 
     @Override public List<ReviewRecord> read(Actor actor, ReviewCaseRef ref) {

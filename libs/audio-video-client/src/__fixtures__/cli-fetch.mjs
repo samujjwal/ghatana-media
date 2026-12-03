@@ -28,7 +28,8 @@ globalThis.fetch = async (input, init = {}) => {
       ...extra,
     })}\n`);
   };
-  const isUploadFixture = mode === 'upload-success' || mode === 'upload-readback-mismatch';
+  const isUploadFixture = mode === 'upload-success' || mode === 'upload-readback-mismatch'
+    || mode === 'upload-invalid-checkpoint';
   if (!isUploadFixture) {
     if ((url.pathname === '/api/v1/jobs' || /^\/api\/v1\/jobs\/[^/]+\/cancel$/u.test(url.pathname))
       && init.method === 'POST') {
@@ -43,7 +44,7 @@ globalThis.fetch = async (input, init = {}) => {
     headers: { 'content-type': 'application/json' },
   });
 
-  if (mode === 'upload-success' || mode === 'upload-readback-mismatch') {
+  if (isUploadFixture) {
     const sha256 = process.env.GHATANA_MEDIA_CLI_TEST_UPLOAD_SHA256;
     const artifactText = process.env.GHATANA_MEDIA_CLI_TEST_ARTIFACT;
     if (!sha256 || !artifactText) throw new Error('CLI upload fixture data is missing.');
@@ -61,7 +62,7 @@ globalThis.fetch = async (input, init = {}) => {
     if (url.pathname === '/api/v1/artifacts/uploads' && init.method === 'POST') {
       const body = JSON.parse(String(init.body));
       recordRequest({ request: body });
-      return json(session(), 201);
+      return json(mode === 'upload-invalid-checkpoint' ? session(2, 0) : session(), 201);
     }
     if (url.pathname === '/api/v1/artifacts/uploads/upload-a/chunks/0' && init.method === 'PUT') {
       const bytes = new Uint8Array(await new Response(init.body).arrayBuffer());

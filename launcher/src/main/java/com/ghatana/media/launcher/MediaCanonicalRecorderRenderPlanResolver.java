@@ -1,6 +1,16 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
+import com.ghatana.media.runtime.MediaRecorderCreditRegistration;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureAttemptIdentity;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureFinalizationReceipt;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.AuthoredTextKind;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Graph;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.CurrentRegisteredCreditAuthority;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.RegisteredCreditUse;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
@@ -9,6 +19,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackSemanticRole;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.VideoProvenanceClass;
 import com.ghatana.media.runtime.MediaRuntimeContracts.CaptionTimingBinding;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderPlanVersionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderProfileVersionRef;
@@ -31,6 +42,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Stateless owner resolution for the project-backed DEV_ONLY recorder render candidate. The exact immutable
@@ -306,6 +318,33 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             AuthenticatedPrincipal authenticated,
             MediaDevProjectTimelineRuntime projectTimelineOwner,
             Instant observedAt) {
+        return resolve(request, authenticated, projectTimelineOwner, observedAt, null);
+    }
+
+    /** Private owner composition. Public submit cannot supply an authority callback. */
+    static Resolved resolve(
+            MediaCanonicalJobSubmitRequest request,
+            AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner,
+            Instant observedAt,
+            CurrentRegisteredCreditAuthority creditAuthority) {
+        return resolve(request, authenticated, projectTimelineOwner, observedAt, null, creditAuthority, null);
+    }
+
+    static Resolved resolveWithRecorderSourceOwners(
+            MediaCanonicalJobSubmitRequest request, AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner, Instant observedAt,
+            CurrentCaptureReceiptReader captureReader, CurrentRegisteredCreditAuthority creditAuthority,
+            MediaRecorderFileNarrationAuthority narrationAuthority) {
+        return resolve(request, authenticated, projectTimelineOwner, observedAt, captureReader, creditAuthority,
+                narrationAuthority);
+    }
+
+    private static Resolved resolve(
+            MediaCanonicalJobSubmitRequest request, AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner, Instant observedAt,
+            CurrentCaptureReceiptReader captureReader, CurrentRegisteredCreditAuthority creditAuthority,
+            MediaRecorderFileNarrationAuthority narrationAuthority) {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(authenticated, "authenticated");
         Objects.requireNonNull(observedAt, "observedAt");
@@ -313,7 +352,9 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         if (requestedRevision == null) {
             throw failure("SOURCE_UNAVAILABLE", "project-free final render is outside the admitted recorder binding");
         }
-        OwnerResolved ownerResolved = resolveOwner(requestedRevision, authenticated, projectTimelineOwner);
+        OwnerResolved ownerResolved = resolveOwner(requestedRevision, authenticated, projectTimelineOwner,
+                text(request.canonicalRequest().get("purposeRef"), "purposeRef"), captureReader, creditAuthority,
+                narrationAuthority, true);
         assertCallerSourceAndProfile(request, ownerResolved.expectedExactTargetRef(),
                 ownerResolved.expectedSourceSnapshotValue(), ownerResolved.profile(), ownerResolved.typedInputs());
         List<Map<String, Object>> companionValues = ownerResolved.requiredCompanionArtifacts().stream()
@@ -347,10 +388,161 @@ final class MediaCanonicalRecorderRenderPlanResolver {
     }
 
     /** Resolves all immutable owner-derived values before caller selectors or confirmation are considered. */
+    @FunctionalInterface
+    interface CurrentCaptureReceiptReader {
+        /** Read an already committed, currently authorized capture receipt from the capture and artifact owners. */
+        Optional<CaptureFinalizationReceipt> find(CaptureAttemptIdentity attempt, String receiptRef,
+                MediaArtifactVersionReference artifact, AuthenticatedPrincipal reader, String renderPurposeRef);
+    }
+
     static OwnerResolved resolveOwner(
             MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision,
             AuthenticatedPrincipal authenticated,
             MediaDevProjectTimelineRuntime projectTimelineOwner) {
+        return resolveOwner(requestedRevision, authenticated, projectTimelineOwner, null, null, null, null);
+    }
+
+    /** Strict recorder provenance lane. Every VIDEO occurrence requires committed classification. */
+    static OwnerResolved resolveOwnerWithVideoProvenance(
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision,
+            AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner,
+            String renderPurposeRef,
+            CurrentCaptureReceiptReader captureReader) {
+        if (renderPurposeRef == null || renderPurposeRef.isBlank()) {
+            throw new IllegalArgumentException("recorder render purpose is required");
+        }
+        return resolveOwner(requestedRevision, authenticated, projectTimelineOwner,
+                renderPurposeRef, Objects.requireNonNull(captureReader, "captureReader"), null, null);
+    }
+
+    /** Current phase-specific authority to consume a registered credit candidate, distinct from its receipt. */
+    @FunctionalInterface
+    interface CurrentCreditUsePolicy {
+        boolean permits(RegisteredCreditUse use, Actor actor, MediaRecorderCreditRegistration.Request request,
+                        Instant observedAt);
+    }
+
+    /** Binds the owner port to a private exact request and the existing artifact receipt readback. */
+    static CurrentRegisteredCreditAuthority registeredCreditAuthority(
+            MediaArtifactStore artifactOwner, MediaRecorderCreditRegistration.Request request,
+            CurrentCreditUsePolicy policy) {
+        Objects.requireNonNull(artifactOwner, "artifactOwner");
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(policy, "policy");
+        return (use, actor, revision, timeline, clip) -> {
+            var selectors = clip.registeredCreditSource();
+            if (selectors == null || !actor.tenantId().equals(request.tenantId())
+                    || !actor.principalId().equals(request.principalId())
+                    || !revision.tenantId().equals(request.tenantId())
+                    || !revision.projectId().equals(request.projectId())
+                    || !revision.revisionId().equals(request.revisionId())
+                    || !timeline.timelineId().equals(request.timelineId())
+                    || !timeline.semanticVersionId().equals(request.timelineVersion())
+                    || !selectors.authoredRevisionId().equals(request.revisionId())
+                    || !selectors.registrationRequestId().equals(request.requestId())
+                    || !selectors.candidateSha256().equals("sha256:" + request.digest())
+                    || !matchesCreditRegistrationInputs(timeline, request)) {
+                return false;
+            }
+            var version = new MediaArtifactVersionReference(clip.source().artifactId(),
+                    clip.source().artifactVersionId());
+            try {
+                return artifactOwner.findRecorderCreditRegistration(request, (exact, observedAt) ->
+                                request.equals(exact) && policy.permits(use, actor, exact, observedAt))
+                        .filter(receipt -> receipt.request().equals(request) && receipt.artifact().equals(version)
+                                && receipt.receiptRef().equals(selectors.registrationReceiptRef()))
+                        .flatMap(receipt -> artifactOwner.artifact(actor.tenantId(), version))
+                        .filter(artifact -> artifact.tenantId().equals(request.tenantId())
+                                && artifact.principalId().equals(request.principalId())
+                                && "image/png".equals(artifact.contentType())
+                                && artifact.sizeBytes() == request.byteLength()
+                                && artifact.sha256().equals(request.digest()))
+                        .isPresent();
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
+        };
+    }
+
+    private static boolean matchesCreditRegistrationInputs(
+            TimelineSnapshot timeline, MediaRecorderCreditRegistration.Request request) {
+        var selected = request.textInputs().stream()
+                .map(text -> Map.entry(text.editId(), text.layerRef())).toList();
+        Map<String, Integer> order = new HashMap<>();
+        timeline.graph().tracks().forEach(track -> order.put(track.trackId(), track.order()));
+        var credits = timeline.graph().authoredTextSegments().stream()
+                .filter(segment -> segment.kind() == AuthoredTextKind.CREDITS
+                        && selected.contains(Map.entry(segment.editOperationId(), segment.layerRef())))
+                .sorted(Comparator.comparingInt(segment -> order.get(segment.layerRef()))).toList();
+        if (credits.size() != request.textInputs().size()) return false;
+        for (int index = 0; index < credits.size(); index++) {
+            var segment = credits.get(index);
+            var text = request.textInputs().get(index);
+            if (!segment.editOperationId().equals(text.editId()) || !segment.layerRef().equals(text.layerRef())
+                    || !segment.approvedTextVersionRef().equals(text.versionRef())
+                    || !segment.layoutRef().equals(request.layoutRef())
+                    || !segment.typographyRef().equals(request.typographyRef())
+                    || !request.rightsRefs().containsAll(segment.sourceRightsDecisionRefs())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static OwnerResolved resolveOwnerWithRegisteredCredit(
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision,
+            AuthenticatedPrincipal authenticated, MediaDevProjectTimelineRuntime projectTimelineOwner,
+            CurrentRegisteredCreditAuthority creditAuthority) {
+        return resolveOwner(requestedRevision, authenticated, projectTimelineOwner, null, null,
+                Objects.requireNonNull(creditAuthority, "creditAuthority"), null);
+    }
+
+    /** Internal recorder path with independently current capture and compiled-credit owner readback. */
+    static OwnerResolved resolveOwnerWithRecorderProvenance(
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision,
+            AuthenticatedPrincipal authenticated, MediaDevProjectTimelineRuntime projectTimelineOwner,
+            String renderPurposeRef, CurrentCaptureReceiptReader captureReader,
+            CurrentRegisteredCreditAuthority creditAuthority) {
+        if (renderPurposeRef == null || renderPurposeRef.isBlank()) {
+            throw new IllegalArgumentException("recorder render purpose is required");
+        }
+        return resolveOwner(requestedRevision, authenticated, projectTimelineOwner, renderPurposeRef,
+                Objects.requireNonNull(captureReader, "captureReader"),
+                Objects.requireNonNull(creditAuthority, "creditAuthority"), null);
+    }
+
+    static OwnerResolved resolveOwnerWithRecorderNarration(
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision,
+            AuthenticatedPrincipal authenticated, MediaDevProjectTimelineRuntime projectTimelineOwner,
+            String renderPurposeRef, CurrentCaptureReceiptReader captureReader,
+            CurrentRegisteredCreditAuthority creditAuthority, MediaRecorderFileNarrationAuthority narrationAuthority) {
+        if (renderPurposeRef == null || renderPurposeRef.isBlank()) {
+            throw new IllegalArgumentException("recorder render purpose is required");
+        }
+        return resolveOwner(requestedRevision, authenticated, projectTimelineOwner, renderPurposeRef,
+                Objects.requireNonNull(captureReader, "captureReader"),
+                Objects.requireNonNull(creditAuthority, "creditAuthority"),
+                Objects.requireNonNull(narrationAuthority, "narrationAuthority"));
+    }
+
+    private static OwnerResolved resolveOwner(
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision,
+            AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner,
+            String renderPurposeRef,
+            CurrentCaptureReceiptReader captureReader,
+            CurrentRegisteredCreditAuthority creditAuthority,
+            MediaRecorderFileNarrationAuthority narrationAuthority) {
+        return resolveOwner(requestedRevision, authenticated, projectTimelineOwner, renderPurposeRef,
+                captureReader, creditAuthority, narrationAuthority, false);
+    }
+
+    private static OwnerResolved resolveOwner(
+            MediaCanonicalJobSubmitRequest.ProjectRevisionRef requestedRevision, AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner, String renderPurposeRef,
+            CurrentCaptureReceiptReader captureReader, CurrentRegisteredCreditAuthority creditAuthority,
+            MediaRecorderFileNarrationAuthority narrationAuthority, boolean preserveLegacySources) {
         Objects.requireNonNull(requestedRevision, "requestedRevision");
         Objects.requireNonNull(authenticated, "authenticated");
         MediaCanonicalRenderProjectSourceResolver.ProjectSourceSubset ownerSource;
@@ -365,6 +557,16 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         TimelineSnapshot timeline = ownerSource.timelineSnapshot();
         DevRenderProfile profile = resolveProfile(revision, authenticated);
         Projection projection = projectTimeline(revision, timeline, authenticated.tenantId());
+        boolean hasRecorderCapture = timeline.graph().clips().stream().anyMatch(clip ->
+                clip.videoSourceProvenance() != null
+                        && clip.videoSourceProvenance().provenanceClass() == VideoProvenanceClass.RECORDER_CAPTURE);
+        var captureBindings = captureReceiptBindings(timeline, projection, authenticated, renderPurposeRef,
+                preserveLegacySources && !hasRecorderCapture ? null : captureReader);
+        var creditBinding = registeredCreditBinding(projectTimelineOwner, authenticated, revision, timeline,
+                projection.creditSlate().clipId(), creditAuthority);
+        boolean hasFileNarration = timeline.graph().clips().stream().anyMatch(clip -> clip.fileNarrationSource() != null);
+        var narrationBindings = registeredNarrationBindings(authenticated, revision, timeline, renderPurposeRef,
+                preserveLegacySources && !hasFileNarration ? null : narrationAuthority);
         if (!ownerSource.orderedArtifactVersionRefs().equals(projection.orderedSourceVersionRefs())) {
             throw failure("SOURCE_UNAVAILABLE",
                     "timeline owner source order does not match the complete role-resolved plan source manifest");
@@ -404,7 +606,8 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 .map(RequiredCompanionArtifact::toJsonValue).toList();
 
         Map<String, Object> canonicalMaterial = canonicalPlanMaterial(
-                revision, timeline, projection, profile, sourceSnapshotValue, companionValues);
+                revision, timeline, projection, profile, sourceSnapshotValue, companionValues, captureBindings,
+                creditBinding, narrationBindings);
         byte[] planDigestBytes = sha256(MediaJobRequestFingerprint.canonicalJson(canonicalMaterial)
                 .getBytes(StandardCharsets.UTF_8));
         String planFingerprint = "sha256:" + java.util.HexFormat.of().formatHex(planDigestBytes);
@@ -560,6 +763,49 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 creditSlate, finalEnd, durationFrames);
     }
 
+    private static List<Map<String, Object>> captureReceiptBindings(
+            TimelineSnapshot timeline, Projection projection, AuthenticatedPrincipal reader, String renderPurposeRef,
+            CurrentCaptureReceiptReader captureReader) {
+        Map<String, Clip> clips = new HashMap<>();
+        for (Clip clip : timeline.graph().clips()) clips.put(clip.clipId(), clip);
+        List<Map<String, Object>> bindings = new ArrayList<>();
+        for (var source : projection.orderedRoleSources()) {
+            if (source.role() != SourceRole.CAPTURE) continue;
+            var provenance = clips.get(source.clipId()).videoSourceProvenance();
+            if (captureReader == null) {
+                if (provenance != null && provenance.provenanceClass() == VideoProvenanceClass.RECORDER_CAPTURE) {
+                    throw failure("SOURCE_UNAVAILABLE", "owner capture receipt is unavailable for the legacy render binding");
+                }
+                continue;
+            }
+            if (provenance == null) throw failure("SOURCE_UNAVAILABLE", "VIDEO provenance is unresolved for the exact clip");
+            if (provenance.provenanceClass() == VideoProvenanceClass.OTHER_REGISTERED_VIDEO) {
+                bindings.add(Map.of("clipId", source.clipId(), "provenanceClass", provenance.provenanceClass().name()));
+                continue;
+            }
+            var artifact = new MediaArtifactVersionReference(source.sourceVersion().artifactId(), source.sourceVersion().versionId());
+            var capture = captureReader.find(provenance.captureAttempt(), provenance.captureFinalizationReceiptRef(),
+                    artifact, reader, renderPurposeRef).filter(receipt -> receipt.attempt().attemptIdentity().equals(provenance.captureAttempt())
+                    && receipt.receiptRef().equals(provenance.captureFinalizationReceiptRef())
+                    && receipt.exactArtifactVersionRef().equals(artifact)).orElseThrow(
+                            () -> failure("SOURCE_UNAVAILABLE", "the exact current capture receipt could not be resolved"));
+            var clock = capture.attempt().encodedOutput().clockMapping();
+            var interval = clock.encodedInterval();
+            if (clock.encodedOrigin() != 0 || interval.startInclusive() < 0 || !clock.discontinuities().isEmpty()) {
+                throw failure("UNSUPPORTED", "capture clock is incompatible with zero-origin render trimming");
+            }
+            var rate = clock.encodedTimebaseOrSampleRate();
+            var start = new RationalTime(interval.startInclusive(), rate.numerator(), rate.denominator(), Clock.SOURCE_PRESENTATION);
+            var end = new RationalTime(interval.endExclusive(), rate.numerator(), rate.denominator(), Clock.SOURCE_PRESENTATION);
+            if (source.sourceIn().compareTo(start) < 0 || source.sourceOut().compareTo(end) > 0) {
+                throw failure("SOURCE_UNAVAILABLE", "clip source interval is outside the exact encoded capture");
+            }
+            bindings.add(Map.of("clipId", source.clipId(), "provenanceClass", provenance.provenanceClass().name(),
+                    "captureReceiptRef", capture.receiptRef(), "exactArtifactVersionRef", artifact.canonicalRef()));
+        }
+        return captureReader == null ? null : List.copyOf(bindings);
+    }
+
     private static void validateVideoSequence(List<RoleBoundSource> video, RationalTime finalDuration) {
         List<RoleBoundSource> ordered = video.stream().sorted(Comparator
                 .comparing(RoleBoundSource::storyStart).thenComparing(RoleBoundSource::clipId)).toList();
@@ -635,13 +881,73 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 BigInteger.valueOf(time.rateNumerator()));
     }
 
+    private static Map<String, Object> registeredCreditBinding(
+            MediaDevProjectTimelineRuntime owner, AuthenticatedPrincipal reader, Revision revision,
+            TimelineSnapshot timeline, String clipId, CurrentRegisteredCreditAuthority authority) {
+        Graph graph = timeline.graph();
+        Clip clip = graph.clips().stream().filter(value -> value.clipId().equals(clipId)).findFirst().orElseThrow();
+        var source = clip.registeredCreditSource();
+        boolean authoredCredits = graph.authoredTextSegments().stream()
+                .anyMatch(segment -> segment.kind() == AuthoredTextKind.CREDITS);
+        if (!authoredCredits && source == null) return null;
+        if (!authoredCredits || source == null || authority == null
+                || !source.authoredRevisionId().equals(revision.parentRevisionId())) {
+            throw failure("SOURCE_UNAVAILABLE", "the authored CREDIT clip requires exact registered successor provenance");
+        }
+        Revision base = owner.revision(reader.tenantId(), reader.principalId(), revision.projectId(),
+                source.authoredRevisionId());
+        TimelineSnapshot baseTimeline = base.timelines().stream()
+                .filter(value -> value.timelineId().equals(timeline.timelineId())).findFirst()
+                .orElseThrow(() -> failure("SOURCE_UNAVAILABLE", "authored CREDIT timeline is unavailable"));
+        Graph withoutCredit = new Graph(graph.timelineId(), graph.scenes(), graph.tracks(),
+                graph.clips().stream().filter(value -> !value.clipId().equals(clipId)).toList(),
+                graph.authoredTextSegments());
+        if (!baseTimeline.graph().equals(withoutCredit)
+                || !timelineGraphValue(baseTimeline).equals(timelineGraphValue(
+                        new TimelineSnapshot(baseTimeline.semanticVersionId(), withoutCredit)))
+                || !authority.allows(RegisteredCreditUse.RENDER, new Actor(reader.tenantId(), reader.principalId()),
+                        base, baseTimeline, clip)) {
+            throw failure("SOURCE_UNAVAILABLE", "authored CREDIT source or current authority does not match");
+        }
+        return Map.of("authoredRevisionId", source.authoredRevisionId(),
+                "authoredTimelineVersion", baseTimeline.semanticVersionId(),
+                "creditClipId", clipId, "candidateSha256", source.candidateSha256(),
+                "registrationRequestId", source.registrationRequestId(),
+                "registrationReceiptRef", source.registrationReceiptRef(),
+                "artifactId", clip.source().artifactId(), "artifactVersionId", clip.source().artifactVersionId());
+    }
+
+    private static List<Map<String, Object>> registeredNarrationBindings(AuthenticatedPrincipal authenticated,
+            Revision revision, TimelineSnapshot timeline, String purpose, MediaRecorderFileNarrationAuthority authority) {
+        var audioTracks = timeline.graph().tracks().stream().filter(track -> track.kind() == TrackKind.AUDIO)
+                .map(Track::trackId).collect(java.util.stream.Collectors.toSet());
+        List<Map<String, Object>> bindings = new ArrayList<>();
+        for (Clip clip : timeline.graph().clips()) {
+            if (!audioTracks.contains(clip.trackId())) continue;
+            var narration = clip.fileNarrationSource();
+            if (narration == null && authority == null) continue;
+            if (narration == null || authority == null || !authority.permits(authenticated, revision.projectId(),
+                    revision.revisionId(), timeline.semanticVersionId(), purpose, clip)) {
+                throw failure("SOURCE_UNAVAILABLE", "exact current FILE narration performance authority is unavailable");
+            }
+            bindings.add(Map.of("clipId", clip.clipId(), "narrationId", narration.narrationId(),
+                    "approvedScriptVersionRef", narration.approvedScript().canonicalRef(), "locale", narration.locale(),
+                    "purposeRef", narration.purposeRef(), "audioContentSha256", narration.contentSha256(),
+                    "performanceApprovalRef", narration.performanceApprovalRef(), "voiceRightsRef", narration.voiceRightsRef(),
+                    "sourceTimeMapRef", narration.timeMapRef()));
+        }
+        return List.copyOf(bindings);
+    }
+
     private static Map<String, Object> canonicalPlanMaterial(
             Revision revision,
             TimelineSnapshot timeline,
             Projection projection,
             DevRenderProfile profile,
             Map<String, Object> sourceSnapshotValue,
-            List<Map<String, Object>> companionValues) {
+            List<Map<String, Object>> companionValues,
+            List<Map<String, Object>> captureBindings,
+            Map<String, Object> creditBinding, List<Map<String, Object>> narrationBindings) {
         Map<String, Object> outputPolicy = new LinkedHashMap<>();
         outputPolicy.put("requiredOutputSlotCount", 1);
         outputPolicy.put("requiredOutputKind", "final-playable-recording");
@@ -663,6 +969,9 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         material.put("canonicalTimelineGraph", timelineGraphValue(timeline));
         material.put("orderedFullArtifactVersionRefs", projection.orderedSourceVersionRefs().stream()
                 .map(RenderSourceArtifactVersionRef::toJsonValue).toList());
+        if (captureBindings != null) material.put("videoProducerBindings", captureBindings);
+        if (creditBinding != null) material.put("registeredCreditBinding", creditBinding);
+        if (!narrationBindings.isEmpty()) material.put("registeredFileNarrationBindings", narrationBindings);
         material.put("persistedMediaRunRefs", List.of());
         material.put("renderProfileIdentityAndConfigurationDigest", profile.planIdentityAndDigest());
         material.put("sourceSnapshot", sourceSnapshotValue);

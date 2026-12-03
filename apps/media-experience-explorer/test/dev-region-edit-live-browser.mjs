@@ -370,6 +370,7 @@ try {
   assert.equal(apiRequests.filter((entry) => entry.method === "POST" && entry.path === editsPath && JSON.parse(entry.body).baseVersion === 3
     && JSON.parse(entry.body).effect.type === "FILL").length, 1, "the page never retries a stale request on its own");
   const reload = page.locator('[data-failure-code="STALE_BASE_VERSION"]').getByRole("button", { name: "Reload lineage" });
+  await page.locator("#region-lineage-id").fill("different-draft-lineage");
   await reload.focus();
   await page.keyboard.press("Enter");
   await page.locator("tr[data-version-number='4']").waitFor({ timeout: 15_000 });
@@ -385,6 +386,18 @@ try {
   await page.getByRole("button", { name: "Forget token" }).click();
   await connect(page, freshToken);
   await page.locator("#region-lineage-id").fill(lineageId);
+  const lineageRoute = `**/dev/v1/region-edits/lineages/${lineageId}`;
+  await page.route(lineageRoute, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, lineageId: "different-returned-lineage" } });
+  });
+  const contentReadsBefore = apiRequests.filter(({ path }) => path.includes("/content")).length;
+  await page.getByRole("button", { name: "Load lineage" }).click();
+  await page.locator("[data-failure-code='INVALID_RESPONSE']").waitFor({ timeout: 30_000 });
+  assert.equal(await page.locator("[data-version-table]").count(), 0);
+  assert.equal(apiRequests.filter(({ path }) => path.includes("/content")).length, contentReadsBefore);
+  await page.unroute(lineageRoute);
   await page.getByRole("button", { name: "Load lineage" }).click();
   await page.locator("[data-version-table]").waitFor({ timeout: 30_000 });
   assert.equal(await rowsOf(page).count(), 4);
@@ -460,7 +473,8 @@ try {
     headers: { Authorization: `Bearer ${freshToken}`, "If-Match": `sha256:${editedVersion.artifact.sha256}` } });
   assert.equal(independent.status, 200);
   assert.equal(sha256Of(Buffer.from(await independent.arrayBuffer())), editedVersion.artifact.sha256);
-  emit({ event: "region-edited", lineageId, editedArtifactId: editedVersion.artifact.artifactId, editedSha256: editedVersion.artifact.sha256,
+  emit({ event: "region-edited", lineageId, editedArtifactId: editedVersion.artifact.artifactId,
+    editedArtifactVersionId: editedVersion.artifact.artifactVersionId, editedSha256: editedVersion.artifact.sha256,
     maskedFrames: manifest.maskedFrames, probes, digests: digestsRestart, requestIds: apiRequests.filter((entry) => entry.method === "POST").map((entry) => JSON.parse(entry.body).requestId) });
 } finally {
   if (browser) await browser.close();

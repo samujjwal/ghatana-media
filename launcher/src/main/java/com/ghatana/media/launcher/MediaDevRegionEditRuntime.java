@@ -343,7 +343,8 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                 request.track().trackId(), effectCanonical(request.effect()), request.paddingPx(), request.holdEnds(),
                 request.maxDriftPx(), request.crf());
         return requestLedger.run(tenantId, principalId, LANE_EDIT, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, lineageId, request.requestId(), LANE_EDIT),
+                outputs -> replay(tenantId, principalId, lineageId, request.requestId(), request.baseVersion(),
+                        Kind.EDIT, LANE_EDIT, outputs),
                 () -> produceEdit(tenantId, principalId, lineageId, request, decision),
                 outcome -> outputsOf(outcome.version()),
                 RegionEditRequestReusedException::new);
@@ -353,7 +354,10 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                                 MediaDevDubSupport.Rights decision) {
         List<Version> rows = existing(tenantId, principalId, lineageId);
         Optional<Version> done = rows.stream().filter(version -> version.requestId().equals(request.requestId())).findFirst();
-        if (done.isPresent()) return outcomeOf(tenantId, principalId, done.get(), true); // appended, then the run was cut
+        if (done.isPresent()) {
+            requireMatchingCommand(done.get(), Kind.EDIT, request.baseVersion());
+            return outcomeOf(tenantId, principalId, done.get(), true);
+        }
         Version head = rows.getLast();
         requireHead(request.baseVersion(), head);
         Version root = rows.getFirst();
@@ -422,7 +426,8 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
         MediaDevDubSupport.Rights decision = requireProcessing(tenantId, principalId, headArtifact);
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.region.undo.v1", lineageId, request.baseVersion());
         return requestLedger.run(tenantId, principalId, LANE_UNDO, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, lineageId, request.requestId(), LANE_UNDO),
+                outputs -> replay(tenantId, principalId, lineageId, request.requestId(), request.baseVersion(),
+                        Kind.UNDO, LANE_UNDO, outputs),
                 () -> produceUndo(tenantId, principalId, lineageId, request, decision),
                 outcome -> outputsOf(outcome.version()),
                 RegionEditRequestReusedException::new);
@@ -432,7 +437,10 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
                                 MediaDevDubSupport.Rights decision) {
         List<Version> rows = existing(tenantId, principalId, lineageId);
         Optional<Version> done = rows.stream().filter(version -> version.requestId().equals(request.requestId())).findFirst();
-        if (done.isPresent()) return outcomeOf(tenantId, principalId, done.get(), true);
+        if (done.isPresent()) {
+            requireMatchingCommand(done.get(), Kind.UNDO, request.baseVersion());
+            return outcomeOf(tenantId, principalId, done.get(), true);
+        }
         Version head = rows.getLast();
         requireHead(request.baseVersion(), head);
         // The version whose edit is currently in effect: follow UNDO rows to the version whose content they restore.
@@ -457,10 +465,19 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
 
     // ------------------------------------------------------------------ shared steps
 
-    private Outcome replay(String tenantId, String principalId, String lineageId, String requestId, String lane) {
+    private Outcome replay(String tenantId, String principalId, String lineageId, String requestId,
+                           int baseVersion, Kind kind, String lane, List<OutputRef> outputs) {
         Version version = regionLedger.byRequest(tenantId, principalId, lineageId, requestId)
+                .filter(found -> kind == found.kind() && Integer.valueOf(baseVersion).equals(found.parentVersionNumber())
+                        && outputsOf(found).equals(outputs))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
         return outcomeOf(tenantId, principalId, version, true);
+    }
+
+    private static void requireMatchingCommand(Version version, Kind kind, int baseVersion) {
+        if (kind != version.kind() || !Integer.valueOf(baseVersion).equals(version.parentVersionNumber())) {
+            throw new RegionEditRequestReusedException();
+        }
     }
 
     private Outcome outcomeOf(String tenantId, String principalId, Version version, boolean replayed) {
@@ -493,13 +510,16 @@ final class MediaDevRegionEditRuntime implements AutoCloseable {
     }
 
     private Appended append(String tenantId, String principalId, String lineageId, int expectedHead, Proposal proposal) {
+        Appended appended;
         try {
-            return regionLedger.append(tenantId, principalId, lineageId, expectedHead, proposal);
+            appended = regionLedger.append(tenantId, principalId, lineageId, expectedHead, proposal);
         } catch (StaleHeadException stale) {
             throw staleBase(stale.expected(), stale.actual());
         } catch (IllegalStateException unavailable) {
             throw ledgerUnavailable();
         }
+        requireMatchingCommand(appended.version(), proposal.kind(), expectedHead);
+        return appended;
     }
 
     private static void requireHead(int baseVersion, Version head) {

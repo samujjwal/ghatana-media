@@ -113,15 +113,36 @@ try {
     if (!url.pathname.startsWith("/dev/v1/")) return;
     apiRequests.push({ method: request.method(), path: url.pathname, search: url.search });
   });
+  await page.addInitScript(() => {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (!String(input).endsWith("/dev/v1/context")
+          || new Headers(init?.headers).get("Authorization") !== "Bearer discarded-erasure-test-connection") {
+        return realFetch(input, init);
+      }
+      return new Promise((_, reject) => {
+        window.rejectDiscardedErasureContext = () => reject(new TypeError("Old context could not be read"));
+      });
+    };
+  });
 
   const connect = async () => {
     let connected = false;
     for (let attempt = 1; attempt <= 3 && !connected; attempt += 1) {
       await page.goto(`${baseUrl}/dev-erasure.html`);
+      await page.getByLabel("Short-lived DEV_ONLY bearer token").fill("discarded-erasure-test-connection");
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await page.waitForFunction(() => typeof window.rejectDiscardedErasureContext === "function");
+      await page.locator("#disconnect").click();
       await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
       await page.getByRole("button", { name: "Connect", exact: true }).click();
       try {
         await page.getByRole("heading", { name: /Erasure and legal hold · DEV_ONLY/u }).waitFor({ timeout: 15_000 });
+        await page.evaluate(async () => {
+          window.rejectDiscardedErasureContext();
+          await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        assert.match(await page.locator("#connection-status").textContent(), /^Connected to local DEV_ONLY host/u);
         connected = true;
       } catch {
         if (attempt === 3) throw new Error(`panel did not render after ${attempt} loads; status="${await page.locator("#connection-status").textContent()}" pageErrors=${JSON.stringify(pageErrors)}`);
@@ -134,6 +155,19 @@ try {
 
   // ---- 1. Review the tree: the exact tree is shown before anything is erased ----
   await page.getByLabel("Root artifact ID").fill(rootId);
+  await page.route(`**/dev/v1/erasure-plans/${rootId}`, async (route) => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    const reviewed = await response.json();
+    assert.equal(reviewed.artifacts.length, 2);
+    reviewed.artifacts[1].artifactId = reviewed.artifacts[0].artifactId;
+    await route.fulfill({ response, json: reviewed });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Review tree" }).click();
+  await page.getByRole("alert").filter({ hasText: "INVALID_RESPONSE" }).waitFor({ timeout: 30_000 });
+  assert.equal(await page.getByRole("button", { name: "Erase this tree…" }).count(), 0);
+  assert.equal(apiRequests.filter((request) => request.method === "POST" && request.path === "/dev/v1/erasures").length, 0);
+
   await page.getByRole("button", { name: "Review tree" }).click();
   const plan = page.locator("#erasure-plan");
   await plan.waitFor({ timeout: 30_000 });

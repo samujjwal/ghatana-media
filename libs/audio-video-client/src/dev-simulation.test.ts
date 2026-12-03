@@ -188,6 +188,27 @@ describe("MediaDevOnlySimulationClient", () => {
     expect(first.resultArtifact.artifactVersionId).not.toBe(second.resultArtifact.artifactVersionId);
   });
 
+  it("binds completed constraint evidence to the normalized declaration and SI limit", async () => {
+    const baseline = simulationResponse();
+    const declaration = { id: "max-speed", observable: "SPEED", aggregate: "MAX", op: "LE", limitSi: 3 };
+    const valid = { ...declaration, observedSi: 2, satisfied: true };
+    const readWith = (constraints: unknown) => {
+      const body = { ...baseline, result: { ...baseline.result, scenario: { constraints: [declaration] },
+        verification: { constraints } } };
+      return new MediaDevOnlySimulationClient(config(async () => json(body))).getSimulation("simulation-1");
+    };
+    await expect(readWith([valid])).resolves.toMatchObject({ result: { verification: { constraints: [valid] } } });
+    for (const invalid of [
+      [],
+      [{ ...valid, observable: "TOTAL_ENERGY" }],
+      [{ ...valid, limitSi: 30 }],
+      [{ ...valid, observedSi: 4 }],
+      [{ ...valid, satisfied: false }],
+    ]) {
+      await expect(readWith(invalid)).rejects.toThrow(/constraint evidence/u);
+    }
+  });
+
   it("returns a constraint abstention and rejects withheld simulation values", async () => {
     const completed = simulationResponse();
     const result = {

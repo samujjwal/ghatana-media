@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
@@ -65,6 +66,17 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
              PostgresqlMediaStreamSessionStore streams = new PostgresqlMediaStreamSessionStore()) {
             assertThat(streams.supportsAtomicStreamOpenedLifecycleEvent()).isTrue();
+            MediaLifecycleEventIntent wrongOwner = new MediaLifecycleEventIntent(
+                    intent.eventId(), intent.eventType(), intent.eventVersion(), intent.tenantId(),
+                    "another-principal", intent.correlationId(), intent.causationId(), intent.aggregateType(),
+                    intent.aggregateId(), intent.aggregateVersion(), intent.occurredAt(),
+                    intent.dataClassification(), intent.payload());
+            assertThatThrownBy(() -> streams.createWithLifecycleIntent(session, TOKEN_HASH, wrongOwner))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Stream-open lifecycle event must exactly match the new OPEN session and P1 payload");
+            assertThat(streams.find(session.tenantId(), sessionId)).isEmpty();
+            assertThat(countOutbox(intent.eventId())).isZero();
+
             StreamSession committed = streams.createWithLifecycleIntent(session, TOKEN_HASH, intent);
             assertThat(committed.sessionId()).isEqualTo(sessionId);
             assertThat(streams.find(session.tenantId(), sessionId)).contains(committed);
@@ -97,6 +109,62 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                     .hasMessage("Media stream session or lifecycle event identity already exists");
             assertThat(streams.find(session.tenantId(), sessionId)).isEmpty();
             assertThat(countOutbox(intent.eventId())).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void providerCloseReservationSurvivesReconstructionAndDoesNotConfuseEosDrain() throws Exception {
+        String bucket = "media-stream-close-reservation-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        String tenant = "tenant-close-reservation";
+        Instant now = Instant.now();
+        Instant lease = now.plusSeconds(60);
+        StreamSession reservedOpen;
+        StreamSession eos;
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var first = new PostgresqlMediaStreamSessionStore();
+             var contender = new PostgresqlMediaStreamSessionStore();
+             var workers = Executors.newFixedThreadPool(2)) {
+            reservedOpen = first.create(new StreamSession(tenant, "open-" + UUID.randomUUID(), "owner",
+                    StreamKind.AUDIO, "fixture-provider", StreamState.OPEN, -1, 0, 1024, 0,
+                    lease, now, now, null, Map.of(), 1), TOKEN_HASH);
+            CountDownLatch bothReady = new CountDownLatch(2);
+            CountDownLatch begin = new CountDownLatch(1);
+            var firstClaim = workers.submit(() -> {
+                bothReady.countDown();
+                if (!begin.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("close race did not start");
+                return first.reserveProviderClose(reservedOpen);
+            });
+            var secondClaim = workers.submit(() -> {
+                bothReady.countDown();
+                if (!begin.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("close race did not start");
+                return contender.reserveProviderClose(reservedOpen);
+            });
+            assertThat(bothReady.await(5, TimeUnit.SECONDS)).isTrue();
+            begin.countDown();
+            assertThat(java.util.List.of(firstClaim.get(10, TimeUnit.SECONDS), secondClaim.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true, false);
+            var unreserved = first.create(new StreamSession(tenant, "eos-" + UUID.randomUUID(), "owner",
+                    StreamKind.AUDIO, "fixture-provider", StreamState.OPEN, -1, 0, 1024, 0,
+                    lease, now, now, null, Map.of(), 1), TOKEN_HASH);
+            var connected = first.connect(unreserved, TOKEN_HASH, lease);
+            eos = first.recordFrame(first.beginFrame(connected, 0, "fixture-eos-attempt"), 0, 0, true);
+            assertThat(eos.state()).isEqualTo(StreamState.DRAINING);
+        }
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             var recovered = new PostgresqlMediaStreamSessionStore()) {
+            assertThat(recovered.reserveProviderClose(reservedOpen)).isFalse();
+            assertThatThrownBy(() -> recovered.connect(reservedOpen, TOKEN_HASH, lease))
+                    .isInstanceOf(com.ghatana.media.runtime.MediaStreamOutcomeUnknownException.class);
+            assertThat(recovered.find(tenant, reservedOpen.sessionId())).contains(reservedOpen);
+            var storedOpen = recovered.readStateSnapshot(tenant, reservedOpen.principalId(), reservedOpen.sessionId())
+                    .orElseThrow();
+            assertThat(storedOpen.storedState()).isEqualTo("OPEN");
+            assertThat(storedOpen.version()).isEqualTo(reservedOpen.version());
+            assertThat(recovered.reserveProviderClose(eos)).isTrue();
+            assertThat(recovered.reserveProviderClose(eos)).isFalse();
+            assertThat(recovered.find(tenant, eos.sessionId())).contains(eos);
         }
     }
 
@@ -322,6 +390,9 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                             .hasCauseInstanceOf(IllegalStateException.class);
                     assertThat(streams.find(connected.tenantId(), connected.sessionId()))
                             .contains(mutationBase);
+                    if (acknowledge) {
+                        assertOnlyExactReservationCanBecomeUnknown(streams, mutationBase);
+                    }
                 } finally {
                     if (!blockerReleased) blocker.rollback();
                     executor.shutdownNow();
@@ -329,6 +400,32 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                 }
             }
         }
+    }
+
+    private static void assertOnlyExactReservationCanBecomeUnknown(
+            PostgresqlMediaStreamSessionStore streams, StreamSession reserved) {
+        StreamSession crossed = new StreamSession(reserved.tenantId(), reserved.sessionId(), reserved.principalId(),
+                reserved.streamKind(), reserved.providerId(), reserved.state(), reserved.lastSequence(),
+                reserved.bufferedBytes(), reserved.maximumBufferedBytes(), reserved.reconnectCount(),
+                reserved.leaseExpiresAt(), reserved.createdAt(), reserved.updatedAt(), reserved.closedAt(),
+                reserved.metadata(), reserved.version(), reserved.sequenceTokenHash(), reserved.acknowledgementRevision(),
+                reserved.finality(), reserved.inFlightSequence(), "different-provider-attempt", reserved.sourceVersion(),
+                reserved.sourceCursor(), reserved.sourcePresentationTime(), reserved.clockDomainRef(),
+                reserved.sourceRef(), reserved.sequenceStart());
+        assertThatThrownBy(() -> streams.transition(crossed, StreamState.DRAINING))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("version or ownership changed");
+        assertThat(streams.find(reserved.tenantId(), reserved.sessionId())).contains(reserved);
+        assertThatThrownBy(() -> streams.markFrameOutcomeUnknown(crossed))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("version or ownership changed");
+        assertThat(streams.find(reserved.tenantId(), reserved.sessionId())).contains(reserved);
+
+        StreamSession unknown = streams.markFrameOutcomeUnknown(reserved);
+        assertThat(unknown.finality()).isEqualTo(StreamFinality.UNKNOWN);
+        assertThat(unknown.inFlightSequence()).isEqualTo(reserved.inFlightSequence());
+        assertThat(unknown.inFlightAttemptId()).isEqualTo(reserved.inFlightAttemptId());
+        assertThat(unknown.lastSequence()).isEqualTo(reserved.lastSequence());
+        assertThat(unknown.updatedAt()).isAfter(reserved.leaseExpiresAt());
+        assertThat(streams.find(reserved.tenantId(), reserved.sessionId())).contains(unknown);
     }
 
     private static void lockSessionRow(java.sql.Connection connection, StreamSession session) throws Exception {
@@ -414,7 +511,7 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
     private static MediaLifecycleEventIntent streamOpenedIntent(StreamSession session) {
         return new MediaLifecycleEventIntent(
                 "media:media.stream.opened:" + session.sessionId() + ":" + session.version(),
-                "media.stream.opened", MediaLifecycleEventIntent.EVENT_VERSION, session.tenantId(), null,
+                "media.stream.opened", MediaLifecycleEventIntent.EVENT_VERSION, session.tenantId(), session.principalId(),
                 "correlation-stream-open", "", "stream-session", session.sessionId(), session.version(),
                 session.createdAt(), "RESTRICTED", Map.of(
                         "streamSessionId", session.sessionId(),

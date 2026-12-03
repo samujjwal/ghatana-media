@@ -31,7 +31,8 @@ test("delivery page is DEV_ONLY, memory-token only, same-origin, accessible, and
   assert.match(html, /never uploads the same bytes twice/u);
   assert.match(html, /<html lang="en">/u);
   assert.match(html, /src="\/src\/dev-delivery\.tsx"/u);
-  assert.match(source, /bearerToken: \(\) => bearerToken \?\? ""/u);
+  assert.match(source, /bearerToken: \(\) => connection === attempt \? raw : ""/u);
+  assert.match(source, /connection\?\.abort\(\)/u);
   assert.match(source, /const origin = window\.location\.origin/u);
   assert.match(source, /role="status" aria-live="polite"/u);
   assert.match(source, /role="alert"/u);
@@ -40,7 +41,7 @@ test("delivery page is DEV_ONLY, memory-token only, same-origin, accessible, and
   assert.doesNotMatch(source, /sha256:…/u);
   assert.doesNotMatch(source + client, /localStorage|sessionStorage|indexedDB|style=\{/u);
   assert.doesNotMatch(client, /method: "DELETE"|\/api\/v1\//u);
-  for (const route of ["\"/dev/v1/exports\"", "/dev/v1/exports/${encodeURIComponent(requestId)}`", "/dev/v1/exports/${encodeURIComponent(requestId)}/reconcile"]) {
+  for (const route of ["\"/dev/v1/exports\"", "/dev/v1/exports/${encodeURIComponent(requestId)}`", "`${path}/reconcile`"]) {
     assert.ok(client.includes(route), `client must call ${route}`);
   }
   assert.match(css, /prefers-reduced-motion/u);

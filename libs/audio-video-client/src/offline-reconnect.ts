@@ -165,7 +165,9 @@ export class OfflineReconnectCoordinator<T = unknown, R = string> {
       if (error instanceof OfflineEditQueueError && error.code === "REVIEW_REQUIRED") {
         return { status: "REVIEW_REQUIRED", dirty: true };
       }
-      throw error;
+      // Replay has its own scoped snapshot and can lose storage after the initial
+      // dirty read. Keep the queue unresolved; any attempted effects stay fenced.
+      return { status: "UNAVAILABLE", reason: "OFFLINE_EDIT_STORE_UNAVAILABLE", dirty: true };
     }
     const mappedResults = results.map((result) => result.state === "APPLIED" && replayedByEditId.has(result.editId)
       ? { ...result, replayed: replayedByEditId.get(result.editId)! }

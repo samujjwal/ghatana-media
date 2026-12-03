@@ -1,7 +1,7 @@
 // Pure helpers for the Media local-file install set (digest-pinned client artifacts).
 // Source-free by design: verification reads ONLY the manifest and the files it names.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 
@@ -139,6 +139,20 @@ function decodeCodePoint(codePoint) {
   return String.fromCodePoint(codePoint);
 }
 
+function installFileKind(root, relative) {
+  const segments = relative.split(path.sep === '/' ? '/' : /[\\/]/u);
+  let current = root;
+  for (const [index, segment] of segments.entries()) {
+    current = path.join(current, segment);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) return 'missing';
+    if (stat.isSymbolicLink()) return 'symlink';
+    if (index === segments.length - 1) return stat.isFile() ? 'file' : 'invalid';
+    if (!stat.isDirectory()) return 'invalid';
+  }
+  return 'invalid';
+}
+
 /**
  * Verify an install set directory. Returns { ok, errors[] }; never throws for a bad set.
  * Refuses: missing manifest/artifact/file, wrong (non-development) version, size/digest mismatch,
@@ -147,7 +161,11 @@ function decodeCodePoint(codePoint) {
 export function verifyInstallSet(root, { requiredMaven = REQUIRED_MAVEN, requiredNpm = REQUIRED_NPM, allowedVersions = ALLOWED_VERSIONS } = {}) {
   const errors = [];
   const manifestPath = path.join(root, MANIFEST_NAME);
-  if (!existsSync(manifestPath)) return { ok: false, errors: [`missing ${MANIFEST_NAME}`] };
+  const manifestKind = installFileKind(root, MANIFEST_NAME);
+  if (manifestKind !== 'file') {
+    return { ok: false, errors: [manifestKind === 'missing' ? `missing ${MANIFEST_NAME}`
+      : `${MANIFEST_NAME} must be a regular file without symlinks`] };
+  }
   let manifest;
   try { manifest = JSON.parse(readFileSync(manifestPath, 'utf8')); } catch (e) { return { ok: false, errors: [`unparseable manifest: ${e.message}`] }; }
   if (manifest.schemaVersion !== SCHEMA) errors.push(`unexpected schemaVersion ${manifest.schemaVersion}`);
@@ -157,12 +175,21 @@ export function verifyInstallSet(root, { requiredMaven = REQUIRED_MAVEN, require
   const checkFile = (f, label) => {
     if (typeof f.path !== 'string' || f.path.includes('..') || path.isAbsolute(f.path)) { errors.push(`${label}: unsafe path ${f.path}`); return null; }
     const abs = path.join(root, f.path);
-    if (!existsSync(abs) || !statSync(abs).isFile()) { errors.push(`${label}: missing file ${f.path}`); return null; }
+    const kind = installFileKind(root, f.path);
+    if (kind !== 'file') {
+      errors.push(kind === 'missing' ? `${label}: missing file ${f.path}`
+        : `${label}: ${f.path} must name a regular file without symlinks`);
+      return null;
+    }
     const buf = readFileSync(abs);
     if (buf.length !== f.size) errors.push(`${label}: size mismatch ${f.path}`);
     if (sha256Hex(buf) !== f.sha256) errors.push(`${label}: sha256 mismatch ${f.path}`);
-    const side = `${abs}.sha256`;
-    if (existsSync(side) && !readFileSync(side, 'utf8').trim().startsWith(f.sha256)) errors.push(`${label}: sidecar disagrees with manifest ${f.path}`);
+    const sidecarKind = installFileKind(root, `${f.path}.sha256`);
+    if (sidecarKind !== 'missing' && sidecarKind !== 'file') {
+      errors.push(`${label}: sidecar must be a regular file without symlinks ${f.path}`);
+    } else if (sidecarKind === 'file' && !readFileSync(`${abs}.sha256`, 'utf8').trim().startsWith(f.sha256)) {
+      errors.push(`${label}: sidecar disagrees with manifest ${f.path}`);
+    }
     return abs;
   };
 

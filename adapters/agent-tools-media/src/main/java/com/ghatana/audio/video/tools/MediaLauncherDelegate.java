@@ -199,7 +199,15 @@ public final class MediaLauncherDelegate {
         HttpResponse<String> outcome = send(grant, token, "GET",
                 "/dev/v1/request-outcomes/" + call.operation().lane() + "/" + requestId, null);
         if (outcome.statusCode() != 200) return Optional.empty();
-        String state = JSON.readTree(outcome.body()).path("state").asString("");
+        JsonNode observation = JSON.readTree(outcome.body());
+        if (observation == null
+                || !"media.dev.request-outcome.v1".equals(observation.path("schema").asString(""))
+                || !"DEV_ONLY".equals(observation.path("scope").asString(""))
+                || !call.operation().lane().equals(observation.path("lane").asString(""))
+                || !requestId.equals(observation.path("requestId").asString(""))) {
+            return Optional.empty();
+        }
+        String state = observation.path("state").asString("");
         Instant end = Instant.now();
         switch (state) {
             case "COMPLETED":

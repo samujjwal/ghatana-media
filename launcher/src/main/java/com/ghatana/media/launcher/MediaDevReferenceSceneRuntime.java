@@ -338,17 +338,9 @@ final class MediaDevReferenceSceneRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.reference-scene.run.v1", specSha,
                 set.artifact().artifactId() + "@" + set.artifact().versionId(), digests.toString());
         return ledger.run(tenantId, principalId, LANE_RUN, request.requestId(), fingerprint,
-                outputs -> replayRun(tenantId, principalId, outputs),
+                outputs -> replayRun(tenantId, principalId, request.requestId(), specSha, outputs),
                 () -> produce(tenantId, principalId, request, spec, specSha, set, used),
-                run -> {
-                    List<OutputRef> refs = new ArrayList<>();
-                    refs.add(new OutputRef("manifest", run.manifest().artifactId(), run.manifest().versionId()));
-                    for (int i = 0; i < run.scenes().size(); i++) {
-                        refs.add(new OutputRef("scene-" + i, run.scenes().get(i).artifactId(),
-                                run.scenes().get(i).versionId()));
-                    }
-                    return refs;
-                },
+                MediaDevReferenceSceneRuntime::runOutputs,
                 RefSceneRequestReusedException::new);
     }
 
@@ -396,11 +388,25 @@ final class MediaDevReferenceSceneRuntime {
         return resolved;
     }
 
-    private Run replayRun(String tenantId, String principalId, List<OutputRef> outputs) {
-        OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("manifest")).findFirst()
-                .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_RUN));
-        return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> MediaDevRequestLedger.matchesOutput(found.manifest(), ref))
+    private static List<OutputRef> runOutputs(Run run) {
+        List<OutputRef> refs = new ArrayList<>();
+        refs.add(new OutputRef("manifest", run.manifest().artifactId(), run.manifest().versionId()));
+        for (int i = 0; i < run.scenes().size(); i++) {
+            MediaArtifact scene = run.scenes().get(i);
+            refs.add(new OutputRef("scene-" + i, scene.artifactId(), scene.versionId()));
+        }
+        return refs;
+    }
+
+    private Run replayRun(String tenantId, String principalId, String requestId, String specSha,
+                          List<OutputRef> outputs) {
+        if (outputs.isEmpty() || !"manifest".equals(outputs.getFirst().role())) {
+            throw MediaDevRequestLedger.outputUnavailable(LANE_RUN);
+        }
+        return reopen(tenantId, principalId, outputs.getFirst().artifactId())
+                .filter(found -> runOutputs(found).equals(outputs)
+                        && requestId.equals(found.document().get("requestId"))
+                        && specSha.equals(found.document().get("specSha256")))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_RUN));
     }
 
@@ -410,12 +416,27 @@ final class MediaDevReferenceSceneRuntime {
                         && KIND_MANIFEST.equals(found.metadata().get("kind")));
         if (manifest.isEmpty()) return Optional.empty();
         Map<String, Object> document = readDocument(tenantId, principalId, manifest.get());
+        Map<String, Object> lineage = manifest.get().metadata();
+        if (!RUN_SCHEMA.equals(document.get("schema"))
+                || !(document.get("requestId") instanceof String requestId) || !requestId.equals(lineage.get("requestId"))
+                || !(document.get("specSha256") instanceof String specSha) || !specSha.equals(lineage.get("specSha256"))
+                || !(document.get("set") instanceof Map<?, ?> set) || !set.equals(lineage.get("set"))
+                || !(document.get("scenes") instanceof List<?> entries) || entries.isEmpty()
+                || !(lineage.get("siblings") instanceof List<?> siblings) || siblings.size() != entries.size()) {
+            return Optional.empty();
+        }
         List<MediaArtifact> scenes = new ArrayList<>();
-        for (Object entry : (List<?>) document.get("scenes")) {
-            if (!(entry instanceof Map<?, ?> scene) || !(scene.get("artifact") instanceof Map<?, ?> ref)) return Optional.empty();
-            Optional<MediaArtifact> artifact = runtime.artifact(tenantId, principalId, (String) ref.get("artifactId"))
-                    .filter(found -> found.versionId().equals(ref.get("artifactVersionId"))
-                            && KIND_SCENE.equals(found.metadata().get("kind")));
+        for (int i = 0; i < entries.size(); i++) {
+            if (!(entries.get(i) instanceof Map<?, ?> scene) || !Integer.valueOf(i).equals(scene.get("index"))
+                    || !(scene.get("artifact") instanceof Map<?, ?> ref) || !ref.equals(siblings.get(i))
+                    || !(ref.get("artifactId") instanceof String id)) return Optional.empty();
+            Optional<MediaArtifact> artifact = runtime.artifact(tenantId, principalId, id)
+                    .filter(found -> referenceArtifactRef(found).equals(ref)
+                            && KIND_SCENE.equals(found.metadata().get("kind"))
+                            && requestId.equals(found.metadata().get("requestId"))
+                            && specSha.equals(found.metadata().get("specSha256"))
+                            && set.equals(found.metadata().get("set"))
+                            && scene.get("index").equals(found.metadata().get("sceneIndex")));
             if (artifact.isEmpty()) return Optional.empty();
             scenes.add(artifact.get());
         }

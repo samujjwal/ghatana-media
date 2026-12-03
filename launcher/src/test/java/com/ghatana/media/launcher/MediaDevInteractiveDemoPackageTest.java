@@ -1,17 +1,24 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Packaging rules that need no process: determinism, digests, script-safe embedding and truth/caption classification. */
 class MediaDevInteractiveDemoPackageTest {
@@ -52,6 +59,77 @@ class MediaDevInteractiveDemoPackageTest {
                         failure -> assertThat(failure.code()).isEqualTo("DEMO_PACKAGE_DIGEST_MISMATCH"));
         assertThatThrownBy(() -> MediaDevInteractiveDemoRuntime.unbundle("{\"schema\":\"other\"}".getBytes(StandardCharsets.UTF_8)))
                 .isInstanceOf(MediaDevVideoRuntime.VideoRefusedException.class);
+    }
+
+    @Test
+    void rebuiltDownloadMustMatchTheRegisteredZipByteSizeAndDigest() throws Exception {
+        byte[] storedBundle = MediaDevInteractiveDemoRuntime.bundle(files());
+        byte[] expected = MediaDevInteractiveDemoRuntime.zip(files());
+        String sha256 = MediaDevProjectRenderRuntime.sha256Hex(expected);
+        assertThat(MediaDevInteractiveDemoRuntime.verifiedZip(storedBundle,
+                Map.of("zipSha256", sha256, "zipSizeBytes", expected.length))).containsExactly(expected);
+
+        for (Map<String, Object> wrong : List.<Map<String, Object>>of(
+                Map.of("zipSha256", "0".repeat(64), "zipSizeBytes", expected.length),
+                Map.of("zipSha256", sha256, "zipSizeBytes", expected.length + 1))) {
+            assertThatThrownBy(() -> MediaDevInteractiveDemoRuntime.verifiedZip(storedBundle, wrong))
+                    .isInstanceOfSatisfying(MediaDevVideoRuntime.VideoRefusedException.class,
+                            failure -> assertThat(failure.code()).isEqualTo("DEMO_PACKAGE_DIGEST_MISMATCH"));
+        }
+        assertThatThrownBy(() -> MediaDevInteractiveDemoRuntime.verifiedZip(storedBundle, Map.of()))
+                .isInstanceOfSatisfying(MediaDevVideoRuntime.VideoRefusedException.class,
+                        failure -> assertThat(failure.code()).isEqualTo("DEMO_PACKAGE_INVALID"));
+    }
+
+    @Test
+    void reopenAndZipRequireEveryAuthoredSourceAndItsExactStoredDigest() {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        MediaDevVideoRuntime video = mock(MediaDevVideoRuntime.class);
+        var packages = new MediaDevInteractiveDemoRuntime(runtime, video);
+        MediaArtifact scene = artifact("scene", "video/webm", "a".repeat(64), Map.of());
+        MediaArtifact captions = artifact("captions", "text/vtt", "b".repeat(64), Map.of());
+        var admitted = new Resolution(Verdict.ADMITTED, Set.of(), List.of("attestation"), "fixture");
+        for (MediaArtifact source : List.of(scene, captions)) {
+            when(video.source("tenant", "principal", source.artifactId(), source.versionId())).thenReturn(source);
+            when(video.admit("tenant", source)).thenReturn(admitted);
+        }
+        Map<String, Object> sceneRef = storedSource("nodes[0].video", scene);
+        Map<String, Object> captionRef = storedSource("nodes[0].captions", captions);
+        String digest = "c".repeat(64);
+        Map<String, Object> valid = Map.of("videoSchema", MediaDevInteractiveDemoRuntime.SCHEMA,
+                "demo", Map.of("nodes", List.of(Map.of("video", sceneRef, "captions", captionRef))),
+                "sources", List.of(sceneRef, captionRef), "parent", sceneRef, "resultSha256", digest);
+        when(runtime.artifact("tenant", "principal", "package"))
+                .thenReturn(Optional.of(artifact("package", "application/json", digest, valid)));
+        assertThat(packages.reopen("tenant", "principal", "package").orElseThrow().admission()).isEqualTo(admitted);
+
+        Map<String, Object> wrongCaptionDigest = new LinkedHashMap<>(captionRef);
+        wrongCaptionDigest.put("sha256", "d".repeat(64));
+        for (Map<String, Object> change : List.<Map<String, Object>>of(
+                Map.of("sources", List.of()),
+                Map.of("sources", List.of(sceneRef)),
+                Map.of("sources", List.of(sceneRef, Map.of("path", "nodes[0].captions"))),
+                Map.of("sources", List.of(sceneRef, wrongCaptionDigest)),
+                Map.of("parent", captionRef),
+                Map.of("resultSha256", "e".repeat(64)))) {
+            Map<String, Object> changed = new LinkedHashMap<>(valid);
+            changed.putAll(change);
+            when(runtime.artifact("tenant", "principal", "package"))
+                    .thenReturn(Optional.of(artifact("package", "application/json", digest, changed)));
+            assertInvalidLineage(() -> packages.reopen("tenant", "principal", "package"));
+            assertInvalidLineage(() -> packages.packageZip("tenant", "principal", "package"));
+        }
+    }
+
+    private static Map<String, Object> storedSource(String path, MediaArtifact artifact) {
+        Map<String, Object> source = new LinkedHashMap<>(MediaDevVideoRuntime.sourceRef(artifact));
+        source.put("path", path);
+        return source;
+    }
+
+    private static void assertInvalidLineage(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(MediaDevVideoRuntime.VideoRefusedException.class,
+                failure -> assertThat(failure.code()).isEqualTo("DEMO_PACKAGE_LINEAGE_INVALID"));
     }
 
     @Test

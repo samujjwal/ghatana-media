@@ -170,9 +170,36 @@ try {
   const ackedBeforeCut = await number("[data-acked]");
   await context.setOffline(true);
   await delay(1_800);
+  await page.waitForFunction(() => Number(document.querySelector("[data-network-errors]")?.textContent) > 0);
+  const sessionPath = `/dev/v1/live-sessions/${sessionId}`;
+  let readback;
+  let resumedSequence;
+  const observeReadback = (response) => {
+    if (response.ok() && response.request().method() === "GET" && new URL(response.url()).pathname === sessionPath) {
+      readback ??= response;
+    }
+  };
+  const observeResume = (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === `${sessionPath}/frames`) {
+      resumedSequence ??= { readback, sequence: request.postDataBuffer()?.readBigUInt64BE(0) };
+    }
+  };
+  page.on("response", observeReadback);
+  page.on("request", observeResume);
   await context.setOffline(false);
   await page.waitForFunction((before) => Number(document.querySelector("[data-network-errors]")?.textContent) > 0
     && Number(document.querySelector("[data-acked]")?.textContent) > before + 20, ackedBeforeCut, { timeout: 30_000 });
+  page.off("response", observeReadback);
+  page.off("request", observeResume);
+  assert.ok(resumedSequence?.readback, "the first resumed frame follows a successful same-session owner read");
+  const recovered = await resumedSequence.readback.json();
+  assert.equal(recovered.sessionId, sessionId);
+  assert.equal(recovered.consent.artifactId, consentId);
+  assert.equal(recovered.consent.artifactVersionId, consentVersion);
+  assert.equal(recovered.consent.scope, "PROCESSING");
+  assert.equal(recovered.format.leaseSeconds, 30);
+  assert.ok(recovered.leaseMillisRemaining > 0);
+  assert.equal(resumedSequence.sequence, BigInt(recovered.ackedThroughSequence + 1));
   const networkErrors = await number("[data-network-errors]");
   assert.ok(networkErrors >= 1, "the page observed the outage and survived it");
   await page.waitForFunction(() => Number(document.querySelector("[data-acked]")?.textContent) >= 200, null, { timeout: 30_000 });
@@ -224,7 +251,30 @@ try {
   await page.waitForFunction(() => document.querySelector("[data-state]")?.textContent === "ABORTED", null, { timeout: 10_000 });
   assert.equal(await page.locator("#live-result").isHidden(), true);
 
-  // 7. Responsive and clean.
+  // 7. A checkpoint may not acknowledge audio that is still only in the browser buffer.
+  let unsentSequence;
+  await page.route("**/dev/v1/live-sessions/*/frames", async (route) => {
+    const body = route.request().postDataBuffer();
+    const response = await route.fetch();
+    const packet = await response.json();
+    const frameBytes = 24 + 2 * packet.session.format.samplesPerFrame;
+    unsentSequence = Number(body.readBigUInt64BE(0)) + body.length / frameBytes;
+    await delay(650);
+    await route.fulfill({ response, json: { ...packet, session: { ...packet.session,
+      ackedThroughSequence: unsentSequence, nextExpectedSequence: unsentSequence + 1 } } });
+  }, { times: 1 });
+  const badCheckpoint = await startWith(consentId, consentVersion, "PROCESSING");
+  assert.equal(badCheckpoint.status, 201);
+  await page.locator('#live-failure[data-failure-code="SESSION_READBACK_MISMATCH"]').waitFor({ timeout: 15_000 });
+  assert.ok(await number("[data-captured]") > unsentSequence, "the rejected sequence was captured but never sent");
+  assert.ok(await number("[data-acked]") < unsentSequence);
+  assert.equal(await page.locator("#live-result").isHidden(), true);
+  const discarded = await fetch(`${baseUrl}/dev/v1/live-sessions/${badCheckpoint.body.sessionId}/abort`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(discarded.status, 200);
+
+  // 8. Responsive and clean.
   await page.setViewportSize({ width: 375, height: 812 });
   const overflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(overflowX <= 1, `no horizontal page scroll at 375px, overflow ${overflowX}`);

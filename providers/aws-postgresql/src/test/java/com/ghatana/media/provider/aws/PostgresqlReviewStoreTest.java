@@ -4,7 +4,10 @@ import static com.ghatana.media.production.review.ReviewContracts.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.ghatana.media.production.review.ManagedReviewStore;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts;
 import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -177,6 +180,84 @@ class PostgresqlReviewStoreTest {
                 assertThat(first.record()).isEqualTo(second.record());
                 assertThat(store.read(ACTOR, CASE)).containsExactly(first.record());
             }
+        }
+    }
+
+    @Test
+    void projectBackedDecisionLocksHeadAndReplaysTheOriginalReceiptAfterAnEdit() throws Exception {
+        var projectActor = new MediaProjectTimelineContracts.Actor(CASE.tenantId(), "project-owner");
+        var producing = new ProducingProjectRevision(CASE.tenantId(),
+                CASE.reviewSubjectRef(), "review-project", "producing-revision");
+        var differentBinding = new ProducingProjectRevision(CASE.tenantId(),
+                CASE.reviewSubjectRef(), producing.projectId(), "next-revision");
+        var missingProject = new ProducingProjectRevision(CASE.tenantId(),
+                CASE.reviewSubjectRef(), "missing-project", producing.revisionId());
+        var decision = new DecisionRecord(Decision.ACCEPT, "reviewed");
+        var createdAt = Instant.parse("2026-11-06T10:04:00Z");
+        String fingerprint = "a".repeat(64);
+
+        String schema = "media_dev_review_" + UUID.randomUUID().toString().replace("-", "");
+        Map<String, String> environment = Map.of(
+                "MEDIA_RUNTIME_ENVIRONMENT", "dev", "MEDIA_DEV_IDENTITY_ENABLED", "true",
+                "MEDIA_PROJECT_TIMELINE_DEV_ENABLED", "true",
+                "MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl(),
+                "MEDIA_PROJECT_TIMELINE_SCHEMA", schema,
+                "MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername(),
+                "MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_REVIEW_DB_PASSWORD",
+                "MEDIA_REVIEW_DB_PASSWORD", POSTGRES.getPassword());
+        try (var projects = new PostgresqlProjectTimelineStore(PostgresqlDevProjectTimelinePersistenceState.create(environment));
+             ManagedReviewStore store = new PostgresqlDevReviewStoreFactory().createDevOnly(environment)) {
+            store.registerCase(CASE);
+            projects.create(projectActor, "workspace-review", "Reviewed project", "create-review-project",
+                    producing.projectId(), producing.revisionId());
+            assertThatThrownBy(() -> store.appendProjectBackedDecision(ACTOR, CASE, 0, "missing-lineage",
+                    fingerprint, () -> "should-not-allocate", "authority-v1", decision, createdAt, missingProject))
+                    .isInstanceOf(ReviewUnavailableException.class);
+            assertThat(store.read(ACTOR, CASE)).isEmpty();
+            assertThat(store.observeProjectBackedHead(ACTOR, CASE, missingProject)).isEqualTo(Currentness.UNKNOWN);
+            assertThat(store.observeProjectBackedHead(ACTOR, CASE, producing)).isEqualTo(Currentness.CURRENT);
+
+            var original = store.appendProjectBackedDecision(ACTOR, CASE, 0, "review-project-request", fingerprint,
+                    () -> {
+                        assertProjectHeadLocked(schema, producing);
+                        return "project-review-record";
+                    }, "authority-v1", decision, createdAt, producing);
+            assertThat(original.idempotentReplay()).isFalse();
+            projects.commit(projectActor, producing.projectId(), producing.revisionId(), differentBinding.revisionId(),
+                    List.of());
+
+            assertThatThrownBy(() -> store.appendProjectBackedDecision(ACTOR, CASE, 1, "new-stale-request",
+                    fingerprint, () -> "should-not-allocate", "authority-v1", decision, createdAt, producing))
+                    .isInstanceOf(StaleReviewException.class);
+            assertThatThrownBy(() -> store.appendProjectBackedDecision(ACTOR, CASE, 0, "review-project-request",
+                    fingerprint, () -> "should-not-allocate", "authority-v1", decision, createdAt, differentBinding))
+                    .isInstanceOf(ReviewIdempotencyConflictException.class);
+            var replay = store.appendProjectBackedDecision(ACTOR, CASE, 0, "review-project-request", fingerprint,
+                    () -> { throw new AssertionError("replay allocated a record"); },
+                    "authority-v1", decision, createdAt.plusSeconds(10), producing);
+            assertThat(replay.idempotentReplay()).isTrue();
+            assertThat(replay.record()).isEqualTo(original.record());
+            assertThat(store.observeProjectBackedHead(ACTOR, CASE, producing)).isEqualTo(Currentness.STALE);
+            assertThat(store.read(ACTOR, CASE)).containsExactly(original.record());
+        } finally {
+            dropSchema(schema);
+        }
+    }
+
+    private static void assertProjectHeadLocked(String schema, ProducingProjectRevision producing) {
+        try (var connection = DriverManager.getConnection(scopedJdbcUrl(schema), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var settings = connection.createStatement();
+             var competingUpdate = connection.prepareStatement("""
+                     UPDATE media_timeline_projects SET head_revision_id=head_revision_id
+                     WHERE tenant_id=? AND project_id=?
+                     """)) {
+            settings.execute("SET lock_timeout = '250ms'");
+            competingUpdate.setString(1, producing.tenantId());
+            competingUpdate.setString(2, producing.projectId());
+            assertThatThrownBy(competingUpdate::executeUpdate).isInstanceOfSatisfying(SQLException.class,
+                    failure -> assertThat(failure.getSQLState()).isEqualTo("55P03"));
+        } catch (SQLException failure) {
+            throw new AssertionError("could not probe the project-head row lock", failure);
         }
     }
 

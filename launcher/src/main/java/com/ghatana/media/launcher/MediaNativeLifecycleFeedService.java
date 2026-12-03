@@ -15,8 +15,8 @@ import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Policy;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Store;
 
-import java.util.List;
 import java.util.Map;
+import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 
 /** Request-scoped PXD-261 authorization in front of the durable local feed. */
@@ -48,20 +48,17 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
     }
 
     static MediaNativeLifecycleFeedService compose(Map<String, String> environment) {
-        List<MediaNativeLifecycleFeedContracts.StoreFactory> factories = ServiceLoader
-                .load(MediaNativeLifecycleFeedContracts.StoreFactory.class).stream()
-                .map(ServiceLoader.Provider::get).toList();
-        List<Policy> policies = ServiceLoader.load(Policy.class).stream()
-                .map(ServiceLoader.Provider::get).toList();
-        if (factories.size() != 1 || policies.size() != 1) return unavailable();
-        Store store = null;
         try {
-            store = factories.getFirst().create(Map.copyOf(environment));
-            Policy policy = policies.getFirst();
-            if (store == null || policy == null) return unavailable();
-            return new MediaNativeLifecycleFeedService(store, policy);
-        } catch (RuntimeException unavailable) {
-            if (store != null) try { store.close(); } catch (RuntimeException ignored) { }
+            var factories = ServiceLoader.load(MediaNativeLifecycleFeedContracts.StoreFactory.class).stream()
+                    .limit(2).toList();
+            var policies = ServiceLoader.load(Policy.class).stream().limit(2).toList();
+            if (factories.size() != 1 || policies.size() != 1) return unavailable();
+
+            // Resolve policy before opening persistence for an unavailable optional feed.
+            Policy policy = policies.getFirst().get();
+            Store store = factories.getFirst().get().create(Map.copyOf(environment));
+            return store == null ? unavailable() : new MediaNativeLifecycleFeedService(store, policy);
+        } catch (RuntimeException | ServiceConfigurationError unavailable) {
             return unavailable();
         }
     }

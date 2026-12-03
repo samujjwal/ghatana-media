@@ -1,6 +1,6 @@
 import React from "react";
 import {
-  EASINGS, PRIMITIVES, blankKeyframe, blankShape, describeAnimationFailure, exampleSpec, parseAnimationRenderView, parseAnimationStatus,
+  EASINGS, PRIMITIVES, DevAnimationHostError, blankKeyframe, blankShape, describeAnimationFailure, exampleSpec, parseAnimationRenderView, parseAnimationStatus,
   sampleCurve, toRequestSpec,
   type AnimationFailure, type AnimationRenderView, type AnimationStatus, type AuthoredAsset, type AuthoredKeyframe, type AuthoredShape,
   type AuthoredSpec, type DevAnimationPort,
@@ -33,12 +33,22 @@ const TONE_HEADING: Readonly<Record<AnimationFailure["tone"], string>> = {
 type OutputReadback = { readonly phase: "idle" } | { readonly phase: "loading" }
   | { readonly phase: "verified"; readonly url: string; readonly text: string } | { readonly phase: "failed"; readonly text: string };
 
+function orderedJson(value: unknown): string {
+  return JSON.stringify(value, (_, entry: unknown) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return entry;
+    const record = entry as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]));
+  });
+}
+
 /** Makes registered output available only after its exact bytes are verified. */
-function VerifiedAnimationOutput({ reader, artifact, locked, kind }: {
+function VerifiedAnimationOutput({ reader, artifact, locked, kind, reportedManifest, children }: {
   readonly reader: DevAnimationPort["readArtifactContent"];
   readonly artifact: RegisteredArtifact;
   readonly locked: boolean;
   readonly kind: "video" | "frame manifest";
+  readonly reportedManifest?: AnimationRenderView["reportedManifest"];
+  readonly children?: React.ReactNode;
 }): React.ReactElement {
   const isVideo = kind === "video";
   const [state, setState] = React.useState<OutputReadback>({ phase: "idle" });
@@ -55,6 +65,18 @@ function VerifiedAnimationOutput({ reader, artifact, locked, kind }: {
     try {
       const verified = await readVerifiedContent({ readArtifactContent: reader }, artifact);
       if (!alive.current) return;
+      if (reportedManifest !== undefined) {
+        let exactManifest: unknown;
+        try { exactManifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(verified.bytes)); }
+        catch {
+          setState({ phase: "failed", text: "MANIFEST_INVALID: The registered frame manifest was not valid UTF-8 JSON." });
+          return;
+        }
+        if (orderedJson(exactManifest) !== orderedJson(reportedManifest)) {
+          setState({ phase: "failed", text: "MANIFEST_REPORT_MISMATCH: The registered frame manifest disagrees with the host report. Reopen the render before relying on its frame details." });
+          return;
+        }
+      }
       const url = URL.createObjectURL(new Blob([verified.bytes as BlobPart], { type: verified.contentType }));
       urls.current.push(url);
       setState({ phase: "verified", url, text: `Bytes verified against the registered version: SHA-256 ${verified.sha256} (${verified.bytes.byteLength} bytes).` });
@@ -82,6 +104,7 @@ function VerifiedAnimationOutput({ reader, artifact, locked, kind }: {
     </p>}
     {state.phase === "verified" && !locked && <p><a href={state.url}
       download={isVideo ? "animation.mp4" : "frame-manifest.json"}>Download verified {kind}</a></p>}
+    {state.phase !== "failed" && children}
   </section>;
 }
 
@@ -196,9 +219,15 @@ export function DevAnimationPanel({ animation, locked = false, newRequestId = de
     const request = { spec: built.spec, encoder: { crf: crfValue } };
     const fingerprint = JSON.stringify(request);
     if (!attempt.current || attempt.current.fingerprint !== fingerprint) attempt.current = { fingerprint, requestId: newRequestId() };
-    setPending("render"); setFailure(null);
+    setPending("render"); setFailure(null); setResult(null);
     try {
-      const view = parseAnimationRenderView(await animation.render({ requestId: attempt.current.requestId, ...request }));
+      const response = await animation.render({ requestId: attempt.current.requestId, ...request });
+      let view: AnimationRenderView;
+      try {
+        view = parseAnimationRenderView(response);
+      } catch {
+        throw new DevAnimationHostError("OUTCOME_UNKNOWN", response.status, "The host did not confirm the registered animation.");
+      }
       if (alive.current) { setResult(view); setReopened(false); }
     } catch (error) {
       const shown = describeAnimationFailure(error);
@@ -371,7 +400,8 @@ export function DevAnimationPanel({ animation, locked = false, newRequestId = de
       <VerifiedAnimationOutput key={`video:${result.video.artifactId}:${result.video.artifactVersionId}`}
         reader={animation.readArtifactContent} artifact={result.video} locked={locked} kind="video" />
       <VerifiedAnimationOutput key={`manifest:${result.manifestArtifact.artifactId}:${result.manifestArtifact.artifactVersionId}`}
-        reader={animation.readArtifactContent} artifact={result.manifestArtifact} locked={locked} kind="frame manifest" />
+        reader={animation.readArtifactContent} artifact={result.manifestArtifact} locked={locked}
+        kind="frame manifest" reportedManifest={result.reportedManifest}>
       <details><summary>Frame manifest ({result.frames.length} frames)</summary>
         <div className="animation-scroll" role="region" aria-label="Frame manifest" tabIndex={0}><table data-frame-table>
           <caption>Exact presentation time and digests of every rendered frame (before encoding)</caption>
@@ -381,6 +411,7 @@ export function DevAnimationPanel({ animation, locked = false, newRequestId = de
           </tr>)}</tbody>
         </table></div>
       </details>
+      </VerifiedAnimationOutput>
     </section>}
   </section>;
 }

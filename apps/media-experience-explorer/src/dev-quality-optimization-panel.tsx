@@ -5,6 +5,7 @@ type Json = Record<string, unknown>;
 type Phase = "idle" | "running" | "failed";
 
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/u;
+const SHA256 = /^[0-9a-f]{64}$/u;
 const asRecord = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
 const asList = (value: unknown): Json[] => (Array.isArray(value) ? value.map(asRecord) : []);
 const text = (value: unknown): string => (value === null || value === undefined ? "—" : String(value));
@@ -14,6 +15,55 @@ function readLineage(value: unknown, expectedId: string): Json {
     throw new DevQualityHostError("INVALID_RESPONSE", 0, "The host returned a different lineage.");
   }
   return lineage;
+}
+
+export function readOptimization(value: unknown, request: {
+  requestId: string; artifactId: string; artifactVersionId: string;
+  target: { type: string; metric: string; minQuality?: number; maxBytes?: number };
+}): Json {
+  const body = asRecord(value);
+  const report = asRecord(body.report);
+  const source = asRecord(report.source);
+  const targetMatches = (value: unknown): boolean => {
+    const target = asRecord(value);
+    return target.type === request.target.type && target.metric === request.target.metric &&
+      target.minQuality === request.target.minQuality && target.maxBytes === request.target.maxBytes;
+  };
+  const refuse = (): never => {
+    throw new DevQualityHostError("OUTCOME_UNKNOWN", 0,
+      "The response does not match the submitted source, target or chosen attempt. Retry with the same request id to reconcile.");
+  };
+  if (body.scope !== "DEV_ONLY" || report.outcome !== body.outcome || !targetMatches(report.target)
+      || source.artifactId !== request.artifactId || source.artifactVersionId !== request.artifactVersionId
+      || typeof source.sha256 !== "string" || !SHA256.test(source.sha256)) return refuse();
+  if (body.outcome === "ABSTAINED") {
+    if (report.chosenAttempt !== null || body.chosen !== null) return refuse();
+    return body;
+  }
+  const chosen = asRecord(body.chosen);
+  const lineage = asRecord(chosen.lineage);
+  const chosenSource = asRecord(lineage.source);
+  const optimization = asRecord(lineage.optimization);
+  const attempts = asList(report.attempts).filter((attempt) => attempt.attempt === report.chosenAttempt);
+  const attempt = attempts[0];
+  const bytes = attempt?.bytes;
+  const quality = attempt?.qualityValue;
+  const withinTarget = typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes > 0
+    && attempt?.qualityMetric === request.target.metric && typeof quality === "number" && Number.isFinite(quality)
+    && (request.target.type === "MIN_BYTES_AT_QUALITY"
+      ? typeof request.target.minQuality === "number" && quality >= request.target.minQuality
+        && typeof source.sizeBytes === "number" && Number.isSafeInteger(source.sizeBytes) && bytes < source.sizeBytes
+      : request.target.type === "MAX_QUALITY_UNDER_BYTES"
+        && typeof request.target.maxBytes === "number" && bytes <= request.target.maxBytes);
+  if (body.outcome !== "SELECTED" || typeof report.chosenAttempt !== "number"
+      || lineage.requestId !== request.requestId || chosenSource.artifactId !== request.artifactId
+      || chosenSource.artifactVersionId !== request.artifactVersionId || chosenSource.sha256 !== source.sha256
+      || optimization.attempt !== report.chosenAttempt || !targetMatches(optimization.target)
+      || attempts.length !== 1 || attempt?.feasible !== true || bytes !== chosen.sizeBytes || !withinTarget
+      || typeof chosen.sha256 !== "string" || !SHA256.test(chosen.sha256) || lineage.resultSha256 !== chosen.sha256) {
+    return refuse();
+  }
+  return body;
 }
 
 const newRequestId = (): string => `opt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -87,11 +137,12 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
     setPhase("running");
     setAnnounce("Running the bounded search. Each attempt is a real encode followed by a measurement.");
     try {
-      const response = await quality.optimize({
+      const request = {
         requestId, lineageId, artifactId, artifactVersionId: versionId, target,
         search: { crfMin: numeric(crfMin), crfMax: numeric(crfMax), maxAttempts: numeric(maxAttempts) },
-      });
-      const body = asRecord(response.body);
+      };
+      const response = await quality.optimize(request);
+      const body = readOptimization(response.body, request);
       const lin = body.lineage === undefined ? null : readLineage(body.lineage, lineageId);
       setResult(body);
       setLineage(lin);

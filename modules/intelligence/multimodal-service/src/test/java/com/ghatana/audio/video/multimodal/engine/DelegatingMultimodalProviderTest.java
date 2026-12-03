@@ -3,6 +3,8 @@ package com.ghatana.audio.video.multimodal.engine;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.Cancellation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.CancellationOutcome;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupTrigger;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
@@ -634,6 +636,10 @@ class DelegatingMultimodalProviderTest {
                     .get(10, TimeUnit.SECONDS);
             assertThat(submission.finality()).isEqualTo(AttemptFinality.UNKNOWN);
             assertThat(dispatcher.cancelledJobIds()).containsExactly("job-req-1:stt");
+            assertThat(dispatcher.cleanups).containsOnlyKeys("job-req-1:stt");
+            assertThat(dispatcher.cleanups.get("job-req-1:stt")).isEqualTo(new ChildCleanupContext(
+                    ChildCleanupTrigger.PARTIAL_FANOUT, "req-1", attempt(), "job-req-1:stt", "req-1:stt",
+                    "sha256:" + SHA, "req-1:vision"));
         } finally {
             scheduler.shutdownNow();
         }
@@ -653,6 +659,11 @@ class DelegatingMultimodalProviderTest {
             assertThat(submission.finality()).isEqualTo(AttemptFinality.UNKNOWN);
             assertThat(dispatcher.cancelledJobIds()).containsExactlyInAnyOrder(
                     "job-req-1:stt", "job-req-1:vision");
+            assertThat(dispatcher.cleanups.values()).hasSize(2).allSatisfy(cleanup -> {
+                assertThat(cleanup.trigger()).isEqualTo(ChildCleanupTrigger.TIMEOUT);
+                assertThat(cleanup.parentAttempt()).isEqualTo(attempt());
+                assertThat(cleanup.triggerChildRequestId()).isEmpty();
+            });
         } finally {
             scheduler.shutdownNow();
         }
@@ -718,6 +729,9 @@ class DelegatingMultimodalProviderTest {
             assertThat(submission.finality()).isEqualTo(AttemptFinality.UNKNOWN);
             assertThat(submission.result()).isEmpty();
             assertThat(dispatcher.cancelledJobIds()).isEmpty(); // terminal child cancellation is a no-op
+            assertThat(dispatcher.cleanups.get("job-req-1:stt").trigger())
+                    .isEqualTo(ChildCleanupTrigger.AMBIGUOUS_READBACK);
+            assertThat(dispatcher.cleanups.get("job-req-1:stt").triggerChildRequestId()).isEqualTo("req-1:stt");
         } finally {
             scheduler.shutdownNow();
         }
@@ -889,6 +903,12 @@ class DelegatingMultimodalProviderTest {
             assertThat(submission.result()).isEmpty();
             assertThat(dispatcher.cancelledJobIds()).containsExactlyInAnyOrder(
                     "job-req-1:stt", "job-req-1:vision");
+            assertThat(dispatcher.cleanups.get("job-req-1:vision").trigger())
+                    .isEqualTo(ChildCleanupTrigger.AMBIGUOUS_SUBMISSION);
+            assertThat(dispatcher.cleanups.get("job-req-1:vision").triggerChildRequestId())
+                    .isEqualTo("req-1:vision");
+            assertThat(dispatcher.cleanups.get("job-req-1:stt").trigger())
+                    .isEqualTo(ChildCleanupTrigger.PARTIAL_FANOUT);
         } finally {
             scheduler.shutdownNow();
         }
@@ -1065,6 +1085,7 @@ class DelegatingMultimodalProviderTest {
         private final Map<JobType, Map<String, Object>> results = new ConcurrentHashMap<>();
         private final Map<JobType, RuntimeException> failures = new ConcurrentHashMap<>();
         private final Map<String, ParentCancellationContext> parentCancellations = new ConcurrentHashMap<>();
+        private final Map<String, ChildCleanupContext> cleanups = new ConcurrentHashMap<>();
         private final java.util.Set<String> cancelled = ConcurrentHashMap.newKeySet();
         private final AtomicInteger submits = new AtomicInteger();
         private JobStatus defaultStatus = JobStatus.COMPLETED;
@@ -1142,6 +1163,11 @@ class DelegatingMultimodalProviderTest {
             if (jobs.values().stream().anyMatch(job -> job.jobId().equals(jobId)
                     && job.status() == JobStatus.CANCELLED)) cancelled.add(jobId);
             return CancellationOutcome.CONFIRMED;
+        }
+
+        @Override public CancellationOutcome cancelChild(ChildCleanupContext cleanup) {
+            cleanups.put(cleanup.childJobId(), cleanup);
+            return cancelChild(cleanup.childJobId());
         }
 
         @Override public CancellationOutcome cancelChild(String jobId, ParentCancellationContext parentRequest) {

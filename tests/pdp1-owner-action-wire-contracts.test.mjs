@@ -1117,6 +1117,28 @@ test("J-28 spatial export is source-bound, report-complete, and distinct from de
     "a scene version cannot be supplied without its rig version");
 });
 
+test("J-28 DEV 360 evidence covers measured fields without supplying a completed conversion report", () => {
+  const workflow = operations.ownerDefinedWorkflowContracts.records.find(
+    ({ id }) => id === "media.workflow-contract.spatial-export-boundary.v1",
+  );
+  const candidate = workflow.dev360ReportEvidenceCandidate;
+  assert.equal(candidate.existingReadback, "GET /dev/v1/spatial/exports/{exportId}");
+  assert.deepEqual(candidate.evidenceJoin.sourceFields, ["lineage.source.artifactId", "lineage.source.artifactVersionId"]);
+  assert.deepEqual(candidate.evidenceJoin.outputFields, ["artifact.artifactId", "artifact.artifactVersionId", "artifact.sha256"]);
+  assert.deepEqual(candidate.observedTechnicalFields.map(({ field, disposition, evidencePath }) => [field, disposition, evidencePath]), [
+    ["encodedVideoPackets", "PRESERVED", "lineage.verification.videoPacketsMd5"],
+    ["videoPresentationInstants", "PRESERVED", "lineage.verification.timeline.ptsEqualInstants"],
+    ["mp4SphericalMetadata", "TRANSFORMED", "lineage.verification.sideData"],
+  ]);
+  assert.ok(candidate.observedTechnicalFields.every(({ basis }) => basis));
+  assert.ok(candidate.unresolvedRequiredRefs.every((field) => workflow.output.requiredReportFields.includes(field)));
+  assert.ok(candidate.unresolvedRequiredRefs.includes("targetFormatProfileVersionRef"));
+  assert.match(candidate.unsupportedEvidence, /audio packet equality.*unestablished/u);
+  assert.match(candidate.boundary, /Do not emit EXPORTED, register a report or package, or dispatch delivery/u);
+  assert.equal(candidate.executionAdmission, "NOT_ADMITTED");
+  assert.equal(workflow.executionAdmission, "NOT_ADMITTED");
+});
+
 test("J-28 source binding rejects mismatched export and registration evidence", () => {
   const operation = operationById.get("media.operation.spatial-export.execute.v1");
   const binding = operation.requestResultBindings[0];

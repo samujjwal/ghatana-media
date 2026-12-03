@@ -392,7 +392,8 @@ public class TtsGrpcService extends TTSServiceGrpc.TTSServiceImplBase
                     failWithStatus(trace.observer, statusFailure);
                 } else if (cause instanceof io.grpc.StatusRuntimeException statusFailure
                         && statusFailure.getStatus().getCode() == Status.Code.DEADLINE_EXCEEDED) {
-                    failWithStatus(trace.observer, statusFailure);
+                    failWithStatus(trace.observer, Status.DEADLINE_EXCEEDED
+                            .withDescription("TTS synthesis deadline exceeded").asRuntimeException());
                 } else if (cause instanceof io.grpc.StatusRuntimeException statusFailure
                         && statusFailure.getStatus().getCode() == Status.Code.CANCELLED) {
                     if (submission.started()) {

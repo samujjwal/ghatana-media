@@ -1,5 +1,7 @@
 package com.ghatana.media.production.review;
 
+import com.ghatana.media.runtime.MediaProjectTimelineContracts;
+
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
@@ -50,6 +52,20 @@ public final class ReviewContracts {
             if (!exactTargetRef.equals(reviewSubjectRef.reference())) {
                 throw new IllegalArgumentException("exactTargetRef and reviewSubjectRef must identify the same immutable version");
             }
+        }
+    }
+
+    /** Producing revision resolved by the trusted owner for the exact registered output. */
+    public record ProducingProjectRevision(String tenantId, ExactVersionRef exactOutput, String projectId,
+                                           String revisionId) {
+        public ProducingProjectRevision {
+            tenantId = required(tenantId, "tenantId");
+            Objects.requireNonNull(exactOutput, "exactOutput");
+            if (exactOutput.kind() != SubjectKind.ARTIFACT_VERSION) {
+                throw new IllegalArgumentException("an exact registered output is required");
+            }
+            projectId = MediaProjectTimelineContracts.requiredOpaqueId(projectId, "projectId");
+            revisionId = MediaProjectTimelineContracts.requiredOpaqueId(revisionId, "revisionId");
         }
     }
 

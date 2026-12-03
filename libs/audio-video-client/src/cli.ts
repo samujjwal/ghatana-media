@@ -12,7 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { open } from 'node:fs/promises';
 import { MediaClientError, MediaOperationAmbiguousError } from './http-core.js';
-import { createMediaOperationClient } from './operations.js';
+import { createMediaOperationClient, MediaUploadCheckpointError } from './operations.js';
 import type { CanonicalMediaArtifactObservation, CanonicalMediaUploadSessionObservation } from './operations.js';
 import { createMediaCanonicalClient } from './canonical-operations.js';
 import type { CanonicalJobCancellationResponse } from './canonical-operations.js';
@@ -646,9 +646,8 @@ async function uploadArtifact(
     if ((session.status === 'COMPLETED' || session.status === 'FINALIZING')
       && session.expectedSha256 === expectedSha256 && session.expectedSizeBytes === initialStat.size
       && session.bytesReceived === initialStat.size) {
-      const replayed = await client.completeUploadSession(session.uploadId);
+      const replayed = await client.completeUploadSession(session);
       onArtifactId(replayed.artifactId);
-      if (replayed.sha256 !== expectedSha256 || replayed.sizeBytes !== initialStat.size) throw new ArtifactReadbackMismatchError();
       const durableReplay = await client.getArtifact(replayed.artifactId);
       if (!sameCompletedArtifact(durableReplay, replayed)) throw new ArtifactReadbackMismatchError();
       return durableReplay;
@@ -1243,6 +1242,11 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
           channel === 'production' && args.command === 'job submit' ? JOB_NOT_FINAL_EXIT_CODE : 1,
           args.command, commandIds);
       } else if (args.command === 'artifact upload') {
+        const checkpointError = error.cause;
+        if (knownUploadId === undefined && checkpointError instanceof MediaUploadCheckpointError
+          && OPAQUE_ID_PATTERN.test(checkpointError.uploadId) && !containsCredential(checkpointError.uploadId, bearerToken)) {
+          knownUploadId = checkpointError.uploadId;
+        }
         writeError('OUTCOME_UNKNOWN', knownUploadId === undefined
           ? 'Upload begin may have taken effect, but no upload ID was returned. Do not retry until the outcome can be reconciled.'
           : 'Upload may have taken effect. Do not retry; reconcile the known upload session before continuing.',

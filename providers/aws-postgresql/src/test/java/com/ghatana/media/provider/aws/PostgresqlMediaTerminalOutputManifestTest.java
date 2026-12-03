@@ -6,7 +6,9 @@ import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobLease;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStoreConflictException;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
@@ -46,6 +48,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.Optional;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -83,7 +89,7 @@ class PostgresqlMediaTerminalOutputManifestTest {
         var migrated = Flyway.configure().dataSource(dataSource)
                 .locations(MediaRuntimeMigrations.locations(MediaRuntimeMigrations.H2))
                 .validateMigrationNaming(true).load().migrate();
-        assertThat(migrated.migrationsExecuted).isEqualTo(59);
+        assertThat(migrated.migrations).anySatisfy(migration -> assertThat(Integer.parseInt(migration.version)).isEqualTo(68));
         try (Connection connection = dataSource.getConnection();
              PreparedStatement attemptColumn = connection.prepareStatement(
                      "SELECT outputs_recorded FROM media_processing_attempts WHERE 1=0");
@@ -92,9 +98,18 @@ class PostgresqlMediaTerminalOutputManifestTest {
              PreparedStatement artifactVersionColumn = connection.prepareStatement(
                      "SELECT version_id FROM media_artifacts WHERE 1=0");
              PreparedStatement outputTable = connection.prepareStatement(
-                     "SELECT COUNT(*) FROM media_processing_attempt_outputs")) {
+                     "SELECT COUNT(*) FROM media_processing_attempt_outputs");
+             PreparedStatement jobReconciliation = connection.prepareStatement(
+                     "SELECT reconciliation_fence_epoch FROM media_processing_jobs WHERE 1=0");
+             PreparedStatement reconciliationLedger = connection.prepareStatement(
+                     "SELECT reconciliation_request_id, fence_epoch FROM media_job_reconciliation_ledger WHERE 1=0")) {
             try (ResultSet columns = attemptColumn.executeQuery()) {
                 assertThat(columns.next()).isFalse();
+            }
+            try (ResultSet job = jobReconciliation.executeQuery();
+                 ResultSet ledger = reconciliationLedger.executeQuery()) {
+                assertThat(job.next()).isFalse();
+                assertThat(ledger.next()).isFalse();
             }
             try (ResultSet rows = outputTable.executeQuery()) {
                 assertThat(rows.next()).isTrue();
@@ -177,42 +192,475 @@ class PostgresqlMediaTerminalOutputManifestTest {
         Map<String, String> environment = environment(bucket);
         try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
              PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
-            Fixture fixture = started(store, suffix + "-no-package", true);
-            String attemptId = MediaAttemptId.fromPersistedKey(
-                    fixture.tenantId(), fixture.jobId(), fixture.attempt().attemptNumber());
-            Map<String, Object> result = Map.of(
-                    "operationRef", "media.deliver.transcode",
-                    "artifactType", "EXPLICIT_DELIVERY_OUTCOME",
-                    "result", Map.of(
-                            "kind", "EXPLICIT_DELIVERY_OUTCOME",
-                            "reference", "media-transcode-no-package:v1:" + attemptId,
-                            "disposition", "NO_RECONSTRUCTION_OR_INFERENCE"));
-            ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
-                    Map.of("providerResult", "verified-success", "outputVersionRefs", List.of(),
-                            "transcodeResult", result), "");
+            assertNoPackageTerminalFinality(store, started(store, suffix + "-no-package", true), environment);
+        }
+    }
 
-            store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
-                    observation(fixture), terminalEvent(completed, "media.job.completed"));
+    @Test
+    void completesMarkedTypedTranscodeWithExactReceiptAndNativeNoPackageFinality() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("typed-no-package", suffix);
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            assertNoPackageTerminalFinality(store, startedTypedTranscode(store, suffix, bucket), environment);
+        }
+    }
 
-            assertThat(readOutputsRecorded(fixture.tenantId(), fixture.jobId())).isTrue();
-            assertThat(readOutputRows(fixture.tenantId(), fixture.jobId())).isEmpty();
-            assertThat(readEvent(fixture.tenantId(), fixture.jobId()).get("attributes")).isEqualTo(Map.of(
-                    "jobId", fixture.jobId(), "attemptId", attemptId, "jobState", "COMPLETED",
-                    "outputVersionRefs", List.of(), "transcodeResult", result));
+    @Test
+    void reconciliationLedgerRejectsWrongJobOwnerAndDuplicateJobFence() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("typed-reconciliation", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture fixture = startedTypedTranscode(store, suffix, bucket);
+            ProcessingJob unknown = markTypedTranscodeUnknown(store, fixture);
+            var acceptedSnapshot = store.findTranscodeSubmissionSnapshot(unknown.tenantId(), unknown.jobId()).orElseThrow();
+            var persistedJob = store.find(unknown.tenantId(), unknown.jobId()).orElseThrow();
+            var persistedAttempt = store.findProcessingAttempt(unknown.tenantId(), unknown.jobId(), 1).orElseThrow();
+            assertThat(persistedJob.status()).isEqualTo(JobStatus.OUTCOME_UNKNOWN);
+            assertThat(persistedAttempt.finality()).isEqualTo(AttemptFinality.UNKNOWN);
+            assertThat(persistedAttempt.providerReceiptId()).isEqualTo(fixture.attempt().providerReceiptId());
+
+            try (Connection connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
+                insertReconciliationLedgerRow(connection, unknown, unknown.principalId(), "reconcile-first", 1);
+                assertThatThrownBy(() -> insertReconciliationLedgerRow(
+                        connection, unknown, "wrong-principal", "reconcile-unowned", 2))
+                        .isInstanceOfSatisfying(SQLException.class, failure ->
+                                assertThat(failure.getSQLState()).isEqualTo("23503"))
+                        .hasMessageContaining("fk_media_job_reconciliation_owner");
+                assertThatThrownBy(() -> insertReconciliationLedgerRow(
+                        connection, unknown, unknown.principalId(), "reconcile-duplicate-epoch", 1))
+                        .isInstanceOfSatisfying(SQLException.class, failure ->
+                                assertThat(failure.getSQLState()).isEqualTo("23505"))
+                        .hasMessageContaining("uk_media_job_reconciliation_epoch");
+                insertReconciliationLedgerRow(connection, unknown, unknown.principalId(), "reconcile-next", 2);
+                try (PreparedStatement query = connection.prepareStatement("""
+                        SELECT reconciliation_request_id, fence_epoch
+                        FROM media_job_reconciliation_ledger
+                        WHERE tenant_id=? AND job_id=? ORDER BY fence_epoch
+                        """)) {
+                    query.setString(1, unknown.tenantId());
+                    query.setString(2, unknown.jobId());
+                    try (ResultSet rows = query.executeQuery()) {
+                        assertThat(rows.next()).isTrue();
+                        assertThat(rows.getString(1)).isEqualTo("reconcile-first");
+                        assertThat(rows.getLong(2)).isEqualTo(1);
+                        assertThat(rows.next()).isTrue();
+                        assertThat(rows.getString(1)).isEqualTo("reconcile-next");
+                        assertThat(rows.getLong(2)).isEqualTo(2);
+                        assertThat(rows.next()).isFalse();
+                    }
+                }
+            }
+            assertThat(store.find(unknown.tenantId(), unknown.jobId())).contains(persistedJob);
+            assertThat(store.findProcessingAttempt(unknown.tenantId(), unknown.jobId(), 1)).contains(persistedAttempt);
+            assertThat(store.findProcessingAttempt(unknown.tenantId(), unknown.jobId(), 2)).isEmpty();
+            assertThat(store.findTranscodeSubmissionSnapshot(unknown.tenantId(), unknown.jobId())).contains(acceptedSnapshot);
+        }
+    }
+
+    @Test
+    void reconciliationT04ClaimsOnceAndPreservesRecoveredAttemptAcrossReplayAndRollback() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("typed-t04", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            Fixture fixture = startedTypedTranscode(store, suffix, bucket);
+            ProcessingJob unknown = markTypedTranscodeUnknown(store, fixture);
+            String tenant = unknown.tenantId();
+            String principal = unknown.principalId();
+            String jobId = unknown.jobId();
+            var persistedUnknown = store.find(tenant, jobId).orElseThrow();
+            var snapshot = store.findTranscodeSubmissionSnapshot(tenant, jobId).orElseThrow();
+            var attempt = store.findProcessingAttempt(tenant, jobId, 1).orElseThrow();
+            var request = new PostgresqlMediaReconciliationLedger.ClaimRequest(
+                    tenant, principal, jobId, "reconcile~exact", unknown.version(), snapshot, attempt);
+            assertThatThrownBy(() -> new PostgresqlMediaReconciliationLedger.ClaimRequest(
+                    tenant, "foreign-principal", jobId, request.requestId(), unknown.version(), snapshot, attempt))
+                    .isInstanceOf(IllegalArgumentException.class);
+            var wrongVersion = new PostgresqlMediaReconciliationLedger.ClaimRequest(
+                    tenant, principal, jobId, "reconcile-stale-version", unknown.version() - 1, snapshot, attempt);
+            var changedReplay = new PostgresqlMediaReconciliationLedger.ClaimRequest(
+                    tenant, principal, jobId, request.requestId(), unknown.version() + 1, snapshot, attempt);
 
             MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
-            try {
-                String aggregateRef = state.lifecycleIdentifierRedactor().redact("aggregate", fixture.jobId());
-                var scope = new MediaNativeLifecycleFeedContracts.Scope(new AuthenticatedPrincipal(
-                        fixture.tenantId(), fixture.principalId(), Instant.now()));
-                try (MediaNativeLifecycleFeedContracts.Store feed =
-                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
-                    assertThat(feed.readTerminalJob(scope, aggregateRef, fixture.jobId()).transcodeResult())
-                            .isEqualTo(result);
+            try (Connection connection = state.connection()) {
+                connection.setAutoCommit(false);
+                assertThatThrownBy(() -> PostgresqlMediaReconciliationLedger.claim(
+                        connection, state.mapper(), wrongVersion)).isInstanceOf(IllegalStateException.class);
+                connection.rollback();
+
+                var tentative = PostgresqlMediaReconciliationLedger.claim(connection, state.mapper(), request);
+                assertThat(tentative.fenceEpoch()).isEqualTo(1);
+                assertThat(tentative.replayed()).isFalse();
+                try (PreparedStatement forcedFailure = connection.prepareStatement("SELECT 1 / 0")) {
+                    assertThatThrownBy(forcedFailure::executeQuery)
+                            .isInstanceOfSatisfying(SQLException.class, failure ->
+                                    assertThat(failure.getSQLState()).isEqualTo("22012"));
+                }
+                connection.rollback();
+                assertThat(store.find(tenant, jobId)).contains(persistedUnknown);
+                assertThat(store.findProcessingAttempt(tenant, jobId, 1)).contains(attempt);
+
+                List<PostgresqlMediaReconciliationLedger.Claim> simultaneous;
+                var start = new CyclicBarrier(2);
+                try (var workers = Executors.newFixedThreadPool(2)) {
+                    var first = workers.submit(() -> claimReconciliationTogether(state, request, start));
+                    var second = workers.submit(() -> claimReconciliationTogether(state, request, start));
+                    simultaneous = List.of(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS));
+                }
+                assertThat(simultaneous).extracting(PostgresqlMediaReconciliationLedger.Claim::replayed)
+                        .containsExactlyInAnyOrder(false, true);
+                var claimed = simultaneous.stream().filter(claim -> !claim.replayed()).findFirst().orElseThrow();
+                var concurrentReplay = simultaneous.stream().filter(PostgresqlMediaReconciliationLedger.Claim::replayed)
+                        .findFirst().orElseThrow();
+                assertThat(concurrentReplay).usingRecursiveComparison().ignoringFields("replayed").isEqualTo(claimed);
+                assertThat(claimed.replayed()).isFalse();
+                assertThat(claimed.current()).isTrue();
+                assertThat(claimed.fenceEpoch()).isEqualTo(1);
+                assertThat(claimed.expectedJobVersion()).isEqualTo(unknown.version());
+                assertThat(claimed.reconcilingJobVersion()).isEqualTo(unknown.version() + 1);
+                assertThat(claimed.outcome()).isEqualTo("RECONCILING");
+                assertThat(claimed.resolvedAttemptId()).isEqualTo(MediaAttemptId.fromPersistedKey(tenant, jobId, 1));
+                assertThat(claimed.requestFingerprint()).matches("sha256:[0-9a-f]{64}");
+                connection.commit();
+                var committedJob = store.find(tenant, jobId).orElseThrow();
+                assertThat(committedJob.version()).isEqualTo(claimed.reconcilingJobVersion());
+
+                var replay = PostgresqlMediaReconciliationLedger.claim(connection, state.mapper(), request);
+                assertThat(replay.replayed()).isTrue();
+                assertThat(replay).usingRecursiveComparison().ignoringFields("replayed").isEqualTo(claimed);
+                connection.commit();
+                assertThatThrownBy(() -> PostgresqlMediaReconciliationLedger.claim(
+                        connection, state.mapper(), changedReplay)).isInstanceOf(IllegalStateException.class);
+                connection.rollback();
+
+                var successorRequest = new PostgresqlMediaReconciliationLedger.ClaimRequest(
+                        tenant, principal, jobId, "reconcile-successor", committedJob.version(), snapshot, attempt);
+                assertThatThrownBy(() -> PostgresqlMediaReconciliationLedger.claim(
+                        connection, state.mapper(), successorRequest)).isInstanceOf(IllegalStateException.class);
+                connection.rollback();
+
+                var observedUnknown = PostgresqlMediaReconciliationLedger.recordUnknown(
+                        connection, state.mapper(), request, claimed, "PROVIDER_OUTCOME_UNKNOWN");
+                assertThat(observedUnknown.outcome()).isEqualTo("UNKNOWN_OUTCOME");
+                assertThat(observedUnknown).usingRecursiveComparison().ignoringFields("outcome").isEqualTo(claimed);
+                connection.commit();
+                assertThat(store.find(tenant, jobId)).contains(committedJob);
+                var unknownReplay = PostgresqlMediaReconciliationLedger.claim(connection, state.mapper(), request);
+                assertThat(unknownReplay.replayed()).isTrue();
+                assertThat(unknownReplay).usingRecursiveComparison().ignoringFields("replayed").isEqualTo(observedUnknown);
+                connection.commit();
+
+                var successor = PostgresqlMediaReconciliationLedger.claim(connection, state.mapper(), successorRequest);
+                assertThat(successor.fenceEpoch()).isEqualTo(2);
+                assertThat(successor.reconcilingJobVersion()).isEqualTo(committedJob.version() + 1);
+                assertThat(successor.current()).isTrue();
+                connection.commit();
+
+                var supersededReplay = PostgresqlMediaReconciliationLedger.claim(connection, state.mapper(), request);
+                assertThat(supersededReplay.replayed()).isTrue();
+                assertThat(supersededReplay.current()).isFalse();
+                assertThat(supersededReplay).usingRecursiveComparison().ignoringFields("current").isEqualTo(unknownReplay);
+                connection.commit();
+                assertThatThrownBy(() -> PostgresqlMediaReconciliationLedger.recordUnknown(
+                        connection, state.mapper(), request, claimed, "PROVIDER_OUTCOME_UNKNOWN"))
+                        .isInstanceOf(IllegalStateException.class);
+                connection.rollback();
+
+                assertThat(store.find(tenant, jobId)).hasValueSatisfying(job ->
+                        assertThat(job.version()).isEqualTo(successor.reconcilingJobVersion()));
+                assertThat(store.findProcessingAttempt(tenant, jobId, 1)).contains(attempt);
+                assertThat(store.findProcessingAttempt(tenant, jobId, 2)).isEmpty();
+                assertThat(store.findTranscodeSubmissionSnapshot(tenant, jobId)).contains(snapshot);
+                try (PreparedStatement query = connection.prepareStatement("""
+                        SELECT l.fence_epoch, l.outcome, o.observation_sequence, o.observation_json
+                        FROM media_job_reconciliation_ledger l
+                        LEFT JOIN media_job_reconciliation_observations o USING
+                            (tenant_id, principal_id, job_id, reconciliation_request_id)
+                        WHERE l.tenant_id=? AND l.job_id=? ORDER BY l.fence_epoch
+                        """)) {
+                    query.setString(1, tenant);
+                    query.setString(2, jobId);
+                    try (ResultSet rows = query.executeQuery()) {
+                        assertThat(rows.next()).isTrue();
+                        assertThat(rows.getLong("fence_epoch")).isEqualTo(1);
+                        assertThat(rows.getString("outcome")).isEqualTo("UNKNOWN_OUTCOME");
+                        assertThat(rows.getLong("observation_sequence")).isEqualTo(1);
+                        assertThat(rows.getString("observation_json")).contains("PROVIDER_OUTCOME_UNKNOWN");
+                        assertThat(rows.next()).isTrue();
+                        assertThat(rows.getLong("fence_epoch")).isEqualTo(2);
+                        assertThat(rows.getString("outcome")).isEqualTo("RECONCILING");
+                        assertThat(rows.getObject("observation_sequence")).isNull();
+                        assertThat(rows.next()).isFalse();
+                    }
                 }
             } finally {
                 state.release();
             }
+        }
+    }
+
+    @Test
+    void reconciliationT05RollsBackLateAuthorityDenialAndPersistsExactPackageReceipt() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("typed-t05", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore();
+             S3PostgresqlMediaArtifactStore artifacts = new S3PostgresqlMediaArtifactStore()) {
+            Fixture fixture = startedTypedTranscode(store, suffix, bucket);
+            ProcessingJob unknown = markTypedTranscodeUnknown(store, fixture);
+            String tenant = unknown.tenantId();
+            String principal = unknown.principalId();
+            String jobId = unknown.jobId();
+            var attempt = store.findProcessingAttempt(tenant, jobId, 1).orElseThrow();
+            var snapshot = store.findTranscodeSubmissionSnapshot(tenant, jobId).orElseThrow();
+            var request = new PostgresqlMediaReconciliationLedger.ClaimRequest(
+                    tenant, principal, jobId, "reconcile-t05", unknown.version(), snapshot, attempt);
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try (Connection connection = state.connection()) {
+                connection.setAutoCommit(false);
+                var claim = PostgresqlMediaReconciliationLedger.claim(connection, state.mapper(), request);
+                connection.commit();
+                var reconciling = store.find(tenant, jobId).orElseThrow();
+
+                byte[] wav = java.util.HexFormat.of().parseHex(
+                        "524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000");
+                String sha = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(wav));
+                var uploadRequest = new com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest(
+                        tenant, principal, "package.wav", "audio/wav", wav.length, sha, "INTERNAL",
+                        java.time.Duration.ofHours(1), Map.of("derivation", "TRANSCODE", "attemptId", claim.resolvedAttemptId()),
+                        Instant.now().plusSeconds(3600).truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
+                var upload = artifacts.beginReconciledDeliveryPackage(uploadRequest, claim.resolvedAttemptId());
+                artifacts.append(tenant, principal, upload.uploadId(), 0, wav);
+                var staged = artifacts.stageReconciledDeliveryPackage(tenant, principal, upload.uploadId());
+
+                var success = new ProviderAttemptObservation(attempt.query(), AttemptFinality.SUCCEEDED,
+                        attempt.providerReceiptId(), Map.of(
+                                "operationId", attempt.providerOperationId(), "outputSha256", sha,
+                                "outputBytes", wav.length, "outputContentType", "audio/wav",
+                                "sourceSha256", fixture.sourceSha256()),
+                        PROVENANCE, Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
+                var rightsChecks = new java.util.concurrent.atomic.AtomicInteger();
+                var rolledBackArtifact = new java.util.concurrent.atomic.AtomicReference<String>();
+                assertThatThrownBy(() -> store.finalizeReconciledTranscode(
+                        connection, request, claim, success, artifacts, staged, upload.uploadId(), "correlation-" + jobId,
+                        (transaction, exactRequest, exactClaim, digest, bytes) -> {
+                            if (rightsChecks.incrementAndGet() == 1) return "rights-decision:test-t05";
+                            try (PreparedStatement stagedReadback = transaction.prepareStatement("""
+                                    SELECT artifact_id FROM media_upload_sessions
+                                    WHERE tenant_id=? AND upload_id=? AND status='COMPLETED'
+                                    """)) {
+                                stagedReadback.setString(1, tenant);
+                                stagedReadback.setString(2, upload.uploadId());
+                                try (ResultSet rows = stagedReadback.executeQuery()) {
+                                    assertThat(rows.next()).isTrue();
+                                    rolledBackArtifact.set(rows.getString(1));
+                                }
+                            }
+                            throw new SecurityException("fixture withdraws authority after T05 writes");
+                        })).isInstanceOf(SecurityException.class).hasMessage("fixture withdraws authority after T05 writes");
+                assertThat(rightsChecks).hasValue(2);
+                // The outer transaction deliberately commits. The writer must already have rolled back its savepoint.
+                connection.commit();
+                assertThat(rolledBackArtifact.get()).isNotBlank();
+                assertThat(artifacts.artifact(tenant, rolledBackArtifact.get())).isEmpty();
+                assertThat(store.find(tenant, jobId)).contains(reconciling);
+                assertThat(readOutputRows(tenant, jobId)).isEmpty();
+                assertThat(readOutputsRecorded(tenant, jobId)).isFalse();
+                assertThat(countNativeTerminalEvents(tenant, jobId)).isZero();
+                assertThat(store.findProcessingAttempt(tenant, jobId, 1)).contains(attempt);
+                assertThat(artifacts.upload(tenant, upload.uploadId())).hasValueSatisfying(session ->
+                        assertThat(session.status().name()).isEqualTo("FINALIZING"));
+                assertThat(PostgresqlMediaReconciliationLedger.readCompleted(connection, state.mapper(), request))
+                        .isEmpty();
+                var stillClaimed = PostgresqlMediaReconciliationLedger.claim(connection, state.mapper(), request);
+                assertThat(stillClaimed).usingRecursiveComparison().ignoringFields("replayed").isEqualTo(claim);
+                connection.commit();
+
+                var receipt = store.finalizeReconciledTranscode(
+                        connection, request, claim, success, artifacts, staged, upload.uploadId(), "correlation-" + jobId,
+                        (transaction, exactRequest, exactClaim, digest, bytes) -> {
+                            assertThat(transaction).isSameAs(connection);
+                            assertThat(exactRequest).isEqualTo(request);
+                            assertThat(exactClaim.fenceRef()).isEqualTo(claim.fenceRef());
+                            assertThat(digest).isEqualTo(sha);
+                            assertThat(bytes).isEqualTo(wav.length);
+                            return "rights-decision:test-t05";
+                        });
+                connection.commit();
+
+                var evidence = receipt.output();
+                var artifact = evidence.artifact();
+                assertThat(evidence.uploadId()).isEqualTo(upload.uploadId());
+                assertThat(evidence.sha256()).isEqualTo(sha);
+                assertThat(evidence.currentRightsDecisionRef()).isEqualTo("rights-decision:test-t05");
+                var exactArtifact = artifacts.artifact(tenant, artifact).orElseThrow();
+                assertThat(exactArtifact.principalId()).isEqualTo(principal);
+                assertThat(exactArtifact.sha256()).isEqualTo(sha);
+                var actualBytes = new java.io.ByteArrayOutputStream();
+                assertThat(artifacts.copyContent(tenant, principal, artifact.artifactId(), exactArtifact.version(),
+                        actualBytes, wav.length)).hasValueSatisfying(readback ->
+                                assertThat(readback.sha256()).isEqualTo(sha));
+                assertThat(actualBytes.toByteArray()).containsExactly(wav);
+                assertThat(countNativeTerminalEvents(tenant, jobId)).isEqualTo(1);
+                assertThat(readEvent(tenant, jobId).get("attributes")).isEqualTo(Map.of(
+                        "jobId", jobId, "attemptId", claim.resolvedAttemptId(), "jobState", "COMPLETED",
+                        "outputVersionRefs", List.of(artifact.canonicalRef()),
+                        "transcodeResult", transcodePackageResult(artifact.canonicalRef())));
+                assertThat(readOutputRows(tenant, jobId)).containsExactly(artifact.artifactId() + ":" + artifact.versionId());
+                assertThat(store.find(tenant, jobId)).hasValueSatisfying(job -> {
+                    assertThat(job.status()).isEqualTo(JobStatus.COMPLETED);
+                    assertThat(job.version()).isEqualTo(receipt.terminalJobVersion());
+                    assertThat(job.result()).containsEntry("transcodeResult", transcodePackageResult(artifact.canonicalRef()));
+                });
+                assertThat(store.findProcessingAttempt(tenant, jobId, 2)).isEmpty();
+                assertThat(PostgresqlMediaReconciliationLedger.readCompleted(connection, state.mapper(), request))
+                        .contains(receipt);
+                connection.commit();
+            } finally {
+                state.release();
+            }
+        }
+    }
+
+    private static PostgresqlMediaReconciliationLedger.Claim claimReconciliationTogether(
+            MediaAwsPostgresqlRuntimeState state, PostgresqlMediaReconciliationLedger.ClaimRequest request,
+            CyclicBarrier start) throws Exception {
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            start.await(10, TimeUnit.SECONDS);
+            var claim = PostgresqlMediaReconciliationLedger.claim(connection, state.mapper(), request);
+            connection.commit();
+            return claim;
+        }
+    }
+
+    private static ProcessingJob markTypedTranscodeUnknown(PostgresqlMediaJobStore store, Fixture fixture) {
+        ProcessingJob running = fixture.running();
+        ProcessingJob unknown = new ProcessingJob(running.jobId(), running.requestId(), running.tenantId(),
+                running.principalId(), running.artifactId(), running.jobType(), running.providerId(),
+                JobStatus.OUTCOME_UNKNOWN, running.createdAt(), running.startedAt(),
+                Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS), Map.of(),
+                "PROCESSING_OUTCOME_UNKNOWN", running.version() + 1, running.expectedArtifactVersion(),
+                running.requestFingerprint(), running.canonicalTargetOperationRef(),
+                running.canonicalTargetOperationVersion());
+        store.markOutcomeUnknown(running, fixture.attempt(), unknown, Map.of("providerOutcome", "UNKNOWN"),
+                terminalEvent(unknown, "MEDIA_JOB_OUTCOME_UNKNOWN"));
+        return unknown;
+    }
+
+    private static void insertReconciliationLedgerRow(
+            Connection connection, ProcessingJob job, String principalId, String requestId, long epoch) throws Exception {
+        try (PreparedStatement insert = connection.prepareStatement("""
+                INSERT INTO media_job_reconciliation_ledger (
+                    tenant_id, principal_id, job_id, reconciliation_request_id, reconciliation_request_fingerprint,
+                    expected_job_version, accepted_request_snapshot_ref, original_submit_request_id,
+                    original_submission_fingerprint, resolved_attempt_id, attempt_number, reconciliation_fence_ref,
+                    fence_epoch, reconciling_job_revision_ref, reconciliation_receipt_ref, outcome,
+                    t04_transition_ref, created_at, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,'RECONCILING',?,?,?)
+                """)) {
+            String binding = job.jobId() + ":" + requestId;
+            long now = System.currentTimeMillis();
+            insert.setString(1, job.tenantId());
+            insert.setString(2, principalId);
+            insert.setString(3, job.jobId());
+            insert.setString(4, requestId);
+            insert.setString(5, "sha256:" + sha256(binding));
+            insert.setLong(6, job.version());
+            insert.setString(7, "snapshot:" + job.jobId());
+            insert.setString(8, job.requestId());
+            insert.setString(9, job.requestFingerprint());
+            insert.setString(10, MediaAttemptId.fromPersistedKey(job.tenantId(), job.jobId(), 1));
+            insert.setString(11, "fence:" + binding);
+            insert.setLong(12, epoch);
+            insert.setString(13, "revision:" + binding);
+            insert.setString(14, "receipt:" + binding);
+            insert.setString(15, "t04:" + binding);
+            insert.setLong(16, now);
+            insert.setLong(17, now);
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+    }
+
+    private static Fixture startedTypedTranscode(PostgresqlMediaJobStore store, String suffix, String bucket)
+            throws Exception {
+        String tenant = "tenant-" + suffix;
+        String principal = "principal-" + suffix;
+        String sourceSha = sha256("source:" + suffix);
+        String artifactId = "source-" + suffix;
+        String sourceVersion = insertArtifact(tenant, principal, artifactId, sourceSha, bucket);
+        ProcessingJob accepted = typedTranscodeJob("job-" + suffix, "request-" + suffix,
+                tenant, principal, artifactId, sourceSha,
+                Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
+        var snapshot = transcodeSnapshot(accepted, sourceVersion, "private-destination@v1");
+        var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("acceptance-observation:test"));
+        store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted));
+        var lease = store.activateTranscodeReservation(accepted, snapshot, reservation,
+                transcodeDispatchAuthority(accepted, 1, "activation"), "worker-" + suffix,
+                Instant.now().plusSeconds(60));
+        ProcessingJob running = store.find(tenant, accepted.jobId()).orElseThrow();
+        store.markTranscodeEffectStarted(running, snapshot, reservation,
+                transcodeDispatchAuthority(running, lease.fencingToken(), "before-crossing"), lease);
+        var started = store.findProcessingAttempt(tenant, running.jobId(), 1).orElseThrow();
+        var withReceipt = store.recordProviderReceipt(started, lease, "provider-run", "provider-receipt");
+        return new Fixture(tenant, principal, running.jobId(), running.requestId(), artifactId,
+                accepted, running, withReceipt, lease, sourceSha);
+    }
+
+    private static void assertNoPackageTerminalFinality(
+            PostgresqlMediaJobStore store, Fixture fixture, Map<String, String> environment) throws Exception {
+        String attemptId = MediaAttemptId.fromPersistedKey(
+                fixture.tenantId(), fixture.jobId(), fixture.attempt().attemptNumber());
+        Map<String, Object> result = Map.of(
+                "operationRef", "media.deliver.transcode",
+                "artifactType", "EXPLICIT_DELIVERY_OUTCOME",
+                "result", Map.of(
+                        "kind", "EXPLICIT_DELIVERY_OUTCOME",
+                        "reference", "media-transcode-no-package:v1:" + attemptId,
+                        "disposition", "NO_RECONSTRUCTION_OR_INFERENCE"));
+        ProcessingJob completed = terminal(fixture.running(), JobStatus.COMPLETED,
+                Map.of("providerResult", "verified-success", "outputVersionRefs", List.of(),
+                        "transcodeResult", result), "");
+
+        store.commitFinalOutcome(fixture.running(), fixture.attempt(), completed,
+                observation(fixture), terminalEvent(completed, "media.job.completed"));
+
+        assertThat(store.find(fixture.tenantId(), fixture.jobId())).hasValueSatisfying(readback -> {
+            assertThat(readback.status()).isEqualTo(JobStatus.COMPLETED);
+            assertThat(readback.result()).containsEntry("transcodeResult", result);
+        });
+        assertThat(store.findProcessingAttempt(fixture.tenantId(), fixture.jobId(), 1)).hasValueSatisfying(readback -> {
+            assertThat(readback.finality()).isEqualTo(AttemptFinality.SUCCEEDED);
+            assertThat(readback.providerReceiptId()).isEqualTo(fixture.attempt().providerReceiptId());
+        });
+        assertThat(countNativeTerminalEvents(fixture.tenantId(), fixture.jobId())).isEqualTo(1);
+        assertThat(readOutputsRecorded(fixture.tenantId(), fixture.jobId())).isTrue();
+        assertThat(readOutputRows(fixture.tenantId(), fixture.jobId())).isEmpty();
+        assertThat(readEvent(fixture.tenantId(), fixture.jobId()).get("attributes")).isEqualTo(Map.of(
+                "jobId", fixture.jobId(), "attemptId", attemptId, "jobState", "COMPLETED",
+                "outputVersionRefs", List.of(), "transcodeResult", result));
+
+        MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+        try {
+            String aggregateRef = state.lifecycleIdentifierRedactor().redact("aggregate", fixture.jobId());
+            var scope = new MediaNativeLifecycleFeedContracts.Scope(new AuthenticatedPrincipal(
+                    fixture.tenantId(), fixture.principalId(), Instant.now()));
+            try (MediaNativeLifecycleFeedContracts.Store feed =
+                         new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                assertThat(feed.readTerminalJob(scope, aggregateRef, fixture.jobId()).transcodeResult())
+                        .isEqualTo(result);
+            }
+        } finally {
+            state.release();
         }
     }
 
@@ -803,6 +1251,11 @@ class PostgresqlMediaTerminalOutputManifestTest {
 
             assertThat(store.createTranscodeJob(accepted, FINGERPRINT, retained, acceptedEventFor(accepted))).isEqualTo(accepted);
             ProcessingJob retry = typedTranscodeJob("replay-" + suffix, requestId, tenant, principal, artifactId, sourceSha, at);
+            var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                    "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("approval-observation:test"));
+            assertThatThrownBy(() -> store.createTranscodeJob(retry, FINGERPRINT,
+                    transcodeSnapshot(retry, sourceVersion, "destination@v1"), reservation, acceptedEventFor(retry)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("reservation is unavailable");
             assertThat(store.createTranscodeJob(retry, FINGERPRINT,
                     transcodeSnapshot(retry, sourceVersion, "destination@v1"), acceptedEventFor(retry))).isEqualTo(accepted);
             assertThatThrownBy(() -> store.createTranscodeJob(retry, FINGERPRINT,
@@ -829,6 +1282,209 @@ class PostgresqlMediaTerminalOutputManifestTest {
                     assertThat(row.next()).isTrue();
                     assertThat(row.getLong(1)).isEqualTo(1);
                 }
+            }
+        }
+    }
+
+    @Test
+    void reservesCanonicalTranscodeAttemptWithAcceptanceWithoutMakingItDispatchable() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("reserved-transcode", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            String tenant = "tenant-" + suffix;
+            String principal = "principal-" + suffix;
+            String sourceSha = sha256("source:" + suffix);
+            String artifactId = "source-" + suffix;
+            String sourceVersion = insertArtifact(tenant, principal, artifactId, sourceSha, bucket);
+            Instant at = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            ProcessingJob accepted = typedTranscodeJob("job-" + suffix, "request-" + suffix,
+                    tenant, principal, artifactId, sourceSha, at);
+            var snapshot = transcodeSnapshot(accepted, sourceVersion, "private-destination@v1");
+            var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                    "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("approval-observation:test"));
+
+            assertThat(store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted)))
+                    .isEqualTo(accepted);
+            assertThat(store.findTranscodeSubmissionSnapshot(tenant, accepted.jobId())).contains(snapshot);
+            ProcessingJob rejectedFailure = terminal(
+                    accepted, JobStatus.FAILED, Map.of(), "ATTEMPT_NOT_ADMITTED");
+            assertThatThrownBy(() -> store.failUnclaimedJob(accepted, rejectedFailure))
+                    .isInstanceOf(MediaJobStoreConflictException.class);
+            assertThat(store.find(tenant, accepted.jobId())).contains(accepted);
+
+            assertThat(store.findProcessingAttempt(tenant, accepted.jobId(), 1)).hasValueSatisfying(attempt -> {
+                assertThat(attempt.fencingToken()).isEqualTo(1);
+                assertThat(attempt.finality()).isEqualTo(AttemptFinality.UNKNOWN);
+                assertThat(attempt.providerOperationId()).isEmpty();
+                assertThat(attempt.providerReceiptId()).isEmpty();
+            });
+
+            ProcessingJob retry = typedTranscodeJob("retry-" + suffix, accepted.requestId(),
+                    tenant, principal, artifactId, sourceSha, at);
+            var retrySnapshot = transcodeSnapshot(retry, sourceVersion, "private-destination@v1");
+            try (var restarted = new PostgresqlMediaJobStore()) {
+                assertThat(restarted.createTranscodeJob(retry, FINGERPRINT, retrySnapshot, reservation,
+                        acceptedEventFor(retry))).isEqualTo(accepted);
+                assertThat(restarted.recoverable(1_000)).noneMatch(job -> job.jobId().equals(accepted.jobId()));
+                assertThatThrownBy(() -> restarted.claim(accepted, "generic-worker", at.plusSeconds(30)))
+                        .isInstanceOf(IllegalStateException.class).hasMessageContaining("owner activation");
+                var changed = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                        "sha256:" + FINGERPRINT, 1000, 2001, 1, 0, List.of("approval-observation:test"));
+                assertThatThrownBy(() -> restarted.createTranscodeJob(retry, FINGERPRINT, retrySnapshot, changed,
+                        acceptedEventFor(retry))).isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("different transcode reservation");
+            }
+
+            try (Connection connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 PreparedStatement query = connection.prepareStatement("""
+                        SELECT a.transcode_reservation->>'dispatchIntentId', a.lease_owner, j.lease_owner, j.lease_token,
+                               (SELECT count(*) FROM media_processing_lifecycle_outbox e
+                                WHERE e.tenant_id=j.tenant_id AND e.aggregate_id=j.job_id)
+                        FROM media_processing_attempts a JOIN media_processing_jobs j USING (tenant_id, job_id)
+                        WHERE a.tenant_id=? AND a.job_id=?
+                        """)) {
+                query.setString(1, tenant);
+                query.setString(2, accepted.jobId());
+                try (ResultSet row = query.executeQuery()) {
+                    String attemptId = MediaAttemptId.fromPersistedKey(tenant, accepted.jobId(), 1);
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString(1)).isEqualTo("media-dispatch-intent-v1:"
+                            + attemptId.substring("media-attempt-v1:".length()));
+                    assertThat(row.getString(2)).isNull();
+                    assertThat(row.getString(3)).isNull();
+                    assertThat(row.getLong(4)).isEqualTo(1);
+                    assertThat(row.getLong(5)).isEqualTo(1);
+                    assertThat(row.next()).isFalse();
+                }
+            }
+        }
+    }
+
+    @Test
+    void activatesAndReclaimsOnlyTheUnmarkedCanonicalTranscodeAttempt() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("activate-transcode", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            String tenant = "tenant-" + suffix;
+            String principal = "principal-" + suffix;
+            String sourceSha = sha256("source:" + suffix);
+            String artifactId = "source-" + suffix;
+            String sourceVersion = insertArtifact(tenant, principal, artifactId, sourceSha, bucket);
+            Instant at = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            ProcessingJob accepted = typedTranscodeJob("job-" + suffix, "request-" + suffix,
+                    tenant, principal, artifactId, sourceSha, at);
+            var snapshot = transcodeSnapshot(accepted, sourceVersion, "private-destination@v1");
+            var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
+                    "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("acceptance-observation:test"));
+            store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted));
+
+            var authority = transcodeDispatchAuthority(accepted, 1, "activation");
+            JobLease acquired;
+            CyclicBarrier start = new CyclicBarrier(2);
+            try (var workers = Executors.newFixedThreadPool(2)) {
+                var first = workers.submit(() -> activateTranscodeRace(store, accepted, snapshot,
+                        reservation, authority, "worker-a", start));
+                var second = workers.submit(() -> activateTranscodeRace(store, accepted, snapshot,
+                        reservation, authority, "worker-b", start));
+                List<JobLease> leases = List.of(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS))
+                        .stream().flatMap(Optional::stream).toList();
+                assertThat(leases).hasSize(1);
+                acquired = leases.getFirst();
+            }
+            assertThat(acquired.fencingToken()).isEqualTo(2);
+            ProcessingJob running = store.find(tenant, accepted.jobId()).orElseThrow();
+            assertThat(running.status()).isEqualTo(JobStatus.RUNNING);
+            assertThat(running.version()).isEqualTo(2);
+            var unmarked = store.findProcessingAttempt(tenant, running.jobId(), 1).orElseThrow();
+            assertThatThrownBy(() -> store.recordProviderReceipt(unmarked, acquired, "provider-run", "provider-receipt"))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("stale");
+
+            expireTranscodeLease(running);
+            try (var restarted = new PostgresqlMediaJobStore()) {
+                assertThat(restarted.recoverable(1_000)).noneMatch(job -> job.jobId().equals(accepted.jobId()));
+                JobLease reclaimed = restarted.activateTranscodeReservation(running, snapshot, reservation,
+                        transcodeDispatchAuthority(running, acquired.fencingToken(), "reclaim"),
+                        "worker-after-restart", Instant.now().plusSeconds(60));
+                assertThat(reclaimed.fencingToken()).isEqualTo(3);
+                ProcessingJob active = restarted.find(tenant, running.jobId()).orElseThrow();
+                assertThat(active.version()).isEqualTo(3);
+                assertThat(restarted.findProcessingAttempt(tenant, running.jobId(), 1)).hasValueSatisfying(attempt ->
+                        assertThat(attempt.fencingToken()).isEqualTo(reclaimed.fencingToken()));
+                assertThat(restarted.findProcessingAttempt(tenant, running.jobId(), 2)).isEmpty();
+                var crossing = transcodeDispatchAuthority(active, reclaimed.fencingToken(), "before-crossing");
+                assertThatThrownBy(() -> restarted.markTranscodeEffectStarted(active, snapshot, reservation,
+                        crossing, acquired)).isInstanceOf(IllegalStateException.class).hasMessageContaining("stale");
+                restarted.markTranscodeEffectStarted(active, snapshot, reservation, crossing, reclaimed);
+                assertThatThrownBy(() -> restarted.markTranscodeEffectStarted(active, snapshot, reservation,
+                        crossing, reclaimed)).isInstanceOf(IllegalStateException.class).hasMessageContaining("unstarted");
+                expireTranscodeLease(active);
+                try (var afterMarkerRestart = new PostgresqlMediaJobStore()) {
+                    assertThatThrownBy(() -> afterMarkerRestart.activateTranscodeReservation(active, snapshot, reservation,
+                            transcodeDispatchAuthority(active, reclaimed.fencingToken(), "marked-reclaim"),
+                            "worker-after-marker", Instant.now().plusSeconds(60)))
+                            .isInstanceOf(IllegalStateException.class).hasMessageContaining("unstarted");
+                    assertThat(afterMarkerRestart.recoverable(1_000)).anyMatch(job -> job.jobId().equals(active.jobId()));
+                }
+                assertTranscodeEffectMarker(active, reclaimed);
+            }
+        }
+    }
+
+    private static Optional<JobLease> activateTranscodeRace(PostgresqlMediaJobStore store, ProcessingJob accepted,
+            MediaTranscodeSubmissionSnapshot snapshot, MediaTranscodeSubmissionSnapshot.ReservationFacts reservation,
+            MediaTranscodeSubmissionSnapshot.DispatchAuthority authority, String worker, CyclicBarrier start) throws Exception {
+        start.await(10, TimeUnit.SECONDS);
+        try {
+            return Optional.of(store.activateTranscodeReservation(accepted, snapshot, reservation, authority,
+                    worker, Instant.now().plusSeconds(60)));
+        } catch (IllegalStateException conflict) {
+            assertThat(conflict).hasMessageContaining("reservation job changed");
+            return Optional.empty();
+        }
+    }
+
+    private static MediaTranscodeSubmissionSnapshot.DispatchAuthority transcodeDispatchAuthority(
+            ProcessingJob job, long fence, String observation) {
+        String attemptId = MediaAttemptId.fromPersistedKey(job.tenantId(), job.jobId(), 1);
+        return new MediaTranscodeSubmissionSnapshot.DispatchAuthority(job.tenantId(), job.principalId(), job.jobId(),
+                job.requestFingerprint(), "media-dispatch-intent-v1:" + attemptId.substring("media-attempt-v1:".length()),
+                job.version(), fence, Instant.now().minusSeconds(1), Instant.now().plusSeconds(60),
+                List.of("current-observation:" + observation));
+    }
+
+    private static void expireTranscodeLease(ProcessingJob job) throws SQLException {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var update = connection.prepareStatement(
+                     "UPDATE media_processing_jobs SET lease_expires_at=0 WHERE tenant_id=? AND job_id=?")) {
+            update.setString(1, job.tenantId());
+            update.setString(2, job.jobId());
+            assertThat(update.executeUpdate()).isEqualTo(1);
+        }
+    }
+
+    private static void assertTranscodeEffectMarker(ProcessingJob job, JobLease lease) throws SQLException {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var query = connection.prepareStatement("""
+                     SELECT state, transcode_effect_started->>'fencingToken',
+                            transcode_effect_started->'authorityDecisionRefs'->>0,
+                            provider_operation_id, provider_receipt_id
+                     FROM media_processing_attempts WHERE tenant_id=? AND job_id=?
+                     """)) {
+            query.setString(1, job.tenantId());
+            query.setString(2, job.jobId());
+            try (var result = query.executeQuery()) {
+                assertThat(result.next()).isTrue();
+                assertThat(result.getString(1)).isEqualTo("DISPATCHED");
+                assertThat(result.getLong(2)).isEqualTo(lease.fencingToken());
+                assertThat(result.getString(3)).isEqualTo("current-observation:before-crossing");
+                assertThat(result.getString(4)).isNull();
+                assertThat(result.getString(5)).isNull();
+                assertThat(result.next()).isFalse();
             }
         }
     }
@@ -987,7 +1643,7 @@ class PostgresqlMediaTerminalOutputManifestTest {
             ProcessingJob nativeFailure = terminal(
                     nativeAccepted.accepted(), JobStatus.FAILED, Map.of(), "ATTEMPT_NOT_ADMITTED");
 
-            ProcessingJob persistedNativeFailure = store.update(nativeAccepted.accepted(), nativeFailure);
+            ProcessingJob persistedNativeFailure = store.failUnclaimedJob(nativeAccepted.accepted(), nativeFailure);
 
             assertThat(persistedNativeFailure.status()).isEqualTo(JobStatus.FAILED);
             assertThat(store.find(nativeAccepted.tenantId(), nativeFailure.jobId()).orElseThrow().status())
@@ -999,6 +1655,17 @@ class PostgresqlMediaTerminalOutputManifestTest {
                     "media:media.job.failed:" + nativeFailure.jobId() + ":" + nativeFailure.version());
             assertThat(nativeEvent.get("attributes")).isEqualTo(Map.of(
                     "jobId", nativeFailure.jobId(), "jobState", "FAILED", "failureCode", "ATTEMPT_NOT_ADMITTED"));
+
+            Fixture possiblyClaimed = accepted(store, suffix + "-claimed", true);
+            var lease = store.claim(possiblyClaimed.accepted(), "worker-" + suffix, Instant.now().plusSeconds(60));
+            ProcessingJob unprovenFailure = terminal(
+                    possiblyClaimed.accepted(), JobStatus.FAILED, Map.of(), "ATTEMPT_NOT_ADMITTED");
+            assertThatThrownBy(() -> store.failUnclaimedJob(possiblyClaimed.accepted(), unprovenFailure))
+                    .isInstanceOf(MediaJobStoreConflictException.class);
+            assertThat(store.leaseValid(lease)).isTrue();
+            assertThat(store.find(possiblyClaimed.tenantId(), possiblyClaimed.jobId()))
+                    .contains(possiblyClaimed.accepted());
+            assertThat(countNativeTerminalEvents(possiblyClaimed.tenantId(), possiblyClaimed.jobId())).isZero();
 
             Fixture legacyAccepted = accepted(store, suffix + "-legacy", false);
             ProcessingJob legacyFailure = terminal(

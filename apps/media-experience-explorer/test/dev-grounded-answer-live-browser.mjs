@@ -179,9 +179,36 @@ try {
   assert.deepEqual([...contentUrl.entries()], [["versionId", doc.source.artifactVersionId]],
     "opaque exact version ID travels in the versionId query");
   assert.equal(contentCall.headers["if-match"], `sha256:${doc.source.sha256}`, "registered digest travels in If-Match");
-  assert.ok(apiRequests.every(({ path, search }) => path === contentCall.path
-    ? [...new URLSearchParams(search).entries()].length === 1 && new URLSearchParams(search).get("versionId") === doc.source.artifactVersionId
-    : search === ""), "only the exact content route may carry its opaque versionId query");
+  const answerContentPath = `/dev/v1/artifacts/${answerId}/content`;
+  await page.route((url) => url.pathname === answerContentPath, async (route) => {
+    const response = await route.fetch();
+    const bytes = Buffer.from(await response.body());
+    bytes[0] ^= 1;
+    await route.fulfill({ response, body: bytes });
+  }, { times: 1 });
+  const downloadButton = result.getByRole("button", { name: "Download JSON", exact: true });
+  await downloadButton.click();
+  await result.getByRole("alert").filter({ hasText: "CONTENT_DIGEST_MISMATCH" }).waitFor();
+  const downloadStarted = page.waitForEvent("download");
+  await downloadButton.click();
+  const download = await downloadStarted;
+  assert.equal(download.suggestedFilename(), `${answerId}.json`);
+  const downloaded = await readFile(await download.path());
+  assert.equal(downloaded.length, view.artifact.sizeBytes);
+  assert.equal(sha256Of(downloaded), view.artifact.sha256);
+  assert.deepEqual(JSON.parse(downloaded.toString("utf8")), doc);
+  await download.delete();
+  const answerReads = apiRequests.filter(({ path }) => path === answerContentPath);
+  assert.equal(answerReads.length, 2);
+  for (const read of answerReads) {
+    assert.deepEqual([...new URLSearchParams(read.search)], [["versionId", view.artifact.artifactVersionId]]);
+    assert.equal(read.headers["if-match"], `sha256:${view.artifact.sha256}`);
+  }
+  assert.ok(apiRequests.every(({ path, search }) => {
+    if (path === contentCall.path) return new URLSearchParams(search).get("versionId") === doc.source.artifactVersionId;
+    if (path === answerContentPath) return new URLSearchParams(search).get("versionId") === view.artifact.artifactVersionId;
+    return search === "";
+  }), "only exact content routes may carry their opaque versionId queries");
 
   // ---- claims, citations and not-grounded claims are exactly what the host validated ----
   const claimList = page.getByRole("list", { name: "Grounded claims" });

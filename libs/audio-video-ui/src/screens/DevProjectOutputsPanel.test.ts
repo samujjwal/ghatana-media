@@ -527,14 +527,15 @@ describe("DevProjectOutputsPanel export", () => {
     }
   });
 
-  it("retries an unknown outcome with the SAME request identity, and a 409 drops the identity", async () => {
+  it("retries the exact destination and identity despite an edited input, and a 409 drops the identity", async () => {
     const port = fakePort({ requestExport: vi.fn(() => fail(502, "DESTINATION_EVIDENCE_INVALID")) as never }); await renderThenExport(port);
     await waitFor(() => expect(status("export-status")).toContain("DESTINATION_EVIDENCE_INVALID"));
-    const first = (port.requestExport.mock.calls[0]![0] as { requestId: string }).requestId;
+    const first = port.requestExport.mock.calls[0]![0];
+    fireEvent.change(screen.getByLabelText("Destination ID"), { target: { value: "other" } });
     port.requestExport.mockImplementation((request: { requestId: string }) => ok(200, exportBody({ requestId: request.requestId, replayed: true })));
     click("Retry export with the same request identity");
     await waitFor(() => expect(exportResult()?.getAttribute("data-destination-confirmed")).toBe("true"));
-    expect((port.requestExport.mock.calls[1]![0] as { requestId: string }).requestId).toBe(first);
+    expect(port.requestExport.mock.calls[1]![0]).toEqual(first);
 
     cleanup();
     const conflict = fakePort({ requestExport: vi.fn(() => fail(409, "EXPORT_REQUEST_CONFLICT")) as never }); await renderThenExport(conflict);
@@ -543,6 +544,27 @@ describe("DevProjectOutputsPanel export", () => {
     click("Export render artifact");
     await waitFor(() => expect(conflict.requestExport).toHaveBeenCalledTimes(2));
     expect((conflict.requestExport.mock.calls[1]![0] as { requestId: string }).requestId).not.toBe(firstConflict);
+  });
+
+  it("retains the exact retry after a lost acknowledgment and a missing export record", async () => {
+    const port = fakePort({
+      requestExport: vi.fn()
+        .mockRejectedValueOnce(new DevOutputsHostError("OUTCOME_UNKNOWN", 0, "connection interrupted"))
+        .mockImplementation((request: { requestId: string }) => ok(201, exportBody({ requestId: request.requestId }))),
+      getExport: vi.fn(() => fail(404, "EXPORT_NOT_FOUND")),
+    });
+    await renderThenExport(port);
+    await waitFor(() => expect(status("export-status")).toContain("OUTCOME_UNKNOWN"));
+    const first = port.requestExport.mock.calls[0]![0] as { requestId: string };
+    fireEvent.change(screen.getByLabelText("Destination ID"), { target: { value: "elsewhere" } });
+    click("Check again");
+    await waitFor(() => expect(status("export-status")).toContain("EXPORT_NOT_FOUND"));
+    expect(port.getExport).toHaveBeenCalledWith(first.requestId);
+    expect(exportResult()).toBeNull();
+
+    click("Retry export with the same request identity");
+    await waitFor(() => expect(exportResult()?.getAttribute("data-destination-confirmed")).toBe("true"));
+    expect(port.requestExport.mock.calls[1]![0]).toEqual(first);
   });
 
   it("requires a valid destination id before enabling export", async () => {

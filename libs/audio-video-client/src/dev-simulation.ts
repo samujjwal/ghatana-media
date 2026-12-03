@@ -119,6 +119,28 @@ function parseArtifact(input: unknown, field: string, contentType: string): DevS
   return { artifactId, artifactVersionId, contentType: actualType, sizeBytes: sizeBytes as number, sha256, artifactPath };
 }
 
+function requireCompletedConstraintEvidence(result: Record<string, unknown>): void {
+  const declared = result.scenario === undefined ? undefined : record(result.scenario, "result.scenario").constraints;
+  const evidence = result.verification === undefined ? undefined : record(result.verification, "result.verification").constraints;
+  if (declared === undefined && evidence === undefined) return;
+
+  const invalid = (): never => {
+    throw new TypeError("Canonical Media DEV_ONLY simulation constraint evidence does not match the verified scenario.");
+  };
+  if (!Array.isArray(declared) || !Array.isArray(evidence) || declared.length !== evidence.length
+    || declared.length > 16) return invalid();
+  for (const [index, value] of declared.entries()) {
+    const constraint = record(value, "scenario constraint");
+    const check = record(evidence[index], "constraint result");
+    const limit = constraint.limitSi;
+    const observed = check.observedSi;
+    if (typeof limit !== "number" || !Number.isFinite(limit) || typeof observed !== "number" || !Number.isFinite(observed)
+      || check.id !== constraint.id || check.observable !== constraint.observable || check.aggregate !== constraint.aggregate
+      || check.op !== constraint.op || check.limitSi !== limit || check.satisfied !== true
+      || (check.op === "LE" ? observed > limit : check.op !== "GE" || observed < limit)) return invalid();
+  }
+}
+
 function parseSimulation(
   input: unknown,
   expected?: { readonly simulationId?: string; readonly requestId?: string },
@@ -156,6 +178,8 @@ function parseSimulation(
     || ["trace", "observables", "verification", "impact", "plot"].some((field) => Object.hasOwn(result, field)))) {
     throw new TypeError("Canonical Media DEV_ONLY simulation abstention must give reasons and withhold simulation outputs.");
   }
+
+  if (outcome === "COMPLETED") requireCompletedConstraintEvidence(result);
 
   const plot = value.plotArtifact === undefined
     ? undefined : parseArtifact(value.plotArtifact, "plotArtifact", "image/png");

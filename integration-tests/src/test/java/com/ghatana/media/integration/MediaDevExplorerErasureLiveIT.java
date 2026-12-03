@@ -16,11 +16,15 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -119,6 +123,17 @@ class MediaDevExplorerErasureLiveIT {
             assertThat(render.path("artifact").path("contentType").asString()).isEqualTo("video/mp4");
             List<String> tree = List.of(sourceId, renderId);
             Map<String, String> keys = objectKeys(tenant, owner, bucket, tree);
+            JsonNode renderArtifact = render.path("artifact");
+            List<String> contentPaths = List.of(
+                    exactContentPath(sourceId, sourceVersion, uploadedSource.sha256()),
+                    exactContentPath(renderId, renderArtifact.path("artifactVersionId").asString(),
+                            renderArtifact.path("sha256").asString()));
+            for (String path : contentPaths) {
+                HttpResponse<byte[]> initialRange = rangeRead(port, tenant, token, path);
+                assertThat(initialRange.statusCode()).as(path).isEqualTo(206);
+                assertThat(initialRange.body()).hasSize(12);
+            }
+
             for (String key : keys.values()) assertThat(s3Exists(bucket, key)).isTrue();
 
             Path repoRoot = findMediaRepoRoot();
@@ -145,7 +160,15 @@ class MediaDevExplorerErasureLiveIT {
                  BufferedWriter input = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
                 // The browser placed a legal hold through the UI: the host records it and refuses the erase API.
                 readBrowserEvent(browser, output, "held", log);
-                JsonNode holds = get(port, tenant, issueDevToken(tenant, owner), "/dev/v1/legal-holds?artifactId=" + sourceId, 200);
+                String holdPath = "/dev/v1/legal-holds?artifactId=" + sourceId;
+                JsonNode beforeRestart = get(port, tenant, issueDevToken(tenant, owner), holdPath, 200);
+                assertThat(beforeRestart.path("holds")).hasSize(1);
+                launcher.destroyForcibly();
+                assertThat(launcher.waitFor(15, TimeUnit.SECONDS)).isTrue();
+                launcher = startLauncher(classpath, environment, log);
+                awaitReady(launcher, port);
+                JsonNode holds = get(port, tenant, issueDevToken(tenant, owner), holdPath, 200);
+                assertThat(holds.path("holds")).isEqualTo(beforeRestart.path("holds"));
                 assertThat(holds.path("holds")).hasSize(1);
                 assertThat(holds.path("holds").get(0).path("state").asString()).isEqualTo("ACTIVE");
                 assertThat(holds.path("holds").get(0).path("placedBy").asString()).isEqualTo(owner);
@@ -154,6 +177,8 @@ class MediaDevExplorerErasureLiveIT {
                         JSON.writeValueAsString(Map.of("erasureId", "api-under-hold-" + run, "artifactId", sourceId, "confirm", true)));
                 assertThat(refused.statusCode()).as(refused.body()).isEqualTo(409);
                 assertThat(refused.body()).contains("LEGAL_HOLD_ACTIVE");
+                assertThat(send(port, tenant, issueDevToken(tenant, owner), "GET",
+                        "/dev/v1/erasures/api-under-hold-" + run, null).statusCode()).isEqualTo(404);
                 for (String key : keys.values()) assertThat(s3Exists(bucket, key)).as("held: " + key).isTrue();
                 input.write("hold-verified\n");
                 input.flush();
@@ -166,7 +191,7 @@ class MediaDevExplorerErasureLiveIT {
                 assertThat(hold.path("releasedBy").asString()).isEqualTo(owner);
                 assertThat(hold.path("releaseReason").asString()).isEqualTo("TEST matter closed from the Explorer");
                 JsonNode originalReceipt = assertNothingDisclosed(
-                        port, tenant, owner, bucket, schema, tree, keys, source, erasureId);
+                        port, tenant, owner, bucket, schema, tree, keys, contentPaths, source, erasureId);
 
                 stopLauncher(launcher);
                 launcher = startLauncher(classpath, environment, log);
@@ -178,7 +203,7 @@ class MediaDevExplorerErasureLiveIT {
                 assertThat(browser.waitFor(90, TimeUnit.SECONDS)).isTrue();
                 assertThat(browser.exitValue()).as("live browser script must pass; see " + log).isZero();
                 JsonNode restartedReceipt = assertNothingDisclosed(
-                        port, tenant, owner, bucket, schema, tree, keys, source, erasureId);
+                        port, tenant, owner, bucket, schema, tree, keys, contentPaths, source, erasureId);
                 assertThat(restartedReceipt).isEqualTo(originalReceipt);
             }
             browser = null;
@@ -195,8 +220,23 @@ class MediaDevExplorerErasureLiveIT {
         }
     }
 
+    private static String exactContentPath(String artifactId, String versionId, String sha256) {
+        return "/dev/v1/artifacts/" + artifactId + "/content?versionId=" + versionId + "&version=sha256:" + sha256;
+    }
+
+    private static HttpResponse<byte[]> rangeRead(int port, String tenant, String token, String path) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("Authorization", "Bearer " + token)
+                .header("X-Tenant-Id", tenant)
+                .header("Range", "bytes=0-11")
+                .timeout(Duration.ofSeconds(10))
+                .GET().build();
+        return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
     private static JsonNode assertNothingDisclosed(int port, String tenant, String owner, String bucket, String schema,
-                                               List<String> tree, Map<String, String> keys, byte[] source, String erasureId)
+                                               List<String> tree, Map<String, String> keys, List<String> contentPaths,
+                                               byte[] source, String erasureId)
             throws Exception {
         for (Map.Entry<String, String> key : keys.entrySet()) {
             assertThat(s3Exists(bucket, key.getValue())).as("S3 object of " + key.getKey()).isFalse();
@@ -211,6 +251,13 @@ class MediaDevExplorerErasureLiveIT {
             }
         }
         String token = issueDevToken(tenant, owner);
+        for (String path : contentPaths) {
+            HttpResponse<byte[]> erasedRange = rangeRead(port, tenant, token, path);
+            assertThat(erasedRange.statusCode()).as(path).isEqualTo(410);
+            assertThat(erasedRange.headers().firstValue("Content-Range")).isEmpty();
+            assertThat(JSON.readTree(erasedRange.body()).path("error").path("code").asString())
+                    .isEqualTo("ARTIFACT_ERASED");
+        }
         for (String id : tree) {
             HttpResponse<String> content = send(port, tenant, token, "GET", "/dev/v1/artifacts/" + id + "/content", null);
             // The content route needs the exact version; an erased id answers a typed 410 before any version check.

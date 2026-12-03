@@ -9,6 +9,42 @@ export class DevReviewHostError extends Error {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export interface DevReviewResponse { readonly status: number; readonly body: any }
 
+export interface DevReviewDecisionAttempt {
+  readonly caseId: string;
+  readonly subjectReference: string;
+  readonly expectedCaseRevision: number;
+  readonly requestId: string;
+  readonly principalId: string;
+  readonly decision: string;
+  readonly scope: string;
+  readonly reason: string;
+}
+
+/** Bind the append receipt and independently read record to the submitted, exact review subject. */
+export function requireDevReviewDecisionReadback(
+  response: DevReviewResponse, readback: DevReviewResponse, expected: DevReviewDecisionAttempt,
+): void {
+  const receipt = response.body;
+  const found = readback.body;
+  const saved = Array.isArray(found?.records)
+    ? found.records.find((record: DevReviewResponse["body"]) => record?.appendRecordId === receipt?.appendRecordId)
+    : undefined;
+  const revision = expected.expectedCaseRevision + 1;
+  if ((response.status !== 201 && response.status !== 200) || readback.status !== 200
+    || receipt?.scope !== "DEV_ONLY" || receipt.establishesApproval !== false
+    || receipt.reviewCaseId !== expected.caseId || receipt.requestId !== expected.requestId
+    || receipt.subject?.reference !== expected.subjectReference || receipt.caseRevision !== revision
+    || typeof receipt.appendRecordId !== "string" || !receipt.appendRecordId
+    || receipt.replayed !== (response.status === 200)
+    || found?.reviewCaseId !== expected.caseId || found.subject?.reference !== expected.subjectReference
+    || !Number.isSafeInteger(found.caseRevision) || found.caseRevision < revision
+    || saved?.kind !== "DECISION" || saved.requestId !== expected.requestId || saved.caseRevision !== revision
+    || saved.principalId !== expected.principalId || saved.decision !== expected.decision
+    || saved.scope !== expected.scope || saved.reason !== expected.reason) {
+    throw new DevReviewHostError("OUTCOME_UNKNOWN", response.status, "The exact decision readback could not be verified.");
+  }
+}
+
 /**
  * Loopback fetch adapter for the DEV_ONLY versioned review routes. The token is read from page memory per call and never
  * stored; a response that cannot be read is an unknown outcome and the page does not retry on its own.
@@ -53,6 +89,10 @@ export function createDevReviewClient(options: { readonly origin: string; readon
 
   async function call(method: "GET" | "POST", path: string, body?: unknown): Promise<DevReviewResponse> {
     const response = await raw(method, path, body);
+    if (method === "POST" && response.status >= 500) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new DevReviewHostError("OUTCOME_UNKNOWN", response.status, "The local Media host did not confirm the review change.");
+    }
     if (!response.ok) throw await refusal(response);
     try { return { status: response.status, body: await response.json() }; } catch {
       throw new DevReviewHostError(method === "POST" ? "OUTCOME_UNKNOWN" : "INVALID_RESPONSE", response.status, "The host returned an unreadable response.");

@@ -1,6 +1,7 @@
 import React from "react";
 import {
-  describeVoiceFailure, DevVoiceHostError, languageLabel, parseVoiceCapabilities, parseVoiceSynthesisView, voicesForLocale,
+  describeVoiceFailure, DevVoiceHostError, languageLabel, parseVoiceCapabilities, parseVoiceSynthesisView,
+  verifyVoiceSynthesisResponse, voicesForLocale,
   type DevVoiceSynthesisPort, type DevVoiceTimelinePlacement, type VoiceCapabilities, type VoiceFailure, type VoiceSynthesisView,
 } from "./devVoiceSynthesis";
 import { DevVerifiedContent } from "./DevVerifiedContent";
@@ -112,10 +113,11 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     const requestId = attempt.current.requestId;
     setPending("synthesize"); setFailure(null); setPlacement({ phase: "idle" });
     try {
-      const response = await voice.synthesize({ requestId, text, voice: selectedVoice, locale: selectedLocale, speakingRate });
-      const view = parseVoiceSynthesisView(response);
+      const request = { requestId, text, voice: selectedVoice, locale: selectedLocale, speakingRate };
+      const response = await voice.synthesize(request);
+      const view = await verifyVoiceSynthesisResponse(response, request);
       if (!alive.current) return;
-      setShown({ view, via: view.replayed || response.status === 200 ? "replayed" : "created", requestId });
+      setShown({ view, via: view.replayed ? "replayed" : "created", requestId });
     } catch (error) {
       if (alive.current) { setShown(null); setFailure(describeVoiceFailure(error)); }
     } finally {

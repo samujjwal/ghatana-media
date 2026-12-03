@@ -5,6 +5,18 @@ import { DevSimulationHostError, type DevSimulationPort } from "./dev-simulation
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 
+/** Compare decoded JSON by value, preserving array order and ignoring object key order. */
+function sameReport(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((entry, index) => sameReport(entry, right[index]));
+  }
+  if (!isRecord(left) || !isRecord(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length
+    && keys.every((key) => Object.hasOwn(right, key) && sameReport(left[key], right[key]));
+}
+
 type ModelType = "NEWTON_CONSTANT_FORCE" | "DAMPED_SPRING" | "PROJECTILE";
 const UNIT_GROUPS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["Mass", ["kg", "g"]], ["Length", ["m", "km", "cm", "mm"]], ["Time", ["s", "ms"]], ["Velocity", ["m/s", "km/h", "cm/s"]],
@@ -233,8 +245,17 @@ function Result({ port, view }: { port: DevSimulationPort; view: View }): React.
     </dl>
     {isRecord(result.impact) && <p data-impact>Ground impact at t = {fmt(result.impact.timeSeconds)} s, range {fmt(result.impact.rangeMeters)} m, speed {fmt(result.impact.speedMetersPerSecond)} m/s.</p>}
     {constraints.length > 0 && <div className="sim-scroll" role="region" aria-label="Declared constraints" tabIndex={0}><table data-constraints><caption>Declared constraints (all satisfied; evaluated at accepted solver samples)</caption>
-      <thead><tr><th scope="col">Id</th><th scope="col">Observable</th><th scope="col">Rule</th><th scope="col">Observed (SI)</th></tr></thead>
-      <tbody>{constraints.map((c) => <tr key={String(c.id)}><td>{String(c.id)}</td><td>{String(c.aggregate)} {String(c.observable)}</td><td>{String(c.op) === "LE" ? "at most" : "at least"} {fmt(c.limitSi)}</td><td>{fmt(c.observedSi)}</td></tr>)}</tbody></table></div>}
+      <thead><tr><th scope="col">Id</th><th scope="col">Observable</th><th scope="col">Rule (SI)</th><th scope="col">Observed (SI)</th></tr></thead>
+      <tbody>{constraints.map((constraint) => {
+        const observable = String(constraint.observable);
+        const unit = Object.hasOwn(OBSERVABLE_UNIT, observable) ? OBSERVABLE_UNIT[observable] : undefined;
+        const rule = constraint.op === "LE" ? "at most" : "at least";
+        return <tr key={String(constraint.id)}>
+          <td>{String(constraint.id)}</td><td>{String(constraint.aggregate)} {observable}</td>
+          <td>{unit ? `${rule} ${fmt(constraint.limitSi)} ${unit}` : "Unit unavailable"}</td>
+          <td>{unit ? `${fmt(constraint.observedSi)} ${unit}` : "Unit unavailable"}</td>
+        </tr>;
+      })}</tbody></table></div>}
     <DevVerifiedContent
       key={`${view.resultArtifact.artifactId}:${view.resultArtifact.artifactVersionId}:${view.resultArtifact.sha256}`}
       reader={port}
@@ -358,7 +379,22 @@ export function DevSimulationPanel({ simulation }: { simulation: DevSimulationPo
     if (busy || !reopenId.trim()) return;
     setBusy(true);
     const simulationId = reopenId.trim();
-    try { show(parseView((await simulation.reopen(simulationId)).body, { simulationId })); } catch (error) { fail(error); } finally { setBusy(false); }
+    setView(null);
+    try {
+      const opened = parseView((await simulation.reopen(simulationId)).body, { simulationId });
+      let registered: unknown;
+      try {
+        const verified = await readVerifiedContent(simulation, opened.resultArtifact);
+        registered = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(verified.bytes));
+      } catch (error) {
+        const shown = describeContentFailure(error);
+        throw new DevSimulationHostError(shown.code, 0, shown.text);
+      }
+      if (!isRecord(registered) || !sameReport(registered, opened.result)) {
+        throw new DevSimulationHostError("INVALID_RESPONSE", 0, "The reopened report does not match the exact registered result.");
+      }
+      show({ ...opened, result: registered });
+    } catch (error) { fail(error); } finally { setBusy(false); }
   };
 
   const errorText = (id: string): string | undefined => fieldErrors[id];

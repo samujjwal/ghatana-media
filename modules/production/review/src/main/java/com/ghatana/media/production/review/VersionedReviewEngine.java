@@ -73,16 +73,9 @@ public final class VersionedReviewEngine {
             ReviewRecord prior = findExactReplay(actor, reviewCase, request, expectedNextRevision,
                     safePayload, effectAuthority, now);
             if (prior == null) throw new StaleReviewException();
-            // Reconciliation reads a committed receipt too. Reauthorize after the store read so a
-            // revocation or expiry during readback cannot disclose that receipt to a stale caller.
-            AuthorizationDecision replayAuthority = authorize(actor, reviewCase, operation);
-            requireExpectedAuthorityVersion(request.expectedAuthorityVersion(), replayAuthority);
-            Currentness replayCurrentness = replayAuthority.currentnessFor(reviewCase.reviewSubjectRef());
-            if (replayCurrentness == Currentness.UNKNOWN) throw new ReviewUnavailableException();
-            Instant replayObservedAt = clock.instant();
-            if (!replayAuthority.validUntil().isAfter(replayObservedAt)) throw new ReviewUnavailableException();
             return new AppendReceipt(request.requestId(), reviewCase.reviewCaseId(), reviewCase.reviewSubjectRef(),
-                    prior.appendRecordId(), prior.caseRevision(), replayCurrentness, false, prior.createdAt());
+                    prior.appendRecordId(), prior.caseRevision(),
+                    replayCurrentness(actor, reviewCase, request, operation), false, prior.createdAt());
         }
         String[] allocatedAppendRecordId = new String[1];
         StoreAppendResult appendResult;
@@ -105,8 +98,22 @@ public final class VersionedReviewEngine {
         requireExactAppendReceipt(actor, reviewCase, request, expectedNextRevision,
                 allocatedAppendRecordId[0],
                 safePayload, effectAuthority, now, record, appendResult.idempotentReplay());
+        Currentness receiptCurrentness = appendResult.idempotentReplay()
+                ? replayCurrentness(actor, reviewCase, request, operation) : effectCurrentness;
         return new AppendReceipt(request.requestId(), reviewCase.reviewCaseId(), reviewCase.reviewSubjectRef(),
-                record.appendRecordId(), record.caseRevision(), effectCurrentness, false, record.createdAt());
+                record.appendRecordId(), record.caseRevision(), receiptCurrentness, false, record.createdAt());
+    }
+
+    private Currentness replayCurrentness(Actor actor, ReviewCaseRef reviewCase, AppendRequest request,
+                                          String operation) {
+        // Recheck disclosure after the store returns an existing receipt.
+        AuthorizationDecision authority = authorize(actor, reviewCase, operation);
+        requireExpectedAuthorityVersion(request.expectedAuthorityVersion(), authority);
+        Currentness currentness = authority.currentnessFor(reviewCase.reviewSubjectRef());
+        if (currentness == Currentness.UNKNOWN || !authority.validUntil().isAfter(clock.instant())) {
+            throw new ReviewUnavailableException();
+        }
+        return currentness;
     }
 
     public ReviewSnapshot inspect(Actor actor, ReviewCaseRef reviewCase) {

@@ -319,7 +319,7 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
                         sha256("no-effect:" + operationId + ":" + result.end() + ":" + result.exitCode()),
                         Instant.now());
             }
-            Map<String, Object> probed = probe(part);
+            Map<String, Object> probed = probe(part, params);
             gate(PHASE_AFTER_FFMPEG, context, run);
             long outputBytes = Files.size(part);
             if (outputBytes < 1 || outputBytes > MAX_OUTPUT_BYTES) {
@@ -397,14 +397,19 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
             }
         }
         Path dir = operationDir(query.providerOperationId());
+        if (!Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return unknown(query);
         Path receiptFile = dir.resolve("receipt.json");
-        if (Files.isRegularFile(receiptFile, LinkOption.NOFOLLOW_LINKS)) return unknown(query);
+        // Only proven absence permits a no-effect claim. An unreadable or malformed marker may hide a commit.
+        if (!Files.notExists(receiptFile, LinkOption.NOFOLLOW_LINKS)) return unknown(query);
         Path begin = dir.resolve("begin.json");
         String reason;
-        if (!Files.isRegularFile(begin)) {
+        if (Files.notExists(begin, LinkOption.NOFOLLOW_LINKS)) {
             reason = "never-started";
         } else {
-            Map<String, Object> marker = JSON.readValue(Files.readAllBytes(begin), new TypeReference<>() { });
+            if (!Files.isRegularFile(begin, LinkOption.NOFOLLOW_LINKS)) return unknown(query);
+            Map<String, Object> marker = JSON.readValue(readBounded(begin, MAX_RECEIPT_BYTES),
+                    new TypeReference<>() { });
             if (!(marker.get("owner") instanceof String markerOwner)
                     || !MediaDevRequestLedger.ownerProcessIsGone(markerOwner)) {
                 return unknown(query);
@@ -625,24 +630,40 @@ final class MediaDevFfmpegTranscodeProvider implements MediaProcessingProvider {
         }
     }
 
-    private Map<String, Object> probe(Path file) throws IOException {
+    private Map<String, Object> probe(Path file, Params expected) throws IOException {
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(
                 List.of(ffprobe.toString(), "-v", "error", "-select_streams", "a:0", "-show_entries",
-                        "stream=codec_name,duration", "-of", "default=noprint_wrappers=1", file.toString()),
+                        "stream=codec_name,sample_rate,channels,duration:format=format_name",
+                        "-of", "default=noprint_wrappers=1", file.toString()),
                 file.getParent(), childEnvironment, Duration.ofSeconds(20), 4_096, 4_096,
                 BoundedProcessRunner.CancellationToken.NEVER, null, 0);
-        String text = new String(result.stdout(), StandardCharsets.UTF_8);
-        String codec = "";
-        long millis = -1;
-        for (String line : text.split("\n")) {
-            if (line.startsWith("codec_name=")) codec = line.substring("codec_name=".length()).trim();
-            if (line.startsWith("duration=")) {
-                try { millis = Math.round(Double.parseDouble(line.substring("duration=".length()).trim()) * 1000); }
-                catch (NumberFormatException ignored) { millis = -1; }
+        if (!result.succeeded()) throw new IOException("transcode output is not decodable audio");
+        return verifiedAudioMetadata(new String(result.stdout(), StandardCharsets.UTF_8), expected);
+    }
+
+    static Map<String, Object> verifiedAudioMetadata(String probeOutput, Params expected) throws IOException {
+        Map<String, String> fields = new LinkedHashMap<>();
+        for (String line : probeOutput.split("\n")) {
+            int separator = line.indexOf('=');
+            if (separator > 0 && fields.putIfAbsent(line.substring(0, separator),
+                    line.substring(separator + 1).trim()) != null) {
+                throw new IOException("transcode output profile is ambiguous");
             }
         }
-        if (!result.succeeded() || codec.isBlank()) throw new IOException("transcode output is not decodable audio");
-        return Map.of("codec", codec, "durationMillis", millis);
+        String expectedCodec = "flac".equals(expected.container()) ? "flac" : "pcm_s16le";
+        if (!expected.container().equals(fields.get("format_name"))
+                || !expectedCodec.equals(fields.get("codec_name"))
+                || !Integer.toString(expected.sampleRateHz()).equals(fields.get("sample_rate"))
+                || !Integer.toString(expected.channels()).equals(fields.get("channels"))) {
+            throw new IOException("transcode output does not match the requested audio profile");
+        }
+        long millis;
+        try {
+            millis = Math.round(Double.parseDouble(fields.getOrDefault("duration", "N/A")) * 1000);
+        } catch (NumberFormatException ignored) {
+            millis = -1;
+        }
+        return Map.of("codec", expectedCodec, "durationMillis", millis);
     }
 
     /**

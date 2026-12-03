@@ -175,6 +175,18 @@ class MediaDevAnimationHttpTest {
                     null, OWNER, PERMISSIONS);
             assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(422);
             assertThat(rejected.body()).contains("ANIMATION_MANIFEST_INVALID");
+
+            var exactManifest = runtime.artifact(TENANT, OWNER, (String) view.get("renderId")).orElseThrow();
+            var mismatchedTimeline = new LinkedHashMap<>(manifest);
+            var profile = new LinkedHashMap<>(object(manifest.get("profile")));
+            profile.put("frameCount", 11);
+            mismatchedTimeline.put("profile", profile);
+            MediaArtifact reboundTimeline = upload(runtime, "rebound-animation-timeline.json", "application/json",
+                    JSON.writeValueAsBytes(mismatchedTimeline), exactManifest.metadata());
+            var rejectedTimeline = send(base, "GET", RENDERS + "/" + reboundTimeline.artifactId(),
+                    null, OWNER, PERMISSIONS);
+            assertThat(rejectedTimeline.statusCode()).as(rejectedTimeline.body()).isEqualTo(422);
+            assertThat(rejectedTimeline.body()).contains("ANIMATION_MANIFEST_INVALID");
             List<?> frames = (List<?>) manifest.get("frames");
             assertThat(frames).hasSize(12);
             assertThat(object(manifest.get("verification"))).containsEntry("ptsExact", true).containsEntry("frameCount", 12)

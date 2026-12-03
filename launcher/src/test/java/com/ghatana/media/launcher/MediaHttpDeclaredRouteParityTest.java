@@ -185,6 +185,29 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
+    void nativeLifecycleFeedAcceptsTheMaximumEncodedCursorAndRejectsDecodedOverflow() throws Exception {
+        NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
+        try {
+            HttpHandler handler = new MediaSecurityFilter(
+                    new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
+            String token = signedJwt(nativeLifecyclePermissions());
+            String path = "/api/v1/lifecycle-events?limit=100&cursor=";
+            String encodedCursor = "%41".repeat(16_384);
+            ExchangeResult accepted = request(handler, "GET", path + encodedCursor, false, token, "", Map.of());
+            assertThat(accepted.status()).as(accepted.body()).isEqualTo(200);
+            assertThat(fixture.store().pulledCursor).isEqualTo("A".repeat(16_384));
+
+            ExchangeResult rejected = request(handler, "GET", path + encodedCursor + "%41", false, token, "", Map.of());
+            assertThat(rejected.status()).as(rejected.body()).isEqualTo(400);
+            assertThat(rejected.body()).contains("INVALID_REQUEST");
+            assertThat(fixture.store().pullCalls()).isEqualTo(1);
+            assertThat(fixture.policy().observations()).hasSize(1);
+        } finally {
+            fixture.runtime().close();
+        }
+    }
+
+    @Test
     void nativeLifecycleCheckpointRejectsUndeclaredQueryBeforePolicyOrStoreRead() throws Exception {
         NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
         try {
@@ -690,6 +713,39 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
+    void uploadStatusDistinguishesStoreUnavailabilityFromScopedAbsence() throws Exception {
+        var root = Files.createTempDirectory("media-http-upload-status-outage-");
+        var store = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.FileArtifactStore(root));
+        String uploadId = "upload-unavailable";
+        String path = "/api/v1/artifacts/uploads/" + uploadId;
+        org.mockito.Mockito.doThrow(new IllegalStateException("private database details"))
+                .doCallRealMethod().when(store).upload(TENANT, uploadId);
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                store, new LocalMediaRuntimeSupport.JobStore(), new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(new AtomicInteger())),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+        try {
+            MediaHttpHandler handler = new MediaHttpHandler(runtime);
+            assertThat(request(handler, "GET", path, false).status()).isEqualTo(401);
+            assertThat(request(handler, "GET", path + "?cursor=x", true).status()).isEqualTo(400);
+            org.mockito.Mockito.verify(store, org.mockito.Mockito.never()).upload(TENANT, uploadId);
+
+            ExchangeResult unavailable = request(handler, "GET", path, true);
+            assertThat(unavailable.status()).as(unavailable.body()).isEqualTo(503);
+            assertThat(unavailable.body()).contains("\"code\":\"UNAVAILABLE\"", "\"retryable\":true")
+                    .doesNotContain("private database details", "UPLOAD_NOT_FOUND", "MEDIA_STATE_CONFLICT");
+
+            ExchangeResult absent = request(handler, "GET", path, true);
+            assertThat(absent.status()).as(absent.body()).isEqualTo(404);
+            assertThat(absent.body()).contains("UPLOAD_NOT_FOUND");
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void negativeUploadChunkIndexIsRejectedByDeclaredPathConstraintBeforeLookup() throws Exception {
         var root = Files.createTempDirectory("media-http-negative-chunk-index-");
         var runtime = new MediaRuntime(
@@ -998,11 +1054,7 @@ class MediaHttpDeclaredRouteParityTest {
                 assertThat(scoped.body())
                         .as("declared route %s %s must not fall through to the generic router", route.method(), concretePath)
                         .doesNotContain("\"code\":\"INTERNAL_ERROR\"", "\"message\":\"Route not found\"");
-                if (scoped.status() < 200 || scoped.status() >= 300) {
-                    assertThat(scoped.body())
-                            .as("declared route %s %s must return a typed error envelope", route.method(), concretePath)
-                            .contains("\"error\"", "\"code\"");
-                }
+                assertDeclaredError(scoped, route.method(), concretePath);
 
                 ExchangeResult filteredAuthorized = request(securityFilter, route.method(), concretePath, false,
                         authorizedToken);
@@ -1015,16 +1067,25 @@ class MediaHttpDeclaredRouteParityTest {
                         .as("permission-bearing identity dispatches %s %s to its declared handler",
                                 route.method(), concretePath)
                         .doesNotContain("\"code\":\"INTERNAL_ERROR\"", "\"message\":\"Route not found\"");
-                if (filteredAuthorized.status() < 200 || filteredAuthorized.status() >= 300) {
-                    assertThat(filteredAuthorized.body())
-                            .as("security filter authorized dispatch returns a typed route error for %s %s",
-                                    route.method(), concretePath)
-                            .contains("\"error\"", "\"code\"");
-                }
+                assertDeclaredError(filteredAuthorized, route.method(), concretePath);
             }
             assertThat(providerEffects).hasValue(0);
         } finally {
             runtime.close();
+        }
+    }
+
+    private static void assertDeclaredError(ExchangeResult response, String method, String path) {
+        if (method.equals("GET") && path.equals("/api/v2/jobs/missing-job")) {
+            assertThat(response.status()).isEqualTo(404);
+            var body = new tools.jackson.databind.ObjectMapper().readTree(response.body());
+            assertThat(body.path("outcome").asString()).isEqualTo("NOT_FOUND_IN_CALLER_SCOPE");
+            assertThat(body.path("errorCode").asString()).isEqualTo("JOB_NOT_FOUND");
+            assertThat(body.path("effectFinality").asString()).isEqualTo("NOT_PROVEN_FROM_ABSENCE");
+        } else if (response.status() < 200 || response.status() >= 300) {
+            assertThat(response.body())
+                    .as("declared route %s %s must return a typed error envelope", method, path)
+                    .contains("\"error\"", "\"code\"");
         }
     }
 
@@ -1283,6 +1344,7 @@ class MediaHttpDeclaredRouteParityTest {
         private final List<String> operations = new ArrayList<>();
         private final List<Scope> scopes = new ArrayList<>();
         private int pulledLimit;
+        private String pulledCursor;
         private CheckpointAck acknowledged;
         private String resolvedAlias;
         private String readbackJobId;
@@ -1299,6 +1361,7 @@ class MediaHttpDeclaredRouteParityTest {
             record("pull", scope);
             pullCalls++;
             pulledLimit = limit;
+            pulledCursor = cursor;
             return new FeedPage(List.of(new FeedRecord(1, streamOpenedFeedRecord())), 0, "next-cursor", "page-receipt");
         }
 

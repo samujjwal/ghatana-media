@@ -215,17 +215,22 @@ export function createBrowserCameraMediaDevicePort(
         throw new DOMException("aborted", "AbortError");
       }
       let track: MediaStreamTrack | undefined;
-      let settings: MediaTrackSettings | undefined;
+      let boundDeviceId: string | undefined;
+      let boundWidth: number | undefined;
+      let boundHeight: number | undefined;
       let openedSourceVersion: string | undefined;
       try {
         track = stream.getVideoTracks()[0];
-        settings = track?.getSettings();
+        const settings = track?.getSettings();
+        boundDeviceId = settings?.deviceId;
+        boundWidth = settings?.width;
+        boundHeight = settings?.height;
         openedSourceVersion = options.sourceVersionRef(deviceId);
       } catch (error) {
         stopAllStreamTracks(stream, track);
         throw error;
       }
-      if (!track || settings?.deviceId !== deviceId || openedSourceVersion !== request.sourceVersionRef) {
+      if (!track || boundDeviceId !== deviceId || openedSourceVersion !== request.sourceVersionRef) {
         stopAllStreamTracks(stream, track);
         throw new Error("browser did not bind the exact requested camera source revision");
       }
@@ -298,8 +303,8 @@ export function createBrowserCameraMediaDevicePort(
       const browserDevice: SizedBrowserCameraDevice = {
         sourceIdentity: request.sourceIdentity,
         sourceVersionRef: request.sourceVersionRef,
-        width: settings.width,
-        height: settings.height,
+        width: boundWidth,
+        height: boundHeight,
         async readFrame(frameSignal) {
           if (stopped || signal.aborted || frameSignal.aborted || track.readyState !== "live") return null;
           const width = video.videoWidth; const height = video.videoHeight;
@@ -307,6 +312,9 @@ export function createBrowserCameraMediaDevicePort(
           if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height)
             || width > maxWidth || height > maxHeight || width * height > maxPixels) {
             throw new Error("browser camera dimensions exceed configured pixel bounds");
+          }
+          if (width !== boundWidth || height !== boundHeight) {
+            throw new Error("browser camera dimensions differ from the bound source profile");
           }
           canvas.width = width; canvas.height = height; context.drawImage(video, 0, 0, width, height);
           const blob = await new Promise<Blob>((resolve, reject) => {

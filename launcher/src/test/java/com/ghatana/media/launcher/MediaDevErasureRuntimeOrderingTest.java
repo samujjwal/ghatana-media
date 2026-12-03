@@ -1,9 +1,11 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.runtime.MediaErasureContracts.DeliveryRef;
 import com.ghatana.media.runtime.MediaErasureContracts.ErasureAuthority;
 import com.ghatana.media.runtime.MediaErasureContracts.ErasureOperation;
 import com.ghatana.media.runtime.MediaErasureContracts.ErasurePlan;
 import com.ghatana.media.runtime.MediaErasureContracts.ErasureReceipt;
+import com.ghatana.media.runtime.MediaErasureContracts.ErasureRefusedException;
 import com.ghatana.media.runtime.MediaErasureContracts.LegalHold;
 import com.ghatana.media.runtime.MediaErasureContracts.LocalWork;
 import com.ghatana.media.runtime.MediaErasureContracts.Phase;
@@ -35,10 +37,11 @@ class MediaDevErasureRuntimeOrderingTest {
         final List<ErasureOperation> open = new ArrayList<>();
         Phase phase = Phase.DB_ERASED;
         List<ReceiptItem> completedWith;
+        List<DeliveryRef> deliveries = List.of();
 
         ErasureOperation operation(Phase at) {
             return new ErasureOperation(TENANT, "e-1", PRINCIPAL, "root", at,
-                    new LocalWork(List.of("root", "child"), List.of("d".repeat(64)), List.of()), false);
+                    new LocalWork(List.of("root", "child"), List.of("d".repeat(64)), deliveries), false);
         }
 
         @Override public String authorityId() { return "recording"; }
@@ -69,7 +72,7 @@ class MediaDevErasureRuntimeOrderingTest {
                     Instant.EPOCH, Instant.EPOCH, completedWith == null ? List.of() : completedWith)) : Optional.empty();
         }
         @Override public List<ErasureOperation> incomplete() { return List.copyOf(open); }
-        @Override public Optional<Tombstone> tombstone(String t, String a) { return Optional.empty(); }
+        @Override public Optional<Tombstone> tombstone(String t, String p, String a) { return Optional.empty(); }
         @Override public void close() { }
     }
 
@@ -130,6 +133,44 @@ class MediaDevErasureRuntimeOrderingTest {
         assertThat(authority.calls).containsExactly("begin", "objects", "complete");
         assertThat(authority.completedWith).extracting(ReceiptItem::kind).containsExactly("LOCAL_SPOOL_ENTRY");
         assertThat(runtime.resumeIncomplete()).as("nothing left to resume").isZero();
+    }
+
+    @Test
+    void aDeliveryWithoutItsExactDestinationHandlerLeavesNoReceiptUntilRecovery() {
+        Recording authority = new Recording();
+        var delivery = new DeliveryRef(PRINCIPAL, "delivery-request-1");
+        authority.deliveries = List.of(delivery);
+        List<String> log = new ArrayList<>();
+        var wrongHandler = eraser("LOCAL_SPOOL_ENTRY", log, List.of(), false);
+        var missingDestination = new MediaDevErasureRuntime(authority, List.of(wrongHandler), "");
+
+        assertThatThrownBy(() -> missingDestination.erase(TENANT, PRINCIPAL, "e-1", "root",
+                AssuranceSource.DEV_ISSUED)).isInstanceOfSatisfying(ErasureRefusedException.class, refused -> {
+                    assertThat(refused.status()).isEqualTo(503);
+                    assertThat(refused.code()).isEqualTo("UNAVAILABLE");
+                    assertThat(refused.getMessage()).contains("Exact delivered-copy erasure is unavailable");
+                });
+        assertThat(authority.phase).isEqualTo(Phase.OBJECTS_ERASED);
+        assertThat(authority.receipt(TENANT, PRINCIPAL, "e-1")).isEmpty();
+        assertThat(authority.calls).containsExactly("begin", "objects");
+        assertThat(log).isEmpty();
+
+        authority.open.add(authority.operation(Phase.OBJECTS_ERASED));
+        var exactDestination = new MediaDevErasureRuntime.LocalCopyEraser() {
+            @Override public String kind() { return "DELIVERED_OBJECT"; }
+            @Override public List<String> erase(String tenantId, LocalWork work) {
+                assertThat(tenantId).isEqualTo(TENANT);
+                assertThat(work.deliveries()).containsExactly(delivery);
+                return List.of("deleted");
+            }
+        };
+        var recovered = new MediaDevErasureRuntime(authority, List.of(exactDestination), "");
+
+        assertThat(recovered.resumeIncomplete()).isEqualTo(1);
+        assertThat(authority.calls).containsExactly("begin", "objects", "complete");
+        assertThat(authority.receipt(TENANT, PRINCIPAL, "e-1")).get()
+                .satisfies(receipt -> assertThat(receipt.items())
+                        .containsExactly(new ReceiptItem("DELIVERED_OBJECT", 1, List.of())));
     }
 
     @Test

@@ -14,12 +14,17 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -164,6 +169,28 @@ class MediaDevExplorerCaptionCorrectionLiveIT {
                 assertThat(browser.waitFor(90, TimeUnit.SECONDS)).isTrue();
                 assertThat(browser.exitValue()).as("live browser script must pass; see " + log).isZero();
                 assertThat(count(tenant, owner, "text/vtt")).as("readback created nothing").isEqualTo(3);
+                HttpClient contentClient = HttpClient.newHttpClient();
+                String contentToken = issueDevToken(tenant, owner);
+                for (String captionId : List.of(machineId, v1, v2)) {
+                    StoredArtifact exact = storedArtifact(POSTGRES, tenant, owner, captionId);
+                    String uri = "http://127.0.0.1:" + port + "/dev/v1/artifacts/" + captionId
+                            + "/content?versionId=" + exact.versionId();
+                    HttpRequest read = HttpRequest.newBuilder(URI.create(uri))
+                            .header("Authorization", "Bearer " + contentToken)
+                            .header("X-Tenant-Id", tenant)
+                            .header("If-Match", "sha256:" + exact.sha256())
+                            .timeout(Duration.ofSeconds(15))
+                            .GET().build();
+                    HttpResponse<byte[]> download = contentClient.send(read, HttpResponse.BodyHandlers.ofByteArray());
+                    assertThat(download.statusCode()).as(uri).isEqualTo(200);
+                    assertThat(download.body()).isEqualTo(s3Bytes(LOCALSTACK, bucket, exact));
+                    assertThat(sha256(download.body())).isEqualTo(exact.sha256());
+                    if (captionId.equals(v2)) {
+                        assertThat(new String(download.body(), StandardCharsets.UTF_8))
+                                .contains(created.path("humanText2").asString());
+                    }
+                }
+
                 JsonNode reviewCase = get(port, tenant, issueDevToken(tenant, owner), "/dev/v1/reviews/" + caseId, 200);
                 assertThat(reviewCase.path("reviewState").path("status").asString())
                         .isEqualTo("DEV_ASSIGNED_REVIEWER_ACCEPT_CURRENT");

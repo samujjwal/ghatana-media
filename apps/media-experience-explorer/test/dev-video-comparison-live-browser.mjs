@@ -156,7 +156,16 @@ try {
       headers: { Authorization: `Bearer ${bearer}`, "If-Match": `sha256:${sha256}` },
     });
     assert.equal(response.status, 200, `document read ${response.status}`);
-    return JSON.parse(await response.text());
+    return Buffer.from(await response.arrayBuffer());
+  }
+
+  async function assertDownloadMatches(outputId, expectedBytes) {
+    const downloadStarted = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Download verified comparison JSON" }).click();
+    const download = await downloadStarted;
+    assert.equal(download.suggestedFilename(), `${outputId}.json`);
+    assert.deepEqual(await readFile(await download.path()), expectedBytes);
+    await download.delete();
   }
 
   await connect(token);
@@ -176,7 +185,10 @@ try {
   assert.match(outputArtifact.artifactVersionId, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u);
   assert.ok(outputArtifact.artifactVersionId && outputArtifact.artifactVersionId !== `sha256:${outputSha}`
     && outputArtifact.artifactVersionId !== outputSha, "artifact version identity must be owner-issued and opaque");
-  const doc = await fetchDocument(token, outputId, outputArtifact.artifactVersionId, outputSha);
+  const documentBytes = await fetchDocument(token, outputId, outputArtifact.artifactVersionId, outputSha);
+  assert.equal(createHash("sha256").update(documentBytes).digest("hex"), outputSha);
+  await assertDownloadMatches(outputId, documentBytes);
+  const doc = JSON.parse(documentBytes.toString("utf8"));
   assert.equal(doc.schema, "media.dev.video-comparison.v1");
   const [baseSubject, candSubject] = doc.subjects;
   assert.equal(baseSubject.source.sha256, degradedSha);
@@ -341,6 +353,7 @@ try {
   assert.equal(await result.getAttribute("data-via"), "reopened");
   assert.ok((await rowText(1)).includes(`${candSubject.againstReference.meanPsnrY.toFixed(2)} dB`), "reopened numbers must equal the registered ones");
   assert.equal(await page.locator("section.vwc video").count(), 2);
+  await assertDownloadMatches(outputId, documentBytes);
   assert.equal(apiRequests.filter(({ method }) => method === "POST").length, postsBefore, "readback must not mutate");
   const missing = `missing-${crypto.randomUUID()}`;
   expectedErrors.push({ pathname: `/dev/v1/video/comparisons/${missing}`, status: 404 });

@@ -9,8 +9,11 @@ import com.ghatana.media.launcher.MediaDevCompositePlan.Timed;
 import com.ghatana.media.launcher.MediaDevSpeechRuntime.SpeechRefusedException;
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.production.rendering.ProtectedRecorderToolchain;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine.CurrentRegisteredCreditAuthority;
 import com.ghatana.media.production.rendering.RecorderToolchainMeasurement;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
+import com.ghatana.media.runtime.MediaTimebase;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBinding;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.VerifiedCaptionWebVttCompanion;
@@ -18,6 +21,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TimelineSnapshot;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Track;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
@@ -34,6 +38,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersi
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RequiredCompanionArtifactKind;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
 
 import javax.imageio.ImageIO;
@@ -48,6 +54,7 @@ import java.nio.file.Path;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -62,6 +69,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -89,6 +97,8 @@ import java.util.regex.Pattern;
  * to the encoder sample for sample.
  */
 final class MediaDevCompositeRenderRuntime {
+    private static final Logger log = LoggerFactory.getLogger(MediaDevCompositeRenderRuntime.class);
+
     static final String SCHEMA = "media.dev.composite-render.v1";
     static final String LANE = "composite-render";
     static final String ENGINE = "ffmpeg/filter_complex+libx264+aac";
@@ -162,10 +172,9 @@ final class MediaDevCompositeRenderRuntime {
     private record Resolved(Clip clip, TrackKind kind, MediaArtifact artifact) { }
 
     private record PreparedRender(Revision revision, TimelineSnapshot timeline, Planned planned,
-                                  List<Resolved> sources, List<String> evidence, String requestFingerprint) {
+                                  List<Resolved> sources, String requestFingerprint) {
         private PreparedRender {
             sources = List.copyOf(sources);
-            evidence = List.copyOf(evidence);
         }
     }
 
@@ -248,7 +257,8 @@ final class MediaDevCompositeRenderRuntime {
     }
 
     private record Probe(double durationSeconds, int width, int height, int channels, int sampleRate,
-                         boolean hasVideo, boolean hasAudio, RationalTime audioDuration, String videoCodec) { }
+                         boolean hasVideo, boolean hasAudio, RationalTime audioDuration, String videoCodec,
+                         MediaTimebase videoClock) { }
 
     private record CaptionSidecarCandidate(
             Path file,
@@ -376,6 +386,18 @@ final class MediaDevCompositeRenderRuntime {
     private final String recorderFfprobePin;
     private final ConcurrentHashMap<String, BoundedProcessRunner.CancellationSource> inFlight = new ConcurrentHashMap<>();
     private volatile MediaDevCaptionRuntime.CaptionUseGate captionUseGate;
+    private volatile RecorderSourceOwners recorderSourceOwners;
+
+    private record RecorderSourceOwners(
+            MediaCanonicalRecorderRenderPlanResolver.CurrentCaptureReceiptReader captureReader,
+            Function<AuthenticatedPrincipal, CurrentRegisteredCreditAuthority> creditAuthority,
+            MediaRecorderFileNarrationAuthority narrationAuthority, RecorderCaptionGate captionGate) { }
+
+    @FunctionalInterface
+    private interface RecorderCaptionGate {
+        void require(AuthenticatedPrincipal authenticated, MediaDevRecorderSourceOwnerProvider.CaptionSourceUse use,
+                     String tenantId, String principalId, MediaArtifact artifact);
+    }
     private volatile String ffmpegVersion;
 
     MediaDevCompositeRenderRuntime(MediaRuntime runtime, MediaDevProjectTimelineRuntime projects, MediaDevDubSupport support,
@@ -399,6 +421,92 @@ final class MediaDevCompositeRenderRuntime {
     /** Requires every CAPTION clip's exact version to pass the gate (reviewed, rights still admitted). */
     void requireReviewedCaptions(MediaDevCaptionRuntime.CaptionUseGate gate) {
         this.captionUseGate = gate;
+    }
+
+    /** Host-only composition. Neither request data nor environment switches can supply source-owner rights. */
+    void bindRecorderSourceOwners(
+            MediaCanonicalRecorderRenderPlanResolver.CurrentCaptureReceiptReader captureReader,
+            CurrentRegisteredCreditAuthority creditAuthority,
+            MediaRecorderFileNarrationAuthority narrationAuthority, MediaDevCaptionRuntime.CaptionUseGate captionGate) {
+        bindRecorderSourceOwners(new RecorderSourceOwners(captureReader,
+                creditAuthority == null ? null : authenticated -> creditAuthority, narrationAuthority,
+                captionGate == null ? null : (authenticated, use, tenant, principal, artifact) ->
+                        captionGate.requireReviewed(tenant, principal, artifact)));
+    }
+
+    private synchronized void bindRecorderSourceOwners(RecorderSourceOwners owners) {
+        if (runtime.config().productionLike() || recorderSourceOwners != null) {
+            throw new IllegalStateException("recorder source owners may be bound once to the DEV host");
+        }
+        if (owners.captureReader() == null && owners.creditAuthority() == null
+                && owners.narrationAuthority() == null && owners.captionGate() == null) {
+            throw new IllegalArgumentException("at least one explicitly authorized recorder source owner is required");
+        }
+        recorderSourceOwners = owners;
+    }
+
+    MediaCanonicalRecorderRenderPlanResolver.Resolved resolveCanonicalRecorderPlan(
+            MediaCanonicalJobSubmitRequest request, AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner, Instant observedAt) {
+        var owners = recorderSourceOwners;
+        if (owners == null) {
+            return MediaCanonicalRecorderRenderPlanResolver.resolve(request, authenticated, projectTimelineOwner, observedAt);
+        }
+        if (projects != projectTimelineOwner) {
+            throw new IllegalStateException("exact recorder project owner is unavailable");
+        }
+        return MediaCanonicalRecorderRenderPlanResolver.resolveWithRecorderSourceOwners(request, authenticated,
+                projectTimelineOwner, observedAt, owners.captureReader(),
+                owners.creditAuthority() == null ? null : owners.creditAuthority().apply(authenticated),
+                owners.narrationAuthority());
+    }
+
+    void requireRecorderCaptionBindings(AuthenticatedPrincipal actor,
+            MediaCanonicalRecorderRenderPlanResolver.Resolved plan, List<MediaArtifact> exactArtifacts) {
+        for (int index = 0; index < plan.plan().orderedRoleSources().size(); index++) {
+            if (plan.plan().orderedRoleSources().get(index).role().trackKind() != TrackKind.CAPTION) continue;
+            try {
+                var source = plan.plan().orderedRoleSources().get(index);
+                requireRecorderCaptionBinding(actor, captionSourceUse(plan.rendererRequest(), source.clipId(),
+                        plan.sourceRightsRequirements().purposeRef()), actor.tenantId(), actor.principalId(),
+                        exactArtifacts.get(index));
+            } catch (RuntimeException denied) {
+                throw new MediaCanonicalRecorderRenderPlanResolver.ResolutionFailure(
+                        "SOURCE_UNAVAILABLE", "the exact current caption source owner is unavailable", denied);
+            }
+        }
+    }
+
+    private void requireRecorderCaptionBindings(AuthenticatedPrincipal authenticated, String tenantId, String principalId,
+                                                List<Resolved> sources,
+                                                MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
+                                                RenderSubmissionSnapshot snapshot) {
+        for (Resolved source : sources) {
+            if (source.kind() == TrackKind.CAPTION) {
+                String purpose = RenderPurposeBinding.fromSnapshot(snapshot).purposeRef();
+                requireRecorderCaptionBinding(authenticated,
+                        captionSourceUse(ownerRequest, source.clip().clipId(), purpose),
+                        tenantId, principalId, source.artifact());
+            }
+        }
+    }
+
+    private static MediaDevRecorderSourceOwnerProvider.CaptionSourceUse captionSourceUse(
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest request, String clipId, String purposeRef) {
+        return new MediaDevRecorderSourceOwnerProvider.CaptionSourceUse(request.projectId(), request.revisionId(),
+                request.timelineId(), request.timelineSemanticVersionId(), clipId, purposeRef);
+    }
+
+    void requireRecorderCaptionBinding(AuthenticatedPrincipal authenticated,
+                                       MediaDevRecorderSourceOwnerProvider.CaptionSourceUse use,
+                                       String tenantId, String principalId, MediaArtifact artifact) {
+        if (!artifact.metadata().containsKey("recorderCaption")) return;
+        var owners = recorderSourceOwners;
+        if (owners == null || owners.captionGate() == null) {
+            throw new MediaDevProjectRenderRuntime.RenderNotSupportedException("CAPTION_NOT_REVIEWED",
+                    "exact recorder caption ownership is unavailable");
+        }
+        owners.captionGate().require(authenticated, use, tenantId, principalId, artifact);
     }
 
     Config config() { return config; }
@@ -494,8 +602,42 @@ final class MediaDevCompositeRenderRuntime {
                 new MediaDevDubSupport(runtime, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), resolver),
                 ledger, config, () -> root.toFile().getUsableSpace(),
                 environment.get(RECORDER_FFMPEG_PIN_ENV), environment.get(RECORDER_FFPROBE_PIN_ENV));
+        composite.installRecorderSourceOwners();
         composite.sweepOrphans();
         return composite;
+    }
+
+    private void installRecorderSourceOwners() {
+        if (runtime.config().productionLike() || !runtime.recorderSourcePolicyReady()) return;
+        try {
+            var installed = java.util.ServiceLoader.load(MediaDevRecorderSourceOwnerProvider.class).stream().toList();
+            if (installed.isEmpty()) return;
+            if (installed.size() != 1) {
+                log.warn("Installed DEV recorder source owner binding refused: {} providers", installed.size());
+                return;
+            }
+            var provider = installed.getFirst().get();
+            if (!provider.ready()) {
+                log.warn("Installed DEV recorder source owner binding refused: provider unavailable");
+                return;
+            }
+            var ports = Objects.requireNonNull(provider.ports(), "recorder source owner ports");
+            bindRecorderSourceOwners(new RecorderSourceOwners(
+                    ports.capture() == null ? null : ports.capture()::find,
+                    ports.credit() == null ? null : authenticated -> runtime.recorderCreditOwner(ports.credit(), authenticated),
+                    ports.narration() == null ? null : runtime.recorderNarrationOwner(ports.narration()),
+                    ports.caption() == null ? null : (authenticated, use, tenant, principal, artifact) -> {
+                        if (authenticated == null || !authenticated.tenantId().equals(tenant)
+                                || !authenticated.principalId().equals(principal)
+                                || !ports.caption().permits(authenticated, use, artifact)) {
+                            throw new MediaDevProjectRenderRuntime.RenderNotSupportedException("CAPTION_NOT_REVIEWED",
+                                    "the installed owner does not admit this exact recorder caption");
+                        }
+                    }));
+        } catch (RuntimeException | java.util.ServiceConfigurationError unavailable) {
+            log.warn("Installed DEV recorder source owner binding refused (type={})",
+                    unavailable.getClass().getSimpleName());
+        }
     }
 
     private static long longEnv(Map<String, String> environment, String name, long fallback, long min, long max) {
@@ -548,7 +690,7 @@ final class MediaDevCompositeRenderRuntime {
     private Result renderAdmitted(String tenantId, String principalId, Request request) {
         PreparedRender prepared = prepare(tenantId, principalId, request);
         return ledger.run(tenantId, principalId, LANE, request.requestId(), prepared.requestFingerprint(),
-                outputs -> replay(tenantId, principalId, outputs),
+                outputs -> replay(tenantId, principalId, request.requestId(), prepared, outputs),
                 () -> produce(tenantId, principalId, request, prepared),
                 result -> List.of(new OutputRef("render", result.artifact().artifactId(),
                         result.artifact().versionId())),
@@ -581,6 +723,15 @@ final class MediaDevCompositeRenderRuntime {
             BooleanSupplier currentClaimFence,
             Supplier<CurrentRightsReadback> currentRightsReadback,
             Runnable beforeFirstMutatingEncoderDispatch) {
+        return renderVerifiedOutput(claim, snapshot, ownerRequest, currentClaimFence, currentRightsReadback,
+                beforeFirstMutatingEncoderDispatch, null);
+    }
+
+    VerifiedRenderOutput renderVerifiedOutput(
+            AttemptStart claim, RenderSubmissionSnapshot snapshot,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest, BooleanSupplier currentClaimFence,
+            Supplier<CurrentRightsReadback> currentRightsReadback, Runnable beforeFirstMutatingEncoderDispatch,
+            AuthenticatedPrincipal authenticated) {
         Objects.requireNonNull(ownerRequest, "ownerRequest");
         Objects.requireNonNull(beforeFirstMutatingEncoderDispatch, "beforeFirstMutatingEncoderDispatch");
         long effectiveOutputBudget = effectiveCanonicalOutputBudget(
@@ -590,7 +741,7 @@ final class MediaDevCompositeRenderRuntime {
         Request request = new Request(ownerRequest.requestId(), ownerRequest.projectId(), ownerRequest.revisionId(),
                 ownerRequest.timelineId(), seedSpec, effectiveOutputBudget);
         return renderVerifiedOutput(claim, snapshot, request, ownerRequest, currentClaimFence,
-                currentRightsReadback, beforeFirstMutatingEncoderDispatch);
+                currentRightsReadback, beforeFirstMutatingEncoderDispatch, authenticated);
     }
 
     VerifiedRenderOutput renderVerifiedOutput(
@@ -600,7 +751,7 @@ final class MediaDevCompositeRenderRuntime {
             BooleanSupplier currentClaimFence,
             Supplier<CurrentRightsReadback> currentRightsReadback) {
         return renderVerifiedOutput(claim, snapshot, request, null, currentClaimFence, currentRightsReadback,
-                () -> { });
+                () -> { }, null);
     }
 
     private VerifiedRenderOutput renderVerifiedOutput(
@@ -610,7 +761,7 @@ final class MediaDevCompositeRenderRuntime {
             MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
             BooleanSupplier currentClaimFence,
             Supplier<CurrentRightsReadback> currentRightsReadback,
-            Runnable beforeFirstMutatingEncoderDispatch) {
+            Runnable beforeFirstMutatingEncoderDispatch, AuthenticatedPrincipal authenticated) {
         Objects.requireNonNull(claim, "claim");
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(request, "request");
@@ -654,7 +805,11 @@ final class MediaDevCompositeRenderRuntime {
         io.micrometer.core.instrument.Timer.Sample renderSample = runtime.startWorkflowStage();
         try {
             PreparedRender prepared = prepare(running.tenantId(), running.principalId(), request, ownerRequest != null);
-            if (ownerRequest != null) validateOwnerRendererRequest(ownerRequest, snapshot, prepared);
+            if (ownerRequest != null) {
+                requireRecorderCaptionBindings(authenticated, running.tenantId(), running.principalId(), prepared.sources(),
+                        ownerRequest, snapshot);
+                validateOwnerRendererRequest(ownerRequest, snapshot, prepared);
+            }
             List<RenderSourceArtifactVersionRef> resolvedSourceRefs = exactSourceVersionRefs(running.tenantId(), prepared.sources());
             if (!resolvedSourceRefs.equals(snapshot.sourceSnapshot().artifactVersionRefs())) {
                 throw new IllegalArgumentException("verified render output sources do not match the accepted render snapshot");
@@ -671,6 +826,10 @@ final class MediaDevCompositeRenderRuntime {
             Runnable beforeEncoderDispatch = () -> {
                 requireCurrentRenderFence(currentClaimFence);
                 requireCurrentRenderRights(claim, snapshot, currentRightsReadback);
+                if (ownerRequest != null) {
+                    requireRecorderCaptionBindings(authenticated, running.tenantId(), running.principalId(), prepared.sources(),
+                            ownerRequest, snapshot);
+                }
                 if (dispatchMarkerCommitted.compareAndSet(false, true)) {
                     beforeFirstMutatingEncoderDispatch.run();
                 }
@@ -697,6 +856,14 @@ final class MediaDevCompositeRenderRuntime {
             Path registeredMp4,
             Optional<Path> registeredCaptionVtt,
             BooleanSupplier currentLeaseFence) {
+        return revalidateRegisteredOutput(snapshot, ownerRequest, principalId, registeredMp4, registeredCaptionVtt,
+                currentLeaseFence, null);
+    }
+
+    RevalidatedRenderOutputEvidence revalidateRegisteredOutput(
+            RenderSubmissionSnapshot snapshot, MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
+            String principalId, Path registeredMp4, Optional<Path> registeredCaptionVtt,
+            BooleanSupplier currentLeaseFence, AuthenticatedPrincipal authenticated) {
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(ownerRequest, "ownerRequest");
         Objects.requireNonNull(registeredMp4, "registeredMp4");
@@ -729,7 +896,8 @@ final class MediaDevCompositeRenderRuntime {
         Map<String, Track> sourceTracks = new LinkedHashMap<>();
         for (Track track : timeline.graph().tracks()) sourceTracks.put(track.trackId(), track);
         List<Resolved> exactSources = resolve(tenantId, principalId, timeline, sourceTracks);
-        PreparedRender prepared = new PreparedRender(revision, timeline, seedPlan, exactSources, List.of(), "");
+        requireRecorderCaptionBindings(authenticated, tenantId, principalId, exactSources, ownerRequest, snapshot);
+        PreparedRender prepared = new PreparedRender(revision, timeline, seedPlan, exactSources, "");
         validateOwnerRendererRequest(ownerRequest, snapshot, prepared);
         List<RenderSourceArtifactVersionRef> exactRefs = exactSourceVersionRefs(
                 tenantId, prepared.sources());
@@ -1354,19 +1522,7 @@ final class MediaDevCompositeRenderRuntime {
         Map<String, Track> tracks = new LinkedHashMap<>();
         for (Track track : timeline.graph().tracks()) tracks.put(track.trackId(), track);
         List<Resolved> sources = resolve(tenantId, principalId, timeline, tracks);
-        // Rights are checked for every distinct exact version on every call, a replay included.
-        List<String> evidence = new ArrayList<>();
-        Set<String> checked = new LinkedHashSet<>();
-        for (Resolved source : sources) {
-            if (checked.add(source.artifact().artifactId() + "@" + source.artifact().versionId())) {
-                evidence.add(support.requireProcessing(tenantId, principalId, source.artifact()).evidenceRef());
-            }
-        }
-        if (captionUseGate != null) {
-            for (Resolved source : sources) {
-                if (source.kind() == TrackKind.CAPTION) captionUseGate.requireReviewed(tenantId, principalId, source.artifact());
-            }
-        }
+        currentSourceUseEvidence(tenantId, principalId, sources, false);
         List<Object> fingerprintParts = new ArrayList<>(List.of(request.projectId(), request.revisionId(),
                 request.timelineId(), timeline.semanticVersionId(), request.spec().width(), request.spec().height(),
                 request.spec().fps(), request.spec().gap(), request.spec().captions(), request.spec().color(),
@@ -1378,7 +1534,31 @@ final class MediaDevCompositeRenderRuntime {
                     + source.artifact().versionId() + "|" + source.artifact().sha256());
         }
         String fingerprint = MediaDevRequestLedger.fingerprint(SCHEMA, fingerprintParts.toArray());
-        return new PreparedRender(revision, timeline, planned, sources, evidence, fingerprint);
+        return new PreparedRender(revision, timeline, planned, sources, fingerprint);
+    }
+
+    private List<String> currentSourceUseEvidence(
+            String tenantId, String principalId, List<Resolved> sources, boolean rereadExactVersion) {
+        List<String> evidence = new ArrayList<>();
+        Set<String> checked = new LinkedHashSet<>();
+        for (Resolved source : sources) {
+            MediaArtifact original = source.artifact();
+            if (checked.add(original.artifactId() + "@" + original.versionId())) {
+                MediaArtifact current = rereadExactVersion
+                        ? support.exact(tenantId, principalId, original.artifactId(), original.versionId())
+                        : original;
+                if (!original.sha256().equals(current.sha256())) {
+                    throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+                }
+                evidence.add(support.requireProcessing(tenantId, principalId, current).evidenceRef());
+            }
+        }
+        if (captionUseGate != null) {
+            for (Resolved source : sources) {
+                if (source.kind() == TrackKind.CAPTION) captionUseGate.requireReviewed(tenantId, principalId, source.artifact());
+            }
+        }
+        return evidence;
     }
 
     private List<Resolved> resolve(String tenantId, String principalId, TimelineSnapshot timeline,
@@ -1429,9 +1609,10 @@ final class MediaDevCompositeRenderRuntime {
 
     private Result produce(String tenantId, String principalId, Request request, PreparedRender prepared) {
         try (VerifiedRenderOutput output = produceVerifiedOutput(tenantId, principalId, request, prepared)) {
+            byte[] bytes = Files.readAllBytes(output.file());
+            List<String> currentEvidence = currentSourceUseEvidence(tenantId, principalId, prepared.sources(), true);
             return register(tenantId, principalId, request, prepared.revision(), prepared.timeline(), prepared.planned(),
-                    prepared.sources(), prepared.evidence(), output.built, output.verification,
-                    Files.readAllBytes(output.file()), output.cueCount);
+                    prepared.sources(), currentEvidence, output.built, output.verification, bytes, output.cueCount);
         } catch (IOException failure) {
             throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("IO_ERROR");
         }
@@ -1729,11 +1910,13 @@ final class MediaDevCompositeRenderRuntime {
         boolean video = false, audio = false;
         String videoCodec = "";
         RationalTime audioDuration = null;
+        MediaTimebase videoClock = null;
         for (JsonNode stream : root.path("streams")) {
             String type = stream.path("codec_type").asString("");
             if (type.equals("video") && !video) {
                 video = true;
                 videoCodec = stream.path("codec_name").asString("");
+                videoClock = streamClock(stream);
                 width = stream.path("width").asInt(0);
                 height = stream.path("height").asInt(0);
                 double streamDuration = number(stream.path("duration"));
@@ -1747,18 +1930,21 @@ final class MediaDevCompositeRenderRuntime {
                 audioDuration = exactAudioDuration(stream);
             }
         }
-        return new Probe(duration, width, height, channels, rate, video, audio, audioDuration, videoCodec);
+        return new Probe(duration, width, height, channels, rate, video, audio, audioDuration, videoCodec, videoClock);
     }
 
     private static RationalTime exactAudioDuration(JsonNode stream) {
         JsonNode durationTicks = stream.path("duration_ts");
+        MediaTimebase clock = streamClock(stream);
+        if (!durationTicks.isIntegralNumber() || durationTicks.asLong() <= 0 || clock == null) return null;
+        return new RationalTime(durationTicks.asLong(), clock.numerator(), clock.denominator(), Clock.SOURCE_PRESENTATION);
+    }
+
+    private static MediaTimebase streamClock(JsonNode stream) {
         String[] timebase = stream.path("time_base").asString("").split("/", -1);
-        if (!durationTicks.isIntegralNumber() || durationTicks.asLong() <= 0 || timebase.length != 2) {
-            return null;
-        }
+        if (timebase.length != 2) return null;
         try {
-            return new RationalTime(durationTicks.asLong(), Long.parseLong(timebase[1]),
-                    Long.parseLong(timebase[0]), Clock.SOURCE_PRESENTATION);
+            return new MediaTimebase(Long.parseLong(timebase[1]), Long.parseLong(timebase[0]));
         } catch (IllegalArgumentException unavailable) {
             return null;
         }
@@ -1927,6 +2113,22 @@ final class MediaDevCompositeRenderRuntime {
     // ---------------------------------------------------------------- command construction
 
     /** The summed AUDIO tracks as float PCM (the file the encoder reads) and what the peak policy measured on it. */
+    private static String canonicalVideoTrim(Clip clip, MediaTimebase clock) {
+        if (clock == null) {
+            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"), "SOURCE_VIDEO_CLOCK_UNAVAILABLE",
+                    "the canonical renderer requires a measured video presentation timebase");
+        }
+        long start = MediaDevCompositePlan.firstSourceTickAtOrAfter(clip.sourceIn(), clock,
+                MediaDevCompositePlan.path(clip, "sourceIn"));
+        long end = MediaDevCompositePlan.firstSourceTickAtOrAfter(clip.sourceOut(), clock,
+                MediaDevCompositePlan.path(clip, "sourceOut"));
+        if (start >= end) {
+            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "sourceOut"), "EMPTY_SOURCE_PTS_INTERVAL",
+                    "the source interval includes no ticks in the measured video clock");
+        }
+        return "trim=start_pts=" + start + ":end_pts=" + end;
+    }
+
     private record AudioMix(Path file, double preTruePeakDbtp, double postTruePeakDbtp, double maxGainReductionDb,
                             long limitedFrames, boolean limiterApplied, double internalCeilingDbtp) { }
 
@@ -1957,8 +2159,11 @@ final class MediaDevCompositeRenderRuntime {
                 Clip clip = segment.clip();
                 Resolved source = byClip.get(clip.clipId());
                 inputs.addAll(List.of("-i", files.get(ref(source)).toString()));
-                graph.add("[" + input++ + ":v]trim=start=" + MediaDevCompositePlan.decimalSeconds(clip.sourceIn()) + ":end="
-                        + MediaDevCompositePlan.decimalSeconds(clip.sourceOut()) + ",setpts=PTS-STARTPTS,fps=" + fps
+                String trim = canonicalFinalPlayableProfile
+                        ? canonicalVideoTrim(clip, probes.get(ref(source)).videoClock())
+                        : "trim=start=" + MediaDevCompositePlan.decimalSeconds(clip.sourceIn())
+                                + ":end=" + MediaDevCompositePlan.decimalSeconds(clip.sourceOut());
+                graph.add("[" + input++ + ":v]" + trim + ",setpts=PTS-STARTPTS,fps=" + fps
                         + ",scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease:force_divisible_by=2,pad=" + w + ":"
                         + h + ":(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=2,trim=end_frame="
                         + segment.frames() + ",setpts=PTS-STARTPTS" + label);
@@ -2077,16 +2282,19 @@ final class MediaDevCompositeRenderRuntime {
         Map<String, Resolved> byClip = new LinkedHashMap<>();
         for (Resolved source : sources) byClip.put(source.clip().clipId(), source);
         Path raw = work.resolve("audio-mix.f32");
-        long bound = (planned.totalFrames() * MediaDevCompositePlan.AUDIO_RATE * 8L / spec.fps()) + (1L << 20);
+        long expectedFrames = audioTimelineSamples(planned.totalFrames(), spec.fps());
+        long expectedBytes = Math.multiplyExact(expectedFrames, 8L);
+        long bound = expectedBytes + (1L << 20);
         run(audioMixCommand(planned, spec, byClip, files, probes, work, raw), work, raw, bound, cancellation,
                 beforeEncoderDispatch);
         cancelled(cancellation);
         int frames;
         double[] left;
         double[] right;
-        try (var channel = java.nio.channels.FileChannel.open(raw)) {
-            frames = Math.toIntExact(channel.size() / 8);
+        if (Files.size(raw) != expectedBytes) {
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("AUDIO_MIX_LENGTH_MISMATCH");
         }
+        frames = Math.toIntExact(expectedFrames);
         left = new double[frames];
         right = new double[frames];
         java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(Files.readAllBytes(raw)).order(java.nio.ByteOrder.LITTLE_ENDIAN);
@@ -2128,7 +2336,6 @@ final class MediaDevCompositeRenderRuntime {
 
     private List<String> audioMixCommand(Planned planned, Spec spec, Map<String, Resolved> byClip, Map<String, Path> files,
                                          Map<String, Probe> probes, Path work, Path output) throws IOException {
-        String totalDecimal = seconds(planned.totalFrames(), spec.fps());
         List<String> inputs = new ArrayList<>();
         List<String> graph = new ArrayList<>();
         List<String> labels = new ArrayList<>();
@@ -2149,7 +2356,7 @@ final class MediaDevCompositeRenderRuntime {
             labels.add(label);
         }
         graph.add(String.join("", labels) + "amix=inputs=" + labels.size() + ":normalize=0:duration=longest"
-                + ",apad=whole_dur=" + totalDecimal + ",atrim=end=" + totalDecimal + ",asetpts=PTS-STARTPTS[aout]");
+                + "," + audioTimelineLengthFilter(planned.totalFrames(), spec.fps()) + ",asetpts=PTS-STARTPTS[aout]");
         Path script = work.resolve("audio-graph.txt");
         Files.writeString(script, String.join(";\n", graph), StandardCharsets.UTF_8);
         List<String> command = new ArrayList<>(List.of(config.ffmpeg().toString(), "-nostdin", "-hide_banner",
@@ -2171,6 +2378,15 @@ final class MediaDevCompositeRenderRuntime {
 
     private static String num(double value) {
         return BigDecimal.valueOf(value).setScale(6, RoundingMode.HALF_EVEN).stripTrailingZeros().toPlainString();
+    }
+
+    private static long audioTimelineSamples(long videoFrames, int fps) {
+        return Math.multiplyExact(videoFrames, MediaDevCompositePlan.AUDIO_RATE) / fps;
+    }
+
+    static String audioTimelineLengthFilter(long videoFrames, int fps) {
+        long samples = audioTimelineSamples(videoFrames, fps);
+        return "apad=whole_len=" + samples + ",atrim=end_sample=" + samples;
     }
 
     private static String seconds(long frames, int fps) {
@@ -2266,27 +2482,21 @@ final class MediaDevCompositeRenderRuntime {
             throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("OUTPUT_NOT_PROBEABLE");
         }
         JsonNode root = MediaDevDubSupport.JSON.readTree(result.stdout());
-        JsonNode video = null, audio = null, subtitle = null;
-        int videoStreams = 0, audioStreams = 0, subtitleStreams = 0;
-        for (JsonNode stream : root.path("streams")) {
-            switch (stream.path("codec_type").asString("")) {
-                case "video" -> { video = stream; videoStreams++; }
-                case "audio" -> { audio = stream; audioStreams++; }
-                case "subtitle" -> { subtitle = stream; subtitleStreams++; }
-                default -> { }
-            }
-        }
+        Map<String, JsonNode> streams = exactOutputStreams(root.path("streams"));
+        JsonNode video = streams.get("video");
+        JsonNode audio = streams.get("audio");
+        JsonNode subtitle = streams.get("subtitle");
         long frames = planned.totalFrames();
         double expected = (double) frames / spec.fps();
         double formatDuration = number(root.path("format").path("duration"));
         long audioBitRateBps = 0;
         String formatName = root.path("format").path("format_name").asString("");
-        boolean ok = formatName.contains("mp4") && videoStreams == 1 && "h264".equals(video.path("codec_name").asString(""))
+        boolean ok = formatName.contains("mp4") && video != null && "h264".equals(video.path("codec_name").asString(""))
                 && "yuv420p".equals(video.path("pix_fmt").asString("")) && video.path("width").asInt(0) == spec.width()
                 && video.path("height").asInt(0) == spec.height()
                 && (spec.fps() + "/1").equals(video.path("r_frame_rate").asString(""))
                 && Long.toString(frames).equals(video.path("nb_read_frames").asString(""))
-                && audioStreams == (built.audio() ? 1 : 0) && subtitleStreams == (built.subtitles() ? 1 : 0)
+                && (audio != null) == built.audio() && (subtitle != null) == built.subtitles()
                 && Math.abs(formatDuration - expected) <= 0.05;
         double audioDuration = 0;
         if (ok && built.audio()) {
@@ -2318,6 +2528,21 @@ final class MediaDevCompositeRenderRuntime {
         measured.put("audioDurationSeconds", audioDuration);
         measured.put("expectedDurationSeconds", expected);
         return measured;
+    }
+
+    static Map<String, JsonNode> exactOutputStreams(JsonNode streams) {
+        Map<String, JsonNode> byType = new LinkedHashMap<>();
+        for (JsonNode stream : streams) {
+            String type = stream.path("codec_type").asString("");
+            switch (type) {
+                case "video", "audio", "subtitle" -> {
+                    if (byType.putIfAbsent(type, stream) == null) continue;
+                }
+                default -> { }
+            }
+            throw new MediaDevProjectRenderRuntime.RenderExecutionFailedException("OUTPUT_VERIFICATION_FAILED");
+        }
+        return byType;
     }
 
     /** Performs a separate complete audio/video decode with errors promoted to a nonzero exit. */
@@ -2359,21 +2584,7 @@ final class MediaDevCompositeRenderRuntime {
                             TimelineSnapshot timeline, Planned planned, List<Resolved> sources, List<String> evidence,
                             Built built, Map<String, Object> measured, byte[] bytes, int cueCount) {
         Spec spec = request.spec();
-        List<Map<String, Object>> sourceViews = new ArrayList<>();
-        for (Resolved source : sources) {
-            Map<String, Object> view = new LinkedHashMap<>();
-            view.put("clipId", source.clip().clipId());
-            view.put("trackId", source.clip().trackId());
-            view.put("trackKind", source.kind().name());
-            view.put("artifactId", source.artifact().artifactId());
-            view.put("artifactVersionId", source.artifact().versionId());
-            view.put("sha256", source.artifact().sha256());
-            view.put("sourceInSeconds", MediaDevCompositePlan.decimalSeconds(source.clip().sourceIn()));
-            view.put("sourceOutSeconds", MediaDevCompositePlan.decimalSeconds(source.clip().sourceOut()));
-            view.put("storyStartSeconds", MediaDevCompositePlan.decimalSeconds(source.clip().storyStart()));
-            view.put("storyDurationSeconds", MediaDevCompositePlan.decimalSeconds(source.clip().storyDuration()));
-            sourceViews.add(view);
-        }
+        var sourceViews = sources.stream().map(source -> sourceView(source.clip(), source.kind(), source.artifact())).toList();
         List<Map<String, Object>> segments = new ArrayList<>();
         for (var segment : planned.video()) {
             Map<String, Object> view = new LinkedHashMap<>();
@@ -2447,12 +2658,41 @@ final class MediaDevCompositeRenderRuntime {
         return new Result(output.artifact(), lineage, output.replayed());
     }
 
-    private Result replay(String tenantId, String principalId, List<OutputRef> outputs) {
+    private static Map<String, Object> sourceView(Clip clip, TrackKind kind, MediaArtifact artifact) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("clipId", clip.clipId());
+        view.put("trackId", clip.trackId());
+        view.put("trackKind", kind.name());
+        view.put("artifactId", artifact.artifactId());
+        view.put("artifactVersionId", artifact.versionId());
+        view.put("sha256", artifact.sha256());
+        view.put("sourceInSeconds", MediaDevCompositePlan.decimalSeconds(clip.sourceIn()));
+        view.put("sourceOutSeconds", MediaDevCompositePlan.decimalSeconds(clip.sourceOut()));
+        view.put("storyStartSeconds", MediaDevCompositePlan.decimalSeconds(clip.storyStart()));
+        view.put("storyDurationSeconds", MediaDevCompositePlan.decimalSeconds(clip.storyDuration()));
+        return view;
+    }
+
+    private static boolean matchesLineage(
+            Map<String, Object> lineage, Revision revision, TimelineSnapshot timeline, List<Map<String, Object>> sources) {
+        return revision.projectId().equals(lineage.get("projectId"))
+                && revision.revisionId().equals(lineage.get("revisionId"))
+                && timeline.timelineId().equals(lineage.get("timelineId"))
+                && timeline.semanticVersionId().equals(lineage.get("timelineSemanticVersionId"))
+                && !sources.isEmpty() && sources.equals(lineage.get("sources"))
+                && sources.getFirst().equals(lineage.get("parent"));
+    }
+
+    private Result replay(String tenantId, String principalId, String requestId, PreparedRender prepared, List<OutputRef> outputs) {
         for (OutputRef ref : outputs) {
             if (!"render".equals(ref.role())) continue;
             return runtime.artifact(tenantId, principalId, ref.artifactId())
                     .filter(artifact -> MediaDevRequestLedger.matchesOutput(artifact, ref))
                     .filter(artifact -> SCHEMA.equals(artifact.metadata().get("renderSchema")))
+                    .filter(artifact -> requestId.equals(artifact.metadata().get("requestId")))
+                    .filter(artifact -> matchesLineage(artifact.metadata(), prepared.revision(), prepared.timeline(),
+                            prepared.sources().stream()
+                                    .map(source -> sourceView(source.clip(), source.kind(), source.artifact())).toList()))
                     .map(MediaDevCompositeRenderRuntime::view)
                     .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
         }
@@ -2467,19 +2707,39 @@ final class MediaDevCompositeRenderRuntime {
         return new Result(artifact, lineage, true);
     }
 
-    /** Reopens a registered composite render for its owner; anything else is absent. */
+    /** Reopens an exact master with source provenance joined to its historical revision, without rendering or reading media bytes. */
     Optional<Result> reopen(String tenantId, String principalId, String artifactId) {
         return runtime.artifact(tenantId, principalId, artifactId)
                 .filter(artifact -> SCHEMA.equals(artifact.metadata().get("renderSchema")))
-                .filter(artifact -> {
-                    try {
-                        projects.project(tenantId, principalId, String.valueOf(artifact.metadata().get("projectId")));
-                        return true;
-                    } catch (RuntimeException inaccessible) {
-                        return false;
-                    }
-                })
+                .filter(artifact -> verifiedStoredLineage(tenantId, principalId, artifact.metadata()))
                 .map(MediaDevCompositeRenderRuntime::view);
+    }
+
+    private boolean verifiedStoredLineage(String tenantId, String principalId, Map<String, Object> lineage) {
+        if (!(lineage.get("projectId") instanceof String projectId)
+                || !(lineage.get("revisionId") instanceof String revisionId)
+                || !(lineage.get("timelineId") instanceof String timelineId)) {
+            return false;
+        }
+        try {
+            Revision revision = projects.revision(tenantId, principalId, projectId, revisionId);
+            var snapshot = revision.timelines().stream().filter(timeline -> timeline.timelineId().equals(timelineId)).findFirst();
+            if (snapshot.isEmpty()) return false;
+            TimelineSnapshot timeline = snapshot.orElseThrow();
+            if (!timeline.semanticVersionId().equals(lineage.get("timelineSemanticVersionId"))) return false;
+            Map<String, TrackKind> tracks = new LinkedHashMap<>();
+            for (Track track : timeline.graph().tracks()) tracks.put(track.trackId(), track.kind());
+            Map<SourceVersion, MediaArtifact> exact = new LinkedHashMap<>();
+            List<Map<String, Object>> sources = new ArrayList<>();
+            for (Clip clip : timeline.graph().clips()) {
+                MediaArtifact source = exact.computeIfAbsent(clip.source(), key ->
+                        support.exact(tenantId, principalId, key.artifactId(), key.artifactVersionId()));
+                sources.add(sourceView(clip, tracks.get(clip.trackId()), source));
+            }
+            return matchesLineage(lineage, revision, timeline, sources);
+        } catch (RuntimeException inaccessible) {
+            return false;
+        }
     }
 
     // ---------------------------------------------------------------- inspection

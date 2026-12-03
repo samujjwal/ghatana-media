@@ -131,10 +131,42 @@ class MediaDevExplorerCompositeLiveIT {
             double onset = beepOnsetSeconds(leftChannel(mp4));
             assertThat(Math.abs(onset - 1.0)).isLessThanOrEqualTo(1.0 / FPS);
             assertThat(host.renderRows(requestId)).isEqualTo(1);
+            assertCorruptSourceLineageRefused(host, event.path("renderId").asString());
             assertThat(host.workDirectories()).as("no work directory left behind").isEmpty();
             assertThat(host.encoders()).isEmpty();
             host.passed = true;
         }
+    }
+
+    private static void assertCorruptSourceLineageRefused(Host host, String renderId) throws Exception {
+        String path = "/dev/v1/composite-renders/" + renderId;
+        JsonNode verified = host.ownerGet(path, 200);
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var select = connection.prepareStatement("SELECT metadata_json FROM media_artifacts WHERE tenant_id=? AND artifact_id=?");
+             var update = connection.prepareStatement("UPDATE media_artifacts SET metadata_json=? WHERE tenant_id=? AND artifact_id=?")) {
+            select.setString(1, host.tenant);
+            select.setString(2, renderId);
+            String original;
+            try (var row = select.executeQuery()) {
+                assertThat(row.next()).isTrue();
+                original = row.getString(1);
+            }
+            update.setString(2, host.tenant);
+            update.setString(3, renderId);
+            var tampered = (tools.jackson.databind.node.ObjectNode) JSON.readTree(original);
+            var source = (tools.jackson.databind.node.ObjectNode) tampered.path("sources").get(1);
+            source.put("sha256", "f".repeat(64));
+            update.setString(1, JSON.writeValueAsString(tampered));
+            assertThat(update.executeUpdate()).isEqualTo(1);
+            try {
+                assertThat(host.ownerGet(path, 404).path("error").path("code").asString())
+                        .isEqualTo("RENDER_NOT_FOUND");
+            } finally {
+                update.setString(1, original);
+                assertThat(update.executeUpdate()).isEqualTo(1);
+            }
+        }
+        assertThat(host.ownerGet(path, 200)).isEqualTo(verified);
     }
 
     private static Map<String, String> ref(String artifactId, String versionId) {

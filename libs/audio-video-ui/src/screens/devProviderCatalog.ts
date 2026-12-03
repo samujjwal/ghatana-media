@@ -1,8 +1,7 @@
 /**
  * DEV_ONLY local provider catalog: strict parsing of `GET /dev/v1/providers/catalog` and the pure helpers the status
  * panel uses. The host derives every state from a real verification or probe; this module never infers readiness,
- * never upgrades an unknown state to READY, and treats `productionEligible` as false unless the host says otherwise
- * (and the host never does for the DEV catalog).
+ * never upgrades an unknown state to READY. A DEV_ONLY response cannot establish production eligibility.
  */
 
 export interface DevProviderCatalogHostResponse { readonly status: number; readonly body: unknown }
@@ -39,7 +38,7 @@ export interface DevProviderEntry {
   readonly deviceKind: string;
   readonly deviceName: string;
   readonly deviceReported: boolean;
-  readonly productionEligible: boolean;
+  readonly productionEligible: false;
   readonly lastCheckedAt: string;
 }
 
@@ -93,8 +92,7 @@ export function parseDevProviderEntry(raw: unknown): DevProviderEntry {
     deviceKind: typeof device.kind === "string" ? device.kind : "UNREPORTED",
     deviceName: typeof device.name === "string" ? device.name : "",
     deviceReported: device.reported === true,
-    // The DEV catalog never asserts production eligibility; anything but an explicit boolean true is false.
-    productionEligible: row.productionEligible === true,
+    productionEligible: false,
     lastCheckedAt: text(row.lastCheckedAt, "lastCheckedAt", 64),
   };
 }
@@ -105,16 +103,22 @@ export function parseDevProviderCatalog(body: unknown): DevProviderCatalogView {
     throw new TypeError("not a DEV_ONLY provider catalog");
   }
   if (!Array.isArray(root.providers) || root.providers.length > 32) throw new TypeError("providers must be a bounded list");
+  const checkedAt = text(root.checkedAt, "checkedAt", 64);
+  if (!Number.isFinite(Date.parse(checkedAt))) throw new TypeError("invalid catalog observation time");
   const seen = new Set<string>();
   const providers = root.providers.map((row) => {
     const parsed = parseDevProviderEntry(row);
+    if (parsed.lastCheckedAt !== checkedAt) throw new TypeError("provider observation belongs to another catalog snapshot");
     if (seen.has(parsed.providerId)) throw new TypeError("duplicate provider id");
     seen.add(parsed.providerId);
     return parsed;
   });
-  const ttl = typeof root.cacheTtlSeconds === "number" && Number.isFinite(root.cacheTtlSeconds) ? root.cacheTtlSeconds : 0;
+  const ttl = root.cacheTtlSeconds ?? 0;
+  if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 0 || ttl > 300) {
+    throw new TypeError("invalid provider catalog cache TTL");
+  }
   return {
-    checkedAt: text(root.checkedAt, "checkedAt", 64),
+    checkedAt,
     cacheTtlSeconds: ttl,
     fallbackPolicy: root.fallbackPolicy === undefined ? "" : text(root.fallbackPolicy, "fallbackPolicy", 256),
     providers,

@@ -315,6 +315,17 @@ try {
   await page.getByRole("button", { name: "Generate scenes", exact: true }).click();
   await page.locator("img[data-scene]").nth(2).waitFor();
 
+  await page.route("**/dev/v1/reference-scenes/runs", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, manifest: { ...body.manifest, summary: {} } } });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Generate scenes", exact: true }).click();
+  await page.getByRole("heading", { name: "Refused: MANIFEST_REPORT_MISMATCH" }).waitFor();
+  assert.equal(await page.locator("img[data-scene]").count(), 0, "verified PNGs cannot establish contradictory continuity metrics");
+  await page.getByRole("button", { name: "Generate scenes", exact: true }).click();
+  await page.locator("img[data-scene]").nth(2).waitFor();
+
   // 10. Accessibility and responsiveness.
   const audit = await page.evaluate(() => {
     const labelled = (element) => element.labels?.length > 0 || element.getAttribute("aria-label") || element.getAttribute("aria-labelledby");
@@ -357,9 +368,9 @@ try {
   const runBodies = apiRequests.filter((entry) => entry.method === "POST" && entry.path === "/dev/v1/reference-scenes/runs").map((entry) => JSON.parse(entry.body));
   assert.equal(runBodies.filter((body) => body.mode === "MODEL").length, 1);
   const templateBodies = runBodies.filter((body) => body.mode === "TEMPLATE");
-  assert.equal(templateBodies.length, 7);
+  assert.equal(templateBodies.length, 9);
   assert.deepEqual(templateBodies.slice(3).map((body) => body.requestId),
-    Array(4).fill(created.manifest.requestId), "the original run and all three replays share the same request identifier");
+    Array(6).fill(created.manifest.requestId), "the original run and all replays share the same request identifier");
   assert.equal(new Set(templateBodies.map((body) => body.requestId)).size, 4);
   assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
@@ -367,7 +378,8 @@ try {
   assert.ok(!stored.includes(token), "token must never be persisted");
   process.stdout.write(`${JSON.stringify({
     event: "reference-scenes", setId: setView.referenceSetId, runId: created.runId,
-    sceneIds: created.scenes.map((scene) => scene.artifactId), sceneSha256: created.scenes.map((scene) => scene.sha256),
+    sceneIds: created.scenes.map((scene) => scene.artifactId),
+    sceneVersions: created.scenes.map((scene) => scene.artifactVersionId), sceneSha256: created.scenes.map((scene) => scene.sha256),
     canonicalSha256: created.manifest.scenes.map((scene) => scene.canonicalPngSha256), requestIds: templateBodies.map((body) => body.requestId),
     byteIdentical: regenerated.byteIdentical,
   })}\n`);

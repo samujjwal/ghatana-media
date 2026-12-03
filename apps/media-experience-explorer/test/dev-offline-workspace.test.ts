@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { OFFLINE_WORKSPACE_KEY, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "../src/dev-offline-workspace";
+import { OFFLINE_WORKSPACE_KEY, observesOfflineHead, readOfflineWorkspacePointer, restoredRevision, writeOfflineWorkspacePointer, type OfflineWorkspacePointer } from "../src/dev-offline-workspace";
 
 const pointer: OfflineWorkspacePointer = {
   v: 1, principalId: "principal-a", timelineIds: ["main"],
@@ -23,9 +23,19 @@ describe("offline workspace pointer", () => {
     ["wrong version", JSON.stringify({ ...pointer, v: 2 })],
     ["bad head id", JSON.stringify({ ...pointer, project: { ...pointer.project, headRevisionId: "../x" } })],
     ["bad timeline id", JSON.stringify({ ...pointer, timelineIds: ["ok", " "] })],
+    ["numeric project id", JSON.stringify({ ...pointer, project: { ...pointer.project, projectId: 17 } })],
+    ["numeric timeline id", JSON.stringify({ ...pointer, timelineIds: [17] })],
+    ["duplicate timelines", JSON.stringify({ ...pointer, timelineIds: ["main", "main"] })],
     ["missing principal", JSON.stringify({ ...pointer, principalId: "" })],
   ])("ignores a malformed pointer (%s)", (_name, raw) => {
     expect(readOfflineWorkspacePointer(memory(raw))).toBeNull();
+  });
+  it("drops fields outside the offline metadata projection on write and read", () => {
+    const extended = { ...pointer, accessToken: "extra", project: { ...pointer.project, timelineDraft: "extra" } };
+    const storage = memory();
+    writeOfflineWorkspacePointer(extended, storage);
+    expect(JSON.parse(storage.values.get(OFFLINE_WORKSPACE_KEY)!)).toEqual(pointer);
+    expect(readOfflineWorkspacePointer(memory(JSON.stringify(extended)))).toEqual(pointer);
   });
   it("tolerates unavailable storage", () => {
     expect(readOfflineWorkspacePointer({ getItem: () => { throw new Error("blocked"); } })).toBeNull();
@@ -34,6 +44,14 @@ describe("offline workspace pointer", () => {
   it("restores a content-free revision stub for the draft panel", () => {
     const revision = restoredRevision(pointer);
     expect(revision).toMatchObject({ projectId: "project-a", revisionId: "rev-1", timelines: [{ graph: { timelineId: "main", scenes: [], tracks: [], clips: [] } }] });
+  });
+  it("does not move the last observed head backward when an old mutation receipt replays", () => {
+    const alreadyObserved = { ...pointer.project, headRevisionId: "rev-3" };
+    const oldReceipt = { ...restoredRevision(pointer), revisionId: "rev-2", parentRevisionId: "rev-1" };
+    expect(observesOfflineHead(alreadyObserved, oldReceipt, false)).toBe(false);
+    expect(observesOfflineHead(alreadyObserved, { ...oldReceipt, revisionId: "rev-4", parentRevisionId: "rev-3" }, false)).toBe(true);
+    expect(observesOfflineHead(alreadyObserved, { ...oldReceipt, revisionId: "rev-7", parentRevisionId: "rev-6" }, true)).toBe(true);
+    expect(observesOfflineHead(alreadyObserved, { ...oldReceipt, tenantId: "tenant-b" }, true)).toBe(false);
   });
 });
 

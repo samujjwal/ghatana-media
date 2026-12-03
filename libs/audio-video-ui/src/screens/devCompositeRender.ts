@@ -67,6 +67,8 @@ type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 const str = (value: unknown): string | null => typeof value === "string" && value.length > 0 ? value : null;
 const finite = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) ? value : null;
+const positiveInteger = (value: unknown): number | null =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 const SHA = /^[0-9a-f]{64}$/u;
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
@@ -104,6 +106,7 @@ export interface CompositeSource {
 }
 export interface CompositeRenderView {
   readonly renderId: string;
+  readonly requestId: string;
   readonly projectId: string;
   readonly revisionId: string;
   readonly timelineId: string;
@@ -123,14 +126,17 @@ export interface CompositeRenderView {
 export function parseCompositeRender(response: DevCompositeHostResponse): CompositeRenderView {
   const bad = (): never => { throw new DevCompositeHostError("INVALID_RESPONSE", response.status, "The host returned an invalid composite render view."); };
   const body = response.body;
-  if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.artifact) || !isRecord(body.lineage)) return bad();
+  if (!isRecord(body) || body.schema !== "media.dev.composite-render.v1" || body.scope !== "DEV_ONLY"
+    || !isRecord(body.artifact) || !isRecord(body.lineage)) return bad();
   const artifactId = str(body.artifact.artifactId), version = str(body.artifact.artifactVersionId), sha = str(body.artifact.sha256);
   const contentType = str(body.artifact.contentType), renderId = str(body.renderId);
-  if (!artifactId || !OPAQUE_ID.test(artifactId) || renderId !== artifactId
+  const sizeBytes = positiveInteger(body.artifact.sizeBytes);
+  if (sizeBytes === null || !artifactId || !OPAQUE_ID.test(artifactId) || renderId !== artifactId
     || !version || !isOpaqueVersionId(version) || !sha || !SHA.test(sha) || contentType !== "video/mp4") return bad();
   const lineage = body.lineage;
   const projectId = str(lineage.projectId), revisionId = str(lineage.revisionId), timelineId = str(lineage.timelineId);
-  if (!projectId || !revisionId || !timelineId) return bad();
+  const requestId = str(lineage.requestId);
+  if (!projectId || !revisionId || !timelineId || !requestId || !OPAQUE_ID.test(requestId)) return bad();
   const encoding = isRecord(lineage.encoding) ? lineage.encoding : {};
   const composition = isRecord(lineage.composition) ? lineage.composition : {};
   const sources: CompositeSource[] = [];
@@ -142,10 +148,11 @@ export function parseCompositeRender(response: DevCompositeHostResponse): Compos
       sources.push({ clipId, trackKind: str(entry.trackKind) ?? "", artifactId: artifact, artifactVersionId: versionId, sha256: digest });
     }
   }
-  const frames = finite(lineage.frameCount), width = finite(lineage.width), height = finite(lineage.height), fps = finite(lineage.framesPerSecond);
+  const frames = positiveInteger(lineage.frameCount), width = positiveInteger(lineage.width);
+  const height = positiveInteger(lineage.height), fps = positiveInteger(lineage.framesPerSecond);
   if (frames === null || width === null || height === null || fps === null || sources.length === 0) return bad();
   return {
-    renderId, projectId, revisionId, timelineId, artifact: { artifactId, artifactVersionId: version, contentType, sizeBytes: finite(body.artifact.sizeBytes), sha256: sha },
+    renderId, requestId, projectId, revisionId, timelineId, artifact: { artifactId, artifactVersionId: version, contentType, sizeBytes, sha256: sha },
     replayed: body.replayed === true, frameCount: frames, durationSeconds: str(lineage.durationSeconds) ?? "", width, height, framesPerSecond: fps, sources,
     measured: { videoCodec: str(encoding.videoCodec) ?? "", audioCodec: str(encoding.audioCodec) ?? "", subtitleCodec: str(encoding.subtitleCodec) ?? "",
       formatDurationSeconds: finite(encoding.formatDurationSeconds) ?? 0 },

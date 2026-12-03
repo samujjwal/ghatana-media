@@ -36,6 +36,8 @@ export type DevCreativeOutputLineage = Readonly<Record<string, unknown>> & {
   readonly engine: string;
   readonly requestId: string;
   readonly source?: DevCreativeOutputSourceVersion;
+  readonly sourcePcmSha256?: string;
+  readonly repairedPcmSha256?: string;
   readonly sources?: readonly DevCreativeOutputSourceVersion[];
   readonly sourceProjectRevisionRef?: string | null;
 };
@@ -103,7 +105,13 @@ function parseLineage(input: unknown, contentType: string): DevCreativeOutputLin
   }
 
   if (kind === "AUDIO_REPAIR_CANDIDATE") {
-    return { ...value, kind, engine, requestId, source: parseSourceVersion(value.source, "lineage.source") };
+    const source = parseSourceVersion(value.source, "lineage.source");
+    const sourcePcmSha256 = text(value.sourcePcmSha256, "lineage.sourcePcmSha256", 64);
+    const repairedPcmSha256 = text(value.repairedPcmSha256, "lineage.repairedPcmSha256", 64);
+    if (!SHA256.test(sourcePcmSha256) || !SHA256.test(repairedPcmSha256)) {
+      throw new TypeError("Canonical Media DEV_ONLY audio comparison requires exact source and repaired PCM digests.");
+    }
+    return { ...value, kind, engine, requestId, source, sourcePcmSha256, repairedPcmSha256 };
   }
   if (kind === "SPATIAL_GLB_EXPORT") {
     if (!Array.isArray(value.sources) || value.sources.length < 1 || value.sources.length > 64) {

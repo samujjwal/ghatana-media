@@ -341,6 +341,34 @@ describe("DevAudioRestorationPanel", () => {
       expect(screen.getByRole("button", { name: /Switch to restored/u })).toBeTruthy();
     });
 
+    it("keeps the playback position and play state when switching back before metadata loads", async () => {
+      const { readArtifactContent, digest } = withContent({ [SRC_VERSION]: bytesFor(1), [OUT_VERSION]: bytesFor(2) });
+      await openResult(fakePort({ readArtifactContent }), digest);
+      fireEvent.click(screen.getByRole("button", { name: /Load both clips/u }));
+      const audio = await waitFor(() => {
+        const element = document.querySelector("audio");
+        expect(element).toBeTruthy();
+        return element!;
+      });
+      Object.defineProperty(audio, "currentTime", { value: 1.25, writable: true, configurable: true });
+      Object.defineProperty(audio, "paused", { value: false, configurable: true });
+      Object.defineProperty(audio, "duration", { value: 9, configurable: true });
+      const play = vi.fn(async () => undefined);
+      audio.play = play;
+
+      fireEvent.click(screen.getByRole("button", { name: /Switch to restored/u }));
+      expect(audio.getAttribute("src")).toBe("blob:fake-2");
+      // A browser resets its media state as soon as another source starts loading.
+      audio.currentTime = 0;
+      Object.defineProperty(audio, "paused", { value: true, configurable: true });
+      fireEvent.click(screen.getByLabelText("Source (A)"));
+      expect(audio.getAttribute("src")).toBe("blob:fake-1");
+      fireEvent.loadedMetadata(audio);
+
+      expect(audio.currentTime).toBe(1.25);
+      expect(play).toHaveBeenCalledOnce();
+    });
+
     it("refuses to play when a version's bytes do not match its registered SHA-256", async () => {
       const { readArtifactContent } = withContent({ [SRC_VERSION]: bytesFor(1), [OUT_VERSION]: bytesFor(9) });
       const digest = async (bytes: Uint8Array): Promise<string> => bytes[0] === 1 ? SRC_SHA : "e".repeat(64);

@@ -350,7 +350,11 @@ function AudioAbPlayer({ reader, source, restored, locked, digest }: {
   const choose = (next: "A" | "B"): void => {
     if (next === which) return;
     const audioElement = element.current;
-    pendingSeek.current = audioElement ? { time: audioElement.currentTime, playing: !audioElement.paused } : null;
+    // Loading a replacement source can reset the element before its metadata arrives.
+    // Keep the last real playback state across rapid switches until it can be restored.
+    if (audioElement && pendingSeek.current === null) {
+      pendingSeek.current = { time: audioElement.currentTime, playing: !audioElement.paused };
+    }
     setWhich(next);
   };
   const onLoaded = (): void => {

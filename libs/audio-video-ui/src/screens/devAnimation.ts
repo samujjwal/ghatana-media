@@ -106,6 +106,7 @@ export interface AnimationRenderView {
   readonly renderId: string;
   readonly video: RegisteredArtifact;
   readonly manifestArtifact: RegisteredArtifact;
+  readonly reportedManifest: Readonly<Record<string, unknown>>;
   readonly width: number;
   readonly height: number;
   readonly fpsNumerator: number;
@@ -138,12 +139,15 @@ export function parseAnimationRenderView(response: DevAnimationHostResponse, exp
   const video = parseArtifact(body.video);
   const manifestArtifact = parseArtifact(body.manifestArtifact);
   const manifest = body.manifest;
+  const manifestVideo = isRecord(manifest.video) ? manifest.video : null;
   const profile = isRecord(manifest.profile) ? manifest.profile : null;
   const verification = isRecord(manifest.verification) ? manifest.verification : null;
   const encoder = isRecord(manifest.encoder) ? manifest.encoder : {};
   const frameSetSha256 = str(manifest.frameSetSha256);
   if (!renderId || !video || !manifestArtifact || renderId !== manifestArtifact.artifactId
     || (expectedRenderId !== undefined && renderId !== expectedRenderId)
+    || !manifestVideo || manifestVideo.artifactId !== video.artifactId
+    || manifestVideo.artifactVersionId !== video.artifactVersionId || manifestVideo.sha256 !== video.sha256
     || !profile || !verification || !frameSetSha256 || !SHA.test(frameSetSha256)
     || !Array.isArray(manifest.frames) || video.contentType !== "video/mp4"
     || manifestArtifact.contentType !== "application/json") return bad();
@@ -166,7 +170,8 @@ export function parseAnimationRenderView(response: DevAnimationHostResponse, exp
   const frameCount = finite(profile.frameCount);
   if (width === null || height === null || fpsNumerator === null || fpsDenominator === null || frameCount === null || frames.length !== frameCount) return bad();
   return {
-    renderId, video, manifestArtifact, width, height, fpsNumerator, fpsDenominator, frameCount, frameSetSha256, frames,
+    renderId, video, manifestArtifact, reportedManifest: manifest,
+    width, height, fpsNumerator, fpsDenominator, frameCount, frameSetSha256, frames,
     verification: {
       codec: str(verification.codec) ?? "unknown", pixelFormat: str(verification.pixelFormat) ?? "unknown",
       averageFrameRate: str(verification.averageFrameRate) ?? "unknown", timeBase: str(verification.timeBase) ?? "unknown",

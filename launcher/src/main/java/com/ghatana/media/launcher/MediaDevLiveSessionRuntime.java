@@ -237,13 +237,18 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
     });
     private final long budgetUnits;
     /** Test hook run under the session lock before each spool write (simulates a slow consumer). */
-    volatile Runnable beforeSpoolWrite;
+    @FunctionalInterface
+    interface SpoolWriteHook {
+        void beforeWrite(FileChannel spool) throws IOException;
+    }
+
+    volatile SpoolWriteHook beforeSpoolWrite;
 
     MediaDevLiveSessionRuntime(MediaRuntime runtime, RightsConsentResolver rights,
                                MediaDevProjectRenderRuntime.OutputRegistrar registrar, Config config, Clock clock) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.rights = rights == null ? RightsConsentResolver.unavailable() : rights;
-        this.registrar = Objects.requireNonNull(registrar, "registrar");
+        this.registrar = registrar; // Only explicit failure-injection fixtures supply a per-output registrar.
         this.config = Objects.requireNonNull(config, "config");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.budgetUnits = Math.max(1, config.globalBufferBytes() / BUDGET_UNIT);
@@ -267,8 +272,7 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
 
     static MediaDevLiveSessionRuntime compose(MediaRuntime runtime, Map<String, String> environment,
                                               RightsConsentResolver rights) {
-        return new MediaDevLiveSessionRuntime(runtime, rights, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime),
-                Config.from(environment), Clock.systemUTC());
+        return new MediaDevLiveSessionRuntime(runtime, rights, null, Config.from(environment), Clock.systemUTC());
     }
 
     @Override
@@ -317,14 +321,7 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
                 + request.requestId()).substring(0, 24);
         String fingerprint = MediaDevProjectRenderRuntime.sha256Hex(request.toString());
         Session existing = sessions.get(id);
-        if (existing != null) {
-            if (!existing.fingerprint.equals(fingerprint)) {
-                throw new LiveException(409, "LIVE_REQUEST_ID_REUSED", "requestId was already used with a different session request", Map.of());
-            }
-            Map<String, Object> view = view(existing);
-            view.put("replayed", true);
-            return view;
-        }
+        if (existing != null) return replayOpen(existing, fingerprint);
         MediaArtifact consent = runtime.artifact(tenantId, principalId, request.consentArtifactId())
                 .filter(found -> found.versionId().equals(request.consentVersionId()))
                 .orElseThrow(() -> new LiveException(404, "CONSENT_SUBJECT_NOT_FOUND",
@@ -353,9 +350,7 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
         Session raced = sessions.putIfAbsent(id, session);
         if (raced != null) { // concurrent identical create: the first one wins, the loser did nothing durable twice
             closeSpool(session);
-            Map<String, Object> view = view(raced);
-            view.put("replayed", true);
-            return view;
+            return replayOpen(raced, fingerprint);
         }
         prune();
         Map<String, Object> view = view(session);
@@ -363,12 +358,41 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
         return view;
     }
 
+    private Map<String, Object> replayOpen(Session session, String fingerprint) {
+        if (!session.fingerprint.equals(fingerprint)) {
+            throw new LiveException(409, "LIVE_REQUEST_ID_REUSED",
+                    "requestId was already used with a different session request", Map.of());
+        }
+        lock(session);
+        try {
+            expireIfDue(session, clock.millis());
+            if (session.state == State.OPEN) {
+                Open open = session.open;
+                Resolution resolution = resolve(session.tenantId, open.consentArtifactId(), open.consentVersionId(),
+                        session.consentSha256, open.scope(), 0);
+                observeRights(session, resolution);
+                expireIfDue(session, clock.millis());
+                if (session.state == State.OPEN && !resolution.admitted()) {
+                    throw notAdmitted(resolution, open.scope());
+                }
+            }
+            Map<String, Object> replay = view(session);
+            replay.put("replayed", true);
+            return replay;
+        } finally {
+            session.lock.unlock();
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------- read / abort
 
     Map<String, Object> read(String tenantId, String principalId, String sessionId) {
         Session session = owned(tenantId, principalId, sessionId);
         lock(session);
-        try { return view(session); } finally { session.lock.unlock(); }
+        try {
+            expireIfDue(session, clock.millis());
+            return view(session);
+        } finally { session.lock.unlock(); }
     }
 
     Map<String, Object> abort(String tenantId, String principalId, String sessionId) {
@@ -464,15 +488,20 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
             throw new LiveException(422, "FRAME_CRC_MISMATCH", "the payload does not match its CRC-32; the frame was not stored",
                     Map.of("sequence", sequence));
         }
-        long now = clock.millis();
+        long observedAt = clock.millis();
         // The sweeper owns the periodic consent poll; a request re-checks itself only when the sweeper is late (watchdog).
-        if (now - session.lastRightsCheckMs >= 3 * config.revocationPollMillis()) refreshRights(session, now, true);
+        if (observedAt - session.lastRightsCheckMs >= 3 * config.revocationPollMillis()) {
+            refreshRights(session, observedAt, true);
+        }
         lock(session);
         boolean reserved = false;
         try {
+            long now = clock.millis();
             checkOpen(session, now);
             if (sequence < session.nextExpected) {
-                if (session.crcs[(int) sequence] != crc) throw conflict(sequence);
+                if (session.crcs[(int) sequence] != crc || !matchesStoredFrame(session, sequence, payload)) {
+                    throw conflict(sequence);
+                }
                 session.duplicates++;
                 renew(session, now);
                 return Outcome.DUPLICATE;
@@ -507,8 +536,10 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
             }
             writeFrame(session, sequence, pts, crc, payload);
             while (!session.pending.isEmpty() && session.pending.firstKey() == session.nextExpected) {
-                Map.Entry<Long, Frame> next = session.pending.pollFirstEntry();
+                Map.Entry<Long, Frame> next = session.pending.firstEntry();
+                // Keep ownership in the pending map until a failed spool write can no longer terminate the session.
                 writeFrame(session, next.getKey(), next.getValue().pts, next.getValue().crc, next.getValue().payload);
+                session.pending.pollFirstEntry();
                 session.pendingBytes -= next.getValue().payload.length;
                 budget.release((int) Math.ceil(next.getValue().payload.length / (double) BUDGET_UNIT));
                 session.reordered++;
@@ -521,17 +552,35 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
         }
     }
 
+    /** CRC is a wire integrity check, not the identity of an acknowledged frame. Must hold the session lock. */
+    private boolean matchesStoredFrame(Session session, long sequence, byte[] payload) {
+        long offset = sequence * (HEADER_BYTES + (long) payload.length) + HEADER_BYTES;
+        ByteBuffer stored = ByteBuffer.allocate(payload.length);
+        try {
+            while (stored.hasRemaining()) {
+                int read = session.spool.read(stored, offset);
+                if (read <= 0) throw new IOException("Acknowledged frame is incomplete");
+                offset += read;
+            }
+            return Arrays.equals(stored.array(), payload);
+        } catch (IOException failure) {
+            terminate(session, State.FAILED, "SPOOL_READ_FAILED", "an acknowledged frame could not be verified");
+            throw new LiveException(503, "LIVE_STORAGE_UNAVAILABLE",
+                    "an acknowledged frame could not be verified; the session failed", Map.of());
+        }
+    }
+
     private static LiveException conflict(long sequence) {
         return new LiveException(409, "DUPLICATE_SEQUENCE_CONFLICT",
                 "a different frame was already received for this sequence; the new frame was not stored", Map.of("sequence", sequence));
     }
 
     private void writeFrame(Session session, long sequence, long pts, int crc, byte[] payload) {
-        Runnable hook = beforeSpoolWrite;
-        if (hook != null) hook.run();
         ByteBuffer record = ByteBuffer.allocate(HEADER_BYTES + payload.length).order(ByteOrder.BIG_ENDIAN);
         record.putLong(sequence).putLong(pts).putInt(payload.length).putInt(crc).put(payload).flip();
         try {
+            SpoolWriteHook hook = beforeSpoolWrite;
+            if (hook != null) hook.beforeWrite(session.spool);
             long position = session.spool.size();
             while (record.hasRemaining()) position += session.spool.write(record, position);
         } catch (IOException failure) {
@@ -543,10 +592,14 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
         session.bytesWritten += payload.length;
     }
 
-    private void checkOpen(Session session, long now) {
-        if (session.state == State.OPEN && now > session.leaseExpiresAtMs) {
+    private void expireIfDue(Session session, long now) {
+        if (!session.state.terminal() && now >= session.leaseExpiresAtMs) {
             terminate(session, State.EXPIRED, "LEASE_EXPIRED", "the session lease expired; received media was discarded");
         }
+    }
+
+    private void checkOpen(Session session, long now) {
+        expireIfDue(session, now);
         if (session.state == State.OPEN) {
             if ("UNAVAILABLE".equals(session.lastVerdict)) {
                 throw new LiveException(503, "RIGHTS_AUTHORITY_UNAVAILABLE",
@@ -582,7 +635,6 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
 
     Map<String, Object> end(String tenantId, String principalId, String sessionId, End request) {
         Session session = owned(tenantId, principalId, sessionId);
-        long now = clock.millis();
         lock(session);
         try {
             if (session.state == State.COMPLETED) {
@@ -590,17 +642,15 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
                 view.put("replayed", true);
                 return view;
             }
+            expireIfDue(session, clock.millis());
             if (session.state.terminal()) throw terminalError(session);
-            if (session.state == State.OPEN && now > session.leaseExpiresAtMs) {
-                terminate(session, State.EXPIRED, "LEASE_EXPIRED", "the session lease expired; received media was discarded");
-                throw terminalError(session);
-            }
         } finally { session.lock.unlock(); }
         // A fresh, uncached consent decision gates finalization.
         Resolution resolution = resolve(tenantId, session.open.consentArtifactId(), session.open.consentVersionId(),
                 session.consentSha256, session.open.scope(), 0);
         lock(session);
         try {
+            expireIfDue(session, clock.millis());
             if (session.state.terminal()) throw terminalError(session);
             observeRights(session, resolution);
             if (!"ADMITTED".equals(session.lastVerdict)) {
@@ -722,7 +772,6 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
         lineage.put("consentArtifactId", open.consentArtifactId());
         lineage.put("consentArtifactVersionId", open.consentVersionId());
         lineage.put("consentScope", open.scope().name());
-        lineage.put("consentAttestationIds", session.attestationIds);
         lineage.put("claims", "DEV_ONLY received live PCM; no rights clearance, quality, approval or production claim");
         long t1 = System.nanoTime();
         // Consent is decided again immediately before anything is registered.
@@ -737,14 +786,37 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
             }
             throw terminalError(session);
         }
+        lineage.put("consentAttestationIds", last.attestationIds());
         Map<String, Object> wavLineage = new LinkedHashMap<>(lineage);
         wavLineage.put("kind", "LIVE_SESSION_WAV");
         Map<String, Object> indexLineage = new LinkedHashMap<>(lineage);
         indexLineage.put("kind", "LIVE_SESSION_PTS_INDEX");
         indexLineage.put("wavSha256", wavSha);
         long t2 = System.nanoTime();
-        MediaArtifact wavArtifact = register(session, "wav", wav, "audio/wav", "live-" + session.id + ".wav", wavLineage);
-        MediaArtifact indexArtifact = register(session, "index", indexBytes, "application/json", "live-" + session.id + ".pts.json", indexLineage);
+        MediaArtifact wavArtifact;
+        MediaArtifact indexArtifact;
+        if (registrar != null) {
+            wavArtifact = register(session, "wav", wav, "audio/wav", "live-" + session.id + ".wav", wavLineage);
+            indexArtifact = register(session, "index", indexBytes, "application/json", "live-" + session.id + ".pts.json", indexLineage);
+        } else {
+            try {
+                String wavUpload = stageOutput(session, "wav", wav, "audio/wav", "live-" + session.id + ".wav", wavLineage);
+                String indexUpload = stageOutput(session, "index", indexBytes, "application/json",
+                        "live-" + session.id + ".pts.json", indexLineage);
+                var consent = new ResolutionRequest(session.tenantId, open.consentArtifactId(), open.consentVersionId(),
+                        session.consentSha256, open.scope());
+                var artifacts = runtime.completeLiveSessionOutputs(session.principalId, session.id, wavUpload,
+                        indexUpload, consent, last.attestationIds());
+                wavArtifact = artifacts.get(0);
+                indexArtifact = artifacts.get(1);
+            } catch (com.ghatana.media.runtime.MediaRuntimeContracts.LiveOutputConsentRefusedException refused) {
+                terminate(session, State.REVOKED, "CONSENT_COMMIT_REFUSED",
+                        "the exact consent was no longer admitted at output publication");
+                throw terminalError(session);
+            } catch (RuntimeException failure) {
+                throw registrationFailure(session, failure);
+            }
+        }
         long t3 = System.nanoTime();
         log.info("DEV live session finalized session={} frames={} buildMs={} consentMs={} registerMs={}", session.id, frames,
                 (t1 - t0) / 1_000_000, (t2 - t1) / 1_000_000, (t3 - t2) / 1_000_000);
@@ -758,21 +830,41 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
 
     private MediaArtifact register(Session session, String part, byte[] bytes, String contentType, String fileName,
                                    Map<String, Object> metadata) {
-        String sha = MediaDevProjectRenderRuntime.sha256Hex(bytes);
-        Map<String, Object> lineage = new LinkedHashMap<>(metadata);
-        lineage.put("purpose", "live-session-output");
-        UploadRequest upload = new UploadRequest(session.tenantId, session.principalId, fileName, contentType, bytes.length, sha,
-                "INTERNAL", Duration.ofDays(30), lineage);
-        String key = "dev-live:" + session.id + ":" + part;
+        UploadRequest upload = outputUpload(session, bytes, contentType, fileName, metadata);
         try {
-            MediaArtifact artifact = registrar.register(session.tenantId, session.principalId, upload, key, bytes).artifact();
-            if (!artifact.sha256().equals(sha)) throw new IllegalStateException("registered digest does not match the produced bytes");
+            MediaArtifact artifact = registrar.register(session.tenantId, session.principalId, upload,
+                    outputKey(session, part), bytes).artifact();
+            if (!artifact.sha256().equals(upload.expectedSha256())) {
+                throw new IllegalStateException("registered digest does not match the produced bytes");
+            }
             return artifact;
         } catch (RuntimeException failure) {
-            log.warn("DEV live session output registration failed session={} cause={}", session.id, String.valueOf(failure));
-            throw new LiveException(502, "LIVE_OUTPUT_REGISTRATION_FAILED",
-                    "the output was not registered; repeat the end-of-stream request to resume", Map.of());
+            throw registrationFailure(session, failure);
         }
+    }
+
+    private String stageOutput(Session session, String part, byte[] bytes, String contentType, String fileName,
+                               Map<String, Object> metadata) {
+        UploadRequest upload = outputUpload(session, bytes, contentType, fileName, metadata);
+        return runtime.stageLiveSessionOutput(upload, outputKey(session, part), session.id, bytes);
+    }
+
+    private static UploadRequest outputUpload(Session session, byte[] bytes, String contentType, String fileName,
+                                              Map<String, Object> metadata) {
+        Map<String, Object> lineage = new LinkedHashMap<>(metadata);
+        lineage.put("purpose", "live-session-output");
+        return new UploadRequest(session.tenantId, session.principalId, fileName, contentType, bytes.length,
+                MediaDevProjectRenderRuntime.sha256Hex(bytes), "INTERNAL", Duration.ofDays(30), lineage);
+    }
+
+    private static String outputKey(Session session, String part) {
+        return "dev-live:" + session.id + ":" + part;
+    }
+
+    private static LiveException registrationFailure(Session session, RuntimeException failure) {
+        log.warn("DEV live session output registration failed session={} cause={}", session.id, String.valueOf(failure));
+        return new LiveException(502, "LIVE_OUTPUT_REGISTRATION_FAILED",
+                "output publication was not confirmed; repeat the same end-of-stream request to reconcile", Map.of());
     }
 
     private static Map<String, Object> artifactView(MediaArtifact artifact) {
@@ -845,12 +937,10 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
         long now = clock.millis();
         for (Session session : sessions.values()) {
             if (session.state.terminal()) continue;
-            if (now > session.leaseExpiresAtMs) {
+            if (now >= session.leaseExpiresAtMs) {
                 if (session.lock.tryLock()) {
                     try {
-                        if (!session.state.terminal() && now > session.leaseExpiresAtMs) {
-                            terminate(session, State.EXPIRED, "LEASE_EXPIRED", "the session lease expired; received media was discarded");
-                        }
+                        expireIfDue(session, clock.millis());
                     } finally { session.lock.unlock(); }
                 }
                 continue;
@@ -1049,10 +1139,16 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
                         s.recoveries++;
                         s.spool = FileChannel.open(s.spoolPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.READ);
                         scanSpool(s);
-                        // A restart must not itself end a session the client can still resume: the lease restarts from now.
-                        s.leaseExpiresAtMs = Math.min(now + open.leaseSeconds() * 1000L, s.createdAtMs + MAX_LIFETIME_MILLIS);
-                        if (s.leaseExpiresAtMs <= now) terminate(s, State.EXPIRED, "LEASE_EXPIRED", "the session exceeded its maximum lifetime");
-                        else persist(s);
+                        if (s.state == State.OPEN && s.nextExpected < ((Number) doc.get("framesStored")).longValue()) {
+                            terminate(s, State.FAILED, "SPOOL_INCOMPLETE_AFTER_RESTART",
+                                    "the spool is missing frames below the persisted acknowledgement watermark");
+                        }
+                        // Recover the durable deadline; startup itself never grants more capture time.
+                        if (!s.state.terminal() && s.leaseExpiresAtMs <= now) {
+                            terminate(s, State.EXPIRED, "LEASE_EXPIRED", "the session lease expired while the host was down");
+                        } else if (!s.state.terminal()) {
+                            persist(s);
+                        }
                     }
                     sessions.put(s.id, s);
                 } catch (IOException | RuntimeException unreadable) {

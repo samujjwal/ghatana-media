@@ -3856,3 +3856,36 @@ The source records are `recorder-studio-contracts.yaml#objects/@id=media.recorde
 Refuse alias versions, stale or foreign authority, unavailable or unsupported clock mappings, stop-only or upload-only evidence, contradictory registration receipts, and replay with changed immutable inputs. Reconcile an uncertain registration against its original identity before any new effect. Caption registration, caption comparison, and render plan resolution do not publish a source artifact as a side effect.
 
 Project the producer receipts where the existing recorder host consumes exact capture and caption sources. Bind any user-exposed materialization action through PDP-2 and PDP-3 before runtime admission. Narrative assets, credits, and explicit render confirmation remain separate owning inputs.
+
+
+### PXD-290 — Bind project-backed output reviews to the producing revision
+
+**Authority.** Delegated Media technical definition decision for J-21. Independent definition review, runtime admission and authentic human approval remain open.
+
+For the existing exact-output review decision, resolve the selected registered ArtifactVersion through its owner-confirmed RenderOutcome, producing job and accepted immutable plan. Use the plan owner’s exact project revision when that plan has a defined project-backed binding. PXD-288 supplies one such binding. The immutable producing revision is the expected head. Use the canonical project head as the compare owner and serialize that check with the review-case compare, append and replay receipt. The operation leaves the project head untouched. Missing or contradictory lineage or an unavailable atomic boundary leaves the operation UNKNOWN. A confirmed newer head prevents a fresh append for the superseded revision.
+
+Reconcile a retry under the original trusted tenant, principal, request and fingerprint. With current disclosure authority, replay returns the original committed receipt and observes currentness against the same producing revision. An advanced head makes that evidence historical and stale. No new append or retarget occurs. A changed fingerprint conflicts. Never infer the producing project from artifact use, caller lineage, preview metadata or the current head.
+
+The producer and the reviewer have separate authority. The RenderOutcome, job and plan owners resolve lineage within the trusted tenant. The operation passes the producing tuple only to its internal head comparison. The existing current authority decision must bind the authenticated reviewer, exact case, declared review scope, output version and producing revision. Recheck that authority before append and before receipt disclosure. A producing principal’s historical source-use authorization, a review assignment or verified identity alone cannot supply this decision. Missing exact reviewer authority leaves the operation UNKNOWN.
+
+The existing PDP-1 review operation owns the binding. The related J-21 PDP-3 action references it. No wire fields, route, ordered step, approval transition or delivery effect are added. J-21 still requires a separate current HUMAN_REVIEW_APPROVAL observation for the same registered output.
+
+
+### PXD-291 — Draft the private J-20 FLAC transcode profile and destination
+
+**Authority.** Delegated Media technical proposal for the existing J-20 transcode submission boundary. Profile and destination owner approval, provider qualification and runtime admission remain open.
+
+The real DEV recovery fixture encodes an exact WAV source as FLAC at 8 kHz mono. It checks full decode, stream format, output digest, source digest and recovery. Use it to define one candidate typed profile and one candidate destination in the existing PDP-1 acceptance boundary. Require the explicit profile identity and version, one authorized immutable WAV source, and an exact private Media artifact registration destination. Resolve storage through the existing Media owner, then verify the encoded stream and digest before immutable registration. Preserve the existing fenced T05 commit and terminal readback rules. The candidate supplies no external publication or delivery acknowledgement.
+
+Reject defaults, mismatched profile references, other source kinds, aliases, caller-selected storage or external locations, incorrect encoded bytes, and unavailable authority. Existing P0 scope and P2 transport remain as defined. Fixture evidence does not certify this candidate profile or provider, authorize a destination, or admit the canonical submit operation.
+
+
+### PXD-292 — Reserve the first typed transcode attempt before worker activation
+
+**Authority.** Delegated Media technical definition for the existing J-20 typed transcode submission path. It does not admit the runtime, select a provider or approve a profile or destination.
+
+Persist the first canonical JobAttempt, stable dispatch intent identity, and owner-allocated execution fence with the job and exact acceptance snapshot. Include the request fingerprint, exact sources, profile configuration digest, budget and acceptance authority references. A durable reservation has no worker lease and must be complete before the job can be reported QUEUED. Use one canonical attempt identity grounded in the V016 attempt key. The V011 legacy intent is outside this binding.
+
+Activation compares the existing reservation and exact job version after fresh authority checks. It claims a worker lease and a newer execution fence on the same attempt and moves the job to RUNNING. Write EFFECT_STARTED under that lease and fence before any provider call. Exact acceptance replay keeps the original job, attempt and intent. Neither receipt establishes provider acceptance or finality.
+
+Restart preserves a complete, unactivated reservation. An expired claim can be replaced on the same attempt only after durable proof that the effect marker was never committed and fresh authority checks. When a prior effect is possible, retain OUTCOME_UNKNOWN and reconcile the same attempt without automatic redispatch. This changes neither legacy submission behavior nor the T04/T05 reconciliation fence.

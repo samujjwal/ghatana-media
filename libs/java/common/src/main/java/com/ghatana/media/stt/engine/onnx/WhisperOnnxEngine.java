@@ -9,6 +9,7 @@ package com.ghatana.media.stt.engine.onnx;
 import ai.onnxruntime.*;
 import com.ghatana.media.AudioVideoLibrary;
 import com.ghatana.media.common.*;
+import com.ghatana.media.common.lifecycle.NativeModelLifecycle;
 import com.ghatana.media.config.SttConfig;
 import com.ghatana.media.stt.api.*;
 import io.activej.promise.Promise;
@@ -79,6 +80,8 @@ public final class WhisperOnnxEngine implements SttEngine {
     private final WhisperTokenizer tokenizer;
     private final Semaphore concurrencyLimiter;
     private final ExecutorService executor;
+    private final NativeModelLifecycle modelLifecycle =
+            new NativeModelLifecycle("Whisper engine not ready. State: CLOSED");
     private final AtomicLong requestCount = new AtomicLong(0);
     private final AtomicLong errorCount = new AtomicLong(0);
     private final AtomicLong totalLatency = new AtomicLong(0);
@@ -158,29 +161,15 @@ public final class WhisperOnnxEngine implements SttEngine {
             this.environment = OrtEnvironment.getEnvironment();
 
             try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
-                options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-
                 // An explicit, bounded CPU tuning profile applies to both the encoder and
                 // decoder sessions. The unset profile preserves ORT defaults; changing it
                 // requires a measured same-model/same-source A/B result, not a guessed
                 // global default. Request text/audio cannot alter this value.
                 int intraOpThreads = WhisperOnnxThreadPolicy.intraOpThreads(
                         System.getenv(), Runtime.getRuntime().availableProcessors());
-                if (intraOpThreads > 0) {
-                    options.setIntraOpNumThreads(intraOpThreads);
-                }
+                OnnxSessionConfiguration.configure(options, intraOpThreads, config.useGpu(), LOG, "Whisper");
                 LOG.info("Whisper ONNX CPU intra-op threads: "
                         + (intraOpThreads == 0 ? "ORT_DEFAULT_UNQUALIFIED" : intraOpThreads));
-
-                // Configure GPU if enabled
-                if (config.useGpu()) {
-                    try {
-                        options.addCUDA(0);
-                        LOG.info("CUDA execution provider enabled");
-                    } catch (OrtException e) {
-                        LOG.warning("CUDA not available, falling back to CPU: " + e.getMessage());
-                    }
-                }
 
                 boolean pinnedReference = config.modelPath() != null && config.modelPath().getFileName() != null
                         && REFERENCE_ENCODER.equals(config.modelPath().getFileName().toString());
@@ -230,6 +219,13 @@ public final class WhisperOnnxEngine implements SttEngine {
 
     /** Transcribe with a request-owned cancellation signal supplied by the owning runtime. */
     public TranscriptionResult transcribe(
+            AudioData audio, TranscriptionOptions options, CancellationSignal cancellation) {
+        try (NativeModelLifecycle.Lease ignored = modelLifecycle.acquire()) {
+            return transcribeWhileOpen(audio, options, cancellation);
+        }
+    }
+
+    private TranscriptionResult transcribeWhileOpen(
             AudioData audio, TranscriptionOptions options, CancellationSignal cancellation) {
         ensureReady();
         Objects.requireNonNull(options, "options");
@@ -400,7 +396,8 @@ public final class WhisperOnnxEngine implements SttEngine {
     @Override
     public void warmup() {
         LOG.info("Warming up Whisper engine...");
-        try {
+        try (NativeModelLifecycle.Lease ignored = modelLifecycle.acquire()) {
+            ensureReady();
             // Run a dummy inference to warm up caches
             float[][] dummyInput = new float[3000][N_MELS];
             try (OrtSession.RunOptions runOptions = new OrtSession.RunOptions()) {
@@ -415,18 +412,20 @@ public final class WhisperOnnxEngine implements SttEngine {
     @Override
     public void close() {
         LOG.info("Closing Whisper ONNX engine...");
-        state.set(EngineStatus.State.CLOSED);
+        modelLifecycle.close(() -> {
+            state.set(EngineStatus.State.CLOSED);
 
-        try {
-            if (session != null) session.close();
-            if (encoderSession != null) encoderSession.close();
-            if (decoderSession != null) decoderSession.close();
-            environment.close();
-        } catch (OrtException e) {
-            LOG.warning("Error closing ONNX session: " + e.getMessage());
-        }
-
-        executor.shutdown();
+            try {
+                if (session != null) session.close();
+                if (encoderSession != null) encoderSession.close();
+                if (decoderSession != null) decoderSession.close();
+                environment.close();
+            } catch (OrtException e) {
+                LOG.warning("Error closing ONNX session: " + e.getMessage());
+            } finally {
+                executor.shutdown();
+            }
+        });
     }
 
     @Override

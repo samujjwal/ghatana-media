@@ -60,6 +60,32 @@ class HttpMediaStreamingCloseFenceTest {
     }
 
     @Test
+    void unconfiguredProviderCannotReportSuccessfulClose() {
+        var unavailable = new HttpMediaStreamingProvider(Map.of());
+        assertThatThrownBy(() -> unavailable.closeSession(context("session-a", new Cancellation())))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("not configured");
+    }
+
+    @Test
+    void acceptedCloseIsNotACompletedCloseAcknowledgement() throws Exception {
+        var frameCalls = new AtomicInteger();
+        var closeCalls = new AtomicInteger();
+        var closeStatus = new AtomicInteger(202);
+        startServer(frameCalls, closeCalls, null, null, "{}", closeStatus::get);
+        var provider = provider();
+        assertThatThrownBy(() -> provider.closeSession(context("session-a", new Cancellation())))
+                .isInstanceOf(IllegalStateException.class)
+                .satisfies(failure -> assertThat(root(failure)).hasMessageContaining("not confirmed by status 202"));
+        assertThat(closeCalls).hasValue(1);
+
+        closeStatus.set(200);
+        provider.closeSession(context("session-b", new Cancellation()));
+        assertThat(closeCalls).hasValue(2);
+        assertThat(frameCalls).hasValue(0);
+    }
+
+    @Test
     void acceptsOnlyCompleteTypedBoundedAcknowledgement() throws Exception {
         AtomicInteger frameCalls = new AtomicInteger();
         AtomicInteger closeCalls = new AtomicInteger();
@@ -199,6 +225,16 @@ class HttpMediaStreamingCloseFenceTest {
             CountDownLatch frameStarted,
             CountDownLatch releaseFrame,
             String frameResponse) throws IOException {
+        startServer(frameCalls, closeCalls, frameStarted, releaseFrame, frameResponse, () -> 204);
+    }
+
+    private void startServer(
+            AtomicInteger frameCalls,
+            AtomicInteger closeCalls,
+            CountDownLatch frameStarted,
+            CountDownLatch releaseFrame,
+            String frameResponse,
+            java.util.function.IntSupplier closeStatus) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         executor = Executors.newCachedThreadPool();
         server.setExecutor(executor);
@@ -208,7 +244,7 @@ class HttpMediaStreamingCloseFenceTest {
         });
         server.createContext("/v1/streams/session-a/close", exchange -> {
             closeCalls.incrementAndGet();
-            respond(exchange, 204, "");
+            respond(exchange, closeStatus.getAsInt(), "");
         });
         server.createContext("/v1/streams/session-b/frames/0", exchange -> {
             frameCalls.incrementAndGet();
@@ -224,7 +260,7 @@ class HttpMediaStreamingCloseFenceTest {
         });
         server.createContext("/v1/streams/session-b/close", exchange -> {
             closeCalls.incrementAndGet();
-            respond(exchange, 204, "");
+            respond(exchange, closeStatus.getAsInt(), "");
         });
         server.start();
     }

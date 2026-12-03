@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { sha256Hex } from "@audio-video/ui/screens";
-import { readRigGlbDocument } from "./dev-rig-glb";
+import { matchesRigGlbExport, readRigGlbDocument } from "./dev-rig-glb";
+import { readRigPreview, type RigPreview } from "./dev-rig-preview";
+import { RigPreviewView } from "./dev-rig-preview-view";
 import { createDevRigClient, DevRigHostError, type DevRigPort } from "./dev-rig-client";
 
 const origin = window.location.origin;
@@ -25,7 +27,7 @@ const SAMPLE_SPEC = {
 
 type Json = Record<string, any>;
 interface Failure { readonly code: string; readonly status: number; readonly message: string; readonly details: Json }
-interface Loaded { readonly video: string | null; readonly glb: string | null }
+interface Loaded { readonly video: string | null; readonly glb: string | null; readonly preview: RigPreview | null }
 
 const fmt = (value: unknown, digits = 3): string => typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "n/a";
 
@@ -44,7 +46,7 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
   const [parseError, setParseError] = useState<string | null>(null);
   const [result, setResult] = useState<Json | null>(null);
   const [frame, setFrame] = useState(0);
-  const [loaded, setLoaded] = useState<Loaded>({ video: null, glb: null });
+  const [loaded, setLoaded] = useState<Loaded>({ video: null, glb: null, preview: null });
   const [playback, setPlayback] = useState<string>("");
   const [glbInfo, setGlbInfo] = useState<string>("");
   const connectedRef = useRef(true);
@@ -65,7 +67,7 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
 
   const resetResult = (): void => {
     setResult(null);
-    setLoaded({ video: null, glb: null });
+    setLoaded({ video: null, glb: null, preview: null });
     setPlayback("");
     setGlbInfo("");
     setFrame(0);
@@ -128,7 +130,7 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
 
   const verifyGlb = async (): Promise<void> => {
     const registered = result?.glb as Json;
-    setLoaded((previous) => ({ ...previous, glb: null }));
+    setLoaded((previous) => ({ ...previous, glb: null, preview: null }));
     setBusy(true);
     setGlbInfo("Reading the exact registered version…");
     try {
@@ -140,13 +142,19 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
         throw new TypeError("Unexpected GLB type or size");
       }
       const json = readRigGlbDocument(content.bytes);
+      if (!matchesRigGlbExport(json, result?.manifest)) {
+        setGlbInfo("The GLB coordinate frame, source versions or conversion do not match this render. Download unavailable.");
+        return;
+      }
       const names = json.nodes.map((node) => node.name).join(", ");
       const channels = (json.animations?.[0]?.channels ?? []).length;
       const summary = `GLB 2.0 verified (sha256 ${digest}): ${json.nodes.length} nodes (${names}), ${channels} animation channels, ${json.extras?.mediaSpatial?.handedness} ${(json.extras?.mediaSpatial?.axisDirections ?? []).join("/")}.`;
       if (!connectedRef.current) return;
+      let preview: RigPreview | null = null;
+      try { preview = readRigPreview(content.bytes, json); } catch { /* The verified export is still downloadable. */ }
       const url = URL.createObjectURL(new Blob([content.bytes as BlobPart], { type: "model/gltf-binary" }));
-      setLoaded((previous) => ({ ...previous, glb: url }));
-      setGlbInfo(summary);
+      setLoaded((previous) => ({ ...previous, glb: url, preview }));
+      setGlbInfo(preview ? summary : `${summary} This GLB structure is unsupported by the local skeleton preview.`);
     } catch { setGlbInfo("The GLB could not be read or parsed. Nothing is shown."); }
     finally { setBusy(false); }
   };
@@ -231,6 +239,7 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
             <button type="button" onClick={() => { void verifyGlb(); }} disabled={busy}>Verify the GLB export</button>
             <p data-glb-status role="status">{glbInfo}</p>
             {loaded.glb ? <a href={loaded.glb} download="rig.glb">Download verified GLB</a> : null}
+            {loaded.preview && <RigPreviewView rig={loaded.preview} />}
           </div>
           <p>Artifacts: video <code>{result.video.artifactId}</code>, GLB <code data-glb-id>{result.glb.artifactId}</code>, manifest <code>{result.manifestArtifact.artifactId}</code>.</p>
           <p>{result.note}</p>

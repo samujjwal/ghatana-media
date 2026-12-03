@@ -18,7 +18,7 @@ const versionId = (c: string): string => `av1-region-${c}`;
 const statusBody = (ready = true): unknown => ({ scope: "DEV_ONLY", ready, schema: "media.dev.region-edit.v1", effects: ["BLUR", "PIXELATE", "FILL"],
   limits: { maxFrames: 600, maxPaddingPx: 64, maxBlockSize: 64, maxBlurRadius: 32, crfRange: [0, 30] }, encoder: { lossyOutsideMinPsnrDb: 30 } });
 const version = (n: number, kind: string, c: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
-  versionNumber: n, kind, requestId: `req-${n}`, parentVersionNumber: n === 1 ? null : n - 1, restoresVersionNumber: null,
+  versionNumber: n, kind, requestId: `region-req-${n - 1}`, parentVersionNumber: n === 1 ? null : n - 1, restoresVersionNumber: null,
   artifact: { artifactId: `art-${c}`, artifactVersionId: versionId(c), sha256: hex(c), sizeBytes: 5 }, detail: {}, ...extra });
 const lineageBody = (versions: Record<string, unknown>[], undo: boolean, extra: Record<string, unknown> = {}): unknown => ({
   scope: "DEV_ONLY", lineageId: "L1", headVersion: versions.length, undoAvailable: undo, headArtifact: versions.at(-1)?.artifact, versions, ...extra });
@@ -90,6 +90,16 @@ describe("region edit parsers", () => {
     const divergent = editBody() as { version: Record<string, unknown> };
     divergent.version = { ...divergent.version, requestId: "unrelated-request" };
     expect(() => parseRegionOutcome({ status: 201, body: divergent })).toThrow(DevRegionEditHostError);
+  });
+
+  it("requires the edit outcome kind and base to match the submitted mutation", () => {
+    const response = { status: 201, body: editBody() };
+    const sent = { kind: "EDIT" as const, requestId: "region-req-1", baseVersion: 1 };
+    expect(parseRegionOutcome(response, "L1", sent).version.versionNumber).toBe(2);
+    expect(() => parseRegionOutcome(response, "L1", { ...sent, kind: "UNDO" }))
+      .toThrow(expect.objectContaining({ code: "REGION_EDIT_OUTCOME_UNKNOWN" }));
+    expect(() => parseRegionOutcome(response, "L1", { ...sent, baseVersion: 2 }))
+      .toThrow(expect.objectContaining({ code: "REGION_EDIT_OUTCOME_UNKNOWN" }));
   });
 
   it("finds the manifest frame shown at a time on a variable-rate timeline", () => {
@@ -188,6 +198,30 @@ describe("DevRegionEditPanel", () => {
     expect((edit.mock.calls[0]![1] as { requestId: string }).requestId).toBe((edit.mock.calls[1]![1] as { requestId: string }).requestId);
   });
 
+  it("keeps the same undo request when the returned version belongs to another mutation", async () => {
+    const bodyFor = (requestId: string, replayed = false): unknown => {
+      const undone = version(3, "UNDO", "a", { requestId, restoresVersionNumber: 1 });
+      return lineageBody([base, version(2, "EDIT", "b"), undone], false, { version: undone, replayed });
+    };
+    const undo = vi.fn().mockImplementationOnce(() => ok(201, bodyFor("another-request")))
+      .mockImplementationOnce((_, request: { requestId: string }) => ok(200, bodyFor(request.requestId, true)));
+    const port = fakePort({ undo });
+    await withLineage(port);
+    fillEdit();
+    fireEvent.click(screen.getByRole("button", { name: "Apply edit" }));
+    await waitFor(() => expect(document.querySelector("[data-region-result]")).toBeTruthy());
+
+    const undoButton = screen.getByRole("button", { name: "Undo the last edit" });
+    fireEvent.click(undoButton);
+    await waitFor(() => expect(document.querySelector("[data-failure-tone=unknown]")).toBeTruthy());
+    expect(document.querySelector("[data-version-number='3']")).toBeNull();
+    expect(document.querySelector("[data-undo-summary]")).toBeNull();
+
+    fireEvent.click(undoButton);
+    await waitFor(() => expect(document.querySelector("[data-undo-summary]")).toBeTruthy());
+    expect(undo.mock.calls[1]).toEqual(undo.mock.calls[0]);
+  });
+
   it("a stale base is a typed alert, adds no version row, does not retry, and Reload shows the new head", async () => {
     const moved = lineageBody([base, version(2, "EDIT", "b")], true);
     const port = fakePort({
@@ -202,8 +236,10 @@ describe("DevRegionEditPanel", () => {
     expect(failure.textContent).toContain("Sent against version 1; the head is version 2.");
     expect(document.querySelectorAll("[data-version-table] tbody tr")).toHaveLength(1);
     expect(port.edit).toHaveBeenCalledTimes(1);
+    fill("Lineage id", "L-draft");
     fireEvent.click(within(failure).getByRole("button", { name: "Reload lineage" }));
     await waitFor(() => expect(document.querySelectorAll("[data-version-table] tbody tr")).toHaveLength(2));
+    expect(port.getLineage).toHaveBeenCalledWith("L1");
     expect(port.edit).toHaveBeenCalledTimes(1);
     expect(document.querySelector("[data-failure-code]")).toBeNull();
   });
@@ -219,6 +255,17 @@ describe("DevRegionEditPanel", () => {
     expect(port.undo.mock.calls[0]![1]).toMatchObject({ baseVersion: 2 });
     expect(document.querySelector("[data-head-sha256]")!.textContent).toBe(hex("a"));
     expect(document.querySelector("[data-version-number='3'][data-version-kind='UNDO']")!.textContent).toContain("restores version 1");
+  });
+
+  it("refuses another lineage when loading an exact id and withdraws the previous video", async () => {
+    const port = fakePort({ getLineage: vi.fn(() => ok(200, lineageBody([base], false, { lineageId: "L-other" }))) });
+    await withLineage(port);
+    fill("Lineage id", "L-requested");
+    fireEvent.click(screen.getByRole("button", { name: "Load lineage" }));
+    await waitFor(() => expect(document.querySelector("[data-failure-code='INVALID_RESPONSE']")).toBeTruthy());
+    expect(port.getLineage).toHaveBeenCalledWith("L-requested");
+    expect(document.querySelector("[data-version-table]")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Current lineage video" })).toBeNull();
   });
 
   it("reopens the current video with the lineage's exact artifact version and SHA-256", async () => {

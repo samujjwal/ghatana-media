@@ -240,9 +240,18 @@ public final class MediaDevGroundedAnswerRuntime {
                 request.allowPartial());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> {
+                    if (outputs.size() != 1 || !"answer".equals(outputs.getFirst().role())) {
+                        throw MediaDevRequestLedger.outputUnavailable(LANE);
+                    }
                     OutputRef ref = outputs.getFirst();
                     return reopen(tenantId, principalId, ref.artifactId())
-                            .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
+                            .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref)
+                                    && request.requestId().equals(found.lineage().get("requestId"))
+                                    && request.question().equals(found.lineage().get("question"))
+                                    && found.lineage().get("source") instanceof Map<?, ?> source
+                                    && artifact.artifactId().equals(source.get("artifactId"))
+                                    && artifact.versionId().equals(source.get("artifactVersionId"))
+                                    && artifact.sha256().equals(source.get("sha256")))
                             .map(found -> new GroundedResult(found.artifact(), found.lineage(), found.document(), true,
                                     admission))
                             .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
@@ -574,13 +583,29 @@ public final class MediaDevGroundedAnswerRuntime {
                         Optional<?> copied = runtime.copyArtifactContent(tenantId, principalId, artifactId,
                                 artifact.version(), content, 4 * 1024 * 1024);
                         if (copied.isEmpty()) return null;
-                        Map<String, Object> document = JSON.readValue(content.toByteArray(),
+                        byte[] bytes = content.toByteArray();
+                        if (!artifact.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))
+                                || !artifact.sha256().equals(lineage.get("resultSha256"))) return null;
+                        Map<String, Object> document = JSON.readValue(bytes,
                                 new tools.jackson.core.type.TypeReference<Map<String, Object>>() { });
+                        if (!matchesRegisteredLineage(document, lineage)) return null;
                         return new GroundedResult(artifact, lineage, document, true, null);
                     } catch (IOException | RuntimeException unreadable) {
                         return null;
                     }
                 });
+    }
+
+    private static boolean matchesRegisteredLineage(Map<String, Object> document, Map<String, Object> lineage) {
+        return SCHEMA.equals(document.get("schema"))
+                && KIND.equals(document.get("kind")) && KIND.equals(lineage.get("kind"))
+                && document.get("requestId") instanceof String requestId && requestId.equals(lineage.get("requestId"))
+                && document.get("question") instanceof String question && question.equals(lineage.get("question"))
+                && document.get("source") instanceof Map<?, ?> source && source.equals(lineage.get("source"))
+                && document.get("sourceClock") instanceof Map<?, ?> clock
+                && clock.get("clockId") instanceof String clockId && clockId.equals(lineage.get("sourceClockId"))
+                && document.get("answer") instanceof Map<?, ?> answer
+                && answer.get("status") instanceof String status && status.equals(lineage.get("answerStatus"));
     }
 
     static String preview(byte[] bytes) { return new String(bytes, StandardCharsets.UTF_8); }

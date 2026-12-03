@@ -1,6 +1,8 @@
 import {
   MediaDevProjectTimelineError,
   type DevProjectContext,
+  type DevProjectCreated,
+  type DevProjectRevision,
   type DevProjectRead,
   type MediaDevProjectTimelineClient,
 } from "@audio-video/client/dev-project-timeline";
@@ -52,4 +54,21 @@ export async function openExistingProject(
   } catch (error) {
     return { ok: false, ...describeOpenProjectFailure(error) };
   }
+}
+
+/** A replayed create receipt names the original revision. Open the current workspace from a fresh read. */
+export async function openCreatedProjectWorkspace(
+  client: Pick<MediaDevProjectTimelineClient, "getProject">,
+  context: Pick<DevProjectContext, "tenantId">,
+  created: DevProjectCreated,
+  verifiedInitialRevision: DevProjectRevision,
+): Promise<DevProjectRead> {
+  if (created.createdNow) return { scope: "DEV_ONLY", project: created.project, currentRevision: verifiedInitialRevision };
+  const result = await openExistingProject(client, context, created.project.projectId);
+  if (!result.ok) throw new Error(result.message);
+  if (result.read.project.workspaceId !== created.project.workspaceId
+      || result.read.project.ownerPrincipalId !== created.project.ownerPrincipalId) {
+    throw new Error("The current project did not match the workspace and owner of the create receipt.");
+  }
+  return result.read;
 }

@@ -1,8 +1,10 @@
 package com.ghatana.media.provider.aws;
 
+import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.ExpectedHead;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.LineageOwnershipException;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.Registration;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.Removal;
+import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.StaleHeadException;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.Version;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.VersionLedger;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
@@ -48,6 +50,21 @@ public final class PostgresqlMediaArtifactVersionLedger implements VersionLedger
     @Override
     public Registration register(String tenantId, String principalId, String lineageId, String artifactId,
                                  String artifactVersionId, String contentSha256, long sizeBytes, String probeJson) {
+        return register(tenantId, principalId, lineageId, artifactId, artifactVersionId,
+                contentSha256, sizeBytes, probeJson, null);
+    }
+
+    @Override
+    public Registration registerAtHead(String tenantId, String principalId, String lineageId, String artifactId,
+                                       String artifactVersionId, String contentSha256, long sizeBytes,
+                                       String probeJson, ExpectedHead expectedHead) {
+        return register(tenantId, principalId, lineageId, artifactId, artifactVersionId,
+                contentSha256, sizeBytes, probeJson, Objects.requireNonNull(expectedHead, "expectedHead"));
+    }
+
+    private Registration register(String tenantId, String principalId, String lineageId, String artifactId,
+                                  String artifactVersionId, String contentSha256, long sizeBytes, String probeJson,
+                                  ExpectedHead expectedHead) {
         ensureOpen();
         var reference = new MediaArtifactVersionReference(artifactId, artifactVersionId);
         if (!reference.versionId().equals(artifactVersionId)) {
@@ -59,7 +76,7 @@ public final class PostgresqlMediaArtifactVersionLedger implements VersionLedger
                 connection.setAutoCommit(false);
                 try {
                     Registration result = registerOnce(connection, tenantId, principalId, lineageId, artifactId,
-                            artifactVersionId, contentSha256, sizeBytes, probeJson);
+                            artifactVersionId, contentSha256, sizeBytes, probeJson, expectedHead);
                     connection.commit();
                     return result;
                 } catch (SQLException | RuntimeException failure) {
@@ -77,8 +94,10 @@ public final class PostgresqlMediaArtifactVersionLedger implements VersionLedger
 
     private Registration registerOnce(Connection connection, String tenantId, String principalId, String lineageId,
                                       String artifactId, String artifactVersionId, String contentSha256,
-                                      long sizeBytes, String probeJson) throws SQLException {
-        List<Version> existing = load(connection, tenantId, lineageId);
+                                      long sizeBytes, String probeJson, ExpectedHead expectedHead) throws SQLException {
+        List<Version> existing = load(connection, tenantId, lineageId, expectedHead != null);
+        Version head = existing.isEmpty() ? null : existing.getLast();
+        int current = head == null ? 0 : head.versionNumber();
         if (!existing.isEmpty()) {
             if (!existing.get(0).principalId().equals(principalId)) throw new LineageOwnershipException();
             for (Version version : existing) {
@@ -87,12 +106,20 @@ public final class PostgresqlMediaArtifactVersionLedger implements VersionLedger
                             || version.sizeBytes() != sizeBytes) {
                         throw new IllegalArgumentException("registered artifact version has different immutable content identity");
                     }
+                    if (expectedHead != null && (version.versionNumber() != expectedHead.versionNumber() + 1
+                            || !Objects.equals(version.parentArtifactVersionId(), expectedHead.artifactVersionId()))) {
+                        throw new StaleHeadException(current);
+                    }
                     return new Registration(version, true);
                 }
             }
         }
-        int next = existing.isEmpty() ? 1 : existing.get(existing.size() - 1).versionNumber() + 1;
-        String parent = existing.isEmpty() ? null : existing.get(existing.size() - 1).artifactVersionId();
+        int next = current + 1;
+        String parent = head == null ? null : head.artifactVersionId();
+        if (expectedHead != null && (expectedHead.versionNumber() != current
+                || !Objects.equals(expectedHead.artifactVersionId(), parent))) {
+            throw new StaleHeadException(current);
+        }
         Timestamp now = Timestamp.from(clock.instant());
         try (PreparedStatement insert = connection.prepareStatement(
                 "INSERT INTO media_dev_artifact_versions (" + COLUMNS + ") VALUES (?,?,?,?,?,?,?,?,?,?,?)")) {
@@ -117,7 +144,7 @@ public final class PostgresqlMediaArtifactVersionLedger implements VersionLedger
     public List<Version> versions(String tenantId, String principalId, String lineageId) {
         ensureOpen();
         try (Connection connection = state.connection()) {
-            List<Version> all = load(connection, tenantId, lineageId);
+            List<Version> all = load(connection, tenantId, lineageId, false);
             return all.isEmpty() || !all.get(0).principalId().equals(principalId) ? List.of() : all;
         } catch (SQLException failure) {
             throw new IllegalStateException("artifact version ledger read failed", failure);
@@ -187,10 +214,12 @@ public final class PostgresqlMediaArtifactVersionLedger implements VersionLedger
         }
     }
 
-    private static List<Version> load(Connection connection, String tenantId, String lineageId) throws SQLException {
+    private static List<Version> load(Connection connection, String tenantId, String lineageId, boolean lock)
+            throws SQLException {
         List<Version> out = new ArrayList<>();
         try (PreparedStatement select = connection.prepareStatement("SELECT " + COLUMNS
-                + " FROM media_dev_artifact_versions WHERE tenant_id=? AND lineage_id=? ORDER BY version_number")) {
+                + " FROM media_dev_artifact_versions WHERE tenant_id=? AND lineage_id=? ORDER BY version_number"
+                + (lock ? " FOR UPDATE" : ""))) {
             select.setString(1, tenantId);
             select.setString(2, lineageId);
             try (ResultSet rows = select.executeQuery()) {

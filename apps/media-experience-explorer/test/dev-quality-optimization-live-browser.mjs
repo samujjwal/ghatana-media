@@ -159,17 +159,36 @@ try {
   assert.ok(focusRing.style !== "none" && focusRing.width >= 2, `visible focus indicator: ${JSON.stringify(focusRing)}`);
   assert.equal(await page.getByRole("button", { name: "Cancel search" }).isDisabled(), true, "nothing to cancel yet");
   assert.equal(await page.locator("#quality-threshold").inputValue(), "0.90");
+  await page.route("**/dev/v1/quality/optimizations", async (route) => {
+    const response = await route.fetch({ timeout: 600_000 });
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, report: {
+      ...body.report, source: { ...body.report.source, artifactVersionId: "av1_wrong_source" },
+    } } });
+  }, { times: 1 });
   const optimizePost = page.waitForResponse(isPost("/dev/v1/quality/optimizations"), { timeout: 600_000 });
   await page.keyboard.press("Enter");
   const optimizeResponse = await optimizePost;
   assert.equal(optimizeResponse.status(), 201, await optimizeResponse.text());
-  const host = await optimizeResponse.json();
+  const inconsistent = await optimizeResponse.json();
   const sent = JSON.parse(optimizeResponse.request().postData());
   assert.deepEqual({ ...sent, requestId: "x" }, {
     requestId: "x", lineageId, artifactId: sourceId, artifactVersionId: sourceVersion,
     target: { type: "MIN_BYTES_AT_QUALITY", metric: "ssim", minQuality: 0.9 }, search: { crfMin: 16, crfMax: 40, maxAttempts: 6 },
   });
   assert.match(sent.requestId, /^opt-/u);
+  await page.locator("[data-quality-failure]", { hasText: "OUTCOME_UNKNOWN" }).waitFor({ timeout: 30_000 });
+  assert.equal(await page.locator("[data-quality-result]").count(), 0, "a mismatched source cannot render a result");
+  const replayPost = page.waitForResponse(isPost("/dev/v1/quality/optimizations"), { timeout: 60_000 });
+  await page.getByRole("button", { name: "Run search" }).click();
+  const replayResponse = await replayPost;
+  assert.equal(replayResponse.status(), 200, await replayResponse.text());
+  assert.deepEqual(JSON.parse(replayResponse.request().postData()), sent, "reconciliation reuses the exact request");
+  const host = await replayResponse.json();
+  assert.equal(host.replayed, true);
+  assert.deepEqual(host.reportArtifact, inconsistent.reportArtifact);
+  assert.deepEqual(host.chosen, inconsistent.chosen);
+  assert.equal(host.report.source.artifactVersionId, sourceVersion);
 
   // ---- 3. The attempts table is the host's report, row for row; the chosen attempt is marked in text ----
   await page.locator("[data-quality-result]").waitFor({ timeout: 30_000 });

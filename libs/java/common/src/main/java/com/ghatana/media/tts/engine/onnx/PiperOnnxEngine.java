@@ -75,20 +75,10 @@ public final class PiperOnnxEngine implements TtsEngine {
 
             this.environment = OrtEnvironment.getEnvironment();
 
-            OrtSession.SessionOptions options = new OrtSession.SessionOptions();
-            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-
-            // Configure GPU if enabled
-            if (config.useGpu()) {
-                try {
-                    options.addCUDA(0);
-                    LOG.info("CUDA execution provider enabled for TTS");
-                } catch (OrtException e) {
-                    LOG.warning("CUDA not available for TTS, using CPU: " + e.getMessage());
-                }
+            try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
+                OnnxSessionConfiguration.configure(options, 0, config.useGpu(), LOG, "TTS");
+                this.session = environment.createSession(config.voiceModelPath().toString(), options);
             }
-
-            this.session = environment.createSession(config.voiceModelPath().toString(), options);
 
             LOG.info("Piper TTS model loaded. Sample rate: " + config.sampleRate());
 

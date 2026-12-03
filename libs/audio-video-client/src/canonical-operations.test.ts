@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { MediaDevOnlyProjectRenderClient } from "./dev-project-render";
 import { describe, expect, it, vi } from "vitest";
 import {
   MediaClientError,
@@ -507,6 +509,119 @@ describe("MediaCanonicalClient PDP-1 final-render readback", () => {
       ["GET", "https://media.example.test/api/v2/jobs/job-render-1"],
     ]);
   });
+
+  it.each(["exact", "wrong bytes", "wrong metadata version"])(
+    "reads only the published recorder playback artifact (%s)", async (mode) => {
+      const input = finalRenderInput();
+      const submission = createFinalRenderJobSubmission(input);
+      const bytes = Uint8Array.of(1, 2, 3);
+      const contentDigest = createHash("sha256").update(bytes).digest("hex");
+      const metadataPath = "/dev/v1/artifacts/out-1/metadata?versionId=outv-1";
+      const contentPath = "/dev/v1/artifacts/out-1/content?versionId=outv-1";
+      const { fetchImpl, calls } = recordedFetch(async (url, init) => {
+        if (init.method === "POST") return jsonResponse(acknowledgedRenderSubmission(submission), 202);
+        if (url.endsWith("/api/v2/jobs/job-render-1")) {
+          return jsonResponse(await withInspectResultDigest(observed({
+            result: { outputVersionRefs: ["media-artifact-version:v1:b3V0LTE:b3V0di0x"],
+              recorderRenderResult: recorderResult({ contentDigest }) },
+          })));
+        }
+        if (url.endsWith(metadataPath)) return jsonResponse({
+          operationRef: "media.operation-slice.inspect-artifact-version", outcome: "SUCCEEDED", observedAt: timestamp,
+          outputs: [
+            { artifactType: "authorized-artifact-version-summary", payload: { artifactId: "out-1",
+              versionId: mode === "wrong metadata version" ? "different-version" : "outv-1",
+              declaredMediaType: "video/mp4", declaredByteLength: bytes.length } },
+            { artifactType: "integrity-and-lifecycle-disposition", payload: { value: {
+              integrityDisposition: "UNKNOWN", lifecycleDisposition: "UNKNOWN",
+            } } },
+          ],
+        });
+        expect(url).toBe(`http://127.0.0.1:8080${contentPath}`);
+        expect(new Headers(init.headers).get("If-Match")).toBe(`sha256:${contentDigest}`);
+        return new Response(mode === "wrong bytes" ? Uint8Array.of(1, 2, 4) : bytes,
+          { headers: { "Content-Type": "video/mp4", "Content-Length": String(bytes.length) } });
+      });
+      const config = { baseUrl: "http://127.0.0.1:8080", tenantId: "tenant-1",
+        defaultHeaders: { "X-Principal-Id": "principal-1" }, getAccessToken: () => "bearer-secret", fetchImpl };
+      const canonical = createMediaCanonicalClient(config);
+      const admission = await canonical.submitFinalRenderJob(input);
+      if (admission.outcome !== "REQUEST_ACKNOWLEDGED") throw new Error("Expected durable admission.");
+      const readback = await readFinalRenderJobOutcome(admission, canonical);
+
+      const playback = new MediaDevOnlyProjectRenderClient(config).readRecorderPlayback(readback);
+      if (mode === "exact") await expect(playback).resolves.toEqual(bytes);
+      else await expect(playback).rejects.toThrow(mode === "wrong bytes" ? /digest does not match/u : /exact request/u);
+      expect(calls.map(({ url }) => url.replace(config.baseUrl, ""))).toEqual([
+        "/api/v2/jobs", "/api/v2/jobs/job-render-1", metadataPath,
+        ...(mode === "wrong metadata version" ? [] : [contentPath]),
+      ]);
+    },
+  );
+
+  it.each(["exact", "absent", "wrong MIME", "wrong bytes"])(
+    "reads only the published recorder WebVTT companion, including in the paired bundle (%s)", async (mode) => {
+      const bytes = new TextEncoder().encode("WEBVTT\n\n");
+      const contentDigest = createHash("sha256").update(bytes).digest("hex");
+      const registration = { ...captionCompanion(), contentDigest };
+      const video = Uint8Array.of(1, 2, 3);
+      const videoDigest = createHash("sha256").update(video).digest("hex");
+      const { fetchImpl, calls } = recordedFetch(async (url, init) => {
+        if (url.endsWith("/api/v2/jobs/job-render-1")) return jsonResponse(await withInspectResultDigest(observed({
+          result: { outputVersionRefs: ["media-artifact-version:v1:b3V0LTE:b3V0di0x"],
+            recorderRenderResult: recorderResult({ contentDigest: videoDigest, companionArtifacts: mode === "absent" ? [] : [registration] }) },
+        })));
+        const captionMetadata = url.endsWith("/dev/v1/artifacts/caption-output/metadata?versionId=caption-v1");
+        const videoMetadata = url.endsWith("/dev/v1/artifacts/out-1/metadata?versionId=outv-1");
+        if (captionMetadata || videoMetadata) return jsonResponse({
+          operationRef: "media.operation-slice.inspect-artifact-version", outcome: "SUCCEEDED", observedAt: timestamp,
+          outputs: [
+            { artifactType: "authorized-artifact-version-summary", payload: {
+              artifactId: videoMetadata ? "out-1" : "caption-output",
+              versionId: videoMetadata ? "outv-1" : "caption-v1",
+              declaredMediaType: videoMetadata ? "video/mp4" : mode === "wrong MIME" ? "text/plain" : "text/vtt",
+              declaredByteLength: videoMetadata ? video.length : bytes.length,
+            } },
+            { artifactType: "integrity-and-lifecycle-disposition", payload: { value: {
+              integrityDisposition: "UNKNOWN", lifecycleDisposition: "UNKNOWN",
+            } } },
+          ],
+        });
+        if (url.endsWith("/dev/v1/artifacts/out-1/content?versionId=outv-1")) {
+          expect(new Headers(init.headers).get("If-Match")).toBe(`sha256:${videoDigest}`);
+          return new Response(video, { headers: { "Content-Type": "video/mp4" } });
+        }
+        expect(url).toBe("http://127.0.0.1:8080/dev/v1/artifacts/caption-output/content?versionId=caption-v1");
+        expect(new Headers(init.headers).get("If-Match")).toBe(`sha256:${contentDigest}`);
+        const responseBytes = mode === "wrong bytes" ? bytes.map((byte) => byte ^ 1) : bytes;
+        return new Response(responseBytes, { headers: { "Content-Type": "text/vtt; charset=utf-8" } });
+      });
+      const config = { baseUrl: "http://127.0.0.1:8080", tenantId: "tenant-1",
+        defaultHeaders: { "X-Principal-Id": "principal-1" }, getAccessToken: () => "bearer-secret", fetchImpl };
+      const readback = await createMediaCanonicalClient(config)
+        .getFinalRenderJobReadback("job-render-1", expectedRequestId, expectedFingerprint);
+      const client = new MediaDevOnlyProjectRenderClient(config);
+      const playback = client.readRecorderCaption(readback);
+      if (mode === "absent") {
+        await expect(playback).resolves.toBeUndefined();
+        expect(calls).toHaveLength(1);
+      } else if (mode === "wrong MIME") {
+        await expect(playback).rejects.toThrow(/published text\/vtt/u);
+        expect(calls).toHaveLength(2);
+      } else if (mode === "wrong bytes") {
+        await expect(playback).rejects.toThrow(/digest does not match/u);
+        expect(calls).toHaveLength(3);
+      } else {
+        await expect(playback).resolves.toEqual(bytes);
+        expect(calls).toHaveLength(3);
+      }
+
+      const bundle = client.readRecorderPlaybackBundle(readback, { maxVideoBytes: 8, maxCaptionBytes: 16 });
+      if (mode === "exact") await expect(bundle).resolves.toEqual({ video, captions: bytes });
+      else if (mode === "absent") await expect(bundle).resolves.toEqual({ video });
+      else await expect(bundle).rejects.toThrow(mode === "wrong MIME" ? /published text\/vtt/u : /digest does not match/u);
+    },
+  );
 
   it("accepts a current published result with an empty companion list", async () => {
     const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(observed({
@@ -1205,11 +1320,40 @@ describe("MediaCanonicalClient job operations", () => {
     const client = clientWith(fetchImpl);
     const request = { expectedVersion: 3, deliveryReceipt: "signed-receipt" };
 
-    await expect(client.acknowledgeLifecycleEvents(request)).rejects.toThrow(/did not advance/u);
-    await expect(client.acknowledgeLifecycleEvents(request)).rejects.toThrow(/did not advance/u);
+    await expect(client.acknowledgeLifecycleEvents(request)).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError", cause: { message: expect.stringMatching(/did not advance/u) },
+    });
+    await expect(client.acknowledgeLifecycleEvents(request)).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError", cause: { message: expect.stringMatching(/did not advance/u) },
+    });
     await expect(client.acknowledgeLifecycleEvents(request)).resolves.toMatchObject({ version: 5, nativePosition: 5 });
     await expect(client.acknowledgeLifecycleEvents({ ...request, expectedVersion: Number.MAX_SAFE_INTEGER }))
       .rejects.toThrow(/incrementable safe expectedVersion/u);
+    expect(calls).toHaveLength(3);
+    for (const { init } of calls) expect(JSON.parse(String(init.body))).toEqual(request);
+  });
+
+  it("keeps a lost lifecycle ACK ambiguous and an exact replay explicit", async () => {
+    const { fetchImpl, calls } = recordedFetch(() => {
+      if (calls.length === 1) throw new TypeError("connection lost after dispatch");
+      if (calls.length === 2) return jsonResponse({
+        error: { code: "FORBIDDEN", message: "current event policy denied", retryable: false },
+        meta: { correlationId: "corr-lifecycle-denied" },
+      }, 403);
+      return jsonResponse({ authorityRef: "policy-ack", consumerGroup: "media.lifecycle.v1",
+        version: 4, nativePosition: 8, cursor: "signed-cursor" });
+    });
+    const client = clientWith(fetchImpl);
+    const request = { expectedVersion: 3, deliveryReceipt: "signed-receipt" };
+
+    await expect(client.acknowledgeLifecycleEvents(request)).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError", path: "/api/v1/lifecycle-events/checkpoint",
+    });
+    expect(calls).toHaveLength(1);
+    await expect(client.acknowledgeLifecycleEvents(request)).rejects.toMatchObject({
+      name: "MediaClientError", statusCode: 403,
+    });
+    await expect(client.acknowledgeLifecycleEvents(request)).resolves.toMatchObject({ version: 4, nativePosition: 8 });
     expect(calls).toHaveLength(3);
     for (const { init } of calls) expect(JSON.parse(String(init.body))).toEqual(request);
   });
@@ -1284,9 +1428,11 @@ describe("MediaCanonicalClient artifact inspection", () => {
 });
 
 describe("MediaCanonicalClient stream operations", () => {
+  const initialSession = { state: "OPEN", lastSequence: -1, bufferedBytes: 0, version: 1, acknowledgementRevision: 0 };
+
   it("opens a stream and returns the one-time token with a scoped session", async () => {
     const { fetchImpl, calls } = recordedFetch(() =>
-      jsonResponse({ session: session({ state: "OPEN" }), connectionToken }, 201));
+      jsonResponse({ session: session(initialSession), connectionToken }, 201));
     const client = clientWith(fetchImpl);
     const registration = await client.openStream({
       correlationId: "corr-1", streamKind: "AUDIO", maximumBufferedBytes: 1_048_576,
@@ -1325,8 +1471,30 @@ describe("MediaCanonicalClient stream operations", () => {
     expect(new Headers(calls[0]!.init.headers).has("Idempotency-Key")).toBe(false);
   });
 
+  it.each([
+    { streamKind: "VIDEO" },
+    { maximumBufferedBytes: 1_048_575 },
+    { state: "CONNECTED" },
+    { lastSequence: 0 },
+    { bufferedBytes: 16 },
+    { acknowledgementRevision: 1 },
+    { finality: "UNKNOWN" },
+  ])("keeps an open acknowledgement with a mismatched initial stream checkpoint ambiguous (%j)", async (override) => {
+    const { fetchImpl, calls } = recordedFetch(() =>
+      jsonResponse({ session: session({ ...initialSession, ...override }), connectionToken }, 201));
+    await expect(clientWith(fetchImpl).openStream({
+      correlationId: "corr-1", streamKind: "AUDIO", maximumBufferedBytes: 1_048_576, leaseDuration: "PT30S",
+    })).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError",
+      path: "/api/v1/streams",
+      cause: expect.objectContaining({ message: expect.stringMatching(/initial checkpoint/u) }),
+    });
+    expect(calls).toHaveLength(1);
+  });
+
   it("connect and close carry the stream token, never the bearer credential in the body", async () => {
-    const { fetchImpl, calls } = recordedFetch(() => jsonResponse(session()));
+    const { fetchImpl, calls } = recordedFetch((url) => jsonResponse(
+      url.endsWith("/close") ? session({ state: "CLOSED", closedAt: timestamp, finality: "UNKNOWN" }) : session()));
     const client = clientWith(fetchImpl);
     await client.connectStream("sess-1", connectionToken);
     await client.closeStream("sess-1", connectionToken);
@@ -1334,6 +1502,40 @@ describe("MediaCanonicalClient stream operations", () => {
     expect(calls[0]!.url).toContain("/api/v1/streams/sess-1/connect");
     expect(new Headers(calls[1]!.init.headers).get("X-Stream-Token")).toBe(connectionToken);
     expect(calls[1]!.url).toContain("/api/v1/streams/sess-1/close");
+  });
+
+  it("rejects a malformed stream lease on inspection and reconnect without retrying", async () => {
+    const { fetchImpl, calls } = recordedFetch(() =>
+      jsonResponse(session({ state: "CONNECTED", leaseExpiresAt: "2026-02-30T12:30:00Z" })));
+    const client = clientWith(fetchImpl);
+
+    await expect(client.getStream("sess-1")).rejects.toThrow(/stream session leaseExpiresAt must be an RFC 3339 date-time/u);
+    await expect(client.connectStream("sess-1", connectionToken)).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError",
+      path: "/api/v1/streams/sess-1/connect",
+      cause: { message: expect.stringMatching(/leaseExpiresAt must be an RFC 3339 date-time/u) },
+    });
+    expect(calls.map((call) => call.init.method)).toEqual(["GET", "POST"]);
+  });
+
+  it("refuses an over-budget checkpoint on inspection and keeps reconnect ambiguous", async () => {
+    const { fetchImpl, calls } = recordedFetch(() =>
+      jsonResponse(session({ bufferedBytes: 65, maximumBufferedBytes: 64 })));
+    const client = clientWith(fetchImpl);
+    await expect(client.getStream("sess-1")).rejects.toThrow(/checkpoint exceeds the session buffer limit/u);
+    await expect(client.connectStream("sess-1", connectionToken)).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError",
+      path: "/api/v1/streams/sess-1/connect",
+      cause: expect.objectContaining({ message: expect.stringMatching(/session buffer limit/u) }),
+    });
+    expect(calls.map((call) => call.init.method)).toEqual(["GET", "POST"]);
+  });
+
+  it("accepts the exact buffer ceiling as a valid connected checkpoint", async () => {
+    const { fetchImpl } = recordedFetch(() =>
+      jsonResponse(session({ bufferedBytes: 64, maximumBufferedBytes: 64 })));
+    await expect(clientWith(fetchImpl).getStream("sess-1"))
+      .resolves.toMatchObject({ bufferedBytes: 64, maximumBufferedBytes: 64 });
   });
 
   it("keeps a dispatched connect with a cross-tenant session acknowledgement OUTCOME_UNKNOWN", async () => {
@@ -1346,6 +1548,31 @@ describe("MediaCanonicalClient stream operations", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it.each([
+    { state: "OPEN" },
+    { state: "DEGRADED" },
+    { state: "CLOSED", closedAt: timestamp },
+    { finality: "UNKNOWN" },
+    { finality: "FINAL_ACKNOWLEDGED" },
+    { closedAt: timestamp },
+  ])("keeps a reconnect with unusable finality or state ambiguous (%j)", async (override) => {
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse(session(override)));
+    await expect(clientWith(fetchImpl).connectStream("sess-1", connectionToken)).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError",
+      path: "/api/v1/streams/sess-1/connect",
+      cause: expect.objectContaining({ message: expect.stringMatching(/active resumable session/u) }),
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps the acknowledged prefix returned by a successful reconnect", async () => {
+    const { fetchImpl } = recordedFetch(() => jsonResponse(session({
+      lastSequence: 15, reconnectCount: 2, version: 34, acknowledgementRevision: 18,
+    })));
+    await expect(clientWith(fetchImpl).connectStream("sess-1", connectionToken))
+      .resolves.toMatchObject({ lastSequence: 15, acknowledgementRevision: 18, finality: "NONE" });
+  });
+
   it("keeps a dispatched close with a mismatched session acknowledgement OUTCOME_UNKNOWN", async () => {
     const { fetchImpl, calls } = recordedFetch(() =>
       jsonResponse(session({ sessionId: "sess-2", state: "CLOSED", closedAt: timestamp })));
@@ -1354,6 +1581,27 @@ describe("MediaCanonicalClient stream operations", () => {
     expect(failure).toBeInstanceOf(MediaOperationAmbiguousError);
     expect(failure).toMatchObject({ path: "/api/v1/streams/sess-1/close" });
     expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    { state: "CONNECTED" },
+    { state: "DRAINING" },
+    { state: "CLOSED", closedAt: null },
+  ])("keeps a stream close acknowledgement without a terminal checkpoint ambiguous (%j)", async (override) => {
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse(session(override)));
+    await expect(clientWith(fetchImpl).closeStream("sess-1", connectionToken)).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError",
+      path: "/api/v1/streams/sess-1/close",
+      cause: expect.objectContaining({ message: expect.stringMatching(/terminal session/u) }),
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("preserves terminal FAILED and unknown processing finality from a stream close", async () => {
+    const { fetchImpl } = recordedFetch(() =>
+      jsonResponse(session({ state: "FAILED", closedAt: timestamp, finality: "UNKNOWN" })));
+    await expect(clientWith(fetchImpl).closeStream("sess-1", connectionToken))
+      .resolves.toMatchObject({ state: "FAILED", closedAt: timestamp, finality: "UNKNOWN" });
   });
 
   it("submits a frame with sequence path + octet-stream body and parses the ack", async () => {
@@ -1367,6 +1615,19 @@ describe("MediaCanonicalClient stream operations", () => {
     const headers = new Headers(calls[0]!.init.headers);
     expect(headers.get("X-Stream-Token")).toBe(connectionToken);
     expect(headers.get("Content-Type")).toBe("application/octet-stream");
+  });
+
+  it.each([6, 8])("keeps a frame with acknowledgement for a different sequence %s ambiguous", async (acceptedSequence) => {
+    const { fetchImpl, calls } = recordedFetch(() =>
+      jsonResponse({ acceptedSequence, bufferedBytes: 8, backpressured: false }, 202));
+    const client = clientWith(fetchImpl);
+    await expect(client.submitStreamFrame("sess-1", connectionToken, 7, new Blob([new Uint8Array(8)])))
+      .rejects.toMatchObject({
+        name: "MediaOperationAmbiguousError",
+        path: "/api/v1/streams/sess-1/frames/7",
+        cause: expect.objectContaining({ message: expect.stringMatching(/submitted sequence/u) }),
+      });
+    expect(calls).toHaveLength(1);
   });
 
   it("keeps caller abort linked while reading a dispatched frame acknowledgement", async () => {

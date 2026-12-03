@@ -200,6 +200,25 @@ describe("grounded answer panel", () => {
     }
   });
 
+  it("does not seek or highlight evidence in a gap between seekable video ranges", async () => {
+    await ask();
+    await waitFor(() => expect(document.querySelector("video")).not.toBeNull());
+    const video = document.querySelector("video")!;
+    Object.defineProperty(video, "seekable", {
+      value: { length: 2, start: (index: number) => [0, 5.2][index], end: (index: number) => [4.9, 10][index] },
+    });
+    video.currentTime = 4.8;
+    fireEvent.click(screen.getByRole("button", { name: /On-screen text citation F0\.S0 at 0:05\.0/u }));
+
+    expect(video.currentTime).toBe(4.8);
+    expect(screen.queryByTestId("citation-box")).toBeNull();
+    expect(screen.getByTestId("citation-announcement").textContent).toContain("outside the player's seekable range");
+    expect(screen.getByTestId("citation-announcement").textContent).not.toContain("highlighted on the video");
+
+    fireEvent.click(screen.getByRole("button", { name: /Spoken citation T0 at 0:05\.3/u }));
+    expect(video.currentTime).toBeCloseTo(5.3, 3);
+  });
+
   it("is keyboard operable: citations are native buttons reachable in order", async () => {
     await ask();
     const buttons = screen.getAllByRole("button").filter((b) => b.hasAttribute("data-evidence-id"));

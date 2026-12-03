@@ -2,6 +2,8 @@ package com.ghatana.audio.video.multimodal.engine;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.Cancellation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.CancellationOutcome;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupTrigger;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaChildJobDispatcher;
@@ -114,7 +116,7 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
         });
     }
 
-    @Override public String providerId() { return "media-multimodal-delegating"; }
+    @Override public String providerId() { return MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID; }
     @Override public String providerVersion() { return "multimodal-delegating-v1"; }
     @Override public String modelVersion(JobType modality) { return providerVersion(); }
     @Override public Set<JobType> capabilities() { return Set.of(JobType.MULTIMODAL); }
@@ -241,7 +243,7 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
         //    resolve to the same durable job; a conflicting resubmission fails closed.
         List<ProcessingJob> children;
         try {
-            children = submitChildren(spec, context, dispatcher, deadline);
+            children = submitChildren(spec, context, attempt, dispatcher, deadline);
         } catch (RuntimeException failure) {
             // A child submit can fail after durable creation when its acknowledgement is
             // lost, or when same-ID normalized input conflicts. Do not convert that
@@ -250,7 +252,7 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
             return result;
         }
         if (children.size() != spec.children().size()) {
-            cancelChildrenQuietly(context, children, dispatcher);
+            cancelChildrenQuietly(context, attempt, children, dispatcher, ChildCleanupTrigger.PARTIAL_FANOUT, "");
             result.complete(OperationOutcome.unknown());
             return result;
         }
@@ -264,6 +266,7 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
     private List<ProcessingJob> submitChildren(
             MultimodalOperationSpec spec,
             ProcessingContext context,
+            ProviderAttemptContext attempt,
             MediaChildJobDispatcher dispatcher,
             MonotonicDeadline deadline) {
         ProcessingJobRequest parent = context.request();
@@ -293,8 +296,14 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
                 // A submit may have durably created the current child before its ACK was
                 // lost, so resolve its deterministic request identity and cancel only an
                 // exact binding. A lookup failure or rebound row remains UNKNOWN upstream.
-                if (childRequest != null) cancelAmbiguousSubmissionQuietly(childRequest, context, dispatcher);
-                cancelChildrenQuietly(context, children, dispatcher);
+                String triggerRequestId = childRequest == null ? "" : childRequest.requestId();
+                if (childRequest != null) cancelAmbiguousSubmissionQuietly(childRequest, context, attempt, dispatcher);
+                ChildCleanupTrigger trigger = ChildCleanupTrigger.PARTIAL_FANOUT;
+                if (failure instanceof ParentDeadlineExceededException) trigger = ChildCleanupTrigger.TIMEOUT;
+                else if (childRequest == null && context.cancellation().cancelled()) {
+                    trigger = ChildCleanupTrigger.PARENT_STOP_SIGNAL;
+                }
+                cancelChildrenQuietly(context, attempt, children, dispatcher, trigger, triggerRequestId);
                 throw failure;
             }
         }
@@ -302,12 +311,14 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
     }
 
     private void cancelAmbiguousSubmissionQuietly(
-            ProcessingJobRequest request, ProcessingContext context, MediaChildJobDispatcher dispatcher) {
+            ProcessingJobRequest request, ProcessingContext context, ProviderAttemptContext attempt,
+            MediaChildJobDispatcher dispatcher) {
         try {
             dispatcher.findJobByRequest(request.requestId())
                     .filter(job -> matchesChildRequest(job, request))
                     .filter(job -> job.status() == JobStatus.ACCEPTED || job.status() == JobStatus.RUNNING)
-                    .ifPresent(job -> cancelChildrenQuietly(context, List.of(job), dispatcher));
+                    .ifPresent(job -> cancelChildrenQuietly(context, attempt, List.of(job), dispatcher,
+                            ChildCleanupTrigger.AMBIGUOUS_SUBMISSION, request.requestId()));
         } catch (RuntimeException lookupFailure) {
             // Submission finality is still UNKNOWN; best-effort lookup must not mask it.
         }
@@ -323,28 +334,32 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
             MediaChildJobDispatcher dispatcher,
             CompletableFuture<OperationOutcome> result,
             MonotonicDeadline deadline) {
+        String readingChildRequestId = "";
         try {
             if (context.cancellation().cancelled()) {
                 // Checked before result.isDone(): the runtime cancels the attempt future
                 // on a confirmed parent cancel, and propagation to the durable children
                 // must still run while the dispatcher is reachable.
-                cancelChildrenQuietly(context, children, dispatcher);
+                cancelChildrenQuietly(context, attempt, children, dispatcher, ChildCleanupTrigger.PARENT_STOP_SIGNAL, "");
                 result.complete(OperationOutcome.unknown());
                 return;
             }
             if (result.isDone()) return;
             List<ProcessingJob> current = new ArrayList<>(children.size());
             for (ProcessingJob child : children) {
+                readingChildRequestId = child.requestId();
                 Optional<ProcessingJob> readback = dispatcher.findJob(child.jobId());
                 if (readback.isEmpty() || !sameChildBinding(child, readback.orElseThrow())) {
                     // A submitted snapshot is not a substitute for current durable
                     // finality. Missing or rebound readback must never fuse as success.
-                    cancelChildrenQuietly(context, children, dispatcher);
+                    cancelChildrenQuietly(context, attempt, children, dispatcher,
+                            ChildCleanupTrigger.AMBIGUOUS_READBACK, readingChildRequestId);
                     result.complete(OperationOutcome.unknown());
                     return;
                 }
                 current.add(snapshotChildResult(readback.orElseThrow()));
             }
+            readingChildRequestId = "";
             long remainingNanos = deadline.remainingNanos();
             if (remainingNanos <= 0) {
                 // Readback can itself be delayed past the parent budget. Even if every
@@ -352,7 +367,7 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
                 // parent's deadline or prove the parent operation completed in-budget.
                 // Preserve UNKNOWN and let the canonical parent finalizer/reconciler
                 // apply its own exact deadline and receipt rules.
-                cancelChildrenQuietly(context, current, dispatcher);
+                cancelChildrenQuietly(context, attempt, current, dispatcher, ChildCleanupTrigger.TIMEOUT, "");
                 result.complete(OperationOutcome.unknown());
                 return;
             }
@@ -369,7 +384,9 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
             // A failed readback or rejected reschedule must not strand already
             // submitted children. Cancellation is only best-effort; parent finality
             // remains UNKNOWN because a child may have completed despite the failure.
-            cancelChildrenQuietly(context, children, dispatcher);
+            ChildCleanupTrigger trigger = readingChildRequestId.isEmpty()
+                    ? ChildCleanupTrigger.SCHEDULER_UNAVAILABLE : ChildCleanupTrigger.AMBIGUOUS_READBACK;
+            cancelChildrenQuietly(context, attempt, children, dispatcher, trigger, readingChildRequestId);
             result.complete(OperationOutcome.unknown());
         }
     }
@@ -419,11 +436,14 @@ public final class DelegatingMultimodalProvider implements MediaProcessingProvid
      * authority for whether the cancel took effect.
      */
     private void cancelChildrenQuietly(
-            ProcessingContext context, List<ProcessingJob> children, MediaChildJobDispatcher dispatcher) {
+            ProcessingContext context, ProviderAttemptContext attempt, List<ProcessingJob> children,
+            MediaChildJobDispatcher dispatcher, ChildCleanupTrigger trigger, String triggerChildRequestId) {
         ParentCancellationContext parentRequest = context.cancellation().parentCancellationContext().orElse(null);
         for (ProcessingJob child : children) {
             try {
-                if (parentRequest == null) dispatcher.cancelChild(child.jobId());
+                if (parentRequest == null) dispatcher.cancelChild(new ChildCleanupContext(trigger,
+                        context.request().requestId(), attempt, child.jobId(), child.requestId(),
+                        child.requestFingerprint(), triggerChildRequestId));
                 else dispatcher.cancelChild(child.jobId(), parentRequest);
             } catch (RuntimeException failure) {
                 LOG.debug("Multimodal child cancellation was not confirmed childJobId={}",

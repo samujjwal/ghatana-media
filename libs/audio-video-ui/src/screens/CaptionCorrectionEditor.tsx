@@ -109,7 +109,7 @@ export function CaptionCorrectionEditor({ captions, locked = false, initialCapti
       const request = buildCorrectionRequest(base, draft, current.requestId);
       const response = await captions.correctCaption(request);
       if (response.status !== 200 && response.status !== 201) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected success status.");
-      const view = parseCaptionVersion(response.body);
+      const view = parseCaptionVersion(response.body, request);
       if (view.kind !== "LOCAL_CAPTION_USER_CORRECTED" || view.parent?.artifactId !== base.captionId
         || view.parent.artifactVersionId !== base.artifactVersionId || view.captionId === base.captionId) {
         throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "The saved version does not descend from the edited version.");

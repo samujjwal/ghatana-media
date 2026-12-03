@@ -355,6 +355,30 @@ class MediaDevStoryboardJourneyIT {
                     .as("the edit replay survives the restart").isEqualTo(200);
             assertThat(storyboardRenderRows(host, "j09", 3)).isEqualTo(1);
 
+            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                    POSTGRES.getPassword());
+                 var change = connection.prepareStatement("""
+                         UPDATE media_artifacts SET metadata_json=jsonb_set(metadata_json::jsonb,
+                             '{annotations,storyboardArtifactVersionId}',to_jsonb(CAST(? AS text)))::text
+                         WHERE tenant_id=? AND artifact_id=?
+                         """)) {
+                change.setString(2, host.tenant);
+                change.setString(3, render3.path("renderId").asString());
+                change.setString(1, v2.path("artifact").path("artifactVersionId").asString());
+                assertThat(change.executeUpdate()).isEqualTo(1);
+                try {
+                    assertThat(host.owner("GET", base + "/j09/versions/3/render", null).statusCode()).isEqualTo(404);
+                    var reboundReplay = host.owner("POST", base + "/j09/renders", render("r-v3", 3));
+                    assertThat(reboundReplay.statusCode()).as(reboundReplay.body()).isEqualTo(409);
+                    assertThat(code(reboundReplay)).isEqualTo("REQUEST_OUTPUT_UNAVAILABLE");
+                    assertThat(host.owner("POST", base + "/j09/versions/3/review", Map.of()).statusCode()).isEqualTo(404);
+                    assertThat(storyboardRenderRows(host, "j09", 3)).isEqualTo(1);
+                } finally {
+                    change.setString(1, v3.path("artifact").path("artifactVersionId").asString());
+                    assertThat(change.executeUpdate()).isEqualTo(1);
+                }
+            }
+
             // ---- 12. wrong tenant and other principal: 404, never a leak ----
             for (String path : List.of(base + "/j09", base + "/j09/versions", base + "/j09/readiness", base + "/j09/versions/3",
                     base + "/j09/versions/3/render")) {

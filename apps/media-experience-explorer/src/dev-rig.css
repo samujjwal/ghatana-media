@@ -48,3 +48,6 @@ input[type="range"] { width: 100%; max-width: 40rem; }
 .rig-spec { width: 100%; min-height: 24rem; font-family: ui-monospace, monospace; font-size: .85rem; }
 .rig-result { border-left: 5px solid CanvasText; padding-left: .75rem; }
 .rig-joints td.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+.rig-glb-preview canvas { display: block; max-width: 100%; height: auto; border: 1px solid GrayText; }
+.rig-glb-preview canvas[hidden] { display: none; }

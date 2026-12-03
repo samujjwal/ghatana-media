@@ -235,11 +235,30 @@ final class MediaDevAnimationRuntime {
         if (video.isEmpty()) return Optional.empty();
         Map<String, Object> document = readManifest(tenantId, principalId, manifest.get());
         if (document == null || !MANIFEST_SCHEMA.equals(document.get("schema"))
-                || !MediaDevDubSupport.ref(video.get()).equals(document.get("video"))) {
+                || !MediaDevDubSupport.ref(video.get()).equals(document.get("video"))
+                || !MediaDevDubSupport.ref(video.get()).equals(videoRef)
+                || !matchesTimeline(document, manifest.get().metadata(), video.get().metadata())) {
             throw new AnimationRefusedException(422, "ANIMATION_MANIFEST_INVALID",
-                    "the stored manifest does not bind the exact video version", Map.of());
+                    "the stored manifest does not bind the exact video and timeline", Map.of());
         }
         return Optional.of(new Render(video.get(), manifest.get(), document, lineageOf(video.get()), true));
+    }
+
+    private static boolean matchesTimeline(Map<String, Object> document, Map<String, Object> manifest,
+                                           Map<String, Object> video) {
+        for (String key : List.of("requestId", "specSha256", "frameSetSha256")) {
+            if (!(document.get(key) instanceof String value) || value.isBlank()
+                    || !value.equals(manifest.get(key)) || !value.equals(video.get(key))) return false;
+        }
+        if (!(document.get("profile") instanceof Map<?, ?> profile)
+                || !(video.get("fps") instanceof Map<?, ?> fps) || !fps.equals(manifest.get("fps"))
+                || !Objects.equals(profile.get("fpsNumerator"), fps.get("numerator"))
+                || !Objects.equals(profile.get("fpsDenominator"), fps.get("denominator"))) return false;
+        for (String key : List.of("width", "height", "frameCount")) {
+            if (!(profile.get(key) instanceof Number value)
+                    || !value.equals(manifest.get(key)) || !value.equals(video.get(key))) return false;
+        }
+        return true;
     }
 
     private Map<String, Object> readManifest(String tenantId, String principalId, MediaArtifact manifest) {
@@ -293,7 +312,7 @@ final class MediaDevAnimationRuntime {
                 : MediaDevRequestLedger.fingerprint("media.dev.animation.render.v1", specSha, request.crf(),
                         assetDigests.toString(), request.anchor().artifactId() + "@" + request.anchor().versionId());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs),
+                outputs -> replay(tenantId, principalId, request.requestId(), specSha, outputs),
                 () -> produce(tenantId, principalId, request, parsed, specSha, assets),
                 render -> List.of(
                         new OutputRef("manifest", render.manifest().artifactId(), render.manifest().versionId()),
@@ -301,11 +320,17 @@ final class MediaDevAnimationRuntime {
                 AnimationRequestReusedException::new);
     }
 
-    private Render replay(String tenantId, String principalId, List<OutputRef> outputs) {
-        OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("manifest")).findFirst()
-                .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
+    private Render replay(String tenantId, String principalId, String requestId, String specSha, List<OutputRef> outputs) {
+        if (outputs.size() != 2 || !"manifest".equals(outputs.getFirst().role())
+                || !"video".equals(outputs.get(1).role())) {
+            throw MediaDevRequestLedger.outputUnavailable(LANE);
+        }
+        OutputRef ref = outputs.getFirst();
         return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> MediaDevRequestLedger.matchesOutput(found.manifest(), ref))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.manifest(), ref)
+                        && MediaDevRequestLedger.matchesOutput(found.video(), outputs.get(1))
+                        && requestId.equals(found.manifestDocument().get("requestId"))
+                        && specSha.equals(found.manifestDocument().get("specSha256")))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }
 

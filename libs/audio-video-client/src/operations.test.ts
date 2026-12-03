@@ -4,6 +4,7 @@ import {
   MediaClientError,
   MediaOperationAmbiguousError,
   MediaUploadProgressCallbackError,
+  MediaUploadCheckpointError,
   MediaOperationNotAdmittedError,
   createMediaOperationClient as createConfiguredMediaOperationClient,
   type CanonicalMediaUploadSessionObservation,
@@ -711,6 +712,45 @@ describe("MediaOperationClient", () => {
     await expect(client.getArtifact("artifact-1")).resolves.toMatchObject({ createdAt, expiresAt });
   });
 
+  it.each([
+    { bytesReceived: 2, nextChunkIndex: 0 },
+    { bytesReceived: 0, nextChunkIndex: 1 },
+    { bytesReceived: 1, nextChunkIndex: 2 },
+  ])("rejects an impossible upload checkpoint on read and before a resumed append (%j)", async (progress) => {
+    const session = uploadSession(progress);
+    const fetchImpl = vi.fn(async (): Promise<Response> => jsonResponse(session));
+    const client = createMediaOperationClient({
+      baseUrl: "https://media.example.test", tenantId: "tenant-1", fetchImpl,
+      defaultHeaders: { "X-Principal-Id": "principal-1" },
+    });
+
+    await expect(client.getUploadSession("upload-1")).rejects.toThrow(/checkpoint has inconsistent/u);
+    await expect(client.uploadPart(session, progress.nextChunkIndex, new Blob(["a"])))
+      .rejects.toThrow(/checkpoint has inconsistent/u);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves the upload ID for an unusable begin checkpoint only when the immutable request binds", async () => {
+    const malformed = uploadSession({ bytesReceived: 2, nextChunkIndex: 0 });
+    let response = malformed;
+    const fetchImpl = vi.fn(async (): Promise<Response> => jsonResponse(response));
+    const client = createMediaOperationClient({
+      baseUrl: "https://media.example.test", tenantId: "tenant-1", fetchImpl,
+      defaultHeaders: { "X-Principal-Id": "principal-1" },
+    });
+    const request = { fileName: "source.wav", contentType: "audio/wav", expectedSizeBytes: 3,
+      expectedSha256: "a".repeat(64), classification: "INTERNAL" as const, retention: "PT24H", idempotencyKey: "resume-key" };
+
+    await expect(client.createUploadSession(request)).rejects.toMatchObject({
+      name: "MediaOperationAmbiguousError",
+      cause: expect.objectContaining({ name: "MediaUploadCheckpointError", uploadId: "upload-1" }),
+    });
+    response = { ...malformed, principalId: "unrelated-principal" };
+    const foreign = await client.createUploadSession(request).catch((error: unknown) => error);
+    expect(foreign).toBeInstanceOf(MediaOperationAmbiguousError);
+    expect((foreign as MediaOperationAmbiguousError).cause).not.toBeInstanceOf(MediaUploadCheckpointError);
+  });
+
   it("returns observed terminal status without inferring finality or mutation permission", async () => {
     const fetchImpl = vi.fn(async (): Promise<Response> => jsonResponse(uploadSession({
       bytesReceived: 3, nextChunkIndex: 1, status: "COMPLETED",
@@ -773,7 +813,7 @@ describe("MediaOperationClient", () => {
       idempotencyKey: "upload-ambiguous-1",
     })],
     ["upload completion", "/api/v1/artifacts/uploads/upload-1/complete", (client: ReturnType<typeof createMediaOperationClient>) => client.completeUploadSession(
-      uploadSession({ expectedSizeBytes: 3, bytesReceived: 3 }),
+      uploadSession({ expectedSizeBytes: 3, bytesReceived: 3, nextChunkIndex: 1 }),
     )],
   ] as const)("preserves ambiguous post-dispatch failures for %s", async (_label, expectedPath, invoke) => {
     for (const response of [
@@ -809,7 +849,7 @@ describe("MediaOperationClient", () => {
         idempotencyKey: "upload-denied-1",
       }),
       (client: ReturnType<typeof createMediaOperationClient>) => client.completeUploadSession(
-        uploadSession({ expectedSizeBytes: 3, bytesReceived: 3 }),
+        uploadSession({ expectedSizeBytes: 3, bytesReceived: 3, nextChunkIndex: 1 }),
       ),
     ];
     for (const status of [400, 403]) {
@@ -984,22 +1024,67 @@ describe("MediaOperationClient", () => {
     }) as unknown as typeof fetch;
     const client = createMediaOperationClient({ baseUrl: "https://media.example.test", tenantId: "tenant-1", fetchImpl,
       defaultHeaders: { "X-Principal-Id": "principal-1" } });
-    const session = uploadSession({ expectedSizeBytes: 16, bytesReceived: 16, metadata: { purpose: "transcription" } });
+    const session = uploadSession({ expectedSizeBytes: 16, bytesReceived: 16, nextChunkIndex: 1, metadata: { purpose: "transcription" } });
     await expect(client.completeUploadSession(session)).resolves.toMatchObject({ artifactId: "artifact-1" });
     expect(captured?.url).toBe("https://media.example.test/api/v1/artifacts/uploads/upload-1/complete");
     expect(captured?.init?.method).toBe("POST");
     expect(captured?.init?.body).toBeUndefined();
   });
 
-  it("keeps a completion artifact whose hash or size differs from the supplied session ambiguous", async () => {
-    const fetchImpl = vi.fn(async (): Promise<Response> => jsonResponse(canonicalArtifact({ sizeBytes: 3, sha256: "b".repeat(64) }), 201)) as unknown as typeof fetch;
-    const client = createMediaOperationClient({ baseUrl: "https://media.example.test", tenantId: "tenant-1", fetchImpl,
-      defaultHeaders: { "X-Principal-Id": "principal-1" } });
-    const session = uploadSession({ expectedSizeBytes: 3, bytesReceived: 3, metadata: { purpose: "transcription" } });
+  it.each(["FINALIZING", "COMPLETED"] as const)(
+    "replays exact completion for a fully received %s session",
+    async (status) => {
+      const artifact = canonicalArtifact();
+      const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
+        jsonResponse(artifact, 200));
+      const client = createMediaOperationClient({
+        baseUrl: "https://media.example.test", tenantId: "tenant-1", fetchImpl,
+        defaultHeaders: { "X-Principal-Id": "principal-1" },
+      });
+      const session = uploadSession({
+        status, expectedSizeBytes: 16, bytesReceived: 16, nextChunkIndex: 1,
+        metadata: { purpose: "transcription" },
+      });
+
+      await expect(client.completeUploadSession(session)).resolves.toEqual(artifact);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const [input, init] = fetchImpl.mock.calls[0]!;
+      expect(String(input)).toBe("https://media.example.test/api/v1/artifacts/uploads/upload-1/complete");
+      expect(init?.method).toBe("POST");
+      expect(init?.body).toBeUndefined();
+
+      fetchImpl.mockClear();
+      await expect(client.completeUploadSession({ ...session, bytesReceived: 15 }))
+        .rejects.toThrow(/fully received/u);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["tenant", { tenantId: "other-tenant" }],
+    ["principal", { principalId: "other-principal" }],
+    ["size", { sizeBytes: 17 }],
+    ["SHA-256", { sha256: "b".repeat(64) }],
+    ["file name", { fileName: "other.wav" }],
+    ["content type", { contentType: "audio/ogg" }],
+    ["classification", { classification: "RESTRICTED" }],
+    ["metadata", { metadata: { purpose: "other" } }],
+  ])("keeps replay with mismatched artifact %s ambiguous", async (_field, mismatch) => {
+    const fetchImpl = vi.fn(async (): Promise<Response> => jsonResponse(canonicalArtifact(mismatch), 200));
+    const client = createMediaOperationClient({
+      baseUrl: "https://media.example.test", tenantId: "tenant-1", fetchImpl,
+      defaultHeaders: { "X-Principal-Id": "principal-1" },
+    });
+    const session = uploadSession({
+      status: "COMPLETED", expectedSizeBytes: 16, bytesReceived: 16, nextChunkIndex: 1,
+      metadata: { purpose: "transcription" },
+    });
+
     await expect(client.completeUploadSession(session)).rejects.toMatchObject({
       name: "MediaOperationAmbiguousError",
       path: "/api/v1/artifacts/uploads/upload-1/complete",
     });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it("retains ID-only completion compatibility without claiming upload-payload binding", async () => {

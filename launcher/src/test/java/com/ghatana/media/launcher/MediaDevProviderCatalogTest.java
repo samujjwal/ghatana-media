@@ -27,6 +27,8 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -147,6 +149,95 @@ class MediaDevProviderCatalogTest {
     }
 
     @Test
+    void interruptedWaiterCannotReuseAnExpiredReadySnapshot() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        CountDownLatch refreshStarted = new CountDownLatch(1);
+        CountDownLatch releaseRefresh = new CountDownLatch(1);
+        Probe probe = new Probe() {
+            @Override public LocalProvider provider() { return LocalProvider.WHISPER; }
+            @Override public String kind() { return "FIXTURE"; }
+            @Override public Observation observe() {
+                if (calls.incrementAndGet() == 1) return Observation.of(State.READY, "VERIFIED_AND_PROBED");
+                refreshStarted.countDown();
+                try {
+                    releaseRefresh.await();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                return Observation.of(State.UNAVAILABLE, "FIXTURE_UNAVAILABLE");
+            }
+        };
+
+        var catalog = catalog(List.of(probe), Duration.ZERO, 1, false, Duration.ofSeconds(5));
+        try (var refresher = Executors.newSingleThreadExecutor()) {
+            assertThat(byId(catalog.view()).get("whisper")).containsEntry("state", "READY");
+            Future<Map<String, Object>> refresh = refresher.submit(catalog::view);
+            try {
+                assertThat(refreshStarted.await(2, TimeUnit.SECONDS)).isTrue();
+                CountDownLatch waiterEntered = new CountDownLatch(1);
+                var result = new CompletableFuture<Boolean>();
+                Thread waiter = Thread.startVirtualThread(() -> {
+                    waiterEntered.countDown();
+                    try {
+                        assertThatThrownBy(catalog::view).isInstanceOf(MediaDevProviderCatalog.CatalogBusyException.class);
+                        result.complete(Thread.currentThread().isInterrupted());
+                    } catch (Throwable failure) {
+                        result.completeExceptionally(failure);
+                    }
+                });
+                assertThat(waiterEntered.await(2, TimeUnit.SECONDS)).isTrue();
+                waiter.interrupt();
+                assertThat(result.get(2, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                releaseRefresh.countDown();
+            }
+            assertThat(byId(refresh.get(2, TimeUnit.SECONDS)).get("whisper")).containsEntry("state", "UNAVAILABLE");
+            assertThat(calls).hasValue(2);
+        } finally {
+            catalog.close();
+        }
+    }
+
+    @Test
+    void simultaneousHungProbesShareOneDeadlineAndPreserveCompletedObservations() {
+        CountDownLatch release = new CountDownLatch(1);
+        List<Probe> probes = new ArrayList<>();
+        for (LocalProvider provider : List.of(LocalProvider.WHISPER, LocalProvider.KOKORO,
+                LocalProvider.FLORENCE, LocalProvider.QWEN)) {
+            probes.add(new Probe() {
+                @Override public LocalProvider provider() { return provider; }
+                @Override public String kind() { return "FIXTURE"; }
+                @Override public Observation observe() {
+                    try {
+                        release.await();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return Observation.of(State.UNAVAILABLE, "FIXTURE_RELEASED");
+                }
+            });
+        }
+        probes.add(fixed(LocalProvider.FFMPEG, Observation.of(State.READY, "VERIFIED_AND_PROBED"), new AtomicInteger()));
+
+        var catalog = catalog(probes, Duration.ofSeconds(30), probes.size(), false, Duration.ofMillis(500));
+        try {
+            long started = System.nanoTime();
+            var entries = byId(catalog.view());
+            var elapsed = Duration.ofNanos(System.nanoTime() - started);
+            assertThat(elapsed).as("one 500 ms deadline, with scheduler margin").isLessThan(Duration.ofMillis(1_500));
+            for (LocalProvider provider : List.of(LocalProvider.WHISPER, LocalProvider.KOKORO,
+                    LocalProvider.FLORENCE, LocalProvider.QWEN)) {
+                assertThat(entries.get(provider.label())).containsEntry("state", "UNAVAILABLE")
+                        .containsEntry("reason", "PROBE_TIMEOUT");
+            }
+            assertThat(entries.get("ffmpeg")).containsEntry("state", "READY");
+        } finally {
+            release.countDown();
+            catalog.close();
+        }
+    }
+
+    @Test
     void viewNeverClaimsProductionEligibilityOrExposesPathsAndProductionLikeOmitsDeviceNames() {
         Observation observation = new Observation(State.READY, "VERIFIED_AND_PROBED", "", "model", "rev", "MIT", true,
                 "notice", Map.of("weightsSha256", "a".repeat(64)), java.util.Set.of("en"), java.util.Set.of(),
@@ -225,6 +316,23 @@ class MediaDevProviderCatalogTest {
 
         Files.delete(ffprobe);
         assertThat(probe.observe().reason()).isEqualTo("FFPROBE_BINARY_MISSING");
+    }
+
+    @Test
+    void ffmpegToolchainIsUnavailableWhenBothConfiguredPathsReportTheEncoderIdentity() throws Exception {
+        Path ffmpeg = fakeTool("ffmpeg", "7.0.2", true);
+        Path expectedProbePath = tmp.resolve("ffprobe");
+        Files.copy(ffmpeg, expectedProbePath);
+        var probe = new MediaDevProviderCatalog.FfmpegProbe(Map.of(
+                MediaDevProjectRenderRuntime.FFMPEG_ENV, ffmpeg.toString(),
+                MediaDevProjectRenderRuntime.FFPROBE_ENV, expectedProbePath.toString()));
+
+        Observation misconfigured = probe.observe();
+        assertThat(misconfigured.state()).isEqualTo(State.UNAVAILABLE);
+        assertThat(misconfigured.reason()).isEqualTo("TOOL_OUTPUT_UNRECOGNIZED");
+
+        fakeTool("ffprobe", "7.0.2", false);
+        assertThat(probe.observe().state()).isEqualTo(State.READY);
     }
 
     @Test
@@ -386,6 +494,41 @@ class MediaDevProviderCatalogTest {
         Observation none = new MediaDevProviderCatalog.VisionProbe(LocalProvider.FLORENCE, "VISION", null, false).observe();
         assertThat(none.state()).isEqualTo(State.UNAVAILABLE);
         assertThat(none.reason()).isEqualTo("NOT_CONFIGURED");
+    }
+
+    @Test
+    void kokoroHealthMustVerifyTheExactManifestVoiceInventoryBeforeReadiness() {
+        Set<String> voices = Set.of("af_heart", "am_michael");
+        for (String invalid : List.of(
+                """
+                {"status":"UP","verified":true}
+                """,
+                """
+                {"status":"UP","verified":true,"voices":["af_heart","am_other"]}
+                """,
+                """
+                {"status":"UP","verified":true,"voices":["af_heart","af_heart"]}
+                """,
+                """
+                {"status":"UP","verified":true,"voices":["af_heart",12]}
+                """,
+                """
+                {"status":"UP","verified":false,"voices":["af_heart","am_michael"]}
+                """)) {
+            var identity = new Observation.Builder();
+            identity.voices = voices;
+            Observation observed = MediaDevProviderCatalog.KokoroProbe.observeHealth(identity, invalid, 1);
+            assertThat(observed.state()).isEqualTo(State.NOT_ADMITTED);
+            assertThat(observed.reason()).isEqualTo("WORKER_INVENTORY_NOT_VERIFIED");
+            assertThat(observed.voices()).isEmpty();
+        }
+        var identity = new Observation.Builder();
+        identity.voices = voices;
+        Observation ready = MediaDevProviderCatalog.KokoroProbe.observeHealth(identity, """
+                {"status":"UP","verified":true,"voices":["am_michael","af_heart"]}
+                """, 1);
+        assertThat(ready.state()).isEqualTo(State.READY);
+        assertThat(ready.voices()).isEqualTo(voices);
     }
 
     @Test

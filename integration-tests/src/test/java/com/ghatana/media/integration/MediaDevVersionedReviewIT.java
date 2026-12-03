@@ -120,7 +120,7 @@ class MediaDevVersionedReviewIT {
             assertThat(mp4v1).isNotEqualTo(mp4v2);
             String lineage = "review-lineage-" + run;
             String id1 = upload(port, tenant, uploader, uploaderToken, run + "-v1", "cut-v1.mp4", "video/mp4", mp4v1);
-            String ver1 = "sha256:" + sha256(mp4v1);
+            String ver1 = storedArtifact(POSTGRES, tenant, uploader, id1).versionId();
             JsonNode reg1 = api.post(uploaderToken, "/dev/v1/intakes", Map.of("lineageId", lineage, "artifactId", id1,
                     "artifactVersionId", ver1), 201);
             assertThat(reg1.path("versionNumber").asInt()).isEqualTo(1);
@@ -180,7 +180,7 @@ class MediaDevVersionedReviewIT {
             HttpResponse<byte[]> full = api.bytes(reviewerToken, "/dev/v1/reviews/" + caseId1 + "/content", null);
             assertThat(full.statusCode()).isEqualTo(200);
             assertThat(full.body()).as("the reviewer receives exactly version 1's bytes").isEqualTo(mp4v1);
-            assertThat(full.headers().firstValue("ETag").orElse("")).isEqualTo("\"" + ver1 + "\"");
+            assertThat(full.headers().firstValue("ETag").orElse("")).isEqualTo("\"sha256:" + sha256(mp4v1) + "\"");
             HttpResponse<byte[]> ranged = api.bytes(reviewerToken, "/dev/v1/reviews/" + caseId1 + "/content", "bytes=100-299");
             assertThat(ranged.statusCode()).isEqualTo(206);
             assertThat(ranged.body()).isEqualTo(Arrays.copyOfRange(mp4v1, 100, 300));
@@ -243,7 +243,7 @@ class MediaDevVersionedReviewIT {
 
             // ================= 5. the source is revised: version 2 =================
             String id2 = upload(port, tenant, uploader, uploaderToken, run + "-v2", "cut-v2.mp4", "video/mp4", mp4v2);
-            String ver2 = "sha256:" + sha256(mp4v2);
+            String ver2 = storedArtifact(POSTGRES, tenant, uploader, id2).versionId();
             attestDelivery(api, uploaderToken, confirmerToken, id2, ver2);
             JsonNode reg2 = api.post(uploaderToken, "/dev/v1/intakes", Map.of("lineageId", lineage, "artifactId", id2,
                     "artifactVersionId", ver2), 201);
@@ -346,8 +346,8 @@ class MediaDevVersionedReviewIT {
                 byte[] b = wav(16_000, syntheticClip(16_000, 0.6, 5000 + round));
                 String ida = upload(port, tenant, uploader, uploaderToken, run + "-ra" + round, "race-a.wav", "audio/wav", a);
                 String idb = upload(port, tenant, uploader, uploaderToken, run + "-rb" + round, "race-b.wav", "audio/wav", b);
-                String va = "sha256:" + sha256(a);
-                String vb = "sha256:" + sha256(b);
+                String va = storedArtifact(POSTGRES, tenant, uploader, ida).versionId();
+                String vb = storedArtifact(POSTGRES, tenant, uploader, idb).versionId();
                 api.post(uploaderToken, "/dev/v1/intakes", Map.of("lineageId", raceLineage, "artifactId", ida,
                         "artifactVersionId", va), 201);
                 String raceCase = api.post(uploaderToken, "/dev/v1/reviews", Map.of("subject",
@@ -508,7 +508,7 @@ class MediaDevVersionedReviewIT {
 
             // v1 registered, reviewed and accepted on its exact digest
             String id1 = upload(port, tenant, uploader, uploaderToken, run + "-v1", "cut-v1.mp4", "video/mp4", mp4v1);
-            String ver1 = "sha256:" + sha256(mp4v1);
+            String ver1 = storedArtifact(POSTGRES, tenant, uploader, id1).versionId();
             api.post(uploaderToken, "/dev/v1/intakes", Map.of("lineageId", lineage, "artifactId", id1,
                     "artifactVersionId", ver1), 201);
             attestDelivery(api, uploaderToken, confirmerToken, id1, ver1);
@@ -523,7 +523,7 @@ class MediaDevVersionedReviewIT {
 
             // v2 registered: v1's acceptance is STALE
             String id2 = upload(port, tenant, uploader, uploaderToken, run + "-v2", "cut-v2.mp4", "video/mp4", mp4v2);
-            String ver2 = "sha256:" + sha256(mp4v2);
+            String ver2 = storedArtifact(POSTGRES, tenant, uploader, id2).versionId();
             attestDelivery(api, uploaderToken, confirmerToken, id2, ver2);
             api.post(uploaderToken, "/dev/v1/intakes", Map.of("lineageId", lineage, "artifactId", id2,
                     "artifactVersionId", ver2), 201);

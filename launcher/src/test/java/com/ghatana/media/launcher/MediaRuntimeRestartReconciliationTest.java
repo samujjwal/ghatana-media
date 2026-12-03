@@ -82,6 +82,11 @@ class MediaRuntimeRestartReconciliationTest {
             assertThatThrownBy(() -> initialRuntime.requestJobCancellation(
                     "tenant-a", "principal-a", stale.jobId(), "stale-cancel", 2, "USER_REQUEST"))
                     .isInstanceOf(MediaRuntime.JobCancellationVersionConflictException.class);
+            initialRuntime.reconcileExpiredAttempts();
+            assertThat(jobs.find("tenant-a", cancellable.jobId()).orElseThrow().status())
+                    .isEqualTo(JobStatus.ACCEPTED);
+            assertThat(jobs.find("tenant-a", stale.jobId()).orElseThrow().status())
+                    .isEqualTo(JobStatus.ACCEPTED);
             assertThat(providerCalls).hasValue(0);
         } finally {
             initialRuntime.close();
@@ -90,6 +95,9 @@ class MediaRuntimeRestartReconciliationTest {
         MediaRuntime reopenedRuntime = runtime(root, new LocalMediaRuntimeSupport.FileArtifactStore(root), jobs,
                 new LocalMediaRuntimeSupport.StreamStore(), provider);
         try {
+            ProcessingJob undispatched = jobs.find("tenant-a", stale.jobId()).orElseThrow();
+            assertThat(undispatched.status()).isEqualTo(JobStatus.FAILED);
+            assertThat(undispatched.failureCode()).isEqualTo("RESTART_NOT_DISPATCHED");
             ProcessingJob terminal = jobs.find("tenant-a", cancellable.jobId()).orElseThrow();
             assertThat(terminal.status()).isEqualTo(JobStatus.CANCELLED);
             @SuppressWarnings("unchecked")

@@ -105,7 +105,10 @@ try {
           const original = await route.fetch();
           assert.equal(original.status(), 200);
           const job = await original.json();
-          await route.fulfill({ response: original, json: { ...job, result: { ...job.result, outputSha256: "0".repeat(64) } } });
+          const inconsistent = command.regressFinality
+            ? { ...job, version: job.version + 1, status: "RUNNING", completedAt: null, failureCode: null, result: {} }
+            : { ...job, result: { ...job.result, outputSha256: "0".repeat(64) } };
+          await route.fulfill({ response: original, json: inconsistent });
         });
         try {
           await page.getByRole("button", { name: "Start watching" }).click();

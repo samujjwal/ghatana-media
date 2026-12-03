@@ -93,3 +93,57 @@ test('J20 canonical transcode acceptance requires the typed target and original 
   assert.equal(candidate.directRequestFields, 'ABSENT_OR_EMPTY');
   assert.equal(candidate.runtimeAdmission, 'NOT_ADMITTED');
 });
+
+
+test('J20 draft fixes the private 8 kHz mono FLAC profile without admitting the target', () => {
+  const domain = readYaml('.product-experience/pdp-1-domain-data/domain-objects.yaml');
+  const job = domain.objects.find(({ id }) => id === 'media.domain.processing-job');
+  const boundary = job.reconciliationLedger.transcodeSubmissionBoundary;
+  const draft = boundary.devIdentityPairDraft;
+  assert.match(draft.decisionRef, /#PXD-291$/u);
+  assert.equal(draft.status, 'TECHNICAL_PROPOSAL_ONLY');
+  assert.equal(draft.ownerApproval, 'PENDING');
+  assert.equal(draft.qualificationState, 'NOT_EVALUATED');
+  assert.equal(draft.runtimeAdmission, boundary.runtimeAdmission);
+  assert.equal(draft.runtimeAdmission, 'NOT_ADMITTED');
+  assert.equal(draft.sourceInput.kind, 'accepted-media-artifact');
+  assert.equal(draft.sourceInput.contentType, 'audio/wav');
+  assert.deepEqual(draft.sourceInput.identity, ['trustedTenantId', 'artifactId', 'versionId']);
+  const { profileId, profileVersion, deliveryProfileRef, output } = draft.profile;
+  assert.equal(deliveryProfileRef, `delivery-profile:${profileId}:${profileVersion}`);
+  assert.deepEqual(output, {
+    container: 'flac', codec: 'flac', contentType: 'audio/flac', sampleRateHz: 8000, channels: 1,
+  });
+  assert.equal(draft.destination.classification, 'PRIVATE_MEDIA_IMMUTABLE_ARTIFACT_REGISTRATION');
+  assert.equal(draft.destination.destinationRef, 'delivery-destination:media.dev.private-artifact-registration:1');
+  assert.match(draft.destination.rule, /new opaque\s+artifact version and verified content digest/u);
+  assert.match(draft.destination.rule, /atomic T05 boundary and does not invoke the encoder/u);
+  assert.ok(draft.negativeAcceptanceCases.includes('caller-supplied-storage-locator-or-external-destination'));
+});
+
+
+test('J20 reserves one canonical attempt before activation or a QUEUED observation', () => {
+  const operation = p1.ownerDefinedOperationContracts.records.find(({ id }) => id === 'media.operation.job.submit.v1');
+  const dispatch = operation.dispatchProtocol;
+  const binding = dispatch.typedTranscodePreWorkerBinding;
+  assert.equal(binding.applicability, 'media.operation.capability.media-deliver-transcode at target operation version 1 only');
+  assert.equal(binding.runtimeAdmission, 'NOT_ADMITTED');
+  assert.match(binding.decisionRef, /#PXD-292$/u);
+  assert.match(dispatch.statusBasis, /QUEUED is supported only by the durable Media acceptance/u);
+  assert.deepEqual(binding.acceptanceBoundary.persistTogether, [
+    'logicalJob', 'acceptedRequestSnapshot', 'canonicalRequestFingerprint', 'exactSourceVersionRefs',
+    'immutableProfileIdentityAndConfigurationDigest', 'acceptedResourceBudget', 'acceptanceAuthorityDecisionRefs',
+    'canonicalAttemptId', 'reservedFence', 'dispatchIntentId',
+  ]);
+  assert.match(binding.acceptanceBoundary.persistenceRule, /observed storage key is V016/u);
+  assert.match(binding.acceptanceBoundary.queuedInvariant, /one durable acceptance transaction and no worker lease/u);
+  assert.match(binding.acceptanceBoundary.replay, /reuse its original job, attempt and intent/u);
+  assert.ok(binding.workerActivation.compare.includes('currentExecutionFence'));
+  assert.match(binding.workerActivation.rule, /strictly newer execution fence/u);
+  assert.match(binding.workerActivation.beforeProviderCrossing, /durably record EFFECT_STARTED before any provider call/u);
+  assert.match(binding.workerActivation.beforeProviderCrossing, /Only the winning first marker write permits the crossing/u);
+  assert.match(binding.restart.reserved, /reservation QUEUED/u);
+  assert.match(binding.restart.activeUnmarked, /marker was never committed/u);
+  assert.match(binding.restart.effectPossible, /preserve OUTCOME_UNKNOWN and reconcile the same attempt/u);
+  assert.ok(binding.negativeAcceptanceCases.includes('embedded-acceptance-authority-used-as-current-grant'));
+});

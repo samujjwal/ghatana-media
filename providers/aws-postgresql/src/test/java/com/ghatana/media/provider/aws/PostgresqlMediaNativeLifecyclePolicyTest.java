@@ -15,6 +15,12 @@ import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.security.identity.PrincipalIdentity;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -36,6 +42,25 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
     private static final String TARGET = "media-lifecycle-target";
     private static final Scope SCOPE = new Scope(new AuthenticatedPrincipal(
             TENANT, PRINCIPAL, Instant.parse("2026-11-28T00:00:00Z")));
+
+    @Test
+    void serviceDiscoveryRequiresOneHealthyProvider(@TempDir Path directory) throws Exception {
+        Path registrations = directory.resolve("META-INF/services").resolve(PolicyEngine.class.getName());
+        Files.createDirectories(registrations.getParent());
+        Thread caller = Thread.currentThread();
+        ClassLoader original = caller.getContextClassLoader();
+        try (var installed = new URLClassLoader(new URL[]{directory.toUri().toURL()}, original)) {
+            caller.setContextClassLoader(installed);
+            Files.writeString(registrations, InstalledEngine.class.getName());
+            assertThat(PostgresqlMediaNativeLifecyclePolicy.discoverPolicyEngine()).isInstanceOf(InstalledEngine.class);
+            Files.writeString(registrations, InstalledEngine.class.getName() + "\n" + BrokenEngine.class.getName());
+            assertThat(PostgresqlMediaNativeLifecyclePolicy.discoverPolicyEngine()).isNull();
+            Files.writeString(registrations, BrokenEngine.class.getName());
+            assertThat(PostgresqlMediaNativeLifecyclePolicy.discoverPolicyEngine()).isNull();
+        } finally {
+            caller.setContextClassLoader(original);
+        }
+    }
 
     @Test
     void authoritativeAllowBindsEveryOperationToVerifiedScopeAndExactTarget() {
@@ -177,7 +202,18 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
         };
     }
 
-    private static final class FakePolicyEngine implements PolicyEngine {
+    public static final class InstalledEngine extends FakePolicyEngine {
+        public InstalledEngine() { super(request -> { throw new AssertionError("discovery must not evaluate policies"); }); }
+    }
+
+    public static final class BrokenEngine extends FakePolicyEngine {
+        public BrokenEngine() {
+            super(request -> { throw new AssertionError("discovery must not evaluate policies"); });
+            throw new IllegalStateException("fixture provider could not initialize");
+        }
+    }
+
+    private static class FakePolicyEngine implements PolicyEngine {
         private final Function<PolicyEvaluationRequest, PolicyDecisionRecord> evaluator;
         private FakePolicyEngine(Function<PolicyEvaluationRequest, PolicyDecisionRecord> evaluator) {
             this.evaluator = evaluator;

@@ -104,6 +104,12 @@ class MediaDevVisionOutageClassificationTest {
                     .isInstanceOfSatisfying(SidecarRejectedException.class, e -> {
                         assertThat(e.status()).isEqualTo(500);
                         assertThat(MediaDevVisionRuntime.providerFailure(e)).as("GPU OOM is an outage").isTrue();
+                        assertThat(MediaDevVisionRuntime.sidecarOutage(e, 3, 8))
+                                .isInstanceOfSatisfying(MediaDevVisionTrackingRuntime.VisionOutcomeUnknownException.class,
+                                        unknown -> {
+                                            assertThat(unknown.framesCompleted()).isEqualTo(3);
+                                            assertThat(unknown.framesPlanned()).isEqualTo(8);
+                                        });
                     });
             oom.set(false);
             assertThatThrownBy(() -> client.analyze(IMAGE, List.of("detect"), 16))

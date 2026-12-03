@@ -153,6 +153,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 || !event.eventType().equals("media.stream.opened")
                 || !event.eventVersion().equals(MediaLifecycleEventIntent.EVENT_VERSION)
                 || !event.tenantId().equals(session.tenantId())
+                || (!event.principalRef().isEmpty() && !event.principalRef().equals(session.principalId()))
                 || !event.aggregateType().equals("stream-session")
                 || !event.aggregateId().equals(session.sessionId())
                 || event.aggregateVersion() != session.version()
@@ -271,6 +272,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         tokenHash.getBytes(StandardCharsets.UTF_8))) {
                     throw new SecurityException("Invalid media stream connection token");
                 }
+                requireNoProviderCloseReservation(connection, expected);
                 // The row lock serializes this sample after any competing writer. The SQL
                 // UPDATE also applies PostgreSQL's wall clock after the lock is acquired.
                 Instant now = currentDatabaseTime(connection);
@@ -353,6 +355,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         tokenHash.getBytes(StandardCharsets.UTF_8))) {
                     throw new SecurityException("Invalid media stream connection token");
                 }
+                requireNoProviderCloseReservation(connection, expected);
                 validateLeaseRenewal(currentRow.session(), sequenceStart, persistedLeaseExpiry, now);
                 StreamSession renewedSession = persistedPrecision(new StreamSession(
                         expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
@@ -454,7 +457,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             throw new IllegalArgumentException("Media stream frame sequence is not contiguous");
         }
         String boundedAttemptId = requireAttemptId(attemptId);
-        return updateWithLeaseFence(expected, now -> new StreamSession(
+        return updateLockedSession(expected, true, now -> new StreamSession(
                 expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
                 expected.providerId(), expected.state(), expected.lastSequence(), expected.bufferedBytes(),
                 expected.maximumBufferedBytes(), expected.reconnectCount(), expected.leaseExpiresAt(),
@@ -555,7 +558,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         String nextSourceVersion = committedSourceVersion;
         Long nextSourceCursor = committedSourceCursor;
         SourcePresentationTime nextPresentationTime = committedPresentationTime;
-        return updateWithLeaseFence(expected, now -> new StreamSession(
+        return updateLockedSession(expected, true, now -> new StreamSession(
                 expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
                 expected.providerId(), target, sequence, bufferedBytes, expected.maximumBufferedBytes(),
                 expected.reconnectCount(), expected.leaseExpiresAt(), expected.createdAt(), now,
@@ -575,8 +578,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         if (expected.finality() != StreamFinality.NONE) {
             throw new IllegalStateException("Media stream finality cannot be upgraded or rewritten");
         }
-        Instant now = Instant.now();
-        StreamSession updated = persistedPrecision(new StreamSession(
+        // Terminal observation is valid after expiry, but only for the exact durable reservation.
+        return updateLockedSession(expected, false, now -> new StreamSession(
                 expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
                 expected.providerId(), StreamState.FAILED, expected.lastSequence(), expected.bufferedBytes(),
                 expected.maximumBufferedBytes(), expected.reconnectCount(), expected.leaseExpiresAt(),
@@ -585,8 +588,6 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 StreamFinality.UNKNOWN, expected.inFlightSequence(), expected.inFlightAttemptId(),
                 expected.sourceVersion(), expected.sourceCursor(), expected.sourcePresentationTime(),
                 expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart()));
-        update(expected, updated, null, null);
-        return updated;
     }
 
     @Override
@@ -598,8 +599,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             throw new IllegalStateException(
                     "Invalid Media stream transition " + expected.state() + " -> " + target);
         }
-        Instant now = Instant.now();
-        StreamSession updated = persistedPrecision(new StreamSession(
+        return updateLockedSession(expected, false, now -> new StreamSession(
                 expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
                 expected.providerId(), target, expected.lastSequence(), expected.bufferedBytes(),
                 expected.maximumBufferedBytes(), expected.reconnectCount(), expected.leaseExpiresAt(),
@@ -613,8 +613,76 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 expected.inFlightSequence(), expected.inFlightAttemptId(),
                 expected.sourceVersion(), expected.sourceCursor(), expected.sourcePresentationTime(),
                 expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart()));
-        update(expected, updated, null, null);
-        return updated;
+    }
+
+    @Override
+    public boolean reserveProviderClose(StreamSession expected) {
+        ensureOpen();
+        java.util.Objects.requireNonNull(expected, "expected");
+        try (Connection connection = state.connection()) {
+            boolean originalAutoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                StreamRow current = read(connection, expected.tenantId(), expected.sessionId(), true);
+                if (current == null || !current.session().equals(expected)) {
+                    throw new IllegalStateException("Media stream session version or ownership changed");
+                }
+                if (!allowed(expected.state(), StreamState.CLOSED) || hasProviderCloseReservation(connection, expected)) {
+                    connection.commit();
+                    return false;
+                }
+                try (PreparedStatement insert = connection.prepareStatement("""
+                        INSERT INTO media_stream_provider_close_reservations
+                            (tenant_id,session_id,reserved_session_version,reserved_at) VALUES (?,?,?,?)
+                        """)) {
+                    insert.setString(1, expected.tenantId());
+                    insert.setString(2, expected.sessionId());
+                    insert.setLong(3, expected.version());
+                    insert.setLong(4, currentDatabaseTime(connection).toEpochMilli());
+                    if (insert.executeUpdate() != 1) throw new SQLException("Media stream close reservation was not stored");
+                }
+                connection.commit();
+                return true;
+            } catch (SQLException | RuntimeException failure) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+                throw failure;
+            } finally {
+                connection.setAutoCommit(originalAutoCommit);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("reserve Media stream provider close", failure);
+        }
+    }
+
+    private static final String NO_PROVIDER_CLOSE_RESERVED = """
+            NOT EXISTS (SELECT 1 FROM media_stream_provider_close_reservations close_reservation
+                        WHERE close_reservation.tenant_id=media_stream_sessions.tenant_id
+                          AND close_reservation.session_id=media_stream_sessions.session_id)
+            """;
+
+    private static void requireNoProviderCloseReservation(Connection connection, StreamSession session)
+            throws SQLException {
+        if (hasProviderCloseReservation(connection, session)) {
+            throw new com.ghatana.media.runtime.MediaStreamOutcomeUnknownException(
+                    "Media stream provider close outcome is unknown", null);
+        }
+    }
+
+    private static boolean hasProviderCloseReservation(Connection connection, StreamSession session)
+            throws SQLException {
+        try (PreparedStatement query = connection.prepareStatement("""
+                SELECT 1 FROM media_stream_provider_close_reservations WHERE tenant_id=? AND session_id=?
+                """)) {
+            query.setString(1, session.tenantId());
+            query.setString(2, session.sessionId());
+            try (ResultSet rows = query.executeQuery()) {
+                return rows.next();
+            }
+        }
     }
 
     @Override
@@ -715,31 +783,9 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         if (closed.compareAndSet(false, true)) state.release();
     }
 
-    private void update(
-            StreamSession expected,
-            StreamSession updated,
-            String extraPredicate,
-            SqlBinder extraBinder) {
-        update(expected, updated, extraPredicate, extraBinder, false, null);
-    }
-
-    private void update(
-            StreamSession expected,
-            StreamSession updated,
-            String extraPredicate,
-            SqlBinder extraBinder,
-            boolean databaseClockLeaseFence,
-            Instant applicationClockFallback) {
-        try (Connection connection = state.connection()) {
-            update(connection, expected, updated, extraPredicate, extraBinder,
-                    databaseClockLeaseFence, applicationClockFallback);
-        } catch (SQLException failure) {
-            throw databaseFailure("prepare Media stream session update", failure);
-        }
-    }
-
-    /** Locks and revalidates the session lease before reserving or acknowledging a frame. */
-    private StreamSession updateWithLeaseFence(StreamSession expected, Function<Instant, StreamSession> mutation) {
+    /** Compare the full durable snapshot under its row lock, including the lease when required. */
+    private StreamSession updateLockedSession(StreamSession expected, boolean requireLiveLease,
+                                            Function<Instant, StreamSession> mutation) {
         try (Connection connection = state.connection()) {
             boolean originalAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
@@ -749,11 +795,13 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 if (row == null || !row.session().equals(expected)) {
                     throw new IllegalStateException("Media stream session version or ownership changed");
                 }
-                if (row.session().leaseExpiresAt() == null || !row.session().leaseExpiresAt().isAfter(now)) {
+                if (requireLiveLease
+                        && (row.session().leaseExpiresAt() == null || !row.session().leaseExpiresAt().isAfter(now))) {
                     throw new IllegalStateException("Media stream connection lease is absent or expired");
                 }
                 StreamSession updated = mutation.apply(now);
-                update(connection, expected, updated, null, null, true, now);
+                update(connection, expected, updated, requireLiveLease ? NO_PROVIDER_CLOSE_RESERVED : null,
+                        null, requireLiveLease, now);
                 connection.commit();
                 return updated;
             } catch (SQLException | RuntimeException failure) {

@@ -52,6 +52,27 @@ public final class MediaArtifactVersionLedgerContracts {
         public LineageOwnershipException() { super("lineage is not available to this principal", null, false, false); }
     }
 
+    /** The version and exact immutable parent observed by a caller before preparing its next edition. */
+    public record ExpectedHead(int versionNumber, String artifactVersionId) {
+        public ExpectedHead {
+            if (versionNumber < 0 || (versionNumber == 0) != (artifactVersionId == null)) {
+                throw new IllegalArgumentException("expected lineage head must have an exact version or be absent");
+            }
+            if (artifactVersionId != null) requireStoredVersionId(artifactVersionId);
+        }
+    }
+
+    public static final class StaleHeadException extends RuntimeException {
+        private final int currentVersionNumber;
+
+        public StaleHeadException(int currentVersionNumber) {
+            super("artifact version lineage head changed");
+            this.currentVersionNumber = currentVersionNumber;
+        }
+
+        public int currentVersionNumber() { return currentVersionNumber; }
+    }
+
     /**
      * A registered version that an erasure removed from its lineage. Versions are append-only, so the only way a version
      * leaves a lineage is erasure; this record is the durable audit of that removal.
@@ -81,6 +102,13 @@ public final class MediaArtifactVersionLedgerContracts {
          */
         Registration register(String tenantId, String principalId, String lineageId, String artifactId,
                               String artifactVersionId, String contentSha256, long sizeBytes, String probeJson);
+
+        /** Appends only against the exact expected head. An already committed exact child can replay. */
+        default Registration registerAtHead(String tenantId, String principalId, String lineageId, String artifactId,
+                                            String artifactVersionId, String contentSha256, long sizeBytes,
+                                            String probeJson, ExpectedHead expectedHead) {
+            throw new UnsupportedOperationException("exact head registration is unavailable");
+        }
 
         /** All versions in ascending order; empty when the lineage does not exist or belongs to another principal. */
         List<Version> versions(String tenantId, String principalId, String lineageId);

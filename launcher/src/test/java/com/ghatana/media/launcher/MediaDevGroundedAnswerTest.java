@@ -333,6 +333,22 @@ class MediaDevGroundedAnswerTest {
             assertThat(revoked.statusCode()).isEqualTo(403);
             assertThat(new String(revoked.body())).contains("RIGHTS_REVOKED");
             assertThat(f.children.answerCalls.get()).isEqualTo(answers);
+
+            f.verdict.set(Verdict.ADMITTED);
+            MediaArtifact registered = f.runtime.artifact(TENANT, PRINCIPAL, outputId).orElseThrow();
+            var reboundLineage = new java.util.LinkedHashMap<>(registered.metadata());
+            reboundLineage.put("sourceClockId", "another-source-clock");
+            var rebound = new MediaArtifact(registered.tenantId(), registered.principalId(), registered.artifactId(),
+                    registered.versionId(), registered.fileName(), registered.contentType(), registered.sizeBytes(),
+                    registered.sha256(), registered.objectReference(), registered.classification(), registered.createdAt(),
+                    registered.expiresAt(), reboundLineage);
+            org.mockito.Mockito.doReturn(java.util.Optional.of(rebound)).when(f.store).artifact(TENANT, outputId);
+            assertThat(f.get("/dev/v1/grounded-answers/" + outputId, PRINCIPAL).statusCode()).isEqualTo(404);
+            var reboundReplay = f.ask("replay-1", false);
+            assertThat(reboundReplay.statusCode()).isEqualTo(409);
+            assertThat(new String(reboundReplay.body(), StandardCharsets.UTF_8)).contains("REQUEST_OUTPUT_UNAVAILABLE");
+            assertThat(f.children.answerCalls.get()).isEqualTo(answers);
+            assertThat(f.registrations.get()).isEqualTo(1);
         } finally {
             f.close();
         }
@@ -650,6 +666,7 @@ class MediaDevGroundedAnswerTest {
 
     private static final class Fixture {
         final MediaRuntime runtime;
+        final LocalMediaRuntimeSupport.FileArtifactStore store;
         final HttpServer server;
         final FixtureChildren children = new FixtureChildren();
         final AtomicReference<Verdict> verdict;
@@ -663,9 +680,10 @@ class MediaDevGroundedAnswerTest {
 
         Fixture(Verdict initial) throws Exception {
             Path root = Files.createTempDirectory("media-dev-grounded-");
+            store = org.mockito.Mockito.spy(new LocalMediaRuntimeSupport.FileArtifactStore(root));
             runtime = new MediaRuntime(new MediaRuntimeConfig(true, "dev", 8093, 8_388_608, 1_048_576, 8_388_608,
                     Duration.ofSeconds(2), 2, "", "", true, false, root),
-                    new LocalMediaRuntimeSupport.FileArtifactStore(root), new LocalMediaRuntimeSupport.JobStore(false),
+                    store, new LocalMediaRuntimeSupport.JobStore(false),
                     new LocalMediaRuntimeSupport.StreamStore(), null,
                     List.of(new NoEffectProvider()), List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
             verdict = new AtomicReference<>(initial);

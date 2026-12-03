@@ -73,7 +73,7 @@ class MediaHttpUploadJourneyTest {
             UploadRequest request = new UploadRequest(TENANT, PRINCIPAL, "source.wav", "audio/wav",
                     complete.length, sha256(complete), "INTERNAL", Duration.ofMinutes(10), Map.of());
             HttpResponse<String> created = send(firstBase, "POST", "/api/v1/artifacts/uploads",
-                    JSON.writeValueAsBytes(request), PRINCIPAL, PERMISSIONS, "application/json", "upload-key-1");
+                    uploadBody(request), PRINCIPAL, PERMISSIONS, "application/json", "upload-key-1");
             assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
             String uploadId = JSON.readTree(created.body()).path("uploadId").asString();
             assertThat(uploadId).isNotBlank();
@@ -236,7 +236,7 @@ class MediaHttpUploadJourneyTest {
             UploadRequest request = new UploadRequest(TENANT, PRINCIPAL, "source.wav", "audio/wav",
                     content.length, sha256(content), "INTERNAL", Duration.ofMinutes(10), Map.of());
             HttpResponse<String> unsupportedQuery = send(base(server), "POST",
-                    "/api/v1/artifacts/uploads?cursor=x", JSON.writeValueAsBytes(request),
+                    "/api/v1/artifacts/uploads?cursor=x", uploadBody(request),
                     PRINCIPAL, PERMISSIONS, "application/json", "upload-key-query");
             assertThat(unsupportedQuery.statusCode()).as(unsupportedQuery.body()).isEqualTo(400);
             assertThat(unsupportedQuery.body()).contains("INVALID_REQUEST");
@@ -251,7 +251,7 @@ class MediaHttpUploadJourneyTest {
                     .header("Content-Type", "application/json")
                     .header("Idempotency-Key", "upload-key-first")
                     .header("Idempotency-Key", "upload-key-second")
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(request)))
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(uploadBody(request)))
                     .build();
 
             HttpResponse<String> response = HttpClient.newHttpClient().send(
@@ -263,7 +263,7 @@ class MediaHttpUploadJourneyTest {
             }
 
             HttpResponse<String> singleKey = send(base(server), "POST", "/api/v1/artifacts/uploads",
-                    JSON.writeValueAsBytes(request), PRINCIPAL, PERMISSIONS, "application/json", "upload-key-first");
+                    uploadBody(request), PRINCIPAL, PERMISSIONS, "application/json", "upload-key-first");
             assertThat(singleKey.statusCode()).as(singleKey.body()).isEqualTo(201);
         } finally {
             if (server != null) server.stop(0);
@@ -284,7 +284,7 @@ class MediaHttpUploadJourneyTest {
             byte[] content = "valid-upload".getBytes(StandardCharsets.UTF_8);
             UploadRequest request = new UploadRequest(TENANT, PRINCIPAL, "source.wav", "audio/wav",
                     content.length, sha256(content), "INTERNAL", Duration.ofMinutes(10), Map.of());
-            byte[] body = JSON.writeValueAsBytes(request);
+            byte[] body = uploadBody(request);
 
             HttpResponse<String> atMaximum = send(base(server), "POST", "/api/v1/artifacts/uploads",
                     body, PRINCIPAL, PERMISSIONS, "application/json", "k".repeat(255));
@@ -307,25 +307,35 @@ class MediaHttpUploadJourneyTest {
     }
 
     @Test
-    void duplicateJsonPropertiesAreRejectedBeforeUploadCreation() throws Exception {
+    void malformedJsonPropertiesAreRejectedBeforeUploadCreation() throws Exception {
         Path root = Files.createTempDirectory("media-http-upload-duplicate-json-");
         MediaRuntime runtime = runtime(root);
         HttpServer server = null;
         try {
             server = server(runtime);
-            String body = "{\"tenantId\":\"other-tenant\",\"tenantId\":\"" + TENANT
-                    + "\",\"principalId\":\"" + PRINCIPAL
+            String body = "{\"tenantId\":\"" + TENANT + "\",\"principalId\":\"" + PRINCIPAL
                     + "\",\"fileName\":\"source.wav\",\"contentType\":\"audio/wav\","
                     + "\"expectedSizeBytes\":1,\"expectedSha256\":\""
                     + sha256("x".getBytes(StandardCharsets.UTF_8))
                     + "\",\"classification\":\"INTERNAL\",\"retention\":\"PT10M\",\"metadata\":{}}";
-
-            HttpResponse<String> response = send(base(server), "POST", "/api/v1/artifacts/uploads",
-                    body.getBytes(StandardCharsets.UTF_8), PRINCIPAL, PERMISSIONS, "application/json",
-                    "duplicate-json-key");
-
-            assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
-            assertThat(response.body()).contains("INVALID_REQUEST");
+            Map<String, Integer> oversizedMetadata = new java.util.LinkedHashMap<>();
+            for (int index = 0; index < 65; index++) oversizedMetadata.put(Integer.toString(index), index);
+            for (String invalid : java.util.List.of(
+                    body.replace("{\"tenantId\"", "{\"tenantId\":\"other-tenant\",\"tenantId\""),
+                    body.replace("\"expectedSizeBytes\":1", "\"expectedSizeBytes\":\"1\""),
+                    body.replace("\"expectedSizeBytes\":1", "\"expectedSizeBytes\":1.000000000000001"),
+                    body.replace("\"fileName\":\"source.wav\"", "\"fileName\":true"),
+                    body.replace("\"retention\":\"PT10M\"", "\"retention\":600"),
+                    body.replace("\"metadata\":{}", "\"metadata\":null"),
+                    body.replace("\"metadata\":{}", "\"metadata\":" + JSON.writeValueAsString(oversizedMetadata)),
+                    body.replace(",\"metadata\":{}", ""),
+                    body.replace("\"metadata\":{}", "\"metadata\":{},\"absoluteExpiresAt\":\"2030-01-01T00:00:00Z\""))) {
+                HttpResponse<String> response = send(base(server), "POST", "/api/v1/artifacts/uploads",
+                        invalid.getBytes(StandardCharsets.UTF_8), PRINCIPAL, PERMISSIONS, "application/json",
+                        "invalid-upload-json");
+                assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
+                assertThat(response.body()).contains("INVALID_REQUEST");
+            }
             try (var uploadFiles = Files.list(root.resolve("uploads"))) {
                 assertThat(uploadFiles.count()).isZero();
             }
@@ -336,6 +346,15 @@ class MediaHttpUploadJourneyTest {
                 for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
         }
+    }
+
+    private static byte[] uploadBody(UploadRequest request) {
+        return JSON.writeValueAsBytes(Map.of(
+                "tenantId", request.tenantId(), "principalId", request.principalId(),
+                "fileName", request.fileName(), "contentType", request.contentType(),
+                "expectedSizeBytes", request.expectedSizeBytes(), "expectedSha256", request.expectedSha256(),
+                "classification", request.classification(), "retention", request.retention().toString(),
+                "metadata", request.metadata()));
     }
 
     private static MediaRuntime runtime(Path root) {

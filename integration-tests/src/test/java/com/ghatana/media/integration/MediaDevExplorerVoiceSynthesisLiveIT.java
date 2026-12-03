@@ -13,9 +13,14 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -111,12 +116,34 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
             assertThat(event.path("event").asString()).isEqualTo("synthesized");
             assertThat(event.path("playbackSeconds").asDouble()).as("the browser audio element advanced").isGreaterThan(0.2);
 
-            // Every clip the UI synthesized decodes independently as real speech.
+            stopLauncher(launcher);
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            token = issueDevToken(tenant, principal);
+            HttpClient readback = HttpClient.newHttpClient();
+
+            // Every exact clip from the UI is downloadable and independently decodes after restart.
             String projectId = event.path("projectId").asString();
             JsonNode clips = event.path("clips");
             assertThat(clips).hasSize(2);
             for (JsonNode clip : clips) {
-                byte[] wav = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, clip.path("artifactId").asString()));
+                String artifactId = clip.path("artifactId").asString();
+                String version = clip.path("artifactVersionId").asString();
+                String digest = clip.path("sha256").asString();
+                StoredArtifact stored = storedArtifact(POSTGRES, tenant, principal, artifactId);
+                assertThat(stored.versionId()).isEqualTo(version);
+                HttpRequest content = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                                + "/dev/v1/artifacts/" + artifactId + "/content?versionId=" + version))
+                        .header("Authorization", "Bearer " + token)
+                        .header("X-Tenant-Id", tenant)
+                        .header("If-Match", "sha256:" + digest)
+                        .timeout(Duration.ofSeconds(20))
+                        .GET().build();
+                HttpResponse<byte[]> downloaded = readback.send(content, HttpResponse.BodyHandlers.ofByteArray());
+                assertThat(downloaded.statusCode()).isEqualTo(200);
+                assertThat(downloaded.headers().firstValue("Content-Type")).contains("audio/wav");
+                byte[] wav = downloaded.body();
+                assertThat(wav).isEqualTo(s3Bytes(LOCALSTACK, bucket, stored));
                 assertThat(sha256(wav)).isEqualTo(clip.path("sha256").asString());
                 JsonNode probe = probe(wav, "wav");
                 JsonNode audio = stream(probe, "audio");

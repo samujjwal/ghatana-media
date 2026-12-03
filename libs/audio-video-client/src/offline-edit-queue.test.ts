@@ -582,6 +582,27 @@ describe("OfflineEditQueue", () => {
     expect(adapterCalls).toBe(0);
   });
 
+  it("does not replace an unknown dispatch fence mislabeled as a conflict in storage", async () => {
+    const { queue, store } = await createQueue();
+    await queue.enqueue(edit);
+    await replayAfterExplicitReview(queue, scope, {
+      reauthorize: async () => ({ authorized: true }),
+      readCurrentVersion: async () => "v7",
+      apply: async () => ({ outcome: "OUTCOME_UNKNOWN" }),
+    });
+    const fenced = store.records.get(edit.editId)!;
+    expect(fenced.state).toBe("OUTCOME_UNKNOWN");
+    const mislabeled = { ...fenced, state: "CONFLICT" as const };
+    store.records.set(edit.editId, mislabeled);
+
+    await expect(queue.resolveConflict({ ...edit, expectedVersion: "v8", idempotencyKey: "rebased" }))
+      .rejects.toMatchObject({ code: "STORE_RECORD_INVALID" });
+    expect(store.records.get(edit.editId)).toBe(mislabeled);
+
+    store.records.set(edit.editId, fenced);
+    expect((await queue.readEdits(scope))[0]).toMatchObject({ edit, state: "OUTCOME_UNKNOWN" });
+  });
+
   it("migrates legacy v1 rows to an authenticated unknown fence before replay adapter reads", async () => {
     const { queue, store, key } = await createQueue();
     await queue.enqueue(edit);
@@ -871,6 +892,28 @@ describe("OfflineEditQueue", () => {
     expect(receiptReads).toBe(1);
     expect(store.records.get(edit.editId)?.state).toBe("APPLIED");
     expect(await queue.readEdits(scope)).toMatchObject([{ edit, state: "APPLIED" }]);
+  });
+
+  it("keeps a conflict that also claims an applied receipt unknown and prevents rebasing", async () => {
+    const { queue } = await createQueue();
+    await queue.enqueue(edit);
+    let dispatches = 0;
+    const adapter: OfflineEditReplayAdapter<typeof edit.payload, string> = {
+      reauthorize: async () => ({ authorized: true }),
+      readCurrentVersion: async () => edit.expectedVersion,
+      apply: async () => {
+        dispatches++;
+        return { outcome: "CONFLICT", receipt: "unexpected-application-receipt" };
+      },
+    };
+
+    await expect(replayAfterExplicitReview(queue, scope, adapter))
+      .resolves.toEqual([{ editId: edit.editId, state: "OUTCOME_UNKNOWN" }]);
+    await expect(queue.resolveConflict({ ...edit, idempotencyKey: "rebased-key", expectedVersion: "v8" }))
+      .rejects.toThrow(/requires a conflicted edit/u);
+    await expect(replayAfterExplicitReview(queue, scope, adapter)).resolves.toEqual([]);
+    expect(dispatches).toBe(1);
+    expect(await queue.readEdits(scope)).toMatchObject([{ edit, state: "OUTCOME_UNKNOWN" }]);
   });
 
   it("keeps malformed version and apply observations out of conflict or success states", async () => {

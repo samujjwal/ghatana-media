@@ -1,5 +1,6 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.runtime.MediaErasureContracts.SpeechSpoolRef;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -7,6 +8,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -96,29 +98,30 @@ final class MediaDevSpeechSpool {
         }
     }
 
-    /**
-     * Removes every cached synthesis whose audio has one of the given SHA-256 digests (content-addressed, so a
-     * request id is not needed) together with its lineage json, including an orphaned audio file left by a crash
-     * between the two writes. Returns the digests of the audio removed; never reads content into the result.
-     */
-    List<String> eraseByDigests(java.util.Set<String> digests) {
-        List<String> removed = new ArrayList<>();
-        if (digests.isEmpty() || !Files.isDirectory(directory)) return removed;
-        try (Stream<Path> files = Files.list(directory)) {
-            for (Path wav : files.filter(path -> path.getFileName().toString().endsWith(".wav")).toList()) {
-                String digest;
-                try { digest = MediaDevProjectRenderRuntime.sha256Hex(Files.readAllBytes(wav)); }
-                catch (IOException unreadable) { continue; }
-                if (!digests.contains(digest)) continue;
-                String name = wav.getFileName().toString();
-                Files.deleteIfExists(directory.resolve(name.substring(0, name.length() - ".wav".length()) + ".json"));
-                Files.deleteIfExists(wav);
-                removed.add(digest);
+    static String ownerRequestKey(String tenantId, String principalId, String requestId) {
+        return MediaDevProjectRenderRuntime.sha256Hex(
+                (tenantId + "\u0000" + principalId + "\u0000" + requestId).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Erases only the registered synthesis request's copy, including an orphan at that exact key. */
+    Optional<String> eraseExact(String tenantId, SpeechSpoolRef ref) {
+        String key = ownerRequestKey(tenantId, ref.principalId(), ref.requestId());
+        Path wav = directory.resolve(key + ".wav");
+        Path lineage = directory.resolve(key + ".json");
+        try {
+            String removed = null;
+            if (!Files.notExists(wav, LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.isRegularFile(wav, LinkOption.NOFOLLOW_LINKS)
+                        || !ref.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(Files.readAllBytes(wav)))) {
+                    throw new IllegalStateException("speech spool copy does not match the erased output");
+                }
+                if (Files.deleteIfExists(wav)) removed = ref.sha256();
             }
+            Files.deleteIfExists(lineage);
+            return Optional.ofNullable(removed);
         } catch (IOException failure) {
-            throw new IllegalStateException("speech spool could not be erased", failure);
+            throw new IllegalStateException("speech spool copy could not be erased", failure);
         }
-        return removed;
     }
 
     private void evict() {

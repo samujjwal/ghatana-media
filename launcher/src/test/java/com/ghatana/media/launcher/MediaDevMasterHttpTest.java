@@ -283,6 +283,65 @@ class MediaDevMasterHttpTest {
     }
 
     @Test
+    void masterReopenRefusesReportOutputOrMetadataThatContradictsItsRegisteredSiblings() throws Exception {
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            Map<String, Object> tone = stem(base, "exact-reopen", tone(440.0, 1_000));
+            HttpResponse<String> created = send(base, "POST", MASTERS, masterBody("exact-reopen",
+                    List.of(placement(tone, 0, 0, 0, 0, 0)), null, -16.0, -1.0), OWNER, PERMISSIONS);
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            Map<String, Object> view = read(created.body());
+            String masterId = (String) view.get("masterId");
+            MediaArtifact exactReport = runtime.artifact(TENANT, OWNER, masterId).orElseThrow();
+            assertThat(send(base, "GET", MASTERS + "/" + masterId, null, OWNER, PERMISSIONS).statusCode()).isEqualTo(200);
+
+            Map<String, Object> report = new LinkedHashMap<>(object(view.get("report")));
+            Map<String, Object> outputs = new LinkedHashMap<>(object(report.get("outputs")));
+            Map<String, Object> wrongWav = new LinkedHashMap<>(object(outputs.get("wav")));
+            wrongWav.put("sha256", "0".repeat(64));
+            outputs.put("wav", wrongWav);
+            report.put("outputs", outputs);
+            MediaArtifact forgedDocument = upload(runtime, "wrong-master-document.json", "application/json",
+                    JSON.writeValueAsBytes(report), exactReport.metadata());
+            HttpResponse<String> refusedDocument = send(base, "GET", MASTERS + "/" + forgedDocument.artifactId(),
+                    null, OWNER, PERMISSIONS);
+            assertThat(refusedDocument.statusCode()).as(refusedDocument.body()).isEqualTo(404);
+
+            Map<String, Object> metadata = new LinkedHashMap<>(exactReport.metadata());
+            Map<String, Object> siblings = new LinkedHashMap<>(object(metadata.get("siblings")));
+            var wrongFlac = new LinkedHashMap<>(object(siblings.get("flac")));
+            wrongFlac.put("sha256", "0".repeat(64));
+            siblings.put("flac", wrongFlac);
+            metadata.put("siblings", siblings);
+            report = new LinkedHashMap<>(object(view.get("report")));
+            report.put("claims", "Distinct document bytes for this fixture");
+            MediaArtifact forgedMetadata = upload(runtime, "wrong-master-metadata.json", "application/json",
+                    JSON.writeValueAsBytes(report), metadata);
+            HttpResponse<String> refusedMetadata = send(base, "GET", MASTERS + "/" + forgedMetadata.artifactId(),
+                    null, OWNER, PERMISSIONS);
+            assertThat(refusedMetadata.statusCode()).as(refusedMetadata.body()).isEqualTo(404);
+
+            // Matching output IDs and copied metadata do not authorize different measured loudness.
+            report = new LinkedHashMap<>(object(view.get("report")));
+            Map<String, Object> alteredMeasurement = new LinkedHashMap<>(object(report.get("measurement")));
+            alteredMeasurement.put("integratedLufs", -3.0);
+            report.put("measurement", alteredMeasurement);
+            metadata = new LinkedHashMap<>(exactReport.metadata());
+            metadata.put("measurement", alteredMeasurement);
+            MediaArtifact forgedMeasurement = upload(runtime, "wrong-master-measurement.json", "application/json",
+                    JSON.writeValueAsBytes(report), metadata);
+            HttpResponse<String> refusedMeasurement = send(base, "GET", MASTERS + "/" + forgedMeasurement.artifactId(),
+                    null, OWNER, PERMISSIONS);
+            assertThat(refusedMeasurement.statusCode()).as(refusedMeasurement.body()).isEqualTo(404);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
     void monoStereoPanAndExactGainAreHandledSampleForSample() throws Exception {
         MediaRuntime runtime = runtime();
         HttpServer server = server(runtime);

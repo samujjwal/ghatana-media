@@ -148,10 +148,12 @@ export function parseMasterView(response: DevMasterHostResponse, expected?: Mast
   const report = body.report;
   const number = (value: unknown): number => finite(value) ?? bad();
   const target = isRecord(report.target) ? report.target : bad();
+  const reportedTarget = { integratedLufs: number(target.integratedLufs), truePeakDbtp: number(target.truePeakDbtp) };
   const m = isRecord(report.measurement) ? report.measurement : bad();
   const limiter = isRecord(m.limiter) ? m.limiter : bad();
   const mix = isRecord(m.mix) ? m.mix : bad();
   const format = isRecord(report.format) ? report.format : bad();
+  const frames = number(format.frames);
   const outputs = isRecord(report.outputs) ? report.outputs : bad();
   const flac = isRecord(outputs.flac) ? outputs.flac : bad();
   const wavArtifact = parseArtifact(body.wav) ?? bad();
@@ -179,10 +181,16 @@ export function parseMasterView(response: DevMasterHostResponse, expected?: Mast
   }))) {
     throw new DevMasterHostError("MASTER_OUTCOME_UNKNOWN", response.status, "The reported stem versions or placements differ from the submitted mix.");
   }
+  if (expected && (reportedTarget.integratedLufs !== expected.target.integratedLufs
+    || reportedTarget.truePeakDbtp !== expected.target.truePeakDbtp
+    || (expected.durationFrames !== undefined && frames !== expected.durationFrames))) {
+    throw new DevMasterHostError("MASTER_OUTCOME_UNKNOWN", response.status,
+      "The reported mastering target or exact duration differs from the submitted mix.");
+  }
   return {
     masterId, wav: wavArtifact, flac: flacArtifact,
-    reportArtifact, frames: number(format.frames), durationSeconds: number(format.durationSeconds),
-    target: { integratedLufs: number(target.integratedLufs), truePeakDbtp: number(target.truePeakDbtp) },
+    reportArtifact, frames, durationSeconds: number(format.durationSeconds),
+    target: reportedTarget,
     measurement: {
       integratedLufs: number(m.integratedLufs), truePeakDbtp: number(m.truePeakDbtp), samplePeakDbfs: number(m.samplePeakDbfs),
       clippedSamples: number(m.clippedSamples), preLimiterGainDb: number(m.preLimiterGainDb), maxGainReductionDb: number(limiter.maxGainReductionDb),

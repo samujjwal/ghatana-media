@@ -99,8 +99,21 @@ class MediaDevExplorerDeliveryLiveIT {
                 readBrowserEvent(browser, output, "duplicate", log);
                 assertThat(receiver.putRequests()).isEqualTo(puts);
                 assertThat(rig.ledgerRows(req1)).isEqualTo(1);
-                receiver.revokeCredential();
+                String receipt = rig.read(req1).path("destinationReceiptRef").asString();
+                rig.restart();
                 gate(input, "verified-duplicate");
+
+                JsonNode reopened = readBrowserEvent(browser, output, "reopened", log);
+                byte[] destinationBytes = receiver.storedBytes(rig.objectKey(req1));
+                assertThat(destinationBytes).isEqualTo(artifact.bytes());
+                String digest = java.util.HexFormat.of().formatHex(
+                        java.security.MessageDigest.getInstance("SHA-256").digest(destinationBytes));
+                assertThat(reopened.path("digest").asString()).isEqualTo("sha256:" + digest);
+                assertThat(reopened.path("receipt").asString()).isEqualTo(receipt);
+                assertThat(receiver.putRequests()).isEqualTo(puts);
+                assertThat(rig.ledgerRows(req1)).isEqualTo(1);
+                receiver.revokeCredential();
+                gate(input, "verified-reopened");
 
                 // 4. Credential revoked before transfer.
                 readBrowserEvent(browser, output, "revoked", log);

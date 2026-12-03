@@ -16371,6 +16371,76 @@ ownerDefinedOperationContracts:
       guardSemantics: *a81_scope_1_scope_1_scope_1_scope_1_scope_1
       recoverySemantics: retain-the-exact-context-and-request-identity;
         reconcile-unknown-effects-before-retry; never-substitute-a-newer-version
+      projectBackedOutputReviewBinding:
+        decisionRef: .product-experience/decision-log.md#PXD-290
+        applicability: J-21 decision append for an exact registered render output with owner-proven project-backed lineage
+        runtimeAdmission: NOT_ADMITTED
+        lineageAuthority:
+          renderOutcomeRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.render-outcome
+          jobPlanLinkRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/relationshipBindings/@id=media.identity-link.job-plan
+          qualifiedPlanBindingRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding
+          projectHeadRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.project-revision/timelineSnapshotBinding
+          exactOutputTuple: [tenantId, artifactId, versionId]
+          exactPlanTuple: [planId, fingerprint]
+          exactProducingRevisionTuple: [tenantId, projectId, revisionId]
+          rule: >-
+            The review owner resolves the owner-issued case and checks that its exact target and subject equal the
+            registered output tuple. The RenderOutcome must associate that exact output with a single producing job.
+            Follow the producing job's immutable accepted plan reference and the plan owner's exact project-backed
+            revision binding. The producing revision is fixed for the output, including on retry. Neither an asset
+            reference, caller-supplied lineage, a source artifact, nor the current project head establishes production lineage.
+        reviewerAuthority:
+          decisionRef: .product-experience/decision-log.md#PXD-290
+          identityOwnerRef: .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
+          effectOwnerRef: .product-experience/pdp-1-domain-data/authority.yaml#ownership.privilegedEffects
+          exactScope: [trustedTenantId, authenticatedReviewerPrincipalId, reviewCaseId, declaredScopeRef, exactOutputTuple, exactProducingRevisionTuple]
+          appendBoundary: >-
+            Revalidate the existing currentAuthorityDecision for the actual authenticated reviewer, the exact scope,
+            and the record-version-review-decision operation before passing the owner-resolved producing tuple to
+            the atomic store boundary. Authorization for the exact decision includes using that tuple for the
+            internal head comparison only. If the authority owner cannot verify the exact scope, perform no append.
+          lineageReadBoundary: >-
+            Only the RenderOutcome, job and plan owners resolve their own durable lineage records in the trusted
+            tenant. Keep the producing tuple internal to this operation. The producing principal's original source-use
+            decision is evidence of the producing operation's history. It cannot satisfy the reviewer's current
+            authority or be replayed on the reviewer's behalf.
+          receiptDisclosure: >-
+            Revalidate current authority for that reviewer and same exact scope before disclosing a committed receipt
+            and its observed currentness. The response excludes the producing tuple and any underlying source-access
+            grants. Review assignment context or identity verification alone supplies no canonical authority decision.
+          unresolvedAuthority: UNKNOWN
+          negativeAcceptanceCases:
+            - producer-principal-or-source-use-decision-substituted-for-reviewer
+            - reviewer-assignment-or-identity-alone-used-as-effect-authority
+            - authority-for-another-case-output-producing-revision-or-declared-scope
+            - producing-tuple-or-source-access-grant-disclosed-by-review-receipt
+        transaction:
+          expectedHeadRevision: producing ProjectRevision.revisionId
+          expectedCaseRevision: trusted review-case revision observed by the host for this confirmed intent; do not refresh it implicitly after conflict
+          compareOwner: existing canonical Project.headRevisionId authority
+          rule: >-
+            Serialize the comparison of the exact tenant/project head and the review case revision with the append
+            and its idempotency receipt in one atomic boundary. Recheck current reviewer authority and confirmation
+            for the exact case and target before effect. The decision append must not advance the project head.
+          headMoved: STALE; refuse new append without changing the old record or issuing approval
+          unavailable: UNKNOWN; do not append if the exact lineage, head comparison, or shared atomic boundary cannot be established
+        requestRecovery:
+          scopedIdentity: [trustedTenantId, trustedPrincipalId, requestId]
+          fingerprintMaterial: [operationRef, reviewCaseId, expectedCaseRevision, exactOutputTuple, exactProducingRevisionTuple, exactValidatedReviewPayload]
+          rule: >-
+            Reauthorize disclosure of an exact committed replay and return the original receipt without a second
+            append. Observe currentness separately against the same producing revision. If the head advanced, the
+            original append is historical STALE evidence. A changed fingerprint conflicts. An uncertain commit is
+            reconciled with the same identity before another effect; unresolved authority or currentness stays UNKNOWN.
+        negativeAcceptanceCases:
+          - alias-or-substituted-output
+          - missing-ambiguous-or-cross-tenant-producing-lineage
+          - caller-selected-project-or-head
+          - non-atomic-read-then-append
+          - append-to-stale-producing-revision
+          - reauthorized-stale-replay-must-not-append-or-establish-approval
+          - replay-after-authority-loss-must-not-disclose
+        approvalBoundary: Append receipt does not establish HUMAN_REVIEW_APPROVAL; its independent exact-version observation remains required.
       requestIdempotency:
         scope: trusted tenant and principal plus requestId
         fingerprint: canonical validated action payload and exact target identities
@@ -27106,6 +27176,51 @@ ownerDefinedOperationContracts:
             same attempt/receipt before any retry
           - if provider execution identity or finality evidence is absent,
             preserve OUTCOME_UNKNOWN and never blind-replay
+        typedTranscodePreWorkerBinding:
+          decisionRef: .product-experience/decision-log.md#PXD-292
+          applicability: media.operation.capability.media-deliver-transcode at target operation version 1 only
+          runtimeAdmission: NOT_ADMITTED
+          acceptanceBoundary:
+            owner: existing Media job acceptance owner
+            attemptIdentityRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.job-attempt/attemptIdProjection
+            dispatchIntentIdentity: "media-dispatch-intent-v1:<64 lowercase hex digest from the canonical media-attempt-v1 attemptId>"
+            reservedFence: The job owner allocates the first positive execution fencing token in the job's existing monotonically increasing execution-fence sequence. Reservation does not assign a worker or create a JobLease.
+            persistTogether: [logicalJob, acceptedRequestSnapshot, canonicalRequestFingerprint, exactSourceVersionRefs, immutableProfileIdentityAndConfigurationDigest, acceptedResourceBudget, acceptanceAuthorityDecisionRefs, canonicalAttemptId, reservedFence, dispatchIntentId]
+            persistenceRule: >-
+              Reserve the first attempt and its dispatch intent in the existing canonical JobAttempt record,
+              whose observed storage key is V016. Pre-worker reservation is a phase of the canonical attempt.
+              It creates no parallel ledger or second attempt identity. The V011 legacy attempt and intent rows
+              cannot establish this reservation. Existing rows without the complete reservation never become
+              QUEUED through readback or replay alone.
+            queuedInvariant: QUEUED requires every field in the one durable acceptance transaction and no worker lease. Reservation alone grants no provider access.
+            replay: An exact accepted request and fingerprint reuse its original job, attempt and intent. Changed request material conflicts. Read the current authoritative state and do not report QUEUED for an activated or terminal job.
+          workerActivation:
+            compare: [trustedTenantId, jobId, expectedJobVersion, canonicalRequestFingerprint, acceptedRequestSnapshotRef, canonicalAttemptId, dispatchIntentId, currentExecutionFence]
+            rule: >-
+              After fresh exact source, profile, destination, policy and budget checks, atomically compare the
+              accepted reservation and claim a live worker lease on the same attempt. The job advances from
+              QUEUED to RUNNING and the job owner issues a strictly newer execution fence bound to that worker.
+              The immutable accepted snapshot, attempt ID, and intent ID stay fixed. The losing claim has no effect.
+            beforeProviderCrossing: Compare the current lease and fence and durably record EFFECT_STARTED before any provider call. Only the winning first marker write permits the crossing. Activation does not imply this marker, provider acknowledgment or finality.
+          restart:
+            reserved: Keep the complete unactivated reservation QUEUED. Reobserve or activate the same attempt only after fresh authority checks; restart alone is neither failure nor permission to dispatch.
+            activeUnmarked: >-
+              If the prior lease expired and the owner transaction can prove the marker was never committed,
+              it may replace that lease with a strictly newer execution fence on the same attempt after fresh
+              checks. A live lease remains the sole execution claim. No worker with an older fence can cross
+              the provider boundary or commit a result.
+            effectPossible: If EFFECT_STARTED exists or its absence cannot be proved after an ambiguous interruption, preserve OUTCOME_UNKNOWN and reconcile the same attempt. No automatic redispatch.
+            cancellation: Recheck job state and existing cancellation under the same fence before activation or marker insertion; a cancelled or superseded reservation cannot dispatch.
+          authorityBoundary: Acceptance decision references record original intent. They cannot authorize activation, provider crossing, restart continuation, or registration. Reconciliation fencing remains the separate existing T04/T05 authority.
+          negativeAcceptanceCases:
+            - accepted-job-or-snapshot-without-complete-reservation-reported-as-queued
+            - placeholder-worker-owner-or-legacy-v011-intent-used-as-canonical-reservation
+            - new-attempt-or-intent-allocated-on-exact-acceptance-replay
+            - stale-or-concurrent-worker-claim-bypasses-execution-fence
+            - startup-fails-complete-unactivated-reservation-without-authoritative-evidence
+            - provider-crossing-without-durable-effect-started-marker
+            - redispatch-after-existing-or-ambiguous-marker
+            - embedded-acceptance-authority-used-as-current-grant
         attemptIdentity:
           requiredBeforeDispatch: true
           fields:
@@ -28196,6 +28311,51 @@ ownerDefinedOperationContracts:
                               minLength: 1,
                               maxLength: 384
                             }
+                - type: object
+                  additionalProperties: false
+                  required: [originKind, candidateKind, originBindingRef, outputCandidateRef, outputDigest,
+                             profileRef, profileVersion, timelineVersionRef, layoutRef, typographyRef,
+                             sourceInputs, orderedTextInputs]
+                  properties:
+                    originKind: { const: SOURCE_DERIVED }
+                    candidateKind: { const: RECORDER_CREDIT_SLATE }
+                    originBindingRef: *a612_scope_1_scope_1_scope_1_scope_1_scope_1
+                    outputCandidateRef: *a612_scope_1_scope_1_scope_1_scope_1_scope_1
+                    outputDigest: *a618_scope_1_scope_1_scope_1_scope_1_scope_1
+                    profileRef: { const: media.recorder.profile.dev-static-credit-slate-preparation }
+                    profileVersion: { const: "1" }
+                    timelineVersionRef: *a612_scope_1_scope_1_scope_1_scope_1_scope_1
+                    layoutRef: *a612_scope_1_scope_1_scope_1_scope_1_scope_1
+                    typographyRef: *a612_scope_1_scope_1_scope_1_scope_1_scope_1
+                    sourceInputs:
+                      type: array
+                      minItems: 1
+                      maxItems: 1
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: [slotId, artifactId, versionId, sourceRef, sha256]
+                        properties:
+                          slotId: { const: recorder-credit-font }
+                          artifactId: { type: string, format: opaque-id, minLength: 1, maxLength: 128 }
+                          versionId: { type: string, format: opaque-version-id, minLength: 1, maxLength: 128 }
+                          sourceRef: *a612_scope_1_scope_1_scope_1_scope_1_scope_1
+                          sha256: *a618_scope_1_scope_1_scope_1_scope_1_scope_1
+                    orderedTextInputs:
+                      type: array
+                      minItems: 1
+                      maxItems: 9
+                      uniqueItems: true
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: [editOperationId, layerRef, approvedTextVersionRef, locale, textApprovalRef]
+                        properties:
+                          editOperationId: { type: string, format: opaque-id, minLength: 1, maxLength: 128 }
+                          layerRef: *a612_scope_1_scope_1_scope_1_scope_1_scope_1
+                          approvedTextVersionRef: *a612_scope_1_scope_1_scope_1_scope_1_scope_1
+                          locale: { const: en-US }
+                          textApprovalRef: *a612_scope_1_scope_1_scope_1_scope_1_scope_1
             target: *a623_scope_1_scope_1_scope_1_scope_1_scope_1
             governance: *a620_scope_1_scope_1_scope_1_scope_1_scope_1
             requestId: *a614_scope_1_scope_1_scope_1_scope_1_scope_1
@@ -28222,6 +28382,19 @@ ownerDefinedOperationContracts:
                 properties:
                   sourceVersionRefs:
                     minItems: 1
+            - if:
+                properties:
+                  originBinding:
+                    properties:
+                      candidateKind: { const: RECORDER_CREDIT_SLATE }
+                    required: [candidateKind]
+                required: [originBinding]
+              then:
+                properties:
+                  mediaType: { const: image/png }
+                  sourceVersionRefs: { minItems: 1, maxItems: 1 }
+                  target:
+                    required: [workspaceRef, projectRef, expectedProjectRevision]
         resultSchema:
           oneOf:
             - type: object
@@ -28394,6 +28567,12 @@ ownerDefinedOperationContracts:
           operation and canonical semantic payload fingerprint.
         typedMeaning: Exact candidate ref/digest/media type/byte length + source lineage
           refs + exact target + complete governance context.
+        recorderCreditSlateDraft: The one source version is the exact font artifact reference
+          echoed by recorder-credit-font. The ordered text inputs are immutable owner-approved text
+          references, not artifact slots. The timeline version and target revision must resolve
+          to the same committed snapshot. Verify exact ordered edits, layout, typography, font
+          digest, candidate digest and current registration governance against owner evidence.
+          Refuse missing or changed scope; the draft mapping confers no execution admission.
       preconditions:
         - Candidate is an exact immutable output reference with matching
           declared SHA-256, media type and byte length.
@@ -259774,6 +259953,31 @@ ownerDefinedWorkflowContracts:
           evidenceRefRequired: true
         failure: UNKNOWN_OUTCOME or REJECTED includes no candidate artifact; unsupported
           or unbounded transformations reject before any export effect.
+      dev360ReportEvidenceCandidate:
+        status: SOURCE_AUTHORED_DEFINITION_ONLY
+        existingOwner: DEV_ONLY spatial export host and Media artifact owner
+        existingReadback: GET /dev/v1/spatial/exports/{exportId}
+        evidenceJoin:
+          sourceFields: [lineage.source.artifactId, lineage.source.artifactVersionId]
+          outputFields: [artifact.artifactId, artifact.artifactVersionId, artifact.sha256]
+          integrityRule: Join the export ID to the exact registered output version after owner-scoped source admission. Require lineage.resultSha256 to agree with artifact.sha256. A digest alone supplies neither a version nor an evidence receipt.
+        observedTechnicalFields:
+          - field: encodedVideoPackets
+            disposition: PRESERVED
+            evidencePath: lineage.verification.videoPacketsMd5
+            basis: The host compares input and output video packet digests before output registration.
+          - field: videoPresentationInstants
+            disposition: PRESERVED
+            evidencePath: lineage.verification.timeline.ptsEqualInstants
+            basis: All probed frame presentation instants and frame count agree before registration.
+          - field: mp4SphericalMetadata
+            disposition: TRANSFORMED
+            evidencePath: lineage.verification.sideData
+            basis: The host inserts and reads back mono Spherical Video V2 full-sphere boxes and the exact declared 16.16 pose. This is a container metadata change without pixel reprojection.
+        unsupportedEvidence: Source image meaning, audio packet equality, independent viewer fidelity, and authoritative source and target coordinate, axis, unit, origin and handedness identity are unestablished by these observations.
+        unresolvedRequiredRefs: [sourceGeometryPlanRef, targetFormatProfileRef, targetFormatProfileVersionRef, coordinateTransformRef, unitTransformRef, axisTransformRef, integrityEvidenceRef]
+        boundary: These observations are candidate inputs to the existing conversionReport contract. A complete report requires the missing owner-issued references, handedness and origin dispositions, and explicit dispositions for every source field. Do not emit EXPORTED, register a report or package, or dispatch delivery from candidate observations alone.
+        executionAdmission: NOT_ADMITTED
       guards:
         - Trusted tenant/principal and current authority are host-attested, not
           caller body values.

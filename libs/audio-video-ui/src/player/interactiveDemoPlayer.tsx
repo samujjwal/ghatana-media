@@ -228,7 +228,7 @@ export function InteractiveDemoPlayer({
             onLoadedMetadata={(event) => {
               const media = event.currentTarget;
               if (networkOnlineRef.current !== true || !mediaKey || !isCurrentMedia(media)) return;
-              if (Number.isFinite(media.duration) && media.duration < activeScene.endMs / 1_000) {
+              if (!Number.isFinite(media.duration) || media.duration < activeScene.endMs / 1_000) {
                 failPlayback();
                 return;
               }
@@ -252,7 +252,7 @@ export function InteractiveDemoPlayer({
               const target = viewState.positionMs / 1_000;
               const readyMedia = metadataReadyMedia.current;
               const metadataReady = readyMedia !== undefined && readyMedia.key === mediaKey && readyMedia.element === media;
-              if (networkOnlineRef.current === true && metadataReady && Math.abs(media.currentTime - target) < 0.001 && mediaKey && isCurrentMedia(media)) {
+              if (networkOnlineRef.current === true && metadataReady && !media.seeking && Math.abs(media.currentTime - target) < 0.001 && mediaKey && isCurrentMedia(media)) {
                 setPositionedMedia({ key: mediaKey, element: media });
               }
             }}
@@ -287,7 +287,7 @@ export function InteractiveDemoPlayer({
             }}
             onTimeUpdate={(event) => {
               const media = event.currentTarget;
-              if (!isCurrentMedia(media) || networkOnlineRef.current !== true) return;
+              if (!isCurrentMedia(media) || networkOnlineRef.current !== true || !mediaReady || media.seeking) return;
               const positionMs = Math.floor(media.currentTime * 1_000);
               if (positionMs >= activeScene.endMs) {
                 stopAtSceneBoundary.current = true;
@@ -306,7 +306,7 @@ export function InteractiveDemoPlayer({
             }}
             onEnded={(event) => {
               const media = event.currentTarget;
-              if (!isCurrentMedia(media) || networkOnlineRef.current !== true) return;
+              if (!isCurrentMedia(media) || networkOnlineRef.current !== true || !mediaReady || media.seeking) return;
               const positionMs = Math.floor(media.currentTime * 1_000);
               if (positionMs >= activeScene.endMs) dispatch({ type: "ended" });
               else failPlayback();

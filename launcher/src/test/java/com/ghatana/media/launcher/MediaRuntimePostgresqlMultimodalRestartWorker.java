@@ -1,8 +1,12 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.provider.aws.PostgresqlMediaJobStore;
+import com.ghatana.media.provider.aws.S3PostgresqlMediaArtifactStore;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupContext;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ChildCleanupTrigger;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobLease;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
@@ -11,6 +15,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapsh
 import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingAttempt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -42,13 +47,16 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
         String childJobId = args[4];
         String parentRequestId = args[5];
         switch (mode) {
-            case "seed" -> seedAndWait(marker, tenantId, parentJobId, childJobId, parentRequestId);
+            case "seed" -> seedAndWait(marker, tenantId, parentJobId, childJobId, parentRequestId, false);
+            case "seed-no-dispatch" -> seedAndWait(marker, tenantId, parentJobId, childJobId, parentRequestId, true);
             case "seed-pre-receipt" -> seedCutAndWait(
                     marker, tenantId, parentJobId, childJobId, parentRequestId, false);
             case "seed-post-receipt" -> seedCutAndWait(
                     marker, tenantId, parentJobId, childJobId, parentRequestId, true);
             case "recover" -> recoverWithEmptyProviderRegistry(
-                    marker, tenantId, parentJobId, childJobId, parentRequestId);
+                    marker, tenantId, parentJobId, childJobId, parentRequestId, false);
+            case "recover-no-dispatch" -> recoverWithEmptyProviderRegistry(
+                    marker, tenantId, parentJobId, childJobId, parentRequestId, true);
             case "recover-pre-receipt" -> recoverCutWithEmptyProviderRegistry(
                     marker, tenantId, parentJobId, childJobId, parentRequestId, false);
             case "recover-post-receipt" -> recoverCutWithEmptyProviderRegistry(
@@ -103,58 +111,98 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
     }
 
     private static void seedAndWait(
-            Path marker, String tenantId, String parentJobId, String childJobId, String parentRequestId)
+            Path marker, String tenantId, String parentJobId, String childJobId, String parentRequestId, boolean noDispatch)
             throws Exception {
-        MultimodalOperationSpec spec = spec();
+        String sourceArtifactId = "artifact-mm-source";
+        String sourceSha = SOURCE_SHA;
+        if (noDispatch) {
+            var image = new java.awt.image.BufferedImage(8, 8, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            image.setRGB(0, 0, 0xffffff);
+            var encoded = new java.io.ByteArrayOutputStream();
+            if (!javax.imageio.ImageIO.write(image, "png", encoded)) {
+                throw new IllegalStateException("PNG fixture encoder unavailable");
+            }
+            byte[] input = encoded.toByteArray();
+            sourceSha = java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(input));
+            try (var artifacts = new S3PostgresqlMediaArtifactStore()) {
+                var upload = artifacts.begin(new UploadRequest(tenantId, "principal-mm-runtime", "source.png",
+                        "image/png", input.length, sourceSha, "INTERNAL", Duration.ofDays(1), Map.of()),
+                        parentRequestId + "-fixture-source");
+                artifacts.append(tenantId, "principal-mm-runtime", upload.uploadId(), 0, input, 1024);
+                sourceArtifactId = artifacts.complete(tenantId, "principal-mm-runtime", upload.uploadId()).artifactId();
+            }
+        }
+        MultimodalOperationSpec spec = spec(sourceArtifactId, sourceSha);
         String childRequestId = MultimodalOperationSpec.childRequestId(parentRequestId, "vision");
         Instant createdAt = Instant.ofEpochMilli(System.currentTimeMillis());
         ProcessingJob parent = new ProcessingJob(parentJobId, parentRequestId, tenantId,
-                "principal-mm-runtime", "artifact-mm-source", JobType.MULTIMODAL,
-                "provider-mm-fixture", JobStatus.ACCEPTED, createdAt, null, null, Map.of(), "", 1,
-                "sha256:" + SOURCE_SHA, JOB_FINGERPRINT, TARGET_OPERATION_REF, 1L);
+                "principal-mm-runtime", sourceArtifactId, JobType.MULTIMODAL,
+                noDispatch ? MultimodalOperationSpec.LOCAL_DELEGATING_PROVIDER_ID : "provider-mm-fixture",
+                JobStatus.ACCEPTED, createdAt, null, null, Map.of(), "", 1,
+                "sha256:" + sourceSha, JOB_FINGERPRINT, TARGET_OPERATION_REF, 1L);
         ProcessingJob child = new ProcessingJob(childJobId, childRequestId, tenantId,
                 parent.principalId(), "artifact-mm-vision", JobType.VISION,
                 "provider-mm-child-fixture", JobStatus.ACCEPTED, createdAt, null, null, Map.of(), "", 1,
-                "sha256:" + CHILD_SHA, CHILD_FINGERPRINT);
+                "sha256:" + CHILD_SHA, noDispatch ? "sha256:" + CHILD_FINGERPRINT : CHILD_FINGERPRINT);
         MultimodalOperationSnapshot snapshot = new MultimodalOperationSnapshot(
                 MultimodalOperationSnapshot.AUTHORIZED_VERSION, spec.toParametersValue(),
                 "fixture-rights", "fixture-policy", "fixture-policy-v1", "fixture-consent",
                 "fixture-clock-evidence", 0L);
 
         try (PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
-            store.create(parent, JOB_FINGERPRINT, null, snapshot);
+            if (noDispatch) {
+                store.create(parent, JOB_FINGERPRINT, null, snapshot, new MediaLifecycleEvent(
+                        "media:media.job.accepted:" + parent.jobId() + ":" + parent.version(),
+                        "media.job.accepted", tenantId, parent.principalId(), parent.requestId(), parent.requestId(),
+                        "processing-job", parent.jobId(), parent.version(), "INTERNAL", parent.createdAt(),
+                        Map.of("jobId", parent.jobId(), "operationRef", "media.operation-slice.submit-job",
+                                "admissionState", "ACCEPTED")));
+            } else {
+                store.create(parent, JOB_FINGERPRINT, null, snapshot);
+            }
             JobLease parentLease = store.claim(parent, "mm-parent-fixture", Instant.now().plusSeconds(2));
             ProcessingJob runningParent = running(parent);
-            store.startAttempt(parent, runningParent, parentLease, 1, JOB_FINGERPRINT);
+            var parentStart = store.startAttempt(parent, runningParent, parentLease, 1, JOB_FINGERPRINT);
 
             store.create(child, CHILD_FINGERPRINT);
-            JobLease childLease = store.claim(child, "mm-child-fixture", Instant.now().plusSeconds(120));
-            var childStart = store.startAttempt(child, running(child), childLease, 1, CHILD_FINGERPRINT);
-            ProcessingAttempt withFixtureReceipt = store.recordProviderReceipt(
-                    childStart.attempt(), childLease,
-                    "fixture-operation-" + childJobId, "fixture-receipt-" + childJobId);
-            Instant observedAt = Instant.ofEpochMilli(System.currentTimeMillis());
-            ProcessingJob unknownChild = new ProcessingJob(
-                    child.jobId(), child.requestId(), child.tenantId(), child.principalId(), child.artifactId(),
-                    child.jobType(), child.providerId(), JobStatus.OUTCOME_UNKNOWN, child.createdAt(),
-                    childStart.running().startedAt(), observedAt,
-                    Map.of("fixture", "synthetic UNKNOWN; no provider effect asserted"),
-                    "PROCESSING_OUTCOME_UNKNOWN", childStart.running().version() + 1,
-                    child.expectedArtifactVersion(), child.requestFingerprint());
-            MediaLifecycleEvent event = new MediaLifecycleEvent(
-                    "media:mm-runtime-child:unknown:" + childJobId, "media.job.outcome_unknown", tenantId,
-                    child.principalId(), child.requestId(), child.requestId(), "job", childJobId,
-                    unknownChild.version(), "INTERNAL", observedAt,
-                    Map.of("status", "OUTCOME_UNKNOWN", "fixture", "synthetic"));
-            store.markOutcomeUnknown(childStart.running(), withFixtureReceipt, unknownChild,
-                    Map.of("fixture", "synthetic child state"), event);
+            if (noDispatch) {
+                store.cancelUnclaimedMultimodalChild(child, new ChildCleanupContext(
+                        ChildCleanupTrigger.TIMEOUT, parentRequestId, ProviderAttemptContext.from(parentStart.attempt()),
+                        childJobId, childRequestId, child.requestFingerprint(), "")).orElseThrow();
+            } else {
+                seedUnknownChild(store, child, childJobId, tenantId);
+            }
         }
-        write(marker, "CHILD_UNKNOWN_COMMITTED");
+        write(marker, noDispatch ? "CHILD_NO_DISPATCH_COMMITTED" : "CHILD_UNKNOWN_COMMITTED");
         // Parent test kills this process after the durable child state transaction.
         while (true) Thread.sleep(60_000);
     }
 
-    /** Seeds only synthetic PostgreSQL state, then exposes a process-kill point around receipt persistence. */
+    private static void seedUnknownChild(PostgresqlMediaJobStore store, ProcessingJob child,
+                                         String childJobId, String tenantId) {
+        JobLease childLease = store.claim(child, "mm-child-fixture", Instant.now().plusSeconds(120));
+        var childStart = store.startAttempt(child, running(child), childLease, 1, CHILD_FINGERPRINT);
+        ProcessingAttempt withFixtureReceipt = store.recordProviderReceipt(
+                childStart.attempt(), childLease,
+                "fixture-operation-" + childJobId, "fixture-receipt-" + childJobId);
+        Instant observedAt = Instant.ofEpochMilli(System.currentTimeMillis());
+        ProcessingJob unknownChild = new ProcessingJob(
+                child.jobId(), child.requestId(), child.tenantId(), child.principalId(), child.artifactId(),
+                child.jobType(), child.providerId(), JobStatus.OUTCOME_UNKNOWN, child.createdAt(),
+                childStart.running().startedAt(), observedAt,
+                Map.of("fixture", "synthetic UNKNOWN; no provider effect asserted"),
+                "PROCESSING_OUTCOME_UNKNOWN", childStart.running().version() + 1,
+                child.expectedArtifactVersion(), child.requestFingerprint());
+        MediaLifecycleEvent event = new MediaLifecycleEvent(
+                "media:mm-runtime-child:unknown:" + childJobId, "media.job.outcome_unknown", tenantId,
+                child.principalId(), child.requestId(), child.requestId(), "job", childJobId,
+                unknownChild.version(), "INTERNAL", observedAt,
+                Map.of("status", "OUTCOME_UNKNOWN", "fixture", "synthetic"));
+        store.markOutcomeUnknown(childStart.running(), withFixtureReceipt, unknownChild,
+                Map.of("fixture", "synthetic child state"), event);
+    }
+
     private static void seedCutAndWait(
             Path marker, String tenantId, String parentJobId, String childJobId, String parentRequestId,
             boolean persistReceipt) throws Exception {
@@ -248,7 +296,7 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
     }
 
     private static void recoverWithEmptyProviderRegistry(
-            Path marker, String tenantId, String parentJobId, String childJobId, String parentRequestId)
+            Path marker, String tenantId, String parentJobId, String childJobId, String parentRequestId, boolean noDispatch)
             throws Exception {
         Path root = marker.getParent().resolve("media-runtime-root");
         Files.createDirectories(root);
@@ -277,6 +325,19 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
                     List.of());
             ProcessingJob parent = runtime.job(tenantId, "principal-mm-runtime", parentJobId).orElseThrow();
             ProcessingJob child = store.find(tenantId, childJobId).orElseThrow();
+            if (noDispatch) {
+                if (parent.status() != JobStatus.FAILED || !"MULTIMODAL_CHILD_FAILED".equals(parent.failureCode())
+                        || !"NO_EFFECT_PROVEN".equals(parent.result().get("providerOutcome"))
+                        || child.status() != JobStatus.CANCELLED
+                        || store.findProcessingAttempt(tenantId, childJobId, 1).isPresent()
+                        || store.findProcessingAttempt(tenantId, parentJobId, 1).orElseThrow().finality()
+                                != AttemptFinality.NO_EFFECT_PROVEN) {
+                    throw new AssertionError("exact no-dispatch did not prove parent non-effect: " + parent.status()
+                            + " " + parent.result() + " child=" + child.status());
+                }
+                write(marker, "PARENT_NO_EFFECT_PROVEN");
+                return;
+            }
             if (parent.status() != JobStatus.OUTCOME_UNKNOWN) {
                 throw new AssertionError("ambiguous child must preserve parent OUTCOME_UNKNOWN; actual="
                         + parent.status());
@@ -321,11 +382,15 @@ public final class MediaRuntimePostgresqlMultimodalRestartWorker {
     }
 
     private static MultimodalOperationSpec spec() {
+        return spec("artifact-mm-source", SOURCE_SHA);
+    }
+
+    private static MultimodalOperationSpec spec(String sourceArtifactId, String sourceSha) {
         return new MultimodalOperationSpec(
                 MultimodalOperationSpec.SPEC_VERSION,
                 "media.multimodal.observe.source-grounded",
                 TARGET_OPERATION_REF,
-                1, "artifact-mm-source", "sha256:" + SOURCE_SHA, SOURCE_SHA,
+                1, sourceArtifactId, "sha256:" + sourceSha, sourceSha,
                 List.of(new MultimodalOperationSpec.ChildOperationSpec(
                         "vision", JobType.VISION, "artifact-mm-vision", "sha256:" + CHILD_SHA,
                         CHILD_SHA, "provider-mm-child-fixture", Map.of())),

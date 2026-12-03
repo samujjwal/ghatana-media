@@ -7,6 +7,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine;
 import com.ghatana.media.production.timeline.StoryboardSceneGraphResolver;
 import com.ghatana.media.production.timeline.StoryboardPlanner;
+import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.ExpectedHead;
+import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.Registration;
+import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.StaleHeadException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.DriverManager;
@@ -14,6 +17,8 @@ import java.util.HexFormat;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -382,6 +387,58 @@ class PostgresqlStoryboardPlanAuthorityTest {
             assertThatThrownBy(() -> fixture.authority.read(OWNER, created.project().projectId(), "plan-a", loserVersion))
                     .isInstanceOf(ProjectNotFoundException.class);
         }
+    }
+
+    @Test
+    void competingStoryboardEditsCannotAppendAgainstTheSameImmutableHead() throws Exception {
+        try (var fixture = openFixture();
+             var left = new PostgresqlMediaArtifactVersionLedger();
+             var right = new PostgresqlMediaArtifactVersionLedger();
+             var executor = Executors.newFixedThreadPool(2)) {
+            String tenant = OWNER.tenantId();
+            String principal = OWNER.principalId();
+            String lineage = "immutable-storyboard-edit";
+            String digest = "a".repeat(64);
+            left.registerAtHead(tenant, principal, lineage, "draft", "version-draft", digest, 1, "{}",
+                    new ExpectedHead(0, null));
+            ExpectedHead draft = new ExpectedHead(1, "version-draft");
+            CountDownLatch start = new CountDownLatch(1);
+            var first = executor.submit(competingStoryboardEdit(start, left, tenant, principal, lineage, "one", digest, draft));
+            var second = executor.submit(competingStoryboardEdit(start, right, tenant, principal, lineage, "two", digest, draft));
+            start.countDown();
+            var outcomes = List.of(first.get(30, TimeUnit.SECONDS), second.get(30, TimeUnit.SECONDS));
+            assertThat(outcomes.stream().filter(Optional::isEmpty)).hasSize(1);
+
+            var winner = outcomes.stream().flatMap(Optional::stream).findFirst().orElseThrow().version();
+            assertThat(winner.versionNumber()).isEqualTo(2);
+            assertThat(winner.parentArtifactVersionId()).isEqualTo(draft.artifactVersionId());
+            var committed = right.versions(tenant, principal, lineage);
+            assertThat(committed).hasSize(2);
+            assertThat(committed.getLast().artifactVersionId()).isEqualTo(winner.artifactVersionId());
+            var replay = right.registerAtHead(tenant, principal, lineage, winner.artifactId(),
+                    winner.artifactVersionId(), digest, 1, "{}", draft);
+            assertThat(replay.deduplicated()).isTrue();
+            assertThat(replay.version()).isEqualTo(committed.getLast());
+            assertThatThrownBy(() -> left.registerAtHead(tenant, principal, lineage, "wrong-parent",
+                    "version-wrong-parent", digest, 1, "{}", new ExpectedHead(2, "version-different")))
+                    .isInstanceOf(StaleHeadException.class);
+            assertThat(left.versions(tenant, principal, lineage)).hasSize(2);
+        }
+    }
+
+    private static Callable<Optional<Registration>> competingStoryboardEdit(CountDownLatch start,
+            PostgresqlMediaArtifactVersionLedger ledger, String tenant, String principal, String lineage,
+            String candidate, String digest, ExpectedHead draft) {
+        return () -> {
+            if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("race start timed out");
+            try {
+                return Optional.of(ledger.registerAtHead(tenant, principal, lineage, candidate,
+                        "version-" + candidate, digest, 1, "{}", draft));
+            } catch (StaleHeadException stale) {
+                assertThat(stale.currentVersionNumber()).isEqualTo(2);
+                return Optional.empty();
+            }
+        };
     }
 
     private static RaceResult appendAfter(CountDownLatch start, StoryboardPlanner planner,

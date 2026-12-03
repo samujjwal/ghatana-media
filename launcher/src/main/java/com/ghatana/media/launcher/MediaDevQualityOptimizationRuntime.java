@@ -279,7 +279,10 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         Map<String, Object> chosenLineage = Map.of();
         if (lineage.get("chosenOutput") instanceof Map<?, ?> ref && ref.get("artifactId") instanceof String id) {
             Optional<MediaArtifact> output = runtime.artifact(tenantId, principalId, id)
-                    .filter(artifact -> VIDEO_SCHEMA.equals(artifact.metadata().get("videoSchema")));
+                    .filter(artifact -> VIDEO_SCHEMA.equals(artifact.metadata().get("videoSchema"))
+                            && artifact.artifactId().equals(id)
+                            && artifact.versionId().equals(ref.get("artifactVersionId"))
+                            && artifact.sha256().equals(ref.get("sha256")));
             if (output.isPresent()) {
                 chosen = output.get();
                 chosenLineage = lineageOf(chosen);
@@ -294,9 +297,18 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
             runtime.copyArtifactContent(tenantId, principalId, report.artifactId(), report.version(), out, 4L << 20)
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
             Map<String, Object> record = JSON.readValue(out.toByteArray(), new TypeReference<LinkedHashMap<String, Object>>() { });
-            if (!(record.get("report") instanceof Map<?, ?> inner)) throw new IllegalStateException("not a report record");
+            if (!REGISTERED_REPORT_SCHEMA.equals(record.get("schema"))
+                    || !(record.get("requestId") instanceof String requestId) || requestId.isBlank()
+                    || !requestId.equals(report.metadata().get("requestId"))
+                    || !(record.get("report") instanceof Map<?, ?> inner)) {
+                throw new IllegalStateException("registered quality report identity does not match its artifact");
+            }
             Map<String, Object> document = new LinkedHashMap<>();
             inner.forEach((k, v) -> document.put(String.valueOf(k), v));
+            String digest = MediaDevProjectRenderRuntime.sha256Hex(MediaDevVideoRuntime.jsonBytes(document));
+            if (!digest.equals(record.get("reportSha256")) || !digest.equals(report.metadata().get("reportSha256"))) {
+                throw new IllegalStateException("registered quality report digest does not match its artifact");
+            }
             return document;
         } catch (IOException | RuntimeException failure) {
             throw MediaDevRequestLedger.outputUnavailable(LANE);
@@ -364,7 +376,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
                 request.crfMin(), request.crfMax(), request.maxAttempts());
         return ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
                 outputs -> replay(tenantId, principalId, request, outputs, resolution),
-                () -> produce(tenantId, principalId, request, source, resolution),
+                () -> produce(tenantId, principalId, request, source),
                 result -> {
                     List<OutputRef> refs = new ArrayList<>();
                     refs.add(new OutputRef("result", result.report().artifactId(), result.report().versionId()));
@@ -378,10 +390,22 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
 
     private QualityResult replay(String tenantId, String principalId, OptimizeRequest request, List<OutputRef> outputs,
                                  Resolution resolution) {
+        if (outputs.isEmpty() || outputs.size() > 2 || !"result".equals(outputs.getFirst().role())) {
+            throw MediaDevRequestLedger.outputUnavailable(LANE);
+        }
         OutputRef reportRef = outputs.getFirst();
         QualityResult found = reopenReport(tenantId, principalId, reportRef.artifactId())
-                .filter(r -> MediaDevRequestLedger.matchesOutput(r.report(), reportRef))
+                .filter(r -> MediaDevRequestLedger.matchesOutput(r.report(), reportRef)
+                        && request.requestId().equals(r.reportLineage().get("requestId")))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
+        if (outputs.size() == 2) {
+            OutputRef chosenRef = outputs.get(1);
+            if (!"chosen".equals(chosenRef.role()) || !MediaDevRequestLedger.matchesOutput(found.chosen(), chosenRef)) {
+                throw MediaDevRequestLedger.outputUnavailable(LANE);
+            }
+        } else if (found.reportLineage().containsKey("chosenOutput")) {
+            throw MediaDevRequestLedger.outputUnavailable(LANE);
+        }
         Event applied = null;
         if (found.chosen() != null) {
             applied = readEvents(tenantId, principalId, request.lineageId()).stream()
@@ -396,8 +420,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
     private record Attempt(int index, int crf, long bytes, String sha256, Path file, Map<String, Object> view,
                            MediaDevQualitySearch.Candidate candidate, MediaDevVideoRuntime.Probe probe) { }
 
-    private QualityResult produce(String tenantId, String principalId, OptimizeRequest request, MediaArtifact source,
-                                  Resolution resolution) {
+    private QualityResult produce(String tenantId, String principalId, OptimizeRequest request, MediaArtifact source) {
         Run run = new Run();
         String key = runKey(tenantId, principalId, request.requestId());
         if (inflight.putIfAbsent(key, run) != null) {
@@ -406,7 +429,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         }
         Path dir = MediaDevVideoRuntime.privateTempDirectory();
         try {
-            return search(tenantId, principalId, request, source, resolution, run, dir);
+            return search(tenantId, principalId, request, source, run, dir);
         } catch (MediaDevVideoRuntime.VideoOutcomeUnknownException unknown) {
             if (run.cancelled()) throw new QualityCancelledException();
             throw unknown;
@@ -420,7 +443,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
     }
 
     private QualityResult search(String tenantId, String principalId, OptimizeRequest request, MediaArtifact source,
-                                 Resolution resolution, Run run, Path dir) throws IOException {
+                                 Run run, Path dir) throws IOException {
         headPrecheck(tenantId, principalId, request, source);
         Path in = dir.resolve("source.bin");
         video.stage(tenantId, principalId, source, in);
@@ -446,8 +469,13 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         Map<String, Object> audio = null;
         if (chosen != null) audio = verifyAudio(in, chosen, before, dir, run);
         Map<String, Object> document = document(source, before, request, attempts, chosen, ladder.stopReason(), audio);
+        MediaArtifact current = video.source(tenantId, principalId, source.artifactId(), source.versionId());
+        if (!source.sha256().equals(current.sha256())) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        Resolution currentResolution = video.admit(tenantId, current);
         if (!run.commit()) throw new QualityCancelledException();
-        return register(tenantId, principalId, request, source, resolution, chosen, document);
+        return register(tenantId, principalId, request, current, currentResolution, chosen, document);
     }
 
     /** The lineage head (when the lineage exists) must be the named source; checked before any process runs. */

@@ -409,7 +409,9 @@ public final class MediaDevVideoRuntime {
     /** Reopens a registered enhancement or comparison for its owner, or empty. */
     public Optional<VideoResult> reopen(String tenantId, String principalId, String artifactId, String schema) {
         return runtime.artifact(tenantId, principalId, artifactId)
-                .filter(artifact -> schema.equals(artifact.metadata().get("videoSchema")))
+                .filter(artifact -> artifactId.equals(artifact.artifactId())
+                        && schema.equals(artifact.metadata().get("videoSchema"))
+                        && artifact.sha256().equals(artifact.metadata().get("resultSha256")))
                 .map(artifact -> new VideoResult(artifact, lineageOf(artifact), true, null));
     }
 
@@ -440,18 +442,22 @@ public final class MediaDevVideoRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.video.enhance.v1", source.artifactId(),
                 source.versionId(), source.sha256(), graph, request.crf());
         return ledger.run(tenantId, principalId, LANE_ENHANCE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs, resolution, ENHANCEMENT_SCHEMA, LANE_ENHANCE),
+                outputs -> replay(tenantId, principalId, request.requestId(), outputs, resolution, ENHANCEMENT_SCHEMA, LANE_ENHANCE),
                 () -> produceEnhancement(tenantId, principalId, request, source, resolution, graph),
                 result -> List.of(new OutputRef("result", result.artifact().artifactId(),
                         result.artifact().versionId())),
                 VideoRequestReusedException::new);
     }
 
-    private VideoResult replay(String tenantId, String principalId, List<OutputRef> outputs, Resolution resolution,
-                               String schema, String lane) {
+    private VideoResult replay(String tenantId, String principalId, String requestId, List<OutputRef> outputs,
+                               Resolution resolution, String schema, String lane) {
+        if (outputs.size() != 1 || !"result".equals(outputs.getFirst().role())) {
+            throw MediaDevRequestLedger.outputUnavailable(lane);
+        }
         OutputRef ref = outputs.getFirst();
         return reopen(tenantId, principalId, ref.artifactId(), schema)
-                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
+                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref)
+                        && requestId.equals(found.lineage().get("requestId")))
                 .map(found -> new VideoResult(found.artifact(), found.lineage(), true, resolution))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
     }
@@ -655,7 +661,7 @@ public final class MediaDevVideoRuntime {
         }
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.video.compare.v1", parts.toArray());
         return ledger.run(tenantId, principalId, LANE_COMPARE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs, finalResolution, COMPARISON_SCHEMA, LANE_COMPARE),
+                outputs -> replay(tenantId, principalId, request.requestId(), outputs, finalResolution, COMPARISON_SCHEMA, LANE_COMPARE),
                 () -> produceComparison(tenantId, principalId, request, subjectSources, reference, finalResolution),
                 result -> List.of(new OutputRef("result", result.artifact().artifactId(),
                         result.artifact().versionId())),

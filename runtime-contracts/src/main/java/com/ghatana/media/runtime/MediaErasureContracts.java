@@ -77,11 +77,27 @@ public final class MediaErasureContracts {
     }
 
     /** Local copies the host must remove after the database transaction (names only; no content). */
-    public record LocalWork(List<String> artifactIds, List<String> digests, List<DeliveryRef> deliveries) {
+    public record LocalWork(List<String> artifactIds, List<String> digests, List<DeliveryRef> deliveries,
+                            List<SpeechSpoolRef> speechSpoolRefs, boolean unresolvedSpeechSpool) {
+        public LocalWork(List<String> artifactIds, List<String> digests, List<DeliveryRef> deliveries) {
+            this(artifactIds, digests, deliveries, List.of(), false);
+        }
+
         public LocalWork {
             artifactIds = List.copyOf(artifactIds);
             digests = List.copyOf(digests);
             deliveries = List.copyOf(deliveries);
+            speechSpoolRefs = List.copyOf(speechSpoolRefs);
+        }
+    }
+
+    /** Exact owner request naming a local synthesis copy of the erased registered audio. */
+    public record SpeechSpoolRef(String principalId, String requestId, String sha256) {
+        public SpeechSpoolRef {
+            if (principalId == null || principalId.isBlank() || requestId == null || requestId.isBlank()
+                    || sha256 == null || !sha256.matches("[a-f0-9]{64}")) {
+                throw new IllegalArgumentException("Invalid exact local speech copy");
+            }
         }
     }
 
@@ -149,7 +165,7 @@ public final class MediaErasureContracts {
         /** Operations whose phase is not {@link Phase#COMPLETED}, across tenants, for crash recovery. */
         List<ErasureOperation> incomplete();
 
-        Optional<Tombstone> tombstone(String tenantId, String artifactId);
+        Optional<Tombstone> tombstone(String tenantId, String principalId, String artifactId);
 
         @Override void close();
     }

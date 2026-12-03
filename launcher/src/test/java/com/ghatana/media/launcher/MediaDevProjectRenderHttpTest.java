@@ -1056,6 +1056,16 @@ class MediaDevProjectRenderHttpTest {
         return server;
     }
 
+    static HttpServer recorderHostServer(
+            MediaRuntime runtime, MediaDevProjectTimelineRuntime projects, MediaDevCompositeRenderRuntime renderer)
+            throws java.io.IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var handler = new MediaHttpHandler(runtime, null, null, projects).withDevComposite(renderer);
+        server.createContext("/", new MediaSecurityFilter(handler, "dev", devEnvironment(), CLOCK));
+        server.start();
+        return server;
+    }
+
     static String base(HttpServer server) { return "http://127.0.0.1:" + server.getAddress().getPort(); }
 
     static HttpResponse<String> send(String base, String method, String path, String body,
@@ -1070,10 +1080,14 @@ class MediaDevProjectRenderHttpTest {
     }
 
     static String token(String principal, Set<String> permissions) throws Exception {
+        return token(TENANT, principal, permissions);
+    }
+
+    static String token(String tenantId, String principal, Set<String> permissions) throws Exception {
         String header = encode("{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
         String permissionJson = permissions.stream().sorted().map(permission -> "\"" + permission + "\"")
                 .collect(java.util.stream.Collectors.joining(","));
-        String payload = "{\"sub\":\"" + principal + "\",\"tenant_id\":\"" + TENANT
+        String payload = "{\"sub\":\"" + principal + "\",\"tenant_id\":\"" + tenantId
                 + "\",\"iss\":\"" + ISSUER + "\",\"aud\":\"" + AUDIENCE + "\",\"dev_only\":true,"
                 + "\"iat\":" + CLOCK.instant().getEpochSecond() + ",\"exp\":"
                 + CLOCK.instant().plusSeconds(120).getEpochSecond() + ",\"permissions\":[" + permissionJson + "]}";

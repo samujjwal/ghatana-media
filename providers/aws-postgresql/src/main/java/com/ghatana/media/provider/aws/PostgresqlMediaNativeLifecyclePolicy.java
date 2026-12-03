@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
+import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.UUID;
@@ -35,13 +36,15 @@ public final class PostgresqlMediaNativeLifecyclePolicy
         this.policyEngine = policyEngine;
     }
 
-    private static PolicyEngine discoverPolicyEngine() {
-        var candidates = ServiceLoader.load(PolicyEngine.class).stream()
-                .map(ServiceLoader.Provider::get).toList();
-        if (candidates.size() != 1) return null;
-        PolicyEngine candidate = candidates.getFirst();
-        try { return candidate != null && candidate.isOpen() ? candidate : null; }
-        catch (RuntimeException unavailable) { return null; }
+    static PolicyEngine discoverPolicyEngine() {
+        try {
+            var candidates = ServiceLoader.load(PolicyEngine.class).stream().limit(2).toList();
+            if (candidates.size() != 1) return null;
+            PolicyEngine candidate = candidates.getFirst().get();
+            return candidate.isOpen() ? candidate : null;
+        } catch (RuntimeException | ServiceConfigurationError unavailable) {
+            return null;
+        }
     }
 
     @Override

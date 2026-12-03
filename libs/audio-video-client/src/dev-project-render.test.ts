@@ -155,6 +155,37 @@ describe("MediaDevOnlyProjectRenderClient", () => {
     expect(calls).toBe(1);
   });
 
+  it.each([
+    { replacement: new Uint8Array([1, 2, 3, 4]), mismatch: /digest does not match/u },
+    { replacement: new Uint8Array([1, 2, 3, 4, 5]), mismatch: /registered size/u },
+  ])("verifies delayed render content against the same immutable identity used to request it", async ({ replacement, mismatch }) => {
+    const replacementDigest = createHash("sha256").update(replacement).digest("hex");
+    const render = { ...renderResponse, scope: "DEV_ONLY" as const, artifact: { ...renderResponse.artifact },
+      lineage: { ...renderResponse.lineage, scope: "DEV_ONLY" as const, format: "gif" as const, sourceCount: 1 } };
+    let signalFetch!: (identity: { url: string; digest: string | null }) => void;
+    const fetchStarted = new Promise<{ url: string; digest: string | null }>((resolve) => { signalFetch = resolve; });
+    let releaseResponse!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { releaseResponse = resolve; });
+    const client = new MediaDevOnlyProjectRenderClient(config(async (input, init) => {
+      signalFetch({ url: String(input), digest: new Headers(init?.headers).get("If-Match") });
+      return delayed;
+    }));
+    const reading = client.readRenderContent(render);
+    const requested = await fetchStarted;
+    render.artifact.artifactVersionId = "av1_replacement";
+    render.artifact.sizeBytes = replacement.length;
+    render.artifact.sha256 = replacementDigest;
+    releaseResponse(new Response(replacement, {
+      status: 200, headers: { "Content-Type": "image/gif" },
+    }));
+
+    expect(requested).toEqual({
+      url: `http://127.0.0.1:8080/dev/v1/artifacts/render-1/content?versionId=${outputVersionId}`,
+      digest: `sha256:${digest}`,
+    });
+    await expect(reading).rejects.toThrow(mismatch);
+  });
+
   it("only accepts loopback endpoints and an authenticated principal", () => {
     expect(() => new MediaDevOnlyProjectRenderClient(config(async () => new Response(), "https://media.example.test")))
       .toThrow(/loopback/u);

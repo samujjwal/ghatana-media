@@ -123,7 +123,7 @@ final class MediaDevSpatialRuntime {
                 Integer.toString(declaration.pose().yawFixed()), Integer.toString(declaration.pose().pitchFixed()),
                 Integer.toString(declaration.pose().rollFixed()));
         return video.requestLedger().run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                outputs -> replay(tenantId, principalId, outputs, resolution),
+                outputs -> replay(tenantId, principalId, outputs, source, resolution),
                 () -> produce(tenantId, principalId, request, source, resolution),
                 result -> List.of(new OutputRef("export", result.artifact().artifactId(),
                         result.artifact().versionId())),
@@ -131,11 +131,14 @@ final class MediaDevSpatialRuntime {
     }
 
     private MediaDevVideoRuntime.VideoResult replay(String tenantId, String principalId, List<OutputRef> outputs,
-                                                    Resolution resolution) {
+                                                    MediaArtifact source, Resolution resolution) {
         OutputRef ref = outputs.getFirst();
         return find(tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
-                .map(found -> new MediaDevVideoRuntime.VideoResult(found.artifact(), found.lineage(), true, resolution))
+                .map(found -> {
+                    requireExactLineage(found.artifact(), source);
+                    return new MediaDevVideoRuntime.VideoResult(found.artifact(), found.lineage(), true, resolution);
+                })
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
     }
 
@@ -392,7 +395,19 @@ final class MediaDevSpatialRuntime {
                 || !(ref.get("artifactVersionId") instanceof String version)) {
             throw refused(422, "SPATIAL_LINEAGE_INVALID", "the export names no source version", Map.of());
         }
-        return video.admit(tenantId, video.source(tenantId, principalId, id, version));
+        MediaArtifact source = video.source(tenantId, principalId, id, version);
+        requireExactLineage(export, source);
+        return video.admit(tenantId, source);
+    }
+
+    static void requireExactLineage(MediaArtifact export, MediaArtifact source) {
+        Map<String, Object> expected = MediaDevVideoRuntime.sourceRef(source);
+        if (!export.sha256().equals(export.metadata().get("resultSha256"))
+                || !expected.equals(export.metadata().get("source"))
+                || !expected.equals(export.metadata().get("parent"))) {
+            throw refused(422, "SPATIAL_LINEAGE_INVALID",
+                    "the export no longer binds the exact source and result digests", Map.of());
+        }
     }
 
     // ------------------------------------------------------------------ viewer

@@ -154,6 +154,20 @@ public abstract class AudioVideoGrpcServerBase implements AutoCloseable {
                         .registerServiceReadiness(this.serviceName, this::isReady);
     }
 
+    /** Resolves a standalone transport port. Embedded servers may still bind port zero. */
+    protected static int parseConfiguredPort(String configured, String setting, int defaultPort) {
+        int port;
+        try {
+            port = configured == null || configured.isBlank() ? defaultPort : Integer.parseInt(configured.trim());
+        } catch (NumberFormatException failure) {
+            throw new IllegalArgumentException(setting + " must be an integer", failure);
+        }
+        if (port < 1 || port > 65_535) {
+            throw new IllegalArgumentException(setting + " must be between 1 and 65535");
+        }
+        return port;
+    }
+
     public final synchronized void start() throws IOException {
         if (closed.get()) {
             throw new IllegalStateException(serviceName + " server is closed");

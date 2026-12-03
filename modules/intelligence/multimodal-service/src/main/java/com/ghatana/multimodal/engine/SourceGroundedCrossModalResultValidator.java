@@ -1,5 +1,6 @@
 package com.ghatana.multimodal.engine;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -49,9 +50,11 @@ public final class SourceGroundedCrossModalResultValidator {
      */
     public static ValidatedArtifact validate(
             Map<?, ?> typedArtifact, Map<?, ?> content, Set<String> requestedDimensions) {
-        Set<String> dimensions = copyRequestedDimensions(requestedDimensions);
-        ArtifactPointer pointer = parsePointer(typedArtifact);
-        ResultContent resultContent = parseContent(content, dimensions);
+        return validate(parsePointer(typedArtifact), content, requestedDimensions);
+    }
+
+    static ValidatedArtifact validate(ArtifactPointer pointer, Map<?, ?> content, Set<String> requestedDimensions) {
+        ResultContent resultContent = parseContent(content, copyRequestedDimensions(requestedDimensions));
         return new ValidatedArtifact(pointer, resultContent);
     }
 
@@ -166,7 +169,7 @@ public final class SourceGroundedCrossModalResultValidator {
         return Set.copyOf(copy);
     }
 
-    private static ArtifactPointer parsePointer(Map<?, ?> raw) {
+    static ArtifactPointer parsePointer(Map<?, ?> raw) {
         Map<String, Object> artifact = object(raw, "artifact");
         requireKeys(artifact, Set.of("artifactType", "payload"), "artifact");
         String artifactType = string(artifact.get("artifactType"), 1, 128, "artifact.artifactType");
@@ -403,12 +406,13 @@ public final class SourceGroundedCrossModalResultValidator {
 
     private static long integer(Object value, long minimum, long maximum, String path) {
         if (!(value instanceof Number number)) throw invalid(path, "must be an integer");
-        double numericValue = number.doubleValue();
-        if (!Double.isFinite(numericValue) || numericValue != Math.rint(numericValue)
-                || numericValue < minimum || numericValue > maximum) {
-            throw invalid(path, "must be an integer in " + minimum + ".." + maximum);
+        try {
+            long exact = new BigDecimal(number.toString()).longValueExact();
+            if (exact >= minimum && exact <= maximum) return exact;
+        } catch (NumberFormatException | ArithmeticException invalidNumber) {
+            // Nonfinite, fractional, or outside the representable range.
         }
-        return (long) numericValue;
+        throw invalid(path, "must be an integer in " + minimum + ".." + maximum);
     }
 
     private static void requirePattern(String value, int minLength, int maxLength, Pattern pattern, String path) {

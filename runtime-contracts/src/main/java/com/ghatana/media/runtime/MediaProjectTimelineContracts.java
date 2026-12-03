@@ -115,6 +115,55 @@ public final class MediaProjectTimelineContracts {
         }
     }
 
+    public enum VideoProvenanceClass { RECORDER_CAPTURE, OTHER_REGISTERED_VIDEO }
+
+    /** Trusted project-owner values. The containing clip binds the exact artifact version and occurrence. */
+    public record VideoSourceProvenance(
+            VideoProvenanceClass provenanceClass,
+            MediaCaptureSourceContracts.CaptureAttemptIdentity captureAttempt,
+            String captureFinalizationReceiptRef) {
+        public VideoSourceProvenance {
+            Objects.requireNonNull(provenanceClass, "provenanceClass");
+            if (provenanceClass == VideoProvenanceClass.RECORDER_CAPTURE) {
+                Objects.requireNonNull(captureAttempt, "captureAttempt");
+                captureFinalizationReceiptRef = requiredOpaqueId(captureFinalizationReceiptRef, "captureFinalizationReceiptRef");
+            } else if (captureAttempt != null || captureFinalizationReceiptRef != null) {
+                throw new IllegalArgumentException("other registered VIDEO cannot contain capture receipt selectors");
+            }
+        }
+    }
+
+    /** Selectors only. The trusted artifact and rights owner must validate the exact registration join. */
+    public record RegisteredCreditSource(String authoredRevisionId, String candidateSha256,
+                                         String registrationRequestId, String registrationReceiptRef) {
+        public RegisteredCreditSource {
+            authoredRevisionId = requiredOpaqueId(authoredRevisionId, "authoredRevisionId");
+            if (candidateSha256 == null || !candidateSha256.matches("sha256:[a-f0-9]{64}")) {
+                throw new IllegalArgumentException("credit candidate SHA-256 is required");
+            }
+            registrationRequestId = requireRequestId(registrationRequestId);
+            registrationReceiptRef = requiredOpaqueVersionId(registrationReceiptRef, "registrationReceiptRef");
+        }
+    }
+
+    /** FILE narration selectors recorded in the owner's immutable timeline. They do not grant performance use. */
+    public record FileNarrationSource(String narrationId, MediaArtifactVersionReference approvedScript,
+                                      String locale, String purposeRef, String contentSha256,
+                                      String performanceApprovalRef, String voiceRightsRef, String timeMapRef) {
+        public FileNarrationSource {
+            requiredOpaqueId(narrationId, "narrationId");
+            Objects.requireNonNull(approvedScript, "approvedScript");
+            if (locale == null || !locale.matches("[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*")
+                    || contentSha256 == null || !contentSha256.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("FILE narration needs exact locale and audio digest");
+            }
+            requiredOpaqueVersionId(purposeRef, "purposeRef");
+            requiredOpaqueVersionId(performanceApprovalRef, "performanceApprovalRef");
+            requiredOpaqueVersionId(voiceRightsRef, "voiceRightsRef");
+            requiredOpaqueVersionId(timeMapRef, "timeMapRef");
+        }
+    }
+
     public record Clip(
             String clipId,
             String sceneId,
@@ -123,7 +172,29 @@ public final class MediaProjectTimelineContracts {
             RationalTime sourceIn,
             RationalTime sourceOut,
             RationalTime storyStart,
-            RationalTime storyDuration) {
+            RationalTime storyDuration,
+            VideoSourceProvenance videoSourceProvenance,
+            RegisteredCreditSource registeredCreditSource,
+            FileNarrationSource fileNarrationSource) {
+        public Clip(String clipId, String sceneId, String trackId, SourceVersion source,
+                    RationalTime sourceIn, RationalTime sourceOut, RationalTime storyStart, RationalTime storyDuration,
+                    VideoSourceProvenance videoSourceProvenance, RegisteredCreditSource registeredCreditSource) {
+            this(clipId, sceneId, trackId, source, sourceIn, sourceOut, storyStart, storyDuration,
+                    videoSourceProvenance, registeredCreditSource, null);
+        }
+
+        public Clip(String clipId, String sceneId, String trackId, SourceVersion source,
+                    RationalTime sourceIn, RationalTime sourceOut, RationalTime storyStart, RationalTime storyDuration,
+                    VideoSourceProvenance videoSourceProvenance) {
+            this(clipId, sceneId, trackId, source, sourceIn, sourceOut, storyStart, storyDuration,
+                    videoSourceProvenance, null);
+        }
+
+        public Clip(String clipId, String sceneId, String trackId, SourceVersion source,
+                    RationalTime sourceIn, RationalTime sourceOut, RationalTime storyStart, RationalTime storyDuration) {
+            this(clipId, sceneId, trackId, source, sourceIn, sourceOut, storyStart, storyDuration, null);
+        }
+
         public Clip {
             clipId = requiredOpaqueId(clipId, "clipId");
             sceneId = requiredOpaqueId(sceneId, "sceneId");
@@ -150,8 +221,45 @@ public final class MediaProjectTimelineContracts {
         public RationalTime storyEnd() { return storyStart.plus(storyDuration); }
     }
 
+    public enum AuthoredTextKind { TITLE, CREDITS }
+
+    /** Exact references recorded by the project owner. Current rights are evaluated by their consumer. */
+    public record AuthoredTextSegment(String editOperationId, String layerRef, AuthoredTextKind kind,
+                                      String approvedTextVersionRef, String locale, RationalTime storyStart,
+                                      RationalTime storyDuration, String layoutRef, String typographyRef,
+                                      List<String> sourceRightsDecisionRefs) {
+        public AuthoredTextSegment {
+            editOperationId = requiredOpaqueId(editOperationId, "editOperationId");
+            layerRef = requiredOpaqueId(layerRef, "layerRef");
+            Objects.requireNonNull(kind, "kind");
+            approvedTextVersionRef = requiredOpaqueVersionId(approvedTextVersionRef, "approvedTextVersionRef");
+            if (locale == null || locale.length() > 64) throw new IllegalArgumentException("locale is required");
+            new java.util.Locale.Builder().setLanguageTag(locale);
+            Objects.requireNonNull(storyStart, "storyStart");
+            Objects.requireNonNull(storyDuration, "storyDuration");
+            if (storyStart.clock() != Clock.STORY || storyDuration.clock() != Clock.STORY
+                    || storyDuration.ticks() == 0) {
+                throw new IllegalArgumentException("authored text requires a positive STORY interval");
+            }
+            storyStart.plus(storyDuration);
+            layoutRef = requiredOpaqueVersionId(layoutRef, "layoutRef");
+            typographyRef = requiredOpaqueVersionId(typographyRef, "typographyRef");
+            sourceRightsDecisionRefs = List.copyOf(sourceRightsDecisionRefs);
+            if (sourceRightsDecisionRefs.isEmpty()) throw new IllegalArgumentException("source rights references are required");
+            for (String reference : sourceRightsDecisionRefs) requiredOpaqueVersionId(reference, "sourceRightsDecisionRef");
+            if (sourceRightsDecisionRefs.stream().distinct().count() != sourceRightsDecisionRefs.size()) {
+                throw new IllegalArgumentException("duplicate source rights reference");
+            }
+        }
+    }
+
     /** Complete immutable graph snapshot. A caller cannot smuggle detached nodes into a revision. */
-    public record Graph(String timelineId, List<Scene> scenes, List<Track> tracks, List<Clip> clips) {
+    public record Graph(String timelineId, List<Scene> scenes, List<Track> tracks, List<Clip> clips,
+                        List<AuthoredTextSegment> authoredTextSegments) {
+        public Graph(String timelineId, List<Scene> scenes, List<Track> tracks, List<Clip> clips) {
+            this(timelineId, scenes, tracks, clips, List.of());
+        }
+
         public Graph {
             timelineId = requiredOpaqueId(timelineId, "timelineId");
             scenes = List.copyOf(scenes == null ? List.of() : scenes);
@@ -173,6 +281,15 @@ public final class MediaProjectTimelineContracts {
                 if (track == null || !sceneIds.contains(clip.sceneId()) || !track.sceneId().equals(clip.sceneId())) {
                     throw new IllegalArgumentException("clip scene and track must belong to the same graph scene");
                 }
+                if (clip.videoSourceProvenance() != null && track.kind() != TrackKind.VIDEO) {
+                    throw new IllegalArgumentException("video source provenance requires a VIDEO clip");
+                }
+                if (clip.registeredCreditSource() != null && track.semanticRole() != TrackSemanticRole.CREDIT) {
+                    throw new IllegalArgumentException("registered credit source requires a CREDIT clip");
+                }
+                if (clip.fileNarrationSource() != null && track.kind() != TrackKind.AUDIO) {
+                    throw new IllegalArgumentException("FILE narration source requires an AUDIO clip");
+                }
             }
             java.util.Map<String, Integer> sceneOrder = scenes.stream()
                     .collect(java.util.stream.Collectors.toMap(Scene::sceneId, Scene::order));
@@ -185,6 +302,29 @@ public final class MediaProjectTimelineContracts {
             clips = clips.stream().sorted(java.util.Comparator.comparingInt((Clip clip) -> sceneOrder.get(clip.sceneId()))
                     .thenComparingInt(clip -> trackOrder.get(clip.trackId()))
                     .thenComparing(Clip::storyStart).thenComparing(Clip::clipId)).toList();
+            authoredTextSegments = List.copyOf(authoredTextSegments == null ? List.of() : authoredTextSegments);
+            unique(authoredTextSegments.stream()
+                    .map(segment -> new TextSegmentKey(segment.editOperationId(), segment.layerRef())).toList(),
+                    "authored text edit and layer");
+            for (AuthoredTextSegment segment : authoredTextSegments) {
+                Track layer = trackById.get(segment.layerRef());
+                if (layer == null || layer.kind() != TrackKind.OVERLAY) {
+                    throw new IllegalArgumentException("authored text requires an existing OVERLAY layer");
+                }
+            }
+            authoredTextSegments = authoredTextSegments.stream()
+                    .sorted(java.util.Comparator.comparingInt((AuthoredTextSegment segment) ->
+                                    sceneOrder.get(trackById.get(segment.layerRef()).sceneId()))
+                            .thenComparingInt(segment -> trackOrder.get(segment.layerRef()))
+                            .thenComparing(AuthoredTextSegment::storyStart)).toList();
+            AuthoredTextSegment previous = null;
+            for (AuthoredTextSegment segment : authoredTextSegments) {
+                if (previous != null && previous.layerRef().equals(segment.layerRef())
+                        && previous.storyStart().plus(previous.storyDuration()).compareTo(segment.storyStart()) > 0) {
+                    throw new IllegalArgumentException("authored text intervals overlap within a layer");
+                }
+                previous = segment;
+            }
         }
 
         public static Graph empty(String timelineId) { return new Graph(timelineId, List.of(), List.of(), List.of()); }
@@ -236,6 +376,13 @@ public final class MediaProjectTimelineContracts {
             for (TimelineSnapshot timeline : timelines) {
                 if (timeline.semanticVersionId().equals(revisionId)) {
                     throw new IllegalArgumentException("timeline semanticVersionId must differ from project revisionId");
+                }
+                for (Clip clip : timeline.graph().clips()) {
+                    var provenance = clip.videoSourceProvenance();
+                    if (provenance != null && provenance.captureAttempt() != null
+                            && !tenantId.equals(provenance.captureAttempt().tenantId())) {
+                        throw new IllegalArgumentException("capture source provenance must belong to the project tenant");
+                    }
                 }
             }
             timelines = timelines.stream().sorted(java.util.Comparator.comparing(TimelineSnapshot::timelineId)).toList();
@@ -491,6 +638,8 @@ public final class MediaProjectTimelineContracts {
         }
         return canonicalOperationRef;
     }
+
+    private record TextSegmentKey(String editOperationId, String layerRef) { }
 
     private record TrackOrder(String sceneId, int order) { }
 }

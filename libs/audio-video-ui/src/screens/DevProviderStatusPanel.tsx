@@ -24,9 +24,18 @@ const label = (provider: DevProviderEntry): string => DEV_PROVIDER_LABELS[provid
  * shown as ready unless the host says READY; a failed refresh keeps the last view but marks it stale. Production
  * eligibility is shown as "No" (the DEV catalog never asserts it). "Ready" is neither a quality nor a rights claim.
  */
-export function DevProviderStatusPanel({ catalog, refreshIntervalMs = 5000, live: initialLive = true }: DevProviderStatusPanelProps): React.ReactElement {
+export function DevProviderStatusPanel(props: DevProviderStatusPanelProps): React.ReactElement {
+  const [binding, setBinding] = React.useState({ catalog: props.catalog, revision: 0 });
+  if (binding.catalog !== props.catalog) {
+    setBinding({ catalog: props.catalog, revision: binding.revision + 1 });
+  }
+  return <ProviderStatusObservation key={binding.revision} {...props} />;
+}
+
+function ProviderStatusObservation({ catalog, refreshIntervalMs = 5000, live: initialLive = true }: DevProviderStatusPanelProps): React.ReactElement {
   const id = React.useId();
   const [view, setView] = React.useState<DevProviderCatalogView | null>(null);
+  const [expiredView, setExpiredView] = React.useState<DevProviderCatalogView | null>(null);
   const [failure, setFailure] = React.useState<DevProviderFailure | null>(null);
   const [live, setLive] = React.useState(initialLive);
   const [loading, setLoading] = React.useState(false);
@@ -54,7 +63,13 @@ export function DevProviderStatusPanel({ catalog, refreshIntervalMs = 5000, live
       }
     } catch (error) {
       if (!mounted.current) return;
-      setFailure(describeDevProviderFailure(asHost(error)));
+      const hostError = asHost(error);
+      if (hostError.status === 401 || hostError.status === 403) {
+        previous.current = null;
+        setView(null);
+        setAnnounce("");
+      }
+      setFailure(describeDevProviderFailure(hostError));
     } finally {
       inFlight.current = false;
       if (mounted.current) setLoading(false);
@@ -73,11 +88,26 @@ export function DevProviderStatusPanel({ catalog, refreshIntervalMs = 5000, live
     return () => clearInterval(timer);
   }, [live, period, refresh]);
 
+  React.useEffect(() => {
+    if (!view || view.cacheTtlSeconds <= 0) return undefined;
+    const now = Date.now();
+    const deadline = Math.min(Date.parse(view.checkedAt), now) + view.cacheTtlSeconds * 1000;
+    if (deadline <= now) {
+      setExpiredView(view);
+      return undefined;
+    }
+    const expiry = setTimeout(() => setExpiredView(view), deadline - now);
+    return () => clearTimeout(expiry);
+  }, [view]);
+
+  const expired = view !== null && expiredView === view;
+  const stale = view !== null && (failure !== null || expired);
   const message = failure
     ? `${failure.code}: ${failure.text}${view ? " Showing the last observation, which is stale." : ""}`
+    : expired ? `The last observation from ${view.checkedAt} is stale. Refresh to check current readiness.`
     : view ? `Observed ${view.checkedAt}${live ? `; refreshing about every ${Math.round(period / 1000)} s` : "; live refresh is off"}.` : loading ? "Checking the local providers…" : "Not checked yet.";
 
-  return <section aria-labelledby={`${id}-title`} className="dev-provider-status" data-stale={failure && view ? "true" : "false"}>
+  return <section aria-labelledby={`${id}-title`} className="dev-provider-status" data-stale={stale ? "true" : "false"}>
     <h2 id={`${id}-title`}>Local providers · DEV_ONLY</h2>
     <aside role="note"><p>Readiness is observed on this host from manifest digest checks and live probes of each process, port or binary; it is never read from configuration. It is not a quality, rights, approval or production-eligibility claim. Media never substitutes a different model when a provider is down{view?.fallbackPolicy ? `: ${view.fallbackPolicy}` : ""}.</p></aside>
 

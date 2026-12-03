@@ -123,6 +123,26 @@ describe("DevRightsSection", () => {
     expect(screen.getByText(/Confirmed by/u).textContent).toMatch(/test-principal-reviewer/u);
   });
 
+  it.each([
+    ["different version", confirmed({ artifactVersionId: "av1_other" })],
+    ["different scopes", confirmed({ scopes: ["PROCESSING", "VOICE_OR_LIKENESS_USE"] })],
+    ["pending state", attestation()],
+    ["different confirmer", confirmed({
+      confirmation: { confirmingPrincipalId: "other-person", confirmedAt: "2026-11-14T11:00:00Z", note: "TEST note" },
+    })],
+  ])("does not accept a confirmation receipt with %s", async (_name, receipt) => {
+    const outputs = port(REVIEWER, { confirmRightsAttestation: vi.fn(() => ok(200, receipt)) });
+    mount(outputs, null);
+    fireEvent.change(screen.getByLabelText("Statement ID to review and confirm"), { target: { value: "att-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Open statement" }));
+    const confirm = await screen.findByRole("button", { name: "Confirm statement att-1" });
+    fireEvent.click(screen.getByLabelText(/I have read the statement/u));
+    fireEvent.click(confirm);
+    expect((await screen.findByRole("alert")).getAttribute("data-outcome")).toBe("unknown");
+    expect(status().textContent).not.toMatch(/Confirmed statement/u);
+    expect(confirm.closest("li")?.getAttribute("data-status")).toBe("PENDING_CONFIRMATION");
+  });
+
   it("disables confirmation when the uploader asked a different person", async () => {
     const outputs = port(REVIEWER, { getRightsAttestation: vi.fn(() => ok(200, attestation({ requestedConfirmerPrincipalId: "test-principal-other" }))) });
     mount(outputs, null);
@@ -146,6 +166,25 @@ describe("DevRightsSection", () => {
     fireEvent.click(revoke);
     await waitFor(() => expect(outputs.revokeRightsAttestation).toHaveBeenCalledWith("att-1", { reason: "TEST withdrawn" }));
     await waitFor(() => expect(status().textContent).toMatch(/Revoked statement att-1 by test-principal-uploader/u));
+  });
+
+  it("does not accept a same-ID revocation receipt for a different artifact", async () => {
+    const outputs = port(UPLOADER, {
+      listRightsAttestations: vi.fn(() => ok(200, listing([confirmed()]))),
+      revokeRightsAttestation: vi.fn(() => ok(200, confirmed({
+        artifactId: "different-artifact", status: "REVOKED",
+        revocation: { revokedByPrincipalId: UPLOADER, revokedAt: "2026-11-14T12:00:00Z", reason: "TEST withdrawn" },
+      }))),
+    });
+    mount(outputs);
+    const revoke = await screen.findByRole("button", { name: "Revoke statement att-1" });
+    fireEvent.click(screen.getByLabelText(/I have read the statement/u));
+    fireEvent.change(screen.getByLabelText("Revocation reason"), { target: { value: "TEST withdrawn" } });
+    fireEvent.click(revoke);
+    expect((await screen.findByRole("alert")).getAttribute("data-outcome")).toBe("unknown");
+    expect(status().textContent).not.toMatch(/Revoked statement/u);
+    expect(revoke.closest("li")?.getAttribute("data-status")).toBe("CONFIRMED");
+    expect(outputs.listRightsAttestations).toHaveBeenCalledTimes(1);
   });
 
   it("shows a refused self-confirmation and an unavailable authority honestly, never as success", async () => {

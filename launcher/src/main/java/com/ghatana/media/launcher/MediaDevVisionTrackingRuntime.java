@@ -235,7 +235,7 @@ public final class MediaDevVisionTrackingRuntime {
             List<Integer> sampled = timeline.sample(request.maxFrames(), request.strideFrames());
             Path frames = Files.createDirectory(dir.resolve("frames"),
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-            extractFrames(video, frames, sampled);
+            extractFrames(video, frames, timeline, sampled);
 
             GreedyIouTracker tracker = new GreedyIouTracker(request.minIou(), request.maxMissedFrames());
             List<Map<String, Object>> frameRecords = new ArrayList<>();
@@ -259,7 +259,7 @@ public final class MediaDevVisionTrackingRuntime {
                         throw new MediaDevVisionRuntime.VisionNotAdmittedException(refusal.modelId(), refusal.code());
                     } catch (LocalVisionSidecarClient.SidecarRejectedException rejected) {
                         if (MediaDevVisionRuntime.providerFailure(rejected)) {
-                            throw new MediaDevVisionRuntime.VisionUnavailableException(rejected);
+                            throw MediaDevVisionRuntime.sidecarOutage(rejected, completed, sampled.size());
                         }
                         throw new MediaDevVisionRuntime.VisionUnsupportedException("LOCAL_VISION_REJECTED",
                                 "the local vision sidecar rejected a frame (" + rejected.code() + ")");
@@ -445,7 +445,7 @@ public final class MediaDevVisionTrackingRuntime {
                 request.roi().requireWithin(width, height);
                 Path frames = Files.createDirectory(dir.resolve("frames"),
                         PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-                extractFrames(file, frames, List.of(request.frameIndex()));
+                extractFrames(file, frames, timeline, List.of(request.frameIndex()));
                 frameImage = Files.readAllBytes(frames.resolve("f00001.png"));
                 requireRaster(frameImage, width, height);
                 VideoTimeline.FrameTime time = timeline.frames().get(request.frameIndex());
@@ -478,7 +478,7 @@ public final class MediaDevVisionTrackingRuntime {
                 throw new MediaDevVisionRuntime.VisionNotAdmittedException(refusal.modelId(), refusal.code());
             } catch (LocalVisionSidecarClient.SidecarRejectedException rejected) {
                 if (MediaDevVisionRuntime.providerFailure(rejected)) {
-                    throw new MediaDevVisionRuntime.VisionUnavailableException(rejected);
+                    throw MediaDevVisionRuntime.sidecarOutage(rejected, 0, 1);
                 }
                 throw new MediaDevVisionRuntime.VisionUnsupportedException("LOCAL_VISION_REJECTED",
                         "the local vision sidecar rejected the request (" + rejected.code() + ")");
@@ -606,19 +606,23 @@ public final class MediaDevVisionTrackingRuntime {
     }
 
     /** One decode pass writing {@code f00001.png ...} for exactly the given PTS-order ordinals (ascending). */
-    private void extractFrames(Path video, Path frames, List<Integer> indices) throws IOException {
+    private void extractFrames(Path video, Path frames, VideoTimeline timeline, List<Integer> indices) throws IOException {
         StringBuilder select = new StringBuilder("select='");
         for (int i = 0; i < indices.size(); i++) {
             if (i > 0) select.append('+');
             select.append("eq(n\\,").append(indices.get(i)).append(')');
         }
-        select.append('\'');
+        select.append("',settb=").append(timeline.timeBaseNum()).append('/').append(timeline.timeBaseDen())
+                .append(",metadata=mode=add:key=media.exact_pts:value=1")
+                .append(",metadata=mode=print:key=media.exact_pts:file='pipe\\:1'");
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(
-                List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-i", video.toString(), "-map", "0:v:0",
+                List.of(ffmpeg.toString(), "-nostdin", "-v", "error", "-copyts", "-i", video.toString(), "-map", "0:v:0",
                         "-vf", select.toString(), "-fps_mode", "passthrough", "-f", "image2", "-c:v", "png",
                         "-y", frames.resolve("f%05d.png").toString()),
-                frames, Map.of(), EXTRACT_TIMEOUT, 1024, 8192, BoundedProcessRunner.CancellationToken.NEVER, null, 0);
+                frames, Map.of(), EXTRACT_TIMEOUT, 16 * 1024, 8192, BoundedProcessRunner.CancellationToken.NEVER, null, 0);
         if (!result.succeeded()) throw new IOException("ffmpeg frame extraction did not complete");
+        verifyExtractedPts(new String(result.stdout(), StandardCharsets.UTF_8),
+                indices.stream().map(index -> timeline.frames().get(index).pts()).toList());
         long total = 0;
         int count = 0;
         try (Stream<Path> list = Files.list(frames)) {
@@ -630,6 +634,20 @@ public final class MediaDevVisionTrackingRuntime {
         if (count != indices.size() || total > MAX_FRAME_DIR_BYTES) {
             throw new IOException("extracted frame set does not match the selected frames");
         }
+    }
+
+    private static final java.util.regex.Pattern FRAME_PTS = java.util.regex.Pattern.compile(
+            "(?m)^frame:(\\d+) +pts:(-?\\d+) +pts_time:");
+
+    static void verifyExtractedPts(String readback, List<Long> expectedPts) throws IOException {
+        var found = FRAME_PTS.matcher(readback);
+        for (int i = 0; i < expectedPts.size(); i++) {
+            if (!found.find() || !Integer.toString(i).equals(found.group(1))
+                    || !Long.toString(expectedPts.get(i)).equals(found.group(2))) {
+                throw new IOException("extracted frame PTS does not match the exact source timeline");
+            }
+        }
+        if (found.find()) throw new IOException("extracted frame PTS count exceeds the selected source frames");
     }
 
     private static void requireRaster(byte[] png, int width, int height) throws IOException {
