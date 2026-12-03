@@ -705,6 +705,26 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         return map;
     }
 
+    static byte[] verifiedChosenBytes(Path file, long expectedSize, String expectedSha256) throws IOException {
+        if (expectedSize < 1 || expectedSize > MediaDevVideoRuntime.MAX_OUTPUT_BYTES) {
+            throw chosenBytesChanged();
+        }
+        byte[] bytes;
+        try (var input = Files.newInputStream(file)) {
+            bytes = input.readNBytes(Math.toIntExact(expectedSize + 1));
+        }
+        if (bytes.length != expectedSize
+                || !expectedSha256.equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))) {
+            throw chosenBytesChanged();
+        }
+        return bytes;
+    }
+
+    private static QualityRefusedException chosenBytesChanged() {
+        return new QualityRefusedException(409, "QUALITY_CANDIDATE_INTEGRITY_FAILED",
+                "the chosen output no longer matches the measured attempt; nothing was registered");
+    }
+
     private QualityResult register(String tenantId, String principalId, OptimizeRequest request, MediaArtifact source,
                                    Resolution resolution, Attempt chosen, Map<String, Object> document) {
         MediaArtifact chosenArtifact = null;
@@ -712,7 +732,7 @@ final class MediaDevQualityOptimizationRuntime implements AutoCloseable {
         if (chosen != null) {
             byte[] bytes;
             try {
-                bytes = Files.readAllBytes(chosen.file());
+                bytes = verifiedChosenBytes(chosen.file(), chosen.bytes(), chosen.sha256());
             } catch (IOException failure) {
                 throw new MediaDevVideoRuntime.VideoRefusedException(503, "VIDEO_TOOLS_UNAVAILABLE",
                         "the chosen attempt could not be read; nothing was registered");

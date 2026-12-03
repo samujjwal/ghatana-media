@@ -1,5 +1,5 @@
 import React from "react";
-import { DevQualityHostError, type DevQualityPort } from "./dev-quality-optimization-client";
+import { DevQualityHostError, type DevQualityHostResponse, type DevQualityPort } from "./dev-quality-optimization-client";
 
 type Json = Record<string, unknown>;
 type Phase = "idle" | "running" | "failed";
@@ -14,6 +14,33 @@ function readLineage(value: unknown, expectedId: string): Json {
   if (lineage.lineageId !== expectedId) {
     throw new DevQualityHostError("INVALID_RESPONSE", 0, "The host returned a different lineage.");
   }
+  return lineage;
+}
+
+const unknownUndo = () => new DevQualityHostError("OUTCOME_UNKNOWN", 0,
+  "The exact undo and restored head could not be verified. Retry undo to reconcile the same request.");
+
+export function readQualityUndo(
+  response: DevQualityHostResponse, reread: DevQualityHostResponse,
+  expected: { readonly lineageId: string; readonly requestId: string; readonly previousHead: Json },
+): Json {
+  const receipt = asRecord(response.body);
+  const lineage = asRecord(reread.body);
+  const sameEvent = (a: Json, b: Json): boolean =>
+    typeof a.seq === "number" && Number.isSafeInteger(a.seq) && a.seq > 0 && a.seq === b.seq
+    && typeof a.artifactId === "string" && a.artifactId !== "" && a.artifactId === b.artifactId
+    && typeof a.artifactVersionId === "string" && a.artifactVersionId !== "" && a.artifactVersionId === b.artifactVersionId
+    && a.kind === b.kind;
+  const head = asRecord(lineage.head);
+  const matchingUndo = asList(lineage.events).filter((event) => event.requestId === expected.requestId);
+  const undo = matchingUndo[0];
+  if (receipt.schema !== "media.dev.quality-undo.v1" || receipt.scope !== "DEV_ONLY"
+    || typeof receipt.replayed !== "boolean" || response.status !== (receipt.replayed ? 200 : 201)
+    || receipt.lineageId !== expected.lineageId || lineage.lineageId !== expected.lineageId || reread.status !== 200
+    || !sameEvent(asRecord(receipt.undone), expected.previousHead)
+    || matchingUndo.length !== 1 || undo?.kind !== "UNDO" || undo.undoesSeq !== expected.previousHead.seq
+    || undo.artifactId !== expected.previousHead.artifactId || undo.artifactVersionId !== expected.previousHead.artifactVersionId
+    || !sameEvent(head, asRecord(receipt.head))) throw unknownUndo();
   return lineage;
 }
 
@@ -95,6 +122,7 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
   const resultTitle = React.useRef<HTMLHeadingElement>(null);
   const lineageTitle = React.useRef<HTMLHeadingElement>(null);
 
+  const undoAttempt = React.useRef<{ key: string; requestId: string } | null>(null);
   const focusResult = React.useRef(false);
   const focusLineage = React.useRef(false);
   // Focus moves to a heading only after React has rendered it (a microtask would run before the commit).
@@ -188,17 +216,23 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
     const loadedId = lineage?.lineageId;
     const head = asRecord(lineage?.head);
     if (typeof loadedId !== "string" || typeof head.artifactVersionId !== "string" || lineage?.undoable !== true) return;
+    const key = JSON.stringify([loadedId, head.seq, head.artifactId, head.artifactVersionId]);
+    if (undoAttempt.current?.key !== key) undoAttempt.current = { key, requestId: `undo-${newRequestId()}` };
+    const requestId = undoAttempt.current.requestId;
     setLineageBusy(true);
+    setUndoNote("");
     try {
       const response = await quality.undo(loadedId, {
-        requestId: `undo-${newRequestId()}`,
+        requestId,
         expectedHeadArtifactVersionId: head.artifactVersionId,
       });
-      const body = asRecord(response.body);
-      const reread = await quality.getLineage(loadedId);
-      setLineage(readLineage(reread.body, loadedId));
-      setUndoNote(`Undone: the head is again ${text(asRecord(body.head).artifactVersionId)}.`);
-      setAnnounce(`Undone. The head is again version ${text(asRecord(body.head).artifactVersionId)}.`);
+      const reread = await quality.getLineage(loadedId).catch(() => { throw unknownUndo(); });
+      const observed = readQualityUndo(response, reread, { lineageId: loadedId, requestId, previousHead: head });
+      undoAttempt.current = null;
+      const restoredVersion = text(asRecord(observed.head).artifactVersionId);
+      setLineage(observed);
+      setUndoNote(`Undone: the head is again ${restoredVersion}.`);
+      setAnnounce(`Undone. The head is again version ${restoredVersion}.`);
       focusLineage.current = true;
     } catch (error) {
       fail(error);
