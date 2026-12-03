@@ -1260,6 +1260,7 @@ Every task has one source owner and no second source of truth. Follow its `where
 - **What:** Support private local edits/capture with safe reconnect and conflict reconciliation.
 - **How:** Keep encrypted edits scoped; renew rights before push; compare version and idempotency; never replay after revocation.
 - **Test/exit:** Offline dirty state, conflict resolution, stale authorization, loss/retry, and no duplicate effect.
+- **BUILD evidence (2026-12-02):** After confirmed no effect, the encrypted offline queue now re-arms the same draft in one atomic IndexedDB write without deleting it. The live Chromium selector passed 1/1 and verified no add/delete, exact request ID reuse, one subsequent host revision, and existing rights and conflict refusals. SDK 36/36 and UI 33/33 passed. Owner-backed workspace and full journey acceptance remain open.
 - **Predecessors:** `media.dev.sdk-canonical-migration`, `media.dev.project-timeline-engine`
 **`media.dev.spatial-and-interactive-export`** · OPEN
 - **Current local evidence (2026-11-26):** Focused `MediaCreativePreviewTest` regenerates the current preview and verifies all 9 output hashes and 6 animation-frame hashes (7/7 tests). The current `SpatialRigEngineTest` report is 23/23 including embedded GLB buffer-length validation, with source hashes matching its inputs. This supersedes the 2026-11-25 8-output bundle observation; local artifact/parser integrity only.
