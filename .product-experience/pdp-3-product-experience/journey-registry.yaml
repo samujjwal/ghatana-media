@@ -303,9 +303,9 @@ currentStepBindingObservation:
     journeyContracts: .product-experience/pdp-3-product-experience/journey-contracts
     stepSemanticDefinitions: .product-experience/pdp-3-product-experience/step-definition-oracles.yaml
   journeyContractCount: 30
-  orderedStepCount: 132
+  orderedStepCount: 133
   actionDispositionCounts:
-    exactSourceActionRef: 122
+    exactSourceActionRef: 123
     ownerDefinedActionRef: 1
     explicitUnselectedChoiceSet: 5
     passiveCanonicalQueryWithoutActionDispatch: 1
@@ -313,17 +313,17 @@ currentStepBindingObservation:
     unresolvedStepActionBinding: 0
   canonicalBindingPopulation:
     surfaceRefsNonempty: 125
-    objectRefsNonempty: 100
-    stateRefsNonempty: 24
-    primaryCanonicalOperationRefNonNull: 96
+    objectRefsNonempty: 101
+    stateRefsNonempty: 25
+    primaryCanonicalOperationRefNonNull: 97
     primaryCanonicalOperationRefNull: 36
-    authorityRefsNonempty: 87
-    singularAuthorityRefNonNull: 22
-    transitionRefNonNull: 1
-    requirementRefsNonempty: 41
+    authorityRefsNonempty: 88
+    singularAuthorityRefNonNull: 23
+    transitionRefNonNull: 2
+    requirementRefsNonempty: 42
     scenarioRefsNonempty: 19
   actionSemanticRoleCounts:
-    DOMAIN_OPERATION: 96
+    DOMAIN_OPERATION: 97
     LOCAL_SELECTION_OR_SESSION_DRAFT: 25
     EXTERNAL_SHARED_IDENTITY_HANDOFF_OR_OBSERVATION: 1
     NO_DOMAIN_DISPATCH_OBSERVATION_OR_GATE: 3

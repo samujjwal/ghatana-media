@@ -24,15 +24,17 @@ beforeEach(() => {
   Object.defineProperty(HTMLMediaElement.prototype, "play", { configurable: true, writable: true, value: vi.fn(async () => undefined) });
 });
 
-async function fixture(overrides: { lineageCandidateSha?: string; outputSha?: string } = {}) {
+async function fixture(overrides: { lineageCandidateSha?: string; lineageCandidateVersion?: string; outputSha?: string } = {}) {
   const shaB = await sha256Hex(bytesB);
   const shaC = await sha256Hex(bytesC);
-  const documentBytes = encode(sampleComparison({ sha: { baseline: shaB, candidate: shaC } }));
+  const document = sampleComparison({ sha: { baseline: shaB, candidate: shaC } });
+  const documentBytes = encode(document);
+  const parsed = parseVideoComparisonDocument(document);
   const outputSha = await sha256Hex(documentBytes);
   const view = {
     schema: "media.dev.video-comparison.v1", outputId: "cmp-1", scope: "DEV_ONLY", replayed: false,
-    artifact: { artifactId: "cmp-1", artifactVersionId: `sha256:${outputSha}`, contentType: "application/json", sizeBytes: documentBytes.byteLength, sha256: overrides.outputSha ?? outputSha },
-    lineage: { kind: "VIDEO_QUALITY_COMPARISON", sources: [{ sha256: shaB }, { sha256: overrides.lineageCandidateSha ?? shaC }] },
+    artifact: { artifactId: "cmp-1", artifactVersionId: "cmp-version-1", contentType: "application/json", sizeBytes: documentBytes.byteLength, sha256: overrides.outputSha ?? outputSha },
+    lineage: { kind: "VIDEO_QUALITY_COMPARISON", sources: [parsed.subjects[0]!.source, { ...parsed.subjects[1]!.source, sha256: overrides.lineageCandidateSha ?? shaC, artifactVersionId: overrides.lineageCandidateVersion ?? V("c") }], reference: parsed.reference },
   };
   return { view, documentBytes };
 }
@@ -48,7 +50,7 @@ function port(f: Awaited<ReturnType<typeof fixture>>, over: Partial<DevVideoPort
   } as never;
 }
 
-const V = (c: string): string => `sha256:${c.repeat(64)}`;
+const V = (c: string): string => `av1-source-${c}`;
 function fill(): void {
   fireEvent.change(screen.getByLabelText("Clean reference artifact ID (optional)"), { target: { value: "ref-1" } });
   fireEvent.change(screen.getByLabelText("Clean reference exact version (optional)"), { target: { value: V("a") } });
@@ -81,8 +83,9 @@ describe("DevVideoComparisonPanel", () => {
     expect(JSON.stringify((video.readArtifactContent as ReturnType<typeof vi.fn>).mock.calls)).not.toMatch(/Bearer|token/iu);
   });
 
-  it("refuses a comparison document whose subject digests differ from its registered lineage", async () => {
-    const f = await fixture({ lineageCandidateSha: "d".repeat(64) });
+  it.each([{ lineageCandidateSha: "d".repeat(64) }, { lineageCandidateVersion: "av1-different-source" }])(
+    "refuses a comparison document whose subject identity differs from its registered lineage: %j", async (overrides) => {
+    const f = await fixture(overrides);
     render(React.createElement(DevVideoComparisonPanel, { video: port(f) }));
     fill();
     submit();
@@ -146,7 +149,7 @@ describe("DevVideoComparisonPanel", () => {
     submit();
     expect(status("compare").getAttribute("data-failure")).toBe("INVALID_REQUEST");
     fireEvent.change(screen.getByLabelText("Clean reference artifact ID (optional)"), { target: { value: "" } });
-    fireEvent.change(screen.getByLabelText("Candidate exact version"), { target: { value: "latest" } });
+    fireEvent.change(screen.getByLabelText("Candidate exact version"), { target: { value: `sha256:${"c".repeat(64)}` } });
     submit();
     expect(status("compare").getAttribute("data-failure")).toBe("INVALID_REQUEST");
     expect(video.compare).not.toHaveBeenCalled();
@@ -178,6 +181,15 @@ describe("DevVideoComparisonPanel", () => {
     fireEvent.change(screen.getByLabelText("Output ID"), { target: { value: "cmp-1" } });
     fireEvent.click(screen.getByRole("button", { name: "Reopen comparison from the host" }));
     await waitFor(() => expect(document.getElementById("video-result")!.getAttribute("data-via")).toBe("reopened"));
+  });
+
+  it("rejects a reopened response for a different output before reading content", async () => {
+    const video = port(await fixture());
+    render(React.createElement(DevVideoComparisonPanel, { video }));
+    fireEvent.change(screen.getByLabelText("Output ID"), { target: { value: "cmp-other" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reopen comparison from the host" }));
+    await waitFor(() => expect(status("reopen").getAttribute("data-failure")).toBe("INVALID_RESPONSE"));
+    expect(video.readArtifactContent).not.toHaveBeenCalled();
   });
 
   it("revokes object URLs it created when it unmounts", async () => {

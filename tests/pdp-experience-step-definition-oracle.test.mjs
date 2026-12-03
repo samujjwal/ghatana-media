@@ -61,8 +61,8 @@ function inputFor(binding, actorRef, fixtureOutcomes, selectedActionRef = null) 
   };
 }
 
-test("all 132 steps bind fail-closed, but fixture booleans never establish guard semantics", () => {
-  assert.equal(steps.length, 132);
+test("all 133 steps bind fail-closed, but fixture booleans never establish guard semantics", () => {
+  assert.equal(steps.length, 133);
   const outcomes = new Set();
   for (const { journey, index, step } of steps) {
     const binding = step.stepDefinitionSemantics;

@@ -178,3 +178,34 @@ test('J-03 steps 7 and 8 bind the existing operations and preserve source observ
   assert.equal(read.sourceContractObservations.simulationAuthority, 'fixture-state-readSource-flag-only; no-principal-tenant-or-production-resource-authority-binding');
   assert.match(read.scopeStatus, /runtime-NOT_ADMITTED/u);
 });
+
+test('recorder WebVTT consumes exact caption identity and clocks through the existing artifact owner', () => {
+  const caption = domainObjects.objects.find(({ id }) => id === 'media.domain.caption-version').recorderWebVttSourceBinding;
+  assert.equal(caption.status, 'SOURCE_DEFINED_RUNTIME_NOT_ADMITTED');
+  assert.deepEqual(caption.inputIdentity, ['tenantId', 'sourceArtifactId', 'sourceArtifactVersionId', 'captionVersionId']);
+  assert.equal(caption.output.contentType, 'text/vtt');
+  assert.deepEqual(caption.output.persistedBinding, [
+    'exactCaptionVersionRef', 'captionRegistrationReceiptRef', 'exactSourceClock', 'bindingVersion',
+    'exactArtifactVersionRef', 'contentSha256', 'artifactRegistrationReceiptRef',
+  ]);
+  assert.match(caption.timing.conversion, /exact integer arithmetic/u);
+  assert.match(caption.timing.conversion, /No rounding/u);
+  const clockEvidence = caption.timing.sourceClockEvidence;
+  assert.deepEqual(clockEvidence.sourceJoin, ['tenantId', 'sourceArtifactId', 'sourceArtifactVersionId', 'sourceContentSha256']);
+  assert.deepEqual(clockEvidence.captionClockJoin, ['sourceClockId', 'ticksPerSecond', 'sourceDurationTicks']);
+  assert.deepEqual(clockEvidence.requiredFacts, ['zero-origin', 'no-offset', 'no-discontinuities']);
+  assert.match(caption.operationBoundary, /consumes only an already registered exact version/u);
+
+  const dispatch = caption.artifactRegistrationDispatch;
+  assert.equal(dispatch.operationRef, 'media.operation.artifact.output.register.v1');
+  assert.equal(dispatch.operationVersion, 1);
+  assert.equal(dispatch.runtimeAdmission, 'NOT_ADMITTED');
+  const register = operations.ownerDefinedOperationContracts.records.find(({ id }) => id === dispatch.operationRef);
+  assert.equal(register.operationVersion, dispatch.operationVersion);
+  assert.equal(register.ownerWireSchema.requestSchema.additionalProperties, false);
+  for (const field of ['candidateRef', 'expectedSha256', 'sourceVersionRefs', 'target', 'requestId']) {
+    assert.ok(register.ownerWireSchema.requestSchema.required.includes(field), field);
+  }
+  assert.match(dispatch.trigger, /explicitly authorized materialization invocation/u);
+  assert.match(dispatch.receiptJoin, /original request and fingerprint/u);
+});

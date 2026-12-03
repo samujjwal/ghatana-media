@@ -44,7 +44,28 @@ final class MediaDevLiveFixtures {
     static final String DEV_SECRET = "media-dev-production-journey-secret";
     private static final SecureRandom FIXTURE_SECRET_RANDOM = new SecureRandom();
 
+    static final Path INSTALLED_CLI = Path.of(
+            "packed-cli", "consumer", "node_modules", ".bin", "ghatanamedia-api-dev");
     private MediaDevLiveFixtures() { }
+
+    static void installPackedCli(Path root, Path work) throws Exception {
+        Path script = root.resolve("libs/audio-video-client/scripts/test-isolated-package-consumer.mjs");
+        Path stage = work.resolve("packed-cli");
+        Path installLog = work.resolve("packed-cli-install.log");
+        Process installer = new ProcessBuilder("node", script.toString(), "--install-only", stage.toString())
+                .directory(work.toFile()).redirectErrorStream(true).redirectOutput(installLog.toFile()).start();
+        try {
+            assertThat(installer.waitFor(90, TimeUnit.SECONDS)).as("offline CLI package installation").isTrue();
+            assertThat(installer.exitValue()).as("offline CLI package installation: %s", Files.readString(installLog))
+                    .isZero();
+        } finally {
+            if (installer.isAlive()) installer.destroyForcibly();
+        }
+        Path cli = work.resolve(INSTALLED_CLI);
+        assertThat(Files.isExecutable(cli)).as("installed npm CLI bin").isTrue();
+        assertThat(cli.toRealPath()).isEqualTo(stage.resolve(
+                "consumer/node_modules/@audio-video/client/dist/cli-dev.js").toRealPath());
+    }
 
     static Map<String, String> environment(PostgreSQLContainer<?> postgres, LocalStackContainer localstack,
             String bucket, int port, String schema) {

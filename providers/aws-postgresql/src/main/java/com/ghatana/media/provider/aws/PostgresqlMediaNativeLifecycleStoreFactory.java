@@ -115,14 +115,24 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                 }
                 if (after < head.retainedFromPosition() - 1) throw reset("cursor is below the retained native feed floor");
                 List<RawRecord> raw = readRows(connection, scope.tenantId(), after, snapshot, limit + 1);
+                // The pinned head defines how many positions must be present, including the lookahead.
+                if (raw.size() != Math.min(limit + 1L, snapshot - after)) {
+                    throw unavailable("native feed position gap detected");
+                }
+                for (int index = 0; index < raw.size(); index++) {
+                    if (raw.get(index).position() != after + index + 1) {
+                        throw unavailable("native feed position gap detected");
+                    }
+                }
                 boolean more = raw.size() > limit;
-                if (more) raw = new ArrayList<>(raw.subList(0, limit));
+                if (more) raw = raw.subList(0, limit);
                 List<FeedRecord> records = new ArrayList<>(raw.size());
-                long expected = after + 1;
                 List<String> fingerprints = new ArrayList<>(raw.size());
                 for (RawRecord row : raw) {
-                    if (row.position() != expected++) throw unavailable("native feed position gap detected");
                     MediaLifecycleEvent event = deserializeEvent(row.payload());
+                    if (!scope.tenantId().equals(event.tenantId())) {
+                        throw unavailable("native feed event tenant does not match the requested tenant");
+                    }
                     MediaNativeLifecycleFeedRecord record = MediaNativeLifecycleFeedRecord.fromInternal(event, redactor);
                     records.add(new FeedRecord(row.position(), record));
                     fingerprints.add(sha256(row.payload()));

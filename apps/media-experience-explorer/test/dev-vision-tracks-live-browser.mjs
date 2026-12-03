@@ -12,6 +12,7 @@ const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
 const token = requiredEnv("MEDIA_DEV_VISION_BROWSER_TOKEN");
 const videoId = requiredEnv("MEDIA_DEV_VISION_BROWSER_VIDEO_ID");
+const videoVersion = requiredEnv("MEDIA_DEV_VISION_BROWSER_VIDEO_VERSION");
 const videoSha256 = requiredEnv("MEDIA_DEV_VISION_BROWSER_VIDEO_SHA256");
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
@@ -201,7 +202,7 @@ try {
 
   // ---- Track the exact uploaded video version ----
   await page.getByLabel("Source artifact ID").fill(videoId);
-  await page.getByLabel("Exact source artifact version").fill(`sha256:${videoSha256}`);
+  await page.getByLabel("Opaque source artifact version ID").fill(videoVersion);
   await page.getByLabel(/Frames to sample/u).fill("16");
   await page.getByRole("button", { name: "Track exact source version" }).click();
   await page.locator("#vision-track-status", { hasText: "Created (HTTP 201)" }).waitFor({ timeout: 600_000 });
@@ -306,7 +307,21 @@ try {
   const postsBefore = apiRequests.filter(({ method }) => method === "POST").length;
   await connect(freshToken);
   assert.equal(await result.count(), 0, "a reloaded page must not claim a result it never read");
+  const outputRoute = `**/dev/v1/vision/outputs/${outputId}`;
+  const contentReads = () => apiRequests.filter(({ path }) => path.includes("/content")).length;
+  const readsBeforeWrongOutput = contentReads();
+  await page.route(outputRoute, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const otherOutputId = `different-${outputId}`;
+    await route.fulfill({ response, json: { ...body, outputId: otherOutputId, artifact: { ...body.artifact, artifactId: otherOutputId } } });
+  });
   await page.getByLabel("Output ID").fill(outputId);
+  await page.getByRole("button", { name: "Reopen tracks from the host" }).click();
+  await page.locator("#vision-reopen-status[data-failure='INVALID_RESPONSE']").waitFor({ timeout: 30_000 });
+  assert.equal(await result.count(), 0);
+  assert.equal(contentReads(), readsBeforeWrongOutput, "a different output cannot trigger content reads");
+  await page.unroute(outputRoute);
   await page.getByRole("button", { name: "Reopen tracks from the host" }).click();
   await page.locator("#vision-reopen-status", { hasText: `Reopened output ${outputId}` }).waitFor({ timeout: 60_000 });
   assert.equal(await result.getAttribute("data-via"), "reopened");
@@ -329,7 +344,7 @@ try {
   await nextCommand("rights-revoked");
   // The reloaded page has a blank form: enter the same exact source version with a different frame count.
   await page.getByLabel("Source artifact ID").fill(videoId);
-  await page.getByLabel("Exact source artifact version").fill(`sha256:${videoSha256}`);
+  await page.getByLabel("Opaque source artifact version ID").fill(videoVersion);
   await page.getByLabel("Frames to sample (1 to 64)").fill("8");
   expectedErrors.push({ pathname: "/dev/v1/vision/tracks", status: 403 });
   await page.getByRole("button", { name: "Track exact source version" }).click();

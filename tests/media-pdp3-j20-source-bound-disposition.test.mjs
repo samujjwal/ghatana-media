@@ -59,3 +59,37 @@ test('J20 reconciliation step binds success, rejection, and UNKNOWN postconditio
   assert.match(step.postconditions[4], /Retry remains unavailable until the existing attempt has an authoritative finality classification/u);
   assert.equal(step.bindingStatus.decisionRef, 'PXD-285; independent review remains open');
 });
+
+test('J20 canonical transcode acceptance requires the typed target and original snapshot', () => {
+  const domain = readYaml('.product-experience/pdp-1-domain-data/domain-objects.yaml');
+  const job = domain.objects.find(({ id }) => id === 'media.domain.processing-job');
+  const boundary = job.reconciliationLedger.transcodeSubmissionBoundary;
+  const transcode = p1.capabilityOperationContracts.records.find(({ id }) =>
+    boundary.targetOperationSource.endsWith('/@id=' + id));
+  assert.equal(transcode.id, 'media.operation.capability.media-deliver-transcode');
+  assert.equal(transcode.operationVersion, boundary.targetOperationVersion);
+  assert.deepEqual(transcode.requestSchema.properties.parameters.required,
+    ['destinationRef', 'deliveryProfileRef', 'expectedSourceVersionRefs']);
+  const submit = p1.ownerDefinedOperationContracts.records.find(({ id }) => id === 'media.operation.job.submit.v1');
+  assert.ok(boundary.snapshotSource.endsWith('/@id=' + submit.id + '/dispatchProtocol/acceptedRequestSnapshot'));
+  const snapshot = submit.dispatchProtocol.acceptedRequestSnapshot;
+  for (const field of ['requestFingerprint', 'orderedTypedInputs', 'purposeRef']) {
+    assert.ok(snapshot.createdAtomicallyWith.includes(field), field);
+  }
+  assert.match(boundary.legacyDisposition, /cannot establish the canonical target or recreate a missing accepted snapshot/u);
+  assert.match(boundary.dispatchBoundary, /cannot dispatch a provider, deliver to a destination/u);
+  assert.equal(boundary.runtimeAdmission, 'NOT_ADMITTED');
+  const adapters = readYaml('.product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml');
+  const jobAdapter = adapters.records.find(({ identity }) => identity === 'submitMediaJob');
+  const candidate = jobAdapter.transcodeSubmissionCandidate;
+  assert.deepEqual(candidate.canonicalHttpOperation, jobAdapter.canonicalHttpOperation);
+  assert.equal(candidate.targetOperationRef, transcode.id);
+  assert.equal(candidate.targetOperationVersion, transcode.operationVersion);
+  assert.equal(candidate.targetCapabilityRef, transcode.capabilityRef);
+  assert.deepEqual(Object.keys(candidate.targetRequestProjection).sort(), [...transcode.requestSchema.required].sort());
+  assert.deepEqual(candidate.targetRequestProjection, {
+    input1: '/typedInputs/0', input2: '/typedInputs/1', parameters: '/parameters', requestId: '/requestId',
+  });
+  assert.equal(candidate.directRequestFields, 'ABSENT_OR_EMPTY');
+  assert.equal(candidate.runtimeAdmission, 'NOT_ADMITTED');
+});

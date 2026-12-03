@@ -18,6 +18,7 @@ const devProjectRoutes = [
   { method: "GET", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/source-artifacts/${OPAQUE_ID}/metadata$`, "u") },
   { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/timelines$`, "u") },
   { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/timelines/${OPAQUE_ID}/edits$`, "u") },
+  { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/timelines/${OPAQUE_ID}/edits/receipt$`, "u") },
   { method: "POST", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/restore$`, "u") },
   { method: "GET", path: new RegExp(`^/dev/v1/projects/${OPAQUE_ID}/revisions/${OPAQUE_ID}$`, "u") },
   // DEV_ONLY render and review lanes used by the "Render and review" panel.
@@ -44,6 +45,7 @@ const devProjectRoutes = [
   { method: "GET", path: new RegExp(`^/dev/v1/rights/artifacts/${OPAQUE_ID}/versions/${OPAQUE_ID}/attestations$`, "u") },
   // DEV_ONLY versioned artifact intake used by the "Resumable upload" page (register a finalised upload as the next
   // version of a lineage, read the lineage with probes and the live processing-admission verdict; no DELETE).
+  { method: "POST", path: new RegExp(`^/dev/v1/artifacts/uploads/${OPAQUE_ID}/completion$`, "u") },
   { method: "POST", path: /^\/dev\/v1\/intakes$/u },
   { method: "GET", path: new RegExp(`^/dev/v1/intakes/${OPAQUE_ID}$`, "u") },
   // DEV_ONLY hosted export lane used by the "Export this render artifact" control.
@@ -185,16 +187,16 @@ export function isAllowedArtifactProxyRequest(method, requestUrl) {
 /** Match only the exact DEV_ONLY context/project/timeline routes and methods. */
 export function isAllowedDevProjectProxyRequest(method, requestUrl) {
   if (method === "GET" && isAllowedProjectListRequest(requestUrl)) return true;
-  if (method === "GET" && isAllowedArtifactContentQueryRequest(requestUrl)) return true;
+  if (method === "GET" && isAllowedExactArtifactVersionQueryRequest(requestUrl)) return true;
   if (typeof method !== "string" || typeof requestUrl !== "string" || !isCanonicalPath(requestUrl)) return false;
   return devProjectRoutes.some((route) => route.method === method && route.path.test(requestUrl));
 }
 
-/** Only the exact artifact-content GET may name one bounded opaque version in its query. */
-function isAllowedArtifactContentQueryRequest(requestUrl) {
+/** Only exact artifact content and metadata GETs accept one bounded opaque version query. */
+function isAllowedExactArtifactVersionQueryRequest(requestUrl) {
   if (typeof requestUrl !== "string" || requestUrl.includes("#") || requestUrl.includes("\\") || requestUrl.includes("//")) return false;
   const queryIndex = requestUrl.indexOf("?");
-  if (queryIndex < 0 || !new RegExp(`^/dev/v1/artifacts/${OPAQUE_ID}/content$`, "u").test(requestUrl.slice(0, queryIndex))) return false;
+  if (queryIndex < 0 || !new RegExp(`^/dev/v1/artifacts/${OPAQUE_ID}/(?:content|metadata)$`, "u").test(requestUrl.slice(0, queryIndex))) return false;
   const rawQuery = requestUrl.slice(queryIndex + 1);
   if (rawQuery.length === 0 || rawQuery.length > 512) return false;
   const pairs = rawQuery.split("&");

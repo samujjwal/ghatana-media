@@ -50,8 +50,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
 /**
- * J-24 {@code media.dev.outcome-structured-command-batch}: the BUILT DEV_ONLY CLI binary
- * ({@code libs/audio-video-client/dist/cli-dev.js}, run as a separate node process, no sources, no ts-node)
+ * J-24 {@code media.dev.outcome-structured-command-batch}: the packed and offline-installed DEV_ONLY CLI bin
+ * ({@code node_modules/.bin/ghatanamedia-api-dev}, run in an isolated consumer, without workspace sources)
  * executes source-free JSON batches of independent job submissions against a real launcher process
  * (PostgreSQL + S3) with a DEV identity token. Covers exact plan confirmation, schema rejection before dispatch,
  * token-scope denial, genuine terminal job readback, an unanswered request reported UNKNOWN, and same-file
@@ -100,6 +100,7 @@ class MediaDevStructuredCliBatchIT {
         Process[] launcher = new Process[1];
         Forwarder forwarder = null;
         try {
+            MediaDevLiveFixtures.installPackedCli(repoRoot(), work);
             try (S3Client s3 = s3()) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
             installDescriptors(services);
             String childClasspath = System.getProperty("media.child.classpath", "");
@@ -173,14 +174,14 @@ class MediaDevStructuredCliBatchIT {
             assertThat(completed.exit).as(completed.toString()).isZero();
             JsonNode completedOut = completed.stdoutJson();
             String outputReadToken = token(tenant, principal,
-                    List.of("media:artifact:read", "media:project:dev:read"));
+                    List.of("media:artifact:read", "media:project:dev:read", "media:job:read"));
             assertThat(completedOut.path("items").size()).isEqualTo(2);
             assertThat(statuses(completedOut.path("items"))).containsExactly("SUCCESS", "SUCCESS");
-            for (JsonNode item : completedOut.path("items")) {
-                assertThat(item.path("finality").asString()).isEqualTo("COMPLETED");
-                assertThat(item.path("result").path("job").path("status").asString()).isEqualTo("COMPLETED");
-                assertThat(item.path("result").path("job").path("jobId").asString()).isNotBlank();
-                assertTerminalOutputReadback(cliPort, tenant, outputReadToken, item.path("result").path("job"));
+            for (int index = 0; index < 2; index++) {
+                int sourceSeed = 24 + index;
+                String requestId = "job-complete-" + (index == 0 ? "a-" : "b-") + run;
+                assertTerminalOutputReadback(work, cliPort, tenant, principal, outputReadToken, bucket,
+                        completedOut.path("items").get(index), requestId, sourceArtifacts.get(sourceSeed), sourceSeed);
             }
             assertThat(completedOut.path("summary").path("success").asBoolean()).isTrue();
             assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=?", tenant)).isEqualTo(2);
@@ -275,8 +276,29 @@ class MediaDevStructuredCliBatchIT {
             Cli rerun = cli(work, cliPort, tenant, principal, ownerToken, killed, 20_000);
             assertThat(rerun.exit).as(rerun.toString()).isZero();
             assertThat(statuses(rerun.stdoutJson().path("items"))).containsOnly("SUCCESS");
-            assertThat(rerun.stdoutJson().path("items").get(0).path("result").path("job").path("jobId").asString())
-                    .isEqualTo(cutItems.get(0).path("result").path("job").path("jobId").asString());
+            JsonNode firstBeforeRestart = cutItems.get(0).path("result").path("job");
+            JsonNode firstAfterRestart = rerun.stdoutJson().path("items").get(0).path("result").path("job");
+            assertThat(firstAfterRestart).isEqualTo(firstBeforeRestart);
+            assertTerminalOutputReadback(work, cliPort, tenant, principal, outputReadToken, bucket,
+                    rerun.stdoutJson().path("items").get(0), firstRequest, sourceArtifacts.get(29), 29);
+            var resumedFirst = MediaArtifactVersionReference.parse(
+                    firstAfterRestart.path("result").path("outputVersionRefs").get(0).asString());
+            var wrongVersion = MediaDevLiveFixtures.storedArtifact(POSTGRES, tenant, principal, sourceArtifacts.get(29));
+            assertThat(wrongVersion.versionId()).isNotEqualTo(resumedFirst.versionId());
+            long metadataRequests = forwarder.requestsMatching("GET /dev/v1/artifacts/");
+            long unversionedRequests = forwarder.requestsMatching("GET /api/v1/artifacts/");
+            Cli wrongVersionRead = cliCommand(work, cliPort, tenant, principal, outputReadToken, "artifact", "get",
+                    "--request-json", JSON.writeValueAsString(Map.of(
+                            "artifactId", resumedFirst.artifactId(), "artifactVersionId", wrongVersion.versionId())));
+            assertThat(wrongVersionRead.exit()).isNotZero();
+            assertThat(wrongVersionRead.stdout()).isBlank();
+            assertThat(wrongVersionRead.stderrJson().path("commandId").asString())
+                    .isEqualTo("media.cli.local-development.artifact.get");
+            assertThat(wrongVersionRead.stderrJson().path("code").asString()).isEqualTo("NOT_FOUND_IN_CALLER_SCOPE");
+            assertThat(forwarder.requestsMatching("GET /dev/v1/artifacts/")).isEqualTo(metadataRequests + 1);
+            assertThat(forwarder.requestsMatching("GET /api/v1/artifacts/")).isEqualTo(unversionedRequests);
+            assertTerminalOutputReadback(work, cliPort, tenant, principal, outputReadToken, bucket,
+                    rerun.stdoutJson().path("items").get(1), secondRequest, sourceArtifacts.get(30), 30);
             for (String request : List.of(firstRequest, secondRequest, "job-kill-c-" + run)) {
                 assertThat(count("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id='"
                         + request + "'", tenant)).isEqualTo(1);
@@ -332,36 +354,24 @@ class MediaDevStructuredCliBatchIT {
 
     private static Cli cliWithConfirmation(Path work, int port, String tenant, String principal, String token,
             Path batch, String confirmation, int requestTimeoutMs) throws Exception {
-        return invokeCli(work, batchCommand(port, tenant, principal, batch, confirmation), token, requestTimeoutMs);
+        return invokeCli(work, batchCommand(work, port, tenant, principal, batch, confirmation), token, requestTimeoutMs);
     }
 
     private static RunningCli startBatchCli(Path work, int port, String tenant, String principal, String token,
             Path batch, String confirmation, int requestTimeoutMs) throws Exception {
-        return startCli(work, batchCommand(port, tenant, principal, batch, confirmation), token, requestTimeoutMs);
+        return startCli(work, batchCommand(work, port, tenant, principal, batch, confirmation), token, requestTimeoutMs);
     }
 
-    private static List<String> batchCommand(int port, String tenant, String principal, Path batch,
-            String confirmation) throws Exception {
-        Path repoRoot = repoRoot();
-        Path packageJson = repoRoot.resolve("libs/audio-video-client/package.json");
-        String entrypoint = JSON.readTree(Files.readString(packageJson)).path("bin").path("ghatanamedia-api-dev").asString();
-        assertThat(entrypoint).isEqualTo("./dist/cli-dev.js");
-        Path cli = packageJson.getParent().resolve(entrypoint).normalize();
-        assertThat(Files.isRegularFile(cli)).as("build @audio-video/client before running this DEV_ONLY IT").isTrue();
-        return new ArrayList<>(List.of("node", cli.toString(), "batch", "run",
+    private static List<String> batchCommand(Path work, int port, String tenant, String principal, Path batch,
+            String confirmation) {
+        return List.of("node", work.resolve(MediaDevLiveFixtures.INSTALLED_CLI).toString(), "batch", "run",
                 "--endpoint", "http://127.0.0.1:" + port, "--tenant", tenant, "--principal", principal,
-                "--file", batch.toString(), "--confirm-sha256", confirmation));
+                "--file", batch.toString(), "--confirm-sha256", confirmation);
     }
 
     private static Cli cliCommand(Path work, int port, String tenant, String principal, String token,
             String... args) throws Exception {
-        Path repoRoot = repoRoot();
-        Path packageJson = repoRoot.resolve("libs/audio-video-client/package.json");
-        String entrypoint = JSON.readTree(Files.readString(packageJson)).path("bin").path("ghatanamedia-api-dev").asString();
-        assertThat(entrypoint).isEqualTo("./dist/cli-dev.js");
-        Path cli = packageJson.getParent().resolve(entrypoint).normalize();
-        assertThat(Files.isRegularFile(cli)).as("build @audio-video/client before running this DEV_ONLY IT").isTrue();
-        List<String> command = new ArrayList<>(List.of("node", cli.toString(), args[0], args[1],
+        List<String> command = new ArrayList<>(List.of("node", work.resolve(MediaDevLiveFixtures.INSTALLED_CLI).toString(), args[0], args[1],
                 "--endpoint", "http://127.0.0.1:" + port, "--tenant", tenant, "--principal", principal));
         for (int index = 2; index < args.length; index++) command.add(args[index]);
         return invokeCli(work, command, token, 20_000);
@@ -375,7 +385,9 @@ class MediaDevStructuredCliBatchIT {
         Path out = Files.createTempFile(work, "cli-out-", ".capture");
         Path err = Files.createTempFile(work, "cli-err-", ".capture");
         ProcessBuilder builder = new ProcessBuilder(command);
-        builder.directory(work.toFile()); // not the repository: the binary needs no sources
+        builder.directory(work.resolve("packed-cli/consumer").toFile());
+        builder.environment().remove("NODE_PATH");
+        builder.environment().remove("NODE_OPTIONS");
         builder.redirectOutput(out.toFile());
         builder.redirectError(err.toFile());
         builder.environment().put("GHATANA_MEDIA_REQUEST_TIMEOUT_MS", Integer.toString(requestTimeoutMs));
@@ -562,8 +574,22 @@ class MediaDevStructuredCliBatchIT {
         return uploaded.stdoutJson().path("artifact").path("artifactId").asString();
     }
 
-    private static void assertTerminalOutputReadback(int port, String tenant, String token, JsonNode job)
-            throws Exception {
+    private static void assertTerminalOutputReadback(Path work, int port, String tenant, String principal, String token,
+            String bucket, JsonNode item, String requestId, String sourceArtifactId, int sourceSeed) throws Exception {
+        assertThat(item.path("requestId").asString()).isEqualTo(requestId);
+        assertThat(item.path("status").asString()).isEqualTo("SUCCESS");
+        assertThat(item.path("finality").asString()).isEqualTo("COMPLETED");
+        JsonNode job = item.path("result").path("job");
+        String jobId = job.path("jobId").asString();
+        assertThat(jobId).isNotBlank();
+        assertThat(job.path("requestId").asString()).isEqualTo(requestId);
+        assertThat(job.path("tenantId").asString()).isEqualTo(tenant);
+        assertThat(job.path("principalId").asString()).isEqualTo(principal);
+        assertThat(job.path("artifactId").asString()).isEqualTo(sourceArtifactId);
+        assertThat(job.path("status").asString()).isEqualTo("COMPLETED");
+        assertThat(job.path("jobType").asString()).isEqualTo("TRANSCODE");
+        assertThat(readJobThroughInstalledSdk(work, port, tenant, principal, token, jobId, requestId)).isEqualTo(job);
+
         JsonNode result = job.path("result");
         JsonNode outputRefs = result.path("outputVersionRefs");
         assertThat(outputRefs).as("completed TRANSCODE has one exact output version").hasSize(1);
@@ -575,15 +601,14 @@ class MediaDevStructuredCliBatchIT {
         assertThat(transcodeResult.path("result").path("kind").asString()).isEqualTo("DELIVERY_PACKAGE");
         assertThat(transcodeResult.path("result").path("artifactVersionRef").asString()).isEqualTo(outputVersionRef);
 
-        HttpClient client = HttpClient.newHttpClient();
-        String metadataPath = "/dev/v1/artifacts/" + pathSegment(reference.artifactId())
-                + "/metadata?versionId=" + pathSegment(reference.versionId());
-        HttpResponse<String> metadataResponse = client.send(HttpRequest.newBuilder(
-                        URI.create("http://127.0.0.1:" + port + metadataPath))
-                .header("X-Tenant-Id", tenant).header("Authorization", "Bearer " + token).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertThat(metadataResponse.statusCode()).as(metadataResponse.body()).isEqualTo(200);
-        JsonNode metadata = JSON.readTree(metadataResponse.body());
+        Cli exactMetadata = cliCommand(work, port, tenant, principal, token, "artifact", "get",
+                "--request-json", JSON.writeValueAsString(Map.of("artifactId", reference.artifactId(),
+                        "artifactVersionId", reference.versionId())));
+        assertThat(exactMetadata.exit()).as(exactMetadata.toString()).isZero();
+        assertThat(exactMetadata.stderr()).isBlank();
+        JsonNode metadataEnvelope = exactMetadata.stdoutJson();
+        assertThat(metadataEnvelope.path("commandId").asString()).isEqualTo("media.cli.local-development.artifact.get");
+        JsonNode metadata = metadataEnvelope.path("result");
         JsonNode summary = metadata.path("outputs").get(0).path("payload");
         assertThat(summary.path("artifactId").asString()).isEqualTo(reference.artifactId());
         assertThat(summary.path("versionId").asString()).isEqualTo(reference.versionId());
@@ -591,6 +616,7 @@ class MediaDevStructuredCliBatchIT {
         long declaredBytes = summary.path("declaredByteLength").asLong();
         assertThat(declaredBytes).isPositive();
 
+        HttpClient client = HttpClient.newHttpClient();
         String contentPath = "/dev/v1/artifacts/" + pathSegment(reference.artifactId())
                 + "/content?versionId=" + pathSegment(reference.versionId());
         HttpResponse<byte[]> contentResponse = client.send(HttpRequest.newBuilder(
@@ -605,11 +631,62 @@ class MediaDevStructuredCliBatchIT {
         String sha = sha256(bytes);
         assertThat(contentResponse.headers().firstValue("ETag").orElseThrow())
                 .isEqualTo("\"sha256:" + sha + "\"");
+        var source = MediaDevLiveFixtures.storedArtifact(POSTGRES, tenant, principal, sourceArtifactId);
+        assertThat(source.sha256()).isEqualTo(sha256(sineWav(sourceSeed)));
+        var stored = MediaDevLiveFixtures.storedArtifact(POSTGRES, tenant, principal, reference.artifactId());
+        assertThat(stored.versionId()).isEqualTo(reference.versionId());
+        assertThat(stored.sha256()).isEqualTo(sha);
+        assertThat(MediaDevLiveFixtures.s3Bytes(LOCALSTACK, bucket, stored)).containsExactly(bytes);
+
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("""
+                     SELECT artifact_id, version_id, metadata_json FROM media_artifacts
+                     WHERE tenant_id=? AND principal_id=?
+                         AND CAST(metadata_json AS jsonb)->>'derivation'='TRANSCODE'
+                         AND CAST(metadata_json AS jsonb)->>'jobId'=?
+                     """)) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, jobId);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString("artifact_id")).isEqualTo(reference.artifactId());
+                assertThat(rows.getString("version_id")).isEqualTo(reference.versionId());
+                JsonNode lineage = JSON.readTree(rows.getString("metadata_json"));
+                assertThat(lineage.path("derivation").asString()).isEqualTo("TRANSCODE");
+                assertThat(lineage.path("jobId").asString()).isEqualTo(jobId);
+                assertThat(lineage.path("requestId").asString()).isEqualTo(requestId);
+                assertThat(lineage.path("derivedFromArtifactId").asString()).isEqualTo(sourceArtifactId);
+                assertThat(lineage.path("derivedFromArtifactVersionId").asString()).isEqualTo(source.versionId());
+                assertThat(lineage.path("sourceSha256").asString()).isEqualTo(source.sha256());
+                assertThat(lineage.path("sha256").asString()).isEqualTo(sha);
+                assertThat(rows.next()).isFalse();
+            }
+        }
         JsonNode probe = MediaDevVoiceJourneySupport.probe(bytes, "flac");
         JsonNode audio = MediaDevVoiceJourneySupport.stream(probe, "audio");
         assertThat(audio).isNotNull();
         assertThat(audio.path("codec_name").asString()).isEqualTo("flac");
         assertThat(probe.path("format").path("duration").asDouble()).isPositive();
+    }
+
+    private static JsonNode readJobThroughInstalledSdk(Path work, int port, String tenant, String principal, String token,
+            String jobId, String requestId) throws Exception {
+        Cli readback = invokeCli(work, List.of("node", "--input-type=module", "--eval", """
+                import { createMediaCanonicalClient } from '@audio-video/client/canonical-operations';
+                const [port, tenantId, principal, jobId, requestId] = process.argv.slice(1);
+                const client = createMediaCanonicalClient({
+                  baseUrl: `http://127.0.0.1:${port}`, tenantId,
+                  defaultHeaders: { "X-Principal-Id": principal },
+                  getAccessToken: () => process.env.GHATANA_MEDIA_BEARER_TOKEN,
+                  requestTimeoutMs: 10000,
+                });
+                const job = await client.getJobByRequest(jobId, requestId);
+                console.log(JSON.stringify(job));
+                """, Integer.toString(port), tenant, principal, jobId, requestId), token, 10_000);
+        assertThat(readback.exit).as(readback.toString()).isZero();
+        return readback.stdoutJson();
     }
 
     private static String pathSegment(String value) {

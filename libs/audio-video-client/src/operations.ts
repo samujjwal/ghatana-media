@@ -146,7 +146,7 @@ interface ParsedUtcInstant {
 }
 
 /** Validate an exact UTC Java-Instant-shaped value without Date.parse rollover normalization. */
-function parseCanonicalUtcInstant(field: unknown, label: string): ParsedUtcInstant {
+export function parseCanonicalUtcInstant(field: unknown, label: string): ParsedUtcInstant {
   const match = typeof field === "string"
     ? /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?Z$/u.exec(field)
     : null;

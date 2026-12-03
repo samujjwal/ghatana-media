@@ -267,6 +267,35 @@ try {
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");
+  const reopenedPage = await context.newPage();
+  const reopenedWrites = [];
+  reopenedPage.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/dev/v1/speech/") && request.method() !== "GET") {
+      reopenedWrites.push(request.url());
+    }
+  });
+  await reopenedPage.goto(`${baseUrl}/dev-voice-synthesis.html`, { waitUntil: "networkidle" });
+  await reopenedPage.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
+  await reopenedPage.getByRole("button", { name: "Connect", exact: true }).click();
+  await reopenedPage.getByLabel("Synthesis artifact ID").fill(first.outputId);
+  const reopenedResponse = reopenedPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/speech/outputs/${first.outputId}`);
+  await reopenedPage.getByRole("button", { name: "Reopen synthesis", exact: true }).click();
+  const reopened = await (await reopenedResponse).json();
+  assert.deepEqual(reopened.artifact, first.artifact);
+  const saved = reopenedPage.locator("[data-synthesis-result]");
+  await saved.getByText("Reopened the stored clip.", { exact: true }).waitFor({ timeout: 15_000 });
+  await saved.getByRole("button", { name: /^Preview WAV/u }).click();
+  await saved.getByText(/Bytes verified against the registered version/u).waitFor({ timeout: 30_000 });
+  await saved.locator("audio[data-verified-preview='wav']").evaluate(async (audio) => { audio.muted = true; await audio.play(); });
+  await reopenedPage.waitForFunction(() => document.querySelector("audio[data-verified-preview='wav']")?.currentTime > 0.1);
+  await reopenedPage.getByLabel("Synthesis artifact ID").fill("missing-voice-output");
+  await reopenedPage.getByRole("button", { name: "Reopen synthesis", exact: true }).click();
+  await reopenedPage.locator("[data-failure-code=SPEECH_OUTPUT_NOT_FOUND]").waitFor({ timeout: 15_000 });
+  assert.equal(await saved.count(), 0);
+  assert.deepEqual(reopenedWrites, [], "saved synthesis reopens without another synthesis request");
+  await reopenedPage.close();
+
   process.stdout.write(`${JSON.stringify({
     event: "synthesized", projectId, firstRevision, secondRevision,
     clips: [

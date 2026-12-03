@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.launcher.MediaDevSpeechRuntime.SpeechRefusedException;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -37,7 +38,7 @@ final class MediaDevStoryboardSpec {
     static final int DEFAULT_WIDTH = 320, DEFAULT_HEIGHT = 240, DEFAULT_FPS = 25;
     private static final Pattern ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,47}");
     private static final Pattern ARTIFACT_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
-    private static final Pattern VERSION = Pattern.compile("sha256:[0-9a-f]{64}");
+    private static final Pattern LEGACY_VERSION = Pattern.compile("sha256:[0-9a-f]{64}");
     private static final Set<String> DERIVED_ANIMATION_KEYS = Set.of("width", "height", "fps", "frameCount");
 
     enum Kind { ANIMATION, ASSET, PLACEHOLDER }
@@ -180,6 +181,14 @@ final class MediaDevStoryboardSpec {
 
     /** Strict parse of the authored fields: {@code brief}, {@code format}, {@code captions} and {@code scenes}. */
     static Storyboard parse(Map<String, Object> body) {
+        return parse(body, false);
+    }
+
+    static Storyboard parseStored(Map<String, Object> body) {
+        return parse(body, true);
+    }
+
+    private static Storyboard parse(Map<String, Object> body, boolean stored) {
         keys(body, "$", Set.of("brief", "scenes"), Set.of("format", "captions"));
         Map<String, Object> brief = object(body.get("brief"), "$.brief");
         keys(brief, "$.brief", Set.of("title", "text"), Set.of());
@@ -197,7 +206,7 @@ final class MediaDevStoryboardSpec {
             throw invalid("$.format", "width and height must be even and within 16x16 .. 1280x720");
         }
         if (fps < 1 || fps > 60) throw invalid("$.format.fps", "fps must be within [1, 60]");
-        Ref captions = body.get("captions") == null ? null : ref(body.get("captions"), "$.captions");
+        Ref captions = body.get("captions") == null ? null : ref(body.get("captions"), "$.captions", stored);
 
         List<Object> rawScenes = list(body.get("scenes"), "$.scenes");
         if (rawScenes.isEmpty()) throw invalid("$.scenes", "a storyboard needs at least one scene");
@@ -216,7 +225,7 @@ final class MediaDevStoryboardSpec {
             String sceneId = id(scene.get("sceneId"), path + ".sceneId");
             if (!sceneIds.add(sceneId)) throw invalid(path + ".sceneId", "scene ids must be unique");
             String sceneTitle = text(scene.get("title"), path + ".title", 1, MAX_TITLE);
-            Ref narration = scene.get("narration") == null ? null : ref(scene.get("narration"), path + ".narration");
+            Ref narration = scene.get("narration") == null ? null : ref(scene.get("narration"), path + ".narration", stored);
             List<Object> rawShots = list(scene.get("shots"), path + ".shots");
             if (rawShots.isEmpty()) throw invalid(path + ".shots", "a scene needs at least one shot");
             if (rawShots.size() > MAX_SHOTS_PER_SCENE) {
@@ -227,7 +236,7 @@ final class MediaDevStoryboardSpec {
             List<Shot> shots = new ArrayList<>();
             for (int j = 0; j < rawShots.size(); j++) {
                 String shotPath = path + ".shots[" + j + "]";
-                Shot shot = shot(rawShots.get(j), shotPath, cursor, width, height, fps);
+                Shot shot = shot(rawShots.get(j), shotPath, cursor, width, height, fps, stored);
                 if (!shotIds.add(shot.shotId())) throw invalid(shotPath + ".shotId", "shot ids must be unique across the storyboard");
                 if (++totalShots > MAX_SHOTS) {
                     throw invalid("STORYBOARD_LIMIT_EXCEEDED", shotPath, "at most " + MAX_SHOTS + " shots are supported");
@@ -240,7 +249,7 @@ final class MediaDevStoryboardSpec {
         return new Storyboard(title, text, width, height, fps, captions, List.copyOf(scenes));
     }
 
-    private static Shot shot(Object raw, String path, long start, int width, int height, int fps) {
+    private static Shot shot(Object raw, String path, long start, int width, int height, int fps, boolean stored) {
         Map<String, Object> shot = object(raw, path);
         keys(shot, path, Set.of("shotId", "durationMs", "source"), Set.of());
         String shotId = id(shot.get("shotId"), path + ".shotId");
@@ -284,7 +293,7 @@ final class MediaDevStoryboardSpec {
             }
             case ASSET -> {
                 keys(source, path + ".source", Set.of("kind", "artifactId", "artifactVersionId"), Set.of("sourceInMs"));
-                Ref ref = ref(source, path + ".source");
+                Ref ref = ref(source, path + ".source", stored);
                 long in = 0;
                 if (source.get("sourceInMs") != null) {
                     in = integer(source.get("sourceInMs"), path + ".source.sourceInMs");
@@ -318,7 +327,7 @@ final class MediaDevStoryboardSpec {
 
     // ------------------------------------------------------------------ helpers
 
-    private static Ref ref(Object raw, String path) {
+    private static Ref ref(Object raw, String path, boolean stored) {
         Map<String, Object> map = object(raw, path);
         if (!map.containsKey("kind")) keys(map, path, Set.of("artifactId", "artifactVersionId"), Set.of());
         Object artifactId = map.get("artifactId");
@@ -326,8 +335,16 @@ final class MediaDevStoryboardSpec {
         if (!(artifactId instanceof String id) || !ARTIFACT_ID.matcher(id).matches()) {
             throw invalid(path + ".artifactId", "artifactId must be an opaque artifact id");
         }
-        if (!(version instanceof String versionId) || !VERSION.matcher(versionId).matches()) {
-            throw invalid(path + ".artifactVersionId", "artifactVersionId must be an exact sha256:<64 hex> version");
+        if (!(version instanceof String versionId)
+                || versionId.equalsIgnoreCase("latest") || versionId.equalsIgnoreCase("current")) {
+            throw invalid(path + ".artifactVersionId", "artifactVersionId must be an exact opaque version");
+        }
+        if (!stored || !LEGACY_VERSION.matcher(versionId).matches()) {
+            try {
+                new MediaArtifactVersionReference(id, versionId);
+            } catch (IllegalArgumentException invalidVersion) {
+                throw invalid(path + ".artifactVersionId", "artifactVersionId must be an exact opaque version");
+            }
         }
         return new Ref(id, versionId);
     }

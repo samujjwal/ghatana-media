@@ -229,6 +229,61 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
         }
     }
 
+    @Test
+    void reservationAndAcknowledgmentUseDatabaseTimeAfterTheRowLock() throws Exception {
+        String bucket = "media-stream-frame-clock-" + UUID.randomUUID().toString().replace("-", "");
+        createBucket(bucket);
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaStreamSessionStore streams = new PostgresqlMediaStreamSessionStore()) {
+            Instant createdAt = Instant.now();
+            Instant leaseExpiry = createdAt.plusSeconds(60);
+            String sessionId = "stream-frame-clock-" + UUID.randomUUID();
+            StreamSession opened = streams.create(new StreamSession(
+                    "tenant-frame-clock", sessionId, "principal-frame-clock", StreamKind.AUDIO,
+                    "provider-frame-clock", StreamState.OPEN, -1, 0, 1024, 0,
+                    leaseExpiry, createdAt, createdAt, null, Map.of(), 1), TOKEN_HASH);
+            StreamSession connected = streams.connect(opened, TOKEN_HASH, leaseExpiry);
+            StreamSession reserved = mutateFrameAfterLock(streams, connected, false);
+            StreamSession acknowledged = mutateFrameAfterLock(streams, reserved, true);
+            assertThat(acknowledged.lastSequence()).isZero();
+            assertThat(acknowledged.acknowledgementRevision()).isEqualTo(connected.acknowledgementRevision() + 1);
+            assertThat(acknowledged.inFlightSequence()).isNull();
+        }
+    }
+
+    private static StreamSession mutateFrameAfterLock(
+            PostgresqlMediaStreamSessionStore streams, StreamSession expected, boolean acknowledge) throws Exception {
+        try (var blocker = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                POSTGRES.getUsername(), POSTGRES.getPassword());
+             var executor = Executors.newSingleThreadExecutor()) {
+            blocker.setAutoCommit(false);
+            lockSessionRow(blocker, expected);
+            boolean blockerReleased = false;
+            try {
+                var pending = executor.submit(() -> acknowledge
+                        ? streams.recordFrame(expected, 0, 0, false)
+                        : streams.beginFrame(expected, 0, "attempt-frame-clock"));
+                awaitUpdateBlockedOnRowLock();
+                // Separate the database sample from any timestamp captured before the lock wait.
+                Thread.sleep(30);
+                Instant lowerBound;
+                try (var statement = blocker.prepareStatement("SELECT clock_timestamp()");
+                     var row = statement.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    lowerBound = row.getTimestamp(1).toInstant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+                }
+                blocker.commit();
+                blockerReleased = true;
+                StreamSession committed = pending.get(10, TimeUnit.SECONDS);
+                assertThat(committed.updatedAt()).isAfterOrEqualTo(lowerBound);
+                assertThat(streams.find(expected.tenantId(), expected.sessionId())).contains(committed);
+                return committed;
+            } finally {
+                if (!blockerReleased) blocker.rollback();
+            }
+        }
+    }
+
     private static void delayedFrameMutationIsRejectedAfterLeaseExpiry(boolean acknowledge) throws Exception {
         String bucket = "media-stream-frame-expiry-" + UUID.randomUUID().toString().replace("-", "");
         createBucket(bucket);

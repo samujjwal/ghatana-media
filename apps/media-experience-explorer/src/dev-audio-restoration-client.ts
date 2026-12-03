@@ -43,6 +43,7 @@ export function createDevAudioRestorationClient(options: {
     getStatus: () => call("GET", "/dev/v1/audio/status", undefined, false),
     restore: (request) => call("POST", "/dev/v1/audio/restorations", request, true),
     compare: (request) => call("POST", "/dev/v1/audio/comparisons", request, true),
+    readOutput: (id) => call("GET", `/dev/v1/audio/outputs/${encodeURIComponent(id)}`, undefined, false),
     readArtifactContent: createDevArtifactContentClient(options),
   };
 }

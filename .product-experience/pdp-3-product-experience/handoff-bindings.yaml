@@ -14,6 +14,30 @@ handoffs:
         - media.action.start-upstream-identity-handoff
         - media.action.select-identity-confirmed-workspace
         - media.action.return-to-requested-destination-after-identity-confirmation
+      sharedAuthGatewayCandidate:
+        status: PROPOSED_CONSUMER_BINDING_OWNER_ACCEPTANCE_PENDING
+        sourceContract: shared-services/auth-gateway/contracts/openapi/auth-gateway.yaml
+        sourceRevision: ec21a4e5c62d39117cf8de19fee6c049b57bdc62
+        sourceFingerprint: sha256:d4e2360034c1b4da2e98c110c46acb20e53fa188aa919e27e71ead590dceeaf4
+        runtimeAdmission: NOT_ADMITTED
+        anonymousInitiation:
+          actionRef: media.action.start-upstream-identity-handoff
+          effect: NAVIGATION_ONLY
+          appliesWorkspaceContinuation: false
+          rule: Start upstream sign-in without a workspace assertion. A route return or host identity alone cannot establish workspace membership.
+        authenticatedWorkspaceSelection:
+          actionRef: media.action.select-identity-confirmed-workspace
+          operations: [createIdentityContinuation, completeIdentityContinuation, readIdentityContinuation]
+          createRequiredFields: [requestId, nonce, workspaceId, requestedScopes, returnTargetRef]
+          completeRequiredFields: [requestId, nonce]
+          rule: Use the exact user-selected workspace, configured Shared membership scopes and mapped allowlisted return target. The host correlates the original nonce and challenge and uses verified bearer identity and matching tenant context for completion and readback.
+          membershipAcceptance:
+            completionState: COMPLETED
+            decision: ALLOWED
+            requiredEvidence: [receiptId, membershipRevision, grantedScopes, checkedAt, membershipExpiresAt, continuationExpiresAt]
+            rule: Bind the response to the original challenge and verified principal and tenant. Require every requested scope and fresh membership and continuation timestamps. Reconcile an ambiguous completion through the same continuation, and recheck current membership before a governed effect.
+          negativeCases: [no-selected-workspace, wrong-return-target, wrong-principal-or-tenant, missing-scope, revoked-or-expired-membership, expired-continuation, unknown-or-unavailable, receipt-mismatch]
+          remainingOwnerInputs: [accepted-Shared-implementation-and-contract-receipt, configured-return-target-and-scope-mapping, owner-provisioned-member]
       adapterEnvelopeDefinition:
         authority: Media-owned proposal for the typed boundary presented to an approved host adapter; it is not Shared's public wire schema.
         sharedWireSchemaStatus: PENDING_SHARED_OWNER_EVIDENCE

@@ -40,7 +40,7 @@ interface Version {
   sizeBytes: number; probe: { format?: { durationSeconds?: number }; streams?: { codecType: string; codecName: string }[] } | null;
   processingAdmission: { verdict: string; usableForProcessing: boolean; reasons: string[] };
 }
-interface CompletedArtifact { artifactId: string; artifactVersionId: string; sha256: string; sizeBytes: number; }
+interface CompletedArtifact { artifactId: string; artifactVersionId: string; }
 class HostError extends Error {
   constructor(readonly code: string, readonly status: number, message: string) { super(message); }
 }
@@ -87,23 +87,21 @@ const mib = (n: number): string => `${(n / 1048576).toFixed(2)} MiB`;
 const showError = (message: string): void => { uploadError.textContent = message; };
 
 function parseCompletedArtifact(value: unknown): CompletedArtifact {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new HostError("INVALID_RESPONSE", 200, "The host did not return a registered artifact version.");
+  const result = value as {
+    operationRef?: unknown; outcome?: unknown;
+    outputs?: { artifactType?: unknown; payload?: { artifactId?: unknown; versionId?: unknown } }[];
+  } | null;
+  const output = result?.outputs?.[0];
+  const artifact = output?.payload;
+  if (result?.operationRef !== "media.operation-slice.complete-upload" || result.outcome !== "SUCCEEDED"
+    || !Array.isArray(result.outputs) || result.outputs.length !== 1
+    || output?.artifactType !== "artifact-version-reference-only-after-owner-confirmed-registration"
+    || typeof artifact?.artifactId !== "string" || !OPAQUE_ID.test(artifact.artifactId)
+    || typeof artifact.versionId !== "string" || !OPAQUE_ID.test(artifact.versionId)
+    || DIGEST_VERSION_ID.test(artifact.versionId)) {
+    throw new HostError("INVALID_RESPONSE", 200, "The host did not confirm an exact artifact version.");
   }
-  const artifact = value as Record<string, unknown>;
-  if (typeof artifact.artifactId !== "string" || !OPAQUE_ID.test(artifact.artifactId)
-    || typeof artifact.artifactVersionId !== "string" || !OPAQUE_ID.test(artifact.artifactVersionId)
-    || DIGEST_VERSION_ID.test(artifact.artifactVersionId)
-    || typeof artifact.sha256 !== "string" || !/^[0-9a-f]{64}$/u.test(artifact.sha256)
-    || typeof artifact.sizeBytes !== "number" || !Number.isSafeInteger(artifact.sizeBytes) || artifact.sizeBytes < 1) {
-    throw new HostError("INVALID_RESPONSE", 200, "The host returned a malformed artifact identity, version ID, digest, or size.");
-  }
-  return {
-    artifactId: artifact.artifactId,
-    artifactVersionId: artifact.artifactVersionId,
-    sha256: artifact.sha256,
-    sizeBytes: artifact.sizeBytes as number,
-  };
+  return { artifactId: artifact.artifactId, artifactVersionId: artifact.versionId };
 }
 
 function setButtons(): void {
@@ -207,22 +205,39 @@ async function finish(): Promise<void> {
   render("All chunks acknowledged. Asking the host to verify the whole file…");
   let artifact: CompletedArtifact;
   for (;;) {
-    try { artifact = parseCompletedArtifact(await call("POST", `/api/v1/artifacts/uploads/${session!.uploadId}/complete`)); break; }
+    try { artifact = parseCompletedArtifact(await call("POST", `/dev/v1/artifacts/uploads/${session!.uploadId}/completion`)); break; }
     catch (error) {
       if (error instanceof HostError && error.code === "HOST_UNREACHABLE") { await delay(500); continue; }   // complete is idempotent
       throw error;
     }
   }
-  if (artifact.sha256 !== fileSha || artifact.sizeBytes !== file!.size) throw new HostError("VERIFICATION_MISMATCH", 0, "The host reported a different digest or size than this file.");
+  const inspection = await call("GET", `/dev/v1/artifacts/${encodeURIComponent(artifact.artifactId)}/metadata?versionId=${encodeURIComponent(artifact.artifactVersionId)}`) as {
+    operationRef?: unknown; outcome?: unknown;
+    outputs?: { artifactType?: unknown; payload?: { artifactId?: unknown; versionId?: unknown; declaredByteLength?: unknown } }[];
+  } | null;
+  const summary = inspection?.outputs?.[0];
+  if (inspection?.operationRef !== "media.operation-slice.inspect-artifact-version" || inspection.outcome !== "SUCCEEDED"
+    || !Array.isArray(inspection.outputs) || inspection.outputs.length !== 2
+    || summary?.artifactType !== "authorized-artifact-version-summary"
+    || summary.payload?.artifactId !== artifact.artifactId || summary.payload.versionId !== artifact.artifactVersionId
+    || summary.payload.declaredByteLength !== file!.size) {
+    throw new HostError("VERIFICATION_MISMATCH", 0, "The host did not confirm metadata for the exact artifact version and byte length.");
+  }
   session = { ...session!, status: "COMPLETED", bytesReceived: file!.size };
-  render(`Verified by the host: ${mib(artifact.sizeBytes)}, SHA-256 ${artifact.sha256.slice(0, 12)}… Registering the version…`);
+  render("The host confirmed the exact artifact version. Registering the version…");
   try {
     const registered = await call("POST", "/dev/v1/intakes", { lineageId, artifactId: artifact.artifactId, artifactVersionId: artifact.artifactVersionId }) as Version & { deduplicated: boolean };
+    if (registered.artifactId !== artifact.artifactId || registered.artifactVersionId !== artifact.artifactVersionId
+      || registered.sha256 !== fileSha || registered.sizeBytes !== file!.size) {
+      throw new HostError("VERIFICATION_MISMATCH", 0, "The intake receipt does not match the exact artifact version and uploaded bytes.");
+    }
     registerStatus.textContent = registered.deduplicated
       ? `This exact content is already version ${registered.versionNumber}; no new version was created.`
       : `Registered as version ${registered.versionNumber}.`;
   } catch (error) {
-    registerStatus.textContent = error instanceof HostError ? `Not registered (${error.code}): ${error.message}` : "Not registered.";
+    registerStatus.textContent = error instanceof HostError ? `Intake not confirmed (${error.code}): ${error.message}` : "Intake not confirmed.";
+    render("Upload completed, but the exact intake version is unconfirmed.");
+    return;
   }
   await refreshVersions();
   render("Upload complete.");

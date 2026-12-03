@@ -81,6 +81,40 @@ try {
         await page.getByLabel("Job ID").press("Enter");
         await page.getByRole("button", { name: "Start watching" }).click();
         reply({ ok: true, event: "watching" });
+      } else if (command.cmd === "rewatch") {
+        const jobId = await page.getByLabel("Job ID").inputValue();
+        const jobPath = new URL(`/api/v1/jobs/${jobId}`, origin).href;
+        let finishStalledRead;
+        const stalledRead = new Promise((resolve) => { finishStalledRead = resolve; });
+        await page.route(jobPath, async (route) => {
+          await stalledRead;
+          await route.abort().catch(() => {});
+        }, { times: 1 });
+        try {
+          await page.getByRole("button", { name: "Start watching" }).click();
+          await page.locator('#watch-status[data-state="host-unavailable"]').waitFor({ timeout: 10_000 });
+          await page.locator('#watch-status[data-state="unknown"]').waitFor({ timeout: 10_000 });
+          assert.match(await page.locator("#watch-status").innerText(), /OUTCOME_UNKNOWN/u);
+        } finally {
+          finishStalledRead();
+        }
+        reply({ ok: true, event: "rewatched" });
+      } else if (command.cmd === "expectInconsistentReadbackRejected") {
+        const jobPath = `**/api/v1/jobs/${command.jobId}`;
+        await page.route(jobPath, async (route) => {
+          const original = await route.fetch();
+          assert.equal(original.status(), 200);
+          const job = await original.json();
+          await route.fulfill({ response: original, json: { ...job, result: { ...job.result, outputSha256: "0".repeat(64) } } });
+        });
+        try {
+          await page.getByRole("button", { name: "Start watching" }).click();
+          await page.getByText(/returned inconsistent progress/u).waitFor();
+          assert.equal(await page.locator("#watch-detail").isHidden(), true);
+          reply({ ok: true, event: "rejected-inconsistent-readback" });
+        } finally {
+          await page.unroute(jobPath);
+        }
       } else if (command.cmd === "expectObservation") {
         await page.locator("#observations li", { hasText: command.text }).first().waitFor({ timeout: command.timeoutMs ?? 30000 });
         reply({ ok: true, event: "observed", text: command.text });

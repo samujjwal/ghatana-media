@@ -13,6 +13,7 @@ import java.awt.image.BufferedImage;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,14 +46,42 @@ class MediaDevStoryboardJourneyIT {
     static final Map<String, String> ENV = Map.of("MEDIA_DEV_REVIEW_ENABLED", "true", "MEDIA_DEV_STORYBOARD_ENABLED", "true");
 
     /** The storyboard the journey renders: intro (animation, stored A), middle (stored B, animation; narrated), outro. */
-    static List<Map<String, Object>> scenes(String a, Media media, String b, String narration, byte[] narrationBytes,
+    static List<Map<String, Object>> scenes(Host host, String a, String b, String narration,
                                             long teal) throws Exception {
         return List.of(
                 scene("intro", "Intro", null, shot("s1", 1000, animation("#FF8000", true)),
-                        shot("s2", 1000, asset(a, media.videoA(), 1000))),
-                scene("middle", "Middle", ref(narration, narrationBytes), shot("s3", 1000, asset(b, media.videoB(), 2000)),
+                        shot("s2", 1000, asset(host, a, 1000))),
+                scene("middle", "Middle", ref(host, narration), shot("s3", 1000, asset(host, b, 2000)),
                         shot("s4", teal, animation("#008080", false))),
-                scene("outro", "Outro", null, shot("s5", 1000, asset(a, media.videoA(), 3000))));
+                scene("outro", "Outro", null, shot("s5", 1000, asset(host, a, 3000))));
+    }
+
+    @Test
+    void rejectsInconsistentStoryboardDigestOnReadAndSameRequestReplay() throws Exception {
+        try (Host host = Host.start(POSTGRES, LOCALSTACK, withEnv(Map.of()))) {
+            String base = "/dev/v1/storyboards";
+            Map<String, Object> request = Map.of("requestId", "digest-check", "storyboardId", "digest-check",
+                    "brief", Map.of("title", "Digest check", "text", "One placeholder scene."));
+            JsonNode created = host.ownerPost(base, request, 201);
+            assertThat(host.ownerGet(base + "/digest-check", 200).path("artifact")).isEqualTo(created.path("artifact"));
+            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                    POSTGRES.getPassword());
+                 var update = connection.prepareStatement("UPDATE media_dev_artifact_versions SET content_sha256=? "
+                         + "WHERE tenant_id=? AND principal_id=? AND artifact_id=?")) {
+                update.setString(1, "0".repeat(64));
+                update.setString(2, host.tenant);
+                update.setString(3, host.owner);
+                update.setString(4, created.path("artifact").path("artifactId").asString());
+                assertThat(update.executeUpdate()).isEqualTo(1);
+            }
+            HttpResponse<String> read = host.owner("GET", base + "/digest-check", null);
+            assertThat(read.statusCode()).isEqualTo(502);
+            assertThat(code(read)).isEqualTo("STORYBOARD_VERSION_UNREADABLE");
+            HttpResponse<String> replay = host.owner("POST", base, request);
+            assertThat(replay.statusCode()).isEqualTo(502);
+            assertThat(code(replay)).isEqualTo("STORYBOARD_VERSION_UNREADABLE");
+            assertThat(host.ownerGet(base + "/digest-check/versions", 200).path("versions")).hasSize(1);
+        }
     }
 
     @Test
@@ -92,7 +121,7 @@ class MediaDevStoryboardJourneyIT {
             assertThat(storyboardRenderRows(host, "j09", 1)).isZero();
 
             // ---- 2. an edit against version 1: ordered scenes with derived story time ----
-            Map<String, Object> authored = board(scenes(a, media, b, nar, narrationBytes, 520), ref(vtt, media.vtt()));
+            Map<String, Object> authored = board(scenes(host, a, b, nar, 520), ref(host, vtt));
             JsonNode v2 = host.ownerPost(base + "/j09/versions", edit("j09-e1", 1, authored), 201);
             assertThat(v2.path("versionNumber").asInt()).isEqualTo(2);
             assertThat(v2.path("headVersion").asInt()).isEqualTo(2);
@@ -117,7 +146,7 @@ class MediaDevStoryboardJourneyIT {
                     .isEqualTo(v2.path("artifact").path("artifactId").asString());
             assertThat(host.ownerGet(base + "/j09/versions", 200).path("versions")).hasSize(2);
             // the same requestId with a different body is a 409
-            Map<String, Object> other = board(scenes(a, media, b, nar, narrationBytes, 560), ref(vtt, media.vtt()));
+            Map<String, Object> other = board(scenes(host, a, b, nar, 560), ref(host, vtt));
             HttpResponse<String> reused = host.owner("POST", base + "/j09/versions", edit("j09-e1", 1, other));
             assertThat(reused.statusCode()).as(reused.body()).isEqualTo(409);
             assertThat(code(reused)).isEqualTo("REQUEST_ID_REUSED");
@@ -257,17 +286,17 @@ class MediaDevStoryboardJourneyIT {
 
             // ---- 9. stale edit: against version 1 -> 409 and nothing written; against head -> version 3 ----
             HttpResponse<String> stale = host.owner("POST", base + "/j09/versions", edit("j09-e-stale", 1,
-                    board(scenes(a, media, b, nar, narrationBytes, 560), ref(vtt, media.vtt()))));
+                    board(scenes(host, a, b, nar, 560), ref(host, vtt))));
             assertThat(stale.statusCode()).as(stale.body()).isEqualTo(409);
             assertThat(code(stale)).isEqualTo("STORYBOARD_VERSION_STALE");
             assertThat(details(stale).path("headVersion").asInt()).isEqualTo(2);
             assertThat(host.ownerGet(base + "/j09/versions", 200).path("versions")).as("nothing written").hasSize(2);
             HttpResponse<String> badEdit = host.owner("POST", base + "/j09/versions", edit("j09-e-bad", 2,
-                    board(scenes(a, media, b, nar, narrationBytes, 530), ref(vtt, media.vtt()))));
+                    board(scenes(host, a, b, nar, 530), ref(host, vtt))));
             assertThat(badEdit.statusCode()).as(badEdit.body()).isEqualTo(422);
             assertThat(code(badEdit)).isEqualTo("DURATION_NOT_FRAME_ALIGNED");
             assertThat(details(badEdit).path("path").asString()).isEqualTo("$.scenes[1].shots[1].durationMs");
-            Map<String, Object> derived = board(scenes(a, media, b, nar, narrationBytes, 520), ref(vtt, media.vtt()));
+            Map<String, Object> derived = board(scenes(host, a, b, nar, 520), ref(host, vtt));
             @SuppressWarnings("unchecked")
             Map<String, Object> animationSource = (Map<String, Object>) ((Map<String, Object>) ((List<Object>) ((Map<String, Object>)
                     ((List<Object>) derived.get("scenes")).get(0)).get("shots")).get(0)).get("source");
@@ -279,7 +308,7 @@ class MediaDevStoryboardJourneyIT {
             assertThat(details(derivedEdit).path("path").asString()).isEqualTo("$.scenes[0].shots[0].source.spec.frameCount");
 
             JsonNode v3 = host.ownerPost(base + "/j09/versions", edit("j09-e3", 2,
-                    board(scenes(a, media, b, nar, narrationBytes, 560), ref(vtt, media.vtt()))), 201);
+                    board(scenes(host, a, b, nar, 560), ref(host, vtt))), 201);
             assertThat(v3.path("versionNumber").asInt()).isEqualTo(3);
             assertThat(v3.path("timeline").path("totalMs").asLong()).isEqualTo(4560);
 
@@ -322,7 +351,7 @@ class MediaDevStoryboardJourneyIT {
             assertThat(host.ownerGet(base + "/j09/versions/2/review", 200).path("review").path("currentness").asString())
                     .isEqualTo("STALE");
             assertThat(host.owner("POST", base + "/j09/versions", edit("j09-e3", 2,
-                    board(scenes(a, media, b, nar, narrationBytes, 560), ref(vtt, media.vtt())))).statusCode())
+                    board(scenes(host, a, b, nar, 560), ref(host, vtt)))).statusCode())
                     .as("the edit replay survives the restart").isEqualTo(200);
             assertThat(storyboardRenderRows(host, "j09", 3)).isEqualTo(1);
 

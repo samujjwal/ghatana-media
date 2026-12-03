@@ -16,8 +16,8 @@ class InMemoryMediaHeadLedgerTest {
     private static final String P = "owner";
     private static final String L = "lineage-1";
     private static final String V0 = "sha256:" + "0".repeat(64);
-    private static final String V1 = "sha256:" + "1".repeat(64);
-    private static final String V2 = "sha256:" + "2".repeat(64);
+    private static final String V1 = "av1-" + "1".repeat(124);
+    private static final String V2 = "av1-version-2";
 
     private final InMemoryMediaHeadLedger ledger = new InMemoryMediaHeadLedger();
 

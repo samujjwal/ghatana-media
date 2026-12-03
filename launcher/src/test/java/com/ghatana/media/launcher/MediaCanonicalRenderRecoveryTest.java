@@ -18,6 +18,10 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.AttemptFinality;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobLease;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingAttempt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
@@ -26,6 +30,11 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Evidence;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.HumanConsentDisposition;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.SourceKind;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -42,11 +51,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class MediaCanonicalRenderRecoveryTest {
     private static final String TENANT = "tenant-render-recovery";
@@ -91,6 +104,53 @@ class MediaCanonicalRenderRecoveryTest {
     }
 
     @Test
+    void terminalReplayUsesAcceptedProviderWhilePendingEffectsRequireCurrentProvider() throws Exception {
+        try (Scenario scenario = new Scenario(tempDir.resolve("provider-replay"), false)) {
+            for (JobStatus status : List.of(JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)) {
+                assertThat(MediaRuntime.renderReplayProviderVersion(status, scenario.snapshot, () -> {
+                    throw new AssertionError("receipt-only replay must not inspect the current tool");
+                })).isEqualTo(FAKE_RENDERER_VERSION);
+            }
+            for (JobStatus status : List.of(JobStatus.ACCEPTED, JobStatus.RUNNING, JobStatus.OUTCOME_UNKNOWN)) {
+                assertThat(MediaRuntime.renderReplayProviderVersion(status, scenario.snapshot,
+                        () -> FAKE_RENDERER_VERSION)).isEqualTo(FAKE_RENDERER_VERSION);
+                assertThatThrownBy(() -> MediaRuntime.renderReplayProviderVersion(status, scenario.snapshot,
+                        () -> "ffmpeg version replacement"))
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("does not match the configured local renderer");
+            }
+        }
+    }
+
+    @Test
+    void pendingLegacySnapshotCannotStartAfterHostRequestsProtectedToolchain() throws Exception {
+        try (Scenario scenario = new Scenario(tempDir.resolve("protected-replay"), false)) {
+            var config = scenario.composite.config();
+            var protectedHost = MediaDevCompositeRenderRuntime.compose(scenario.runtime, scenario.projects,
+                    Map.of(
+                            MediaDevProjectRenderRuntime.FFMPEG_ENV, config.ffmpeg().toString(),
+                            MediaDevProjectRenderRuntime.FFPROBE_ENV, config.ffprobe().toString(),
+                            MediaDevCompositeRenderRuntime.TEMP_ROOT_ENV, config.tempRoot().toString(),
+                            MediaDevCompositeRenderRuntime.MAX_OUTPUT_ENV, Long.toString(config.maxOutputBytes()),
+                            MediaDevCompositeRenderRuntime.PRESET_ENV, config.preset(),
+                            MediaDevCompositeRenderRuntime.RECORDER_FFMPEG_PIN_ENV, "a".repeat(64),
+                            MediaDevCompositeRenderRuntime.RECORDER_FFPROBE_PIN_ENV, "b".repeat(64)),
+                    null, MediaDevRequestLedger.inMemory());
+
+            Map<String, Object> replay = scenario.runtime.submitCanonicalRenderJob(
+                    scenario.request, scenario.authenticated, scenario.projects, protectedHost);
+            assertThat(replay).containsEntry("outcome", "UNKNOWN_OUTCOME");
+            assertThat(scenario.store.attemptStarts()).isZero();
+
+            var resolved = MediaCanonicalRecorderRenderPlanResolver.resolve(
+                    scenario.request, scenario.authenticated, scenario.projects, Instant.now());
+            assertThatThrownBy(() -> protectedHost.measureRecorderToolchain(resolved.rendererRequest()))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("protected recorder toolchain evidence unavailable");
+        }
+    }
+
+    @Test
     void concurrentExactAuthenticatedReplayStartsAtMostOneRenderAttempt() throws Exception {
         try (Scenario scenario = new Scenario(tempDir.resolve("replay"), false)) {
             CountDownLatch allowAttemptStartToReturn = new CountDownLatch(1);
@@ -109,8 +169,8 @@ class MediaCanonicalRenderRecoveryTest {
 
             Map<String, Object> ownerUnavailableReplay = scenario.runtime.submitCanonicalRenderJob(
                     scenario.request, scenario.authenticated, null, null);
-            assertThat(ownerUnavailableReplay.get("durableAdmissionReceipt"))
-                    .isEqualTo(first.get("durableAdmissionReceipt"));
+            assertThat(ownerUnavailableReplay).containsEntry("outcome", "UNKNOWN_OUTCOME")
+                    .doesNotContainKey("durableAdmissionReceipt");
 
             allowAttemptStartToReturn.countDown();
             assertThat(scenario.store.awaitAttemptFinish()).isTrue();
@@ -124,7 +184,6 @@ class MediaCanonicalRenderRecoveryTest {
         private final MediaCanonicalJobSubmitRequest request;
         private final RenderSubmissionSnapshot snapshot;
         private final FakeRenderJobStore store;
-        private final LocalMediaRuntimeSupport.FileArtifactStore artifacts;
         private final MediaRuntime runtime;
         private final MediaDevCompositeRenderRuntime composite;
 
@@ -229,7 +288,16 @@ class MediaCanonicalRenderRecoveryTest {
                     true, "local", 8_094, 4_096, 1_024, 2_147_483_648L,
                     Duration.ofSeconds(10), 2, "", "", true, false, root,
                     0, 1, 1, false);
-            artifacts = new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts"));
+            MediaArtifactStore artifacts = mock(MediaArtifactStore.class);
+            for (var source : resolved.plan().orderedRoleSources()) {
+                var exact = source.sourceVersion();
+                String contentType = source.role().trackKind() == TrackKind.VIDEO ? "video/mp4" : "image/png";
+                var artifact = new MediaArtifact(TENANT, PRINCIPAL, exact.artifactId(), exact.versionId(),
+                        "recovery-source", contentType, 1, "a".repeat(64), "fixture",
+                        "PUBLIC", Instant.now(), Instant.now().plusSeconds(3_600), Map.of());
+                when(artifacts.artifact(TENANT, new MediaArtifactVersionReference(
+                        exact.artifactId(), exact.versionId()))).thenReturn(Optional.of(artifact));
+            }
             runtime = new MediaRuntime(
                     config,
                     artifacts,
@@ -386,6 +454,22 @@ class MediaCanonicalRenderRecoveryTest {
                     case "authorityId" -> "test-source-rights-authority";
                     case "ready" -> true;
                     case "productionEligible" -> false;
+                    case "revalidatePersistedDecision" -> {
+                        var reference = (SourceRightsDecisionRef) args[0];
+                        var source = reference.exactSourceArtifactVersionRef();
+                        String digest = "a".repeat(64);
+                        var evidence = new Evidence(reference.authorityId(), reference.decisionId(), TENANT, PRINCIPAL,
+                                PRINCIPAL, source.artifactId(), new ArtifactVersion("sha256:" + digest), digest,
+                                OPERATION, reference.purpose(), MediaDevCompositeRenderRuntime.ENGINE,
+                                FAKE_RENDERER_VERSION, ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE,
+                                Set.of(OPERATION), Set.of("local"), Set.of(ProviderDataRetention.NONE),
+                                reference.decisionId(), "test-policy-decision", "test-policy-v1",
+                                SourceKind.ORIGINAL_NONHUMAN, HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
+                                "", "test-source-clock", reference.revocationEpoch(), reference.verifiedAt(),
+                                reference.expiresAt(), source.versionId());
+                        yield new MediaSourceAuthorizationContracts.Decision(
+                                MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
+                    }
                     case "close" -> null;
                     case "toString" -> "TestSourceRightsAuthority";
                     case "hashCode" -> System.identityHashCode(proxy);

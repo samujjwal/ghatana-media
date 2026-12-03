@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
 import java.util.AbstractList;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -308,6 +309,110 @@ class ProjectTimelineEngineTest {
                 .satisfies(error -> assertThat(((RevisionConflictException) error).currentHeadRevisionId())
                         .isEqualTo(redo.revisionId()));
         assertThat(engine.project(OWNER, projectId).headRevisionId()).isEqualTo(redo.revisionId());
+
+        Revision sameContent = engine.restore(OWNER, projectId, redo.revisionId(), redo.revisionId(), "restore-head");
+        assertThat(sameContent.revisionId()).isNotEqualTo(redo.revisionId());
+        assertThat(sameContent.parentRevisionId()).isEqualTo(redo.revisionId());
+        assertThat(sameContent.timelines()).isEqualTo(redo.timelines());
+        assertThat(engine.restore(OWNER, projectId, redo.revisionId(), redo.revisionId(), "restore-head"))
+                .isEqualTo(sameContent);
+    }
+
+    @Test
+    void concurrentDuplicateReturnsStoredSuccessorWhenInitialReceiptMisses() {
+        String projectId = "project-concurrent";
+        String expectedHeadId = "revision-before";
+        String requestId = "duplicate-command";
+        Revision committed = new Revision(OWNER.tenantId(), projectId, "revision-committed", expectedHeadId, List.of());
+        for (String command : List.of("create", "edit", "restore")) {
+            List<String> fingerprints = new ArrayList<>();
+            ProjectTimelineStore store = new ProjectTimelineStore() {
+                @Override public Created create(Actor actor, String workspaceId, String title, String requestId,
+                                                String newProjectId, String initialRevisionId) {
+                    throw new AssertionError("timeline command must not create a project");
+                }
+                @Override public Project project(Actor actor, String readProjectId) {
+                    assertThat(fingerprints).hasSize(1);
+                    return new Project(actor.tenantId(), readProjectId, "workspace-a", actor.principalId(),
+                            "Cut", committed.revisionId());
+                }
+                @Override public Revision revision(Actor actor, String readProjectId, String revisionId) {
+                    assertThat(revisionId).isEqualTo(committed.revisionId());
+                    return committed;
+                }
+                @Override public Revision commit(Actor actor, String readProjectId, String expectedHeadRevisionId,
+                                                 String newRevisionId, List<TimelineSnapshot> timelines) {
+                    throw new AssertionError("duplicate must not create another revision");
+                }
+                @Override public Revision replayCommand(Actor actor, String readProjectId, String operation,
+                                                        String readRequestId, String fingerprint) {
+                    assertThat(actor).isEqualTo(OWNER);
+                    assertThat(readProjectId).isEqualTo(projectId);
+                    assertThat(readRequestId).isEqualTo(requestId);
+                    assertThat(operation).isEqualTo(command.equals("restore")
+                            ? "media.operation.capability.media-project-restore"
+                            : "media.operation.capability.media-project-update");
+                    fingerprints.add(fingerprint);
+                    return fingerprints.size() == 1 ? null : committed;
+                }
+            };
+            ProjectTimelineEngine engine = new ProjectTimelineEngine(store);
+            Revision observed = switch (command) {
+                case "create" -> engine.createTimeline(OWNER, projectId, expectedHeadId, "timeline-1", requestId);
+                case "edit" -> engine.edit(OWNER, projectId, "timeline-1", expectedHeadId,
+                        List.of(new ProjectTimelineEngine.AddScene(new Scene("scene-1", 0))), requestId);
+                case "restore" -> engine.restore(OWNER, projectId, expectedHeadId, "revision-target", requestId);
+                default -> throw new AssertionError(command);
+            };
+            assertThat(observed).isEqualTo(committed);
+            assertThat(fingerprints).hasSize(2).containsOnly(fingerprints.getFirst());
+        }
+    }
+
+    @Test
+    void restoreRejectsCommitOrReplayThatAliasesTheTargetOrExpectedHead() {
+        String projectId = "project-restore";
+        String headId = "revision-head";
+        String targetId = "revision-target";
+        for (String aliasedId : List.of(headId, targetId)) {
+            Revision aliased = new Revision(OWNER.tenantId(), projectId, aliasedId, headId, List.of());
+            for (boolean replay : List.of(true, false)) {
+                AtomicInteger commits = new AtomicInteger();
+                ProjectTimelineStore store = new ProjectTimelineStore() {
+                    @Override public Created create(Actor actor, String workspaceId, String title, String requestId,
+                                                    String newProjectId, String initialRevisionId) {
+                        throw new AssertionError("restore must not create projects");
+                    }
+                    @Override public Project project(Actor actor, String readProjectId) {
+                        return new Project(actor.tenantId(), readProjectId, "workspace-a", actor.principalId(),
+                                "Cut", headId);
+                    }
+                    @Override public Revision revision(Actor actor, String readProjectId, String revisionId) {
+                        return new Revision(actor.tenantId(), readProjectId, revisionId, null, List.of());
+                    }
+                    @Override public Revision commit(Actor actor, String readProjectId, String expectedHeadRevisionId,
+                                                     String newRevisionId, List<TimelineSnapshot> timelines) {
+                        throw new AssertionError("restore must commit through the command boundary");
+                    }
+                    @Override public Revision replayCommand(Actor actor, String readProjectId, String operation,
+                                                            String requestId, String fingerprint) {
+                        return replay ? aliased : null;
+                    }
+                    @Override public Revision commitCommand(Actor actor, String readProjectId,
+                                                             String expectedHeadRevisionId, String operation,
+                                                             String requestId, String fingerprint, String newRevisionId,
+                                                             List<TimelineSnapshot> timelines) {
+                        commits.incrementAndGet();
+                        return aliased;
+                    }
+                };
+                ProjectTimelineEngine engine = new ProjectTimelineEngine(store, () -> "revision-new");
+                assertThatThrownBy(() -> engine.restore(OWNER, projectId, headId, targetId, "restore-request"))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("project timeline store returned a revision outside the requested identity scope");
+                assertThat(commits).hasValue(replay ? 0 : 1);
+            }
+        }
     }
 
     @Test
@@ -831,7 +936,7 @@ class ProjectTimelineEngineTest {
         List<ProjectTimelineEngine.Edit> creditEdits = List.of(
                 new ProjectTimelineEngine.AddScene(new Scene("scene-role", 0)),
                 new ProjectTimelineEngine.AddTrack(new Track("overlay-role", "scene-role", TrackKind.OVERLAY, 0,
-                        TrackSemanticRole.CREDIT));
+                        TrackSemanticRole.CREDIT)));
         Revision credited = engine.edit(OWNER, projectId, "timeline-track-role", timeline.revisionId(),
                 creditEdits, "timeline-edit-role-replay");
 

@@ -348,6 +348,25 @@ records:
         unknown: preserve-OUTCOME_UNKNOWN-if-same-request-replay-or-exact-job-readback-is-unavailable-or-mismatched
       legacyRouteDisposition: POST /api/v1/jobs-remains-the-unresolved-legacy-projection; not-selected-for-PXD-288
       runtimeAdmission: NOT_ADMITTED
+    transcodeSubmissionCandidate:
+      status: SOURCE_PROPOSED; INDEPENDENT_REVIEW_AND_RUNTIME_OPEN
+      canonicalHttpOperation: {method: POST, path: /api/v2/jobs, operationRef: media.operation.job.submit.v1}
+      targetOperationRef: media.operation.capability.media-deliver-transcode
+      targetOperationVersion: 1
+      targetCapabilityRef: media.deliver.transcode
+      targetRequestSchemaRef: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-deliver-transcode/requestSchema
+      acceptanceSnapshotRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#objects/@id=media.domain.processing-job/reconciliationLedger/transcodeSubmissionBoundary
+      targetRequestProjection:
+        input1: /typedInputs/0
+        input2: /typedInputs/1
+        parameters: /parameters
+        requestId: /requestId
+      directRequestFields: ABSENT_OR_EMPTY
+      validation: Validate the two typed slots in order against the closed target schema before fingerprinting. Use the exact source version and reconcile the requested profile and destination through their existing owners.
+      authority: Use host-authenticated tenant and principal. Require current exact source rights, profile and destination authority before any durable acceptance.
+      resultBoundary: Use the existing canonical submission result only after the immutable snapshot, job and dispatch intent commit. Submission does not establish provider finality, delivery or reconciliation.
+      legacyDisposition: The generic v1 TRANSCODE route supplies no canonical target snapshot and cannot be used as a fallback for the candidate.
+      runtimeAdmission: NOT_ADMITTED
     sourceProjection:
       body:
         requestId: { canonical: ownerRequest.requestId, disposition: EXACT_VALUE_IF_VALID }

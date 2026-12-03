@@ -75,41 +75,49 @@ class MediaDevExplorerErasureLiveIT {
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
             environment.put("MEDIA_DEV_ERASURE_ENABLED", "true");
+            environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_SPEECH_SPOOL_DIR", spool.toString());
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg);
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe);
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
 
-            // A real tree: an uploaded PNG and the real FFmpeg MP4 rendered from it.
+            // A real tree: generated source video and its registered FFmpeg composite.
             String token = issueDevToken(tenant, owner);
-            byte[] png = solidPng(0xff204080);
-            String pngId = upload(port, tenant, owner, token, run + "-still", "still.png", "image/png", png);
-            String pngVersion = "sha256:" + sha256(png);
+            byte[] source = MediaDevResumableIntakeIT.generateMp4(spool, "source.mp4", 440, 1);
+            String sourceId = upload(port, tenant, owner, token, run + "-source", "source.mp4", "video/mp4", source);
+            var uploadedSource = storedArtifact(POSTGRES, tenant, owner, sourceId);
+            String sourceVersion = uploadedSource.versionId();
+            assertThat(uploadedSource.sha256()).isEqualTo(sha256(source));
             String workspaceId = get(port, tenant, token, "/dev/v1/context", 200).path("selectedAuthorizedWorkspaceId").asString();
             JsonNode project = post(port, tenant, token, "/dev/v1/projects", Map.of("selectedAuthorizedWorkspaceId", workspaceId,
                     "title", "J-26 UI " + run, "requestId", "j26-ui-project-" + run), 201);
             String projectId = project.path("project").path("projectId").asString();
             String head = project.path("initialRevision").path("revisionId").asString();
             head = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/timelines", Map.of("expectedHeadRevisionId", head,
-                    "timelineId", "timeline-main"), 201).path("revision").path("revisionId").asString();
-            Map<String, Object> time0 = Map.of("ticks", "0", "rateNumerator", "24", "rateDenominator", "1", "clock", "SOURCE_PRESENTATION");
-            Map<String, Object> clip = Map.of("clipId", "clip-still", "sceneId", "scene-main", "trackId", "video-main",
-                    "source", Map.of("artifactId", pngId, "artifactVersionId", pngVersion), "sourceIn", time0,
-                    "sourceOut", Map.of("ticks", "24", "rateNumerator", "24", "rateDenominator", "1", "clock", "SOURCE_PRESENTATION"),
-                    "storyStart", Map.of("ticks", "0", "rateNumerator", "24", "rateDenominator", "1", "clock", "STORY"),
-                    "storyDuration", Map.of("ticks", "24", "rateNumerator", "24", "rateDenominator", "1", "clock", "STORY"));
+                    "timelineId", "timeline-main", "requestId", "j26-ui-create-timeline-" + run), 201)
+                    .path("revision").path("revisionId").asString();
+            Map<String, Object> time0 = Map.of("ticks", "0", "rateNumerator", "25", "rateDenominator", "1", "clock", "SOURCE_PRESENTATION");
+            Map<String, Object> clip = Map.of("clipId", "clip-source", "sceneId", "scene-main", "trackId", "video-main",
+                    "source", Map.of("artifactId", sourceId, "artifactVersionId", sourceVersion), "sourceIn", time0,
+                    "sourceOut", Map.of("ticks", "25", "rateNumerator", "25", "rateDenominator", "1", "clock", "SOURCE_PRESENTATION"),
+                    "storyStart", Map.of("ticks", "0", "rateNumerator", "25", "rateDenominator", "1", "clock", "STORY"),
+                    "storyDuration", Map.of("ticks", "25", "rateNumerator", "25", "rateDenominator", "1", "clock", "STORY"));
             head = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
-                    "expectedHeadRevisionId", head, "edits", List.of(
+                    "expectedHeadRevisionId", head, "requestId", "j26-ui-edit-timeline-" + run, "edits", List.of(
                     Map.of("type", "addScene", "sceneId", "scene-main", "order", 0),
                     Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-main", "trackKind", "VIDEO", "order", 0),
                     Map.of("type", "putClip", "clip", clip))), 201).path("revision").path("revisionId").asString();
-            JsonNode render = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/renders", Map.of(
-                    "requestId", "render-ui-" + run, "revisionId", head, "timelineId", "timeline-main", "width", 320,
-                    "height", 180, "framesPerSecond", 10, "format", "mp4"), 201);
+            post(port, tenant, token, "/dev/v1/rights/attestations", Map.of(
+                    "artifactId", sourceId, "artifactVersionId", sourceVersion, "statementKind", "MEDIA_RIGHTS",
+                    "scopes", List.of("PROCESSING"), "basis", "TEST: generated nonpersonal video"), 201);
+            JsonNode render = post(port, tenant, token, "/dev/v1/composite-renders", Map.of(
+                    "requestId", "render-ui-" + run, "projectId", projectId, "revisionId", head,
+                    "timelineId", "timeline-main", "width", 640, "height", 360, "framesPerSecond", 25,
+                    "captionMode", "NONE"), 201);
             String renderId = render.path("renderId").asString();
             assertThat(render.path("artifact").path("contentType").asString()).isEqualTo("video/mp4");
-            List<String> tree = List.of(pngId, renderId);
+            List<String> tree = List.of(sourceId, renderId);
             Map<String, String> keys = objectKeys(tenant, owner, bucket, tree);
             for (String key : keys.values()) assertThat(s3Exists(bucket, key)).isTrue();
 
@@ -125,7 +133,7 @@ class MediaDevExplorerErasureLiveIT {
             builder.redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()));
             Map<String, String> env = builder.environment();
             env.put("MEDIA_DEV_ERASURE_BROWSER_TOKEN", issueDevToken(tenant, owner));
-            env.put("MEDIA_DEV_ERASURE_BROWSER_ROOT_ID", pngId);
+            env.put("MEDIA_DEV_ERASURE_BROWSER_ROOT_ID", sourceId);
             env.put("MEDIA_DEV_ERASURE_BROWSER_CHILD_ID", renderId);
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
             env.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
@@ -137,13 +145,13 @@ class MediaDevExplorerErasureLiveIT {
                  BufferedWriter input = new BufferedWriter(new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
                 // The browser placed a legal hold through the UI: the host records it and refuses the erase API.
                 readBrowserEvent(browser, output, "held", log);
-                JsonNode holds = get(port, tenant, issueDevToken(tenant, owner), "/dev/v1/legal-holds?artifactId=" + pngId, 200);
+                JsonNode holds = get(port, tenant, issueDevToken(tenant, owner), "/dev/v1/legal-holds?artifactId=" + sourceId, 200);
                 assertThat(holds.path("holds")).hasSize(1);
                 assertThat(holds.path("holds").get(0).path("state").asString()).isEqualTo("ACTIVE");
                 assertThat(holds.path("holds").get(0).path("placedBy").asString()).isEqualTo(owner);
                 assertThat(holds.path("holds").get(0).path("reason").asString()).isEqualTo("TEST legal hold placed from the Explorer");
                 HttpResponse<String> refused = send(port, tenant, issueDevToken(tenant, owner), "POST", "/dev/v1/erasures",
-                        JSON.writeValueAsString(Map.of("erasureId", "api-under-hold-" + run, "artifactId", pngId, "confirm", true)));
+                        JSON.writeValueAsString(Map.of("erasureId", "api-under-hold-" + run, "artifactId", sourceId, "confirm", true)));
                 assertThat(refused.statusCode()).as(refused.body()).isEqualTo(409);
                 assertThat(refused.body()).contains("LEGAL_HOLD_ACTIVE");
                 for (String key : keys.values()) assertThat(s3Exists(bucket, key)).as("held: " + key).isTrue();
@@ -153,11 +161,12 @@ class MediaDevExplorerErasureLiveIT {
                 // The browser released the hold, confirmed by keyboard and typed id, and erased.
                 JsonNode erased = readBrowserEvent(browser, output, "erased", log);
                 String erasureId = erased.path("erasureId").asString();
-                JsonNode hold = get(port, tenant, issueDevToken(tenant, owner), "/dev/v1/legal-holds?artifactId=" + pngId, 200).path("holds").get(0);
+                JsonNode hold = get(port, tenant, issueDevToken(tenant, owner), "/dev/v1/legal-holds?artifactId=" + sourceId, 200).path("holds").get(0);
                 assertThat(hold.path("state").asString()).isEqualTo("RELEASED");
                 assertThat(hold.path("releasedBy").asString()).isEqualTo(owner);
                 assertThat(hold.path("releaseReason").asString()).isEqualTo("TEST matter closed from the Explorer");
-                assertNothingDisclosed(port, tenant, owner, bucket, schema, tree, keys, png, erasureId);
+                JsonNode originalReceipt = assertNothingDisclosed(
+                        port, tenant, owner, bucket, schema, tree, keys, source, erasureId);
 
                 stopLauncher(launcher);
                 launcher = startLauncher(classpath, environment, log);
@@ -168,7 +177,9 @@ class MediaDevExplorerErasureLiveIT {
                 assertThat(finished.path("erasureId").asString()).isEqualTo(erasureId);
                 assertThat(browser.waitFor(90, TimeUnit.SECONDS)).isTrue();
                 assertThat(browser.exitValue()).as("live browser script must pass; see " + log).isZero();
-                assertNothingDisclosed(port, tenant, owner, bucket, schema, tree, keys, png, erasureId);
+                JsonNode restartedReceipt = assertNothingDisclosed(
+                        port, tenant, owner, bucket, schema, tree, keys, source, erasureId);
+                assertThat(restartedReceipt).isEqualTo(originalReceipt);
             }
             browser = null;
             passed = true;
@@ -184,8 +195,8 @@ class MediaDevExplorerErasureLiveIT {
         }
     }
 
-    private static void assertNothingDisclosed(int port, String tenant, String owner, String bucket, String schema,
-                                               List<String> tree, Map<String, String> keys, byte[] png, String erasureId)
+    private static JsonNode assertNothingDisclosed(int port, String tenant, String owner, String bucket, String schema,
+                                               List<String> tree, Map<String, String> keys, byte[] source, String erasureId)
             throws Exception {
         for (Map.Entry<String, String> key : keys.entrySet()) {
             assertThat(s3Exists(bucket, key.getValue())).as("S3 object of " + key.getKey()).isFalse();
@@ -209,8 +220,17 @@ class MediaDevExplorerErasureLiveIT {
         assertThat(send(port, tenant, token, "GET", "/api/v1/artifacts/" + tree.getFirst(), null).statusCode()).isEqualTo(404);
         JsonNode receipt = get(port, tenant, token, "/dev/v1/erasures/" + erasureId, 200);
         assertThat(receipt.path("complete").asBoolean()).isTrue();
+        assertThat(receipt.path("erasureId").asString()).isEqualTo(erasureId);
+        assertThat(receipt.path("rootArtifactId").asString()).isEqualTo(tree.getFirst());
+        assertThat(receipt.path("requestedBy").asString()).isEqualTo(owner);
         assertThat(receipt.path("contentDisclosed").asString()).isEqualTo("none");
-        assertThat(receipt.toString()).doesNotContain(java.util.HexFormat.of().formatHex(png).substring(0, 32));
+
+        var foreign = send(port, tenant, issueDevToken(tenant, "different-owner"), "GET",
+                "/dev/v1/erasures/" + erasureId, null);
+        assertThat(foreign.statusCode()).isEqualTo(404);
+        assertThat(foreign.body()).contains("ERASURE_NOT_FOUND").doesNotContain(erasureId, tree.getFirst());
+        assertThat(receipt.toString()).doesNotContain(java.util.HexFormat.of().formatHex(source).substring(0, 32));
+        return receipt;
     }
 
     private static Map<String, String> objectKeys(String tenant, String owner, String bucket, List<String> ids) throws Exception {

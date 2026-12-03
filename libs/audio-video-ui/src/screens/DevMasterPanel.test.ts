@@ -17,13 +17,13 @@ const statusBody = (over: { masterReady?: boolean } = {}): unknown => ({
   generators: { kinds: ["TONE", "CHORD", "DRUM", "FOLEY"], drums: ["KICK", "SNARE", "HAT"], foley: ["FOOTSTEP", "WHOOSH", "IMPACT"] },
   target: { integratedLufs: { min: -30, max: -9, default: -16 }, truePeakDbtp: { min: -6, max: -0.1, default: -1 } },
 });
-const artifact = (id: string, c: string, type: string): Record<string, unknown> => ({ artifactId: id, artifactVersionId: `sha256:${hex(c)}`,
+const artifact = (id: string, c: string, type: string): Record<string, unknown> => ({ artifactId: id, artifactVersionId: `av1-${id}`,
   contentType: type, sizeBytes: 5, sha256: hex(c) });
 const stemBody = (): unknown => ({
   schema: "media.dev.stem.v1", scope: "DEV_ONLY", stemId: "stem-1", replayed: false, artifact: artifact("stem-1", "a", "audio/wav"),
   lineage: { generatorSpec: { kind: "TONE", durationMs: 1000, channels: 1 }, generatorSpecSha256: hex("9"), measurement: { samplePeakDbfs: -6.0 } },
 });
-const masterBody = (replayed = false): unknown => ({
+const masterBody = (replayed = false, startFrame = 4800): unknown => ({
   schema: "media.dev.master.v1", scope: "DEV_ONLY", masterId: "report-1", replayed,
   wav: artifact("wav-1", "b", "audio/wav"), flac: artifact("flac-1", "c", "audio/flac"), reportArtifact: artifact("report-1", "d", "application/json"),
   report: {
@@ -31,8 +31,8 @@ const masterBody = (replayed = false): unknown => ({
     measurement: { integratedLufs: -16.01, truePeakDbtp: -2.3, samplePeakDbfs: -2.4, clippedSamples: 0, preLimiterGainDb: 7.5,
       limiter: { maxGainReductionDb: 0, limitedFrames: 0 }, mix: { integratedLufs: -23.5 }, targetMet: true },
     rightsDecision: { uploadedStems: 0, originalProceduralStems: 1 },
-    outputs: { flac: { verification: "decoded by FFmpeg and compared sample for sample with the WAV: identical" } },
-    stems: [{ index: 0, artifactId: "stem-1", origin: "ORIGINAL_PROCEDURAL_SYNTHESIS", channels: 1, frames: 48000, gainDb: 0, pan: 0, startFrame: 4800,
+    outputs: { wav: artifact("wav-1", "b", "audio/wav"), flac: { ...artifact("flac-1", "c", "audio/flac"), verification: "decoded by FFmpeg and compared sample for sample with the WAV: identical" } },
+    stems: [{ index: 0, artifactId: "stem-1", artifactVersionId: "av1-stem-1", origin: "ORIGINAL_PROCEDURAL_SYNTHESIS", channels: 1, frames: 48000, gainDb: 0, pan: 0, startFrame,
       fadeInFrames: 0, fadeOutFrames: 0 }],
   },
 });
@@ -48,6 +48,27 @@ async function mounted(port: FakePort) {
   render(React.createElement(DevMasterPanel, { masters: asPort(port), newRequestId: ids() }));
   await waitFor(() => expect(document.querySelector("[data-status-line]")!.textContent).toContain("builds stems"));
 }
+
+it("reopens the exact requested master without a new mix and withdraws a mismatched result", async () => {
+  const port = fakePort({ readMaster: vi.fn(() => ok(200, masterBody(true))) });
+  await mounted(port);
+  const report = screen.getByLabelText("Master report ID");
+  fireEvent.change(report, { target: { value: "report-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Reopen master" }));
+  await screen.findByText("Report artifact and version ID");
+  expect(port.readMaster).toHaveBeenCalledWith("report-1");
+  fireEvent.change(report, { target: { value: "report-2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Reopen master" }));
+  await waitFor(() => expect(screen.queryByText("Report artifact and version ID")).toBeNull());
+  expect(port.readMaster).toHaveBeenLastCalledWith("report-2");
+  expect(port.master).not.toHaveBeenCalled();
+});
+
+it("withholds outputs when the report binds a different WAV version", () => {
+  const response = masterBody() as { report: { outputs: { wav: { artifactVersionId: string } } } };
+  response.report.outputs.wav.artifactVersionId = "other-version";
+  expect(() => parseMasterView({ status: 200, body: response })).toThrow("invalid master");
+});
 
 describe("master authoring model", () => {
   it("builds the host stem spec and reports a non-number with its JSON path", () => {
@@ -127,7 +148,7 @@ describe("DevMasterPanel", () => {
     const port = fakePort({ master: vi.fn()
       .mockRejectedValueOnce(new DevMasterHostError("MASTER_PARAMETERS_INVALID", 422, "pan must be within [-1.0, 1.0]", { path: "$.stems[0].pan" }))
       .mockRejectedValueOnce(new DevMasterHostError("OUTCOME_UNKNOWN", 0, "no response"))
-      .mockImplementation(() => ok(201, masterBody())) });
+      .mockImplementation(() => ok(201, masterBody(false, 0))) });
     await mounted(port);
     fireEvent.click(screen.getByRole("button", { name: "Build stem" }));
     await waitFor(() => expect(document.querySelector("[data-stem-table]")).toBeTruthy());
@@ -143,6 +164,20 @@ describe("DevMasterPanel", () => {
     await waitFor(() => expect(document.querySelector("[data-master-result]")).toBeTruthy());
     const ids = port.master.mock.calls.map((call) => (call[0] as { requestId: string }).requestId);
     expect(ids).toEqual(["master-req-2", "master-req-2", "master-req-2"]);
+  });
+
+  it("withholds the master when the returned stem version differs", async () => {
+    const body = masterBody(false, 0) as { report: { stems: { artifactVersionId: string }[] } };
+    body.report.stems[0]!.artifactVersionId = "av1-unrelated-stem";
+    const port = fakePort({ master: vi.fn(() => ok(201, body)), readArtifactContent: vi.fn() });
+    await mounted(port);
+    fireEvent.click(screen.getByRole("button", { name: "Build stem" }));
+    await waitFor(() => expect(document.querySelector("[data-stem-table]")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Add TONE stem-1 to the mix" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mix and master" }));
+    await waitFor(() => expect(document.querySelector("[data-failure-code='MASTER_OUTCOME_UNKNOWN']")).toBeTruthy());
+    expect(document.querySelector("[data-master-result]")).toBeNull();
+    expect(port.readArtifactContent).not.toHaveBeenCalled();
   });
 
   it("refuses a non-number locally with its path and sends nothing", async () => {

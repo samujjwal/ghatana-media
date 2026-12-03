@@ -50,7 +50,7 @@ const finite = (value: unknown): number | null => typeof value === "number" && N
 const SHA = /^[0-9a-f]{64}$/u;
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
-const isOpaqueVersionId = (value: string): boolean => OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
+export const isOpaqueVersionId = (value: string): boolean => OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value) && !/^(latest|current)$/iu.test(value);
 
 // ---------------------------------------------------------------------------------------------- status
 
@@ -95,6 +95,7 @@ export interface RegionVersion {
   readonly sha256: string;
   readonly sizeBytes: number | null;
   readonly manifestArtifactId: string | null;
+  readonly manifestArtifactVersionId: string | null;
 }
 export interface RegionLineageView {
   readonly lineageId: string;
@@ -140,10 +141,18 @@ function parseVersion(value: unknown): RegionVersion | null {
   const sha = str(value.artifact.sha256);
   if (number === null || number < 1 || (kind !== "BASE" && kind !== "EDIT" && kind !== "UNDO") || !requestId || !artifactId || !artifactVersionId
     || !isOpaqueVersionId(artifactVersionId) || !sha || !SHA.test(sha)) return null;
-  const manifestArtifact = isRecord(value.manifestArtifact) ? str(value.manifestArtifact.artifactId) : null;
+  const manifestArtifact = isRecord(value.manifestArtifact) ? value.manifestArtifact : null;
+  const manifestArtifactId = manifestArtifact ? str(manifestArtifact.artifactId) : null;
+  const manifestArtifactVersionId = manifestArtifact ? str(manifestArtifact.artifactVersionId) : null;
+  if (manifestArtifact && (!manifestArtifactId || !manifestArtifactVersionId || !isOpaqueVersionId(manifestArtifactVersionId))) return null;
   return { versionNumber: number, kind, requestId, parentVersionNumber: finite(value.parentVersionNumber),
     restoresVersionNumber: finite(value.restoresVersionNumber), artifactId, artifactVersionId, sha256: sha,
-    sizeBytes: finite(value.artifact.sizeBytes), manifestArtifactId: manifestArtifact };
+    sizeBytes: finite(value.artifact.sizeBytes), manifestArtifactId, manifestArtifactVersionId };
+}
+
+type ArtifactIdentity = Pick<RegionVersion, "artifactId" | "artifactVersionId" | "sha256">;
+function sameArtifact(left: ArtifactIdentity, right: ArtifactIdentity): boolean {
+  return left.artifactId === right.artifactId && left.artifactVersionId === right.artifactVersionId && left.sha256 === right.sha256;
 }
 
 export function parseRegionLineage(response: DevRegionEditHostResponse): RegionLineageView {
@@ -157,9 +166,29 @@ export function parseRegionLineage(response: DevRegionEditHostResponse): RegionL
   for (const entry of body.versions) {
     const parsed = parseVersion(entry);
     if (!parsed || parsed.versionNumber !== versions.length + 1) return bad();
+    const previous = versions.at(-1);
+    if (!previous) {
+      if (parsed.kind !== "BASE" || parsed.parentVersionNumber !== null || parsed.restoresVersionNumber !== null) return bad();
+    } else {
+      if (parsed.kind === "BASE" || parsed.parentVersionNumber !== previous.versionNumber) return bad();
+      if (parsed.kind === "UNDO") {
+        let effective = previous;
+        while (effective.kind === "UNDO") effective = versions[effective.restoresVersionNumber! - 1]!;
+        const target = effective.kind === "EDIT" ? versions[effective.parentVersionNumber! - 1] : undefined;
+        if (!target || parsed.restoresVersionNumber !== target.versionNumber || !sameArtifact(parsed, target)
+          || parsed.sizeBytes !== target.sizeBytes) return bad();
+      } else if (parsed.restoresVersionNumber !== null) return bad();
+    }
     versions.push(parsed);
   }
-  if (versions.length === 0 || versions.at(-1)!.versionNumber !== head) return bad();
+  const current = versions.at(-1);
+  const reportedArtifact = body.headArtifact;
+  if (!current || current.versionNumber !== head || !isRecord(reportedArtifact)
+    || reportedArtifact.artifactId !== current.artifactId || reportedArtifact.artifactVersionId !== current.artifactVersionId
+    || reportedArtifact.sha256 !== current.sha256) return bad();
+  let effective = current;
+  while (effective.kind === "UNDO") effective = versions[effective.restoresVersionNumber! - 1]!;
+  if (body.undoAvailable !== (effective.kind === "EDIT")) return bad();
   return { lineageId, headVersion: head, undoAvailable: body.undoAvailable, versions, created: typeof body.created === "boolean" ? body.created : null };
 }
 
@@ -214,7 +243,11 @@ export function parseRegionOutcome(response: DevRegionEditHostResponse): RegionO
   const lineage = parseRegionLineage(response);
   const body = response.body as Json;
   const version = parseVersion(body.version);
-  if (!version || version.versionNumber > lineage.headVersion) return bad();
+  const recorded = version ? lineage.versions[version.versionNumber - 1] : undefined;
+  if (!version || !recorded || version.kind === "BASE" || !sameArtifact(version, recorded) || version.kind !== recorded.kind
+    || version.requestId !== recorded.requestId || version.parentVersionNumber !== recorded.parentVersionNumber
+    || version.restoresVersionNumber !== recorded.restoresVersionNumber || version.sizeBytes !== recorded.sizeBytes
+    || version.manifestArtifactId !== recorded.manifestArtifactId || version.manifestArtifactVersionId !== recorded.manifestArtifactVersionId) return bad();
   const manifest = version.kind === "EDIT" ? parseManifest(body.manifest, bad) : null;
   return { lineage, version, manifest, replayed: body.replayed === true };
 }

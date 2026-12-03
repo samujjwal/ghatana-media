@@ -258,6 +258,7 @@ async function createProject(request: ProjectRequest, replay: boolean): Promise<
   if (!client) return;
   setBusy(true);
   announce(replay ? "Replaying the same project create request…" : "Creating project…");
+  const reconcilingUnknownCreate = replay && unresolvedProjectCreate;
   let createAcknowledged = false;
   try {
     const result: DevProjectCreated = await client.createProject(request);
@@ -280,11 +281,13 @@ async function createProject(request: ProjectRequest, replay: boolean): Promise<
     announce(`${result.createdNow ? "Created" : "Replayed"} DEV_ONLY project ${result.project.projectId}; exact initial revision ${exactRevision.revision.revisionId} reopened.`, "success");
     void loadProjectPage(true);
   } catch (error) {
-    unresolvedProjectCreate = createAcknowledged || (error instanceof MediaDevProjectTimelineError
+    unresolvedProjectCreate = reconcilingUnknownCreate || createAcknowledged || (error instanceof MediaDevProjectTimelineError
       && (error.code === "OUTCOME_UNKNOWN" || error.code === "INVALID_RESPONSE"));
     announce(createAcknowledged
       ? "Project creation was acknowledged, but its exact initial revision could not be reopened. Replay the same request to reconcile it."
-      : errorMessage(error), "error");
+      : reconcilingUnknownCreate
+        ? `The original project creation remains OUTCOME_UNKNOWN. Replay the same request to reconcile it. ${errorMessage(error)}`
+        : errorMessage(error), "error");
   } finally { setBusy(false); }
 }
 

@@ -24,12 +24,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** DEV_ONLY host composition for owner-scoped durable project and timeline revision operations. */
 public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
     public static final String ENABLED = "MEDIA_PROJECT_TIMELINE_DEV_ENABLED";
+    static final String EDIT_RECEIPT_ENABLED = "MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED";
+    private final boolean editReceiptEnabled;
     private final ManagedProjectTimelineStore store;
     private final StoryboardSceneGraphResolver.Authority sceneGraphAuthority;
     private final ProjectTimelineEngine engine;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     MediaDevProjectTimelineRuntime(ManagedProjectTimelineStore store) {
+        this(store, false);
+    }
+
+    MediaDevProjectTimelineRuntime(ManagedProjectTimelineStore store, boolean editReceiptEnabled) {
+        this.editReceiptEnabled = editReceiptEnabled;
         this.store = java.util.Objects.requireNonNull(store, "store");
         this.sceneGraphAuthority = store instanceof StoryboardSceneGraphResolver.Authority authority
                 ? authority : null;
@@ -56,7 +63,9 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
         if (factories.size() != 1) {
             throw new IllegalStateException("exactly one PostgreSQL DEV_ONLY project timeline store factory is required");
         }
-        return new MediaDevProjectTimelineRuntime(factories.get(0).createDevOnly(Map.copyOf(environment)));
+        boolean receiptEnabled = parseBoolean(environment.getOrDefault(EDIT_RECEIPT_ENABLED, "false"),
+                EDIT_RECEIPT_ENABLED);
+        return new MediaDevProjectTimelineRuntime(factories.get(0).createDevOnly(Map.copyOf(environment)), receiptEnabled);
     }
 
     public String workspaceId(String tenantId, String principalId) {
@@ -136,6 +145,15 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
                                  String expectedHeadRevisionId, List<Edit> edits, String requestId) {
         ensureOpen();
         return engine.edit(actor(tenantId, principalId), projectId, timelineId, expectedHeadRevisionId, edits, requestId);
+    }
+
+    boolean editReceiptEnabled() { return editReceiptEnabled; }
+
+    Revision readEditReceipt(String tenantId, String principalId, String projectId, String timelineId,
+                             String expectedHeadRevisionId, List<Edit> edits, String requestId) {
+        ensureOpen();
+        return engine.readEditReceipt(actor(tenantId, principalId), projectId, timelineId,
+                expectedHeadRevisionId, edits, requestId);
     }
 
     public Revision restoreRevision(String tenantId, String principalId, String projectId,

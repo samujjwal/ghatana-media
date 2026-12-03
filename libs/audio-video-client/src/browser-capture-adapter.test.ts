@@ -62,6 +62,24 @@ describe("BrowserCaptureAdapter", () => {
     expect(source.detachCalls).toBe(1);
   });
 
+  it("preserves observed bytes when the host reuses and clears its frame buffer", async () => {
+    const buffer = new Uint8Array(2);
+    const source = fakeSource([]);
+    let read = 0;
+    source.nextFrame = async () => {
+      if (read === 2) return null;
+      buffer.set([1 + read, 9 + read]);
+      read += 1;
+      return buffer;
+    };
+    const detach = source.detach.bind(source);
+    source.detach = async () => { buffer.fill(0); await detach(); };
+
+    const frame = await new BrowserCaptureAdapter({ resolveSource: () => source }).capture(request);
+    expect([...frame.bytes]).toEqual([1, 9, 2, 10]);
+    expect(source.detachCalls).toBe(1);
+  });
+
   it("rejects an empty stream and empty or malformed frame values", async () => {
     const empty = fakeSource([]);
     await expect(new BrowserCaptureAdapter({ resolveSource: () => empty }).capture(request))
@@ -160,6 +178,14 @@ describe("BrowserCaptureAdapter", () => {
     const source = fakeSource([new Uint8Array([1]), new Uint8Array([2])], [0n, 60_000_000_000n]);
     const adapter = new BrowserCaptureAdapter({ resolveSource: () => source, maxClockDriftMillis: 5_000 });
     await expect(adapter.capture(request)).rejects.toBeInstanceOf(BrowserCaptureError);
+    expect(source.detachCalls).toBe(1);
+  });
+
+  it("refuses a small backwards frame-clock jump even below the drift limit", async () => {
+    const firstTick = 9_007_199_254_740_993n;
+    const source = fakeSource([new Uint8Array([1]), new Uint8Array([2])], [firstTick, firstTick - 1n]);
+    const adapter = new BrowserCaptureAdapter({ resolveSource: () => source });
+    await expect(adapter.capture(request)).rejects.toThrow("browser frame clock regressed");
     expect(source.detachCalls).toBe(1);
   });
 

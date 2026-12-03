@@ -128,7 +128,7 @@ class MediaDevExplorerRegionEditLiveIT {
             TrackingVideoFixture.Probe probe = TrackingVideoFixture.probe(ffprobe, videoFile);
             assertThat(irregular(probe.pts().stream().mapToLong(Long::longValue).toArray())).as("variable frame rate").isTrue();
             String videoId = upload(port, tenant, principal, token, run + "-video", "motion.mp4", "video/mp4", video);
-            String version = "sha256:" + sha256(video);
+            String version = storedArtifact(POSTGRES, tenant, principal, videoId).versionId();
             String attestationId = attest(port, tenant, token, videoId, version, "ui");
             JsonNode tracked = postRetrying(port, tenant, token, TRACKS, Map.of("requestId", "track-" + run, "artifactId", videoId,
                     "artifactVersionId", version, "maxFrames", 12), 201);
@@ -153,6 +153,7 @@ class MediaDevExplorerRegionEditLiveIT {
             env.put("MEDIA_DEV_REGION_BROWSER_TOKEN", token);
             env.put("MEDIA_DEV_REGION_VIDEO_ID", videoId);
             env.put("MEDIA_DEV_REGION_VIDEO_VERSION", version);
+            env.put("MEDIA_DEV_REGION_VIDEO_SHA256", sha256(video));
             env.put("MEDIA_DEV_REGION_TRACKS_ID", tracksId);
             env.put("MEDIA_DEV_REGION_TRACKS_VERSION", tracksVersion);
             env.put("MEDIA_DEV_REGION_TRACK_ID", carTrack);

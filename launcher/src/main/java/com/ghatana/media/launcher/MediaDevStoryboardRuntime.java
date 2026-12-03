@@ -9,6 +9,7 @@ import com.ghatana.media.launcher.MediaDevStoryboardSpec.Ref;
 import com.ghatana.media.launcher.MediaDevStoryboardSpec.Shot;
 import com.ghatana.media.launcher.MediaDevStoryboardSpec.Storyboard;
 import com.ghatana.media.production.review.ReviewContracts.SubjectKind;
+import com.ghatana.media.production.timeline.ProjectTimelineEngine;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddScene;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddTrack;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.Edit;
@@ -19,6 +20,7 @@ import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.VersionLedg
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.VersionLedgerFactory;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Graph;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
@@ -29,6 +31,7 @@ import com.ghatana.media.runtime.MediaRequestLedgerContracts.State;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -98,7 +101,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
     }
 
     record Readiness(boolean renderable, List<Blocker> blockers, List<Map<String, Object>> shots,
-                     Map<String, Long> narrationMs) {
+                     Map<String, Long> narrationSamples) {
         Map<String, Object> view() {
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("renderable", renderable);
@@ -244,11 +247,16 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         MediaArtifact artifact = runtime.artifact(tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found, ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
-        String id = String.valueOf(artifact.metadata().get("storyboardId"));
-        int number = ((Number) artifact.metadata().get("versionNumber")).intValue();
+        if (!(artifact.metadata().get("storyboardId") instanceof String id)
+                || !(artifact.metadata().get("versionNumber") instanceof Integer number)) {
+            throw MediaDevRequestLedger.outputUnavailable(lane);
+        }
         List<Version> all = versions.versions(tenantId, principalId, lineageId(tenantId, principalId, id));
-        if (all.isEmpty()) throw MediaDevRequestLedger.outputUnavailable(lane);
-        return load(tenantId, principalId, id, all.get(number - 1), all.getLast().versionNumber());
+        Version stored = all.stream().filter(candidate -> candidate.versionNumber() == number
+                && candidate.artifactId().equals(ref.artifactId())
+                && candidate.artifactVersionId().equals(ref.versionId())).findFirst()
+                .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
+        return load(tenantId, principalId, id, stored, all.getLast().versionNumber());
     }
 
     private StoryboardVersion append(String tenantId, String principalId, String id, int expectedHead, Storyboard storyboard) {
@@ -309,18 +317,25 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
 
     private StoryboardVersion load(String tenantId, String principalId, String id, Version stored, int head) {
         MediaArtifact artifact = support.exact(tenantId, principalId, stored.artifactId(), stored.artifactVersionId());
+        if (!artifact.sha256().equals(stored.contentSha256()) || artifact.sizeBytes() != stored.sizeBytes()) {
+            throw unreadableVersion();
+        }
         var document = support.readDocument(tenantId, principalId, artifact);
         Map<String, Object> map = MediaDevDubSupport.JSON.convertValue(document,
                 new tools.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() { });
-        if (!id.equals(map.get("storyboardId")) || !(map.get("versionNumber") instanceof Number number)
-                || number.intValue() != stored.versionNumber()) {
-            throw new SpeechRefusedException(502, "STORYBOARD_VERSION_UNREADABLE",
-                    "the stored storyboard version does not match its ledger entry", Map.of());
+        if (!MediaDevStoryboardSpec.SCHEMA.equals(map.get("schema")) || !"DEV_ONLY".equals(map.get("scope"))
+                || !id.equals(map.get("storyboardId")) || !Integer.valueOf(stored.versionNumber()).equals(map.get("versionNumber"))) {
+            throw unreadableVersion();
         }
         Map<String, Object> authored = new LinkedHashMap<>();
         for (String key : List.of("brief", "format", "captions", "scenes")) authored.put(key, map.get(key));
         if (authored.get("captions") == null) authored.remove("captions");
-        return new StoryboardVersion(id, stored.versionNumber(), artifact, parseBody(authored), head);
+        return new StoryboardVersion(id, stored.versionNumber(), artifact, MediaDevStoryboardSpec.parseStored(authored), head);
+    }
+
+    private static SpeechRefusedException unreadableVersion() {
+        return new SpeechRefusedException(502, "STORYBOARD_VERSION_UNREADABLE",
+                "the stored storyboard version does not match its ledger entry", Map.of());
     }
 
     Optional<StoryboardVersion> head(String tenantId, String principalId, String id) {
@@ -345,7 +360,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         Storyboard sb = version.storyboard();
         List<Blocker> blockers = new ArrayList<>();
         List<Map<String, Object>> shotViews = new ArrayList<>();
-        Map<String, Long> narrationMs = new LinkedHashMap<>();
+        Map<String, Long> narrationSamples = new LinkedHashMap<>();
         if (composite == null) {
             blockers.add(new Blocker("RENDERER_UNAVAILABLE", "$", null, null,
                     "the composite renderer is not configured on this launcher; nothing can be rendered", Map.of()));
@@ -371,7 +386,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         for (MediaDevStoryboardSpec.Scene scene : sb.scenes()) {
             if (scene.narration() != null) {
                 List<Blocker> reasons = new ArrayList<>();
-                narration(tenantId, principalId, scene, reasons, narrationMs);
+                narration(tenantId, principalId, scene, reasons, narrationSamples);
                 blockers.addAll(reasons);
             }
             for (Shot shot : scene.shots()) {
@@ -400,7 +415,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
             }
         }
         if (sb.captions() != null) captions(tenantId, principalId, sb, blockers);
-        return new Readiness(blockers.isEmpty(), List.copyOf(blockers), shotViews, narrationMs);
+        return new Readiness(blockers.isEmpty(), List.copyOf(blockers), shotViews, narrationSamples);
     }
 
     private void asset(String tenantId, String principalId, MediaDevStoryboardSpec.Scene scene, Shot shot,
@@ -469,7 +484,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
     }
 
     private void narration(String tenantId, String principalId, MediaDevStoryboardSpec.Scene scene, List<Blocker> reasons,
-                           Map<String, Long> narrationMs) {
+                           Map<String, Long> narrationSamples) {
         String path = scene.path() + ".narration";
         MediaArtifact artifact;
         try {
@@ -491,16 +506,29 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
         if (reasons.size() > before || composite == null) return;
         try {
             MediaDevCompositeRenderRuntime.Facts facts = composite.inspect(tenantId, principalId, artifact);
-            long ms = (long) Math.floor(facts.durationSeconds() * 1000.0 + 1e-6);
-            if (!facts.hasAudio() || ms < 1) {
+            RationalTime duration = facts.audioDuration();
+            if (!facts.hasAudio()) {
                 reasons.add(new Blocker("NARRATION_NOT_AUDIO", path, scene.sceneId(), null,
                         "the narration has no decodable audio", Map.of()));
-            } else if (ms > scene.durationMs()) {
+            } else if (duration == null) {
+                reasons.add(new Blocker("NARRATION_DURATION_UNAVAILABLE", path, scene.sceneId(), null,
+                        "the exact narration stream duration could not be read", Map.of()));
+            } else if (duration.compareTo(ms(scene.durationMs(), Clock.SOURCE_PRESENTATION)) > 0) {
                 reasons.add(new Blocker("NARRATION_LONGER_THAN_SCENE", path, scene.sceneId(), null,
                         "the narration is longer than its scene (it is never cut or sped up)",
-                        Map.of("narrationMs", ms, "sceneMs", scene.durationMs())));
+                        Map.of("narrationMs", duration.ticks() * 1000.0 * duration.rateDenominator() / duration.rateNumerator(),
+                                "sceneMs", scene.durationMs())));
             } else {
-                narrationMs.put(scene.sceneId(), ms);
+                BigInteger[] samples = BigInteger.valueOf(duration.ticks())
+                        .multiply(BigInteger.valueOf(duration.rateDenominator()))
+                        .multiply(BigInteger.valueOf(MediaDevCompositePlan.AUDIO_RATE))
+                        .divideAndRemainder(BigInteger.valueOf(duration.rateNumerator()));
+                if (samples[1].signum() != 0) {
+                    reasons.add(new Blocker("NARRATION_DURATION_NOT_SAMPLE_ALIGNED", path, scene.sceneId(), null,
+                            "the exact narration duration does not align to the renderer audio sample grid", Map.of()));
+                } else {
+                    narrationSamples.put(scene.sceneId(), samples[0].longValueExact());
+                }
             }
         } catch (SpeechRefusedException refused) {
             reasons.add(new Blocker(refused.code(), path, scene.sceneId(), null, refused.getMessage(), Map.of()));
@@ -651,24 +679,35 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
             if (!hasTimeline) {
                 revision = projects.createTimeline(tenantId, principalId, projectId, revision.revisionId(), TIMELINE);
             }
-            boolean placed = revision.timelines().stream().filter(t -> t.timelineId().equals(TIMELINE))
-                    .anyMatch(t -> !t.graph().clips().isEmpty());
-            if (!placed) {
-                revision = projects.editTimeline(tenantId, principalId, projectId, TIMELINE, revision.revisionId(),
-                        edits(sb, shotVideo, narration, readiness.narrationMs(), captions));
+            List<Edit> placement = edits(sb, shotVideo, narration, readiness.narrationSamples(), captions);
+            Graph empty = new Graph(TIMELINE, List.of(), List.of(), List.of());
+            Graph expected = ProjectTimelineEngine.apply(empty, placement);
+            if (storyboardGraph(revision).equals(empty)) {
+                revision = projects.editTimeline(
+                        tenantId, principalId, projectId, TIMELINE, revision.revisionId(), placement);
+            }
+            if (!storyboardGraph(revision).equals(expected)) {
+                throw new SpeechRefusedException(409, "STORYBOARD_PLACEMENT_CONFLICT",
+                        "the generated timeline no longer matches this exact storyboard version",
+                        Map.of("storyboardVersion", number));
             }
         } finally {
             lock.unlock();
         }
 
         Map<String, Object> annotations = annotations(version, shotVideo, animationRenders, narration,
-                readiness.narrationMs(), captions);
+                readiness.narrationSamples(), captions);
         var spec = new MediaDevCompositePlan.Spec(sb.width(), sb.height(), sb.fps(), GapPolicy.REFUSE,
                 captions == null ? CaptionMode.NONE : CaptionMode.MUX, Color.NEUTRAL, List.of(), List.of());
         var result = composite.render(tenantId, principalId, new MediaDevCompositeRenderRuntime.Request(
                 innerRequestId(id, number), projectId, revision.revisionId(), TIMELINE, spec,
                 composite.config().maxOutputBytes(), annotations));
         return new Rendered(version, result.artifact(), result.lineage(), result.replayed());
+    }
+
+    private static Graph storyboardGraph(Revision revision) {
+        return revision.timelines().stream().filter(timeline -> timeline.timelineId().equals(TIMELINE))
+                .findFirst().orElseThrow().graph();
     }
 
     private static RationalTime ms(long value, Clock clock) {
@@ -683,7 +722,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
     }
 
     private static List<Edit> edits(Storyboard sb, Map<String, MediaArtifact> shotVideo, Map<String, MediaArtifact> narration,
-                                    Map<String, Long> narrationMs, MediaArtifact captions) {
+                                    Map<String, Long> narrationSamples, MediaArtifact captions) {
         List<Edit> edits = new ArrayList<>();
         int order = 0;
         for (MediaDevStoryboardSpec.Scene scene : sb.scenes()) {
@@ -706,8 +745,14 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
                         shot.durationMs())));
             }
             if (scene.narration() != null) {
-                edits.add(new PutClip(clip("nar-" + scene.sceneId(), scene.sceneId(), "n-" + scene.sceneId(),
-                        narration.get(scene.sceneId()), 0, scene.startMs(), narrationMs.get(scene.sceneId()))));
+                MediaArtifact audio = narration.get(scene.sceneId());
+                long samples = narrationSamples.get(scene.sceneId());
+                long rate = MediaDevCompositePlan.AUDIO_RATE;
+                edits.add(new PutClip(new Clip("nar-" + scene.sceneId(), scene.sceneId(), "n-" + scene.sceneId(),
+                        new SourceVersion(audio.artifactId(), audio.versionId()),
+                        new RationalTime(0, rate, 1, Clock.SOURCE_PRESENTATION),
+                        new RationalTime(samples, rate, 1, Clock.SOURCE_PRESENTATION),
+                        ms(scene.startMs(), Clock.STORY), new RationalTime(samples, rate, 1, Clock.STORY))));
             }
         }
         if (captions != null) {
@@ -719,7 +764,7 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
 
     private static Map<String, Object> annotations(StoryboardVersion version, Map<String, MediaArtifact> shotVideo,
                                                    Map<String, String> animationRenders, Map<String, MediaArtifact> narration,
-                                                   Map<String, Long> narrationMs, MediaArtifact captions) {
+                                                   Map<String, Long> narrationSamples, MediaArtifact captions) {
         Storyboard sb = version.storyboard();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("storyboardId", version.storyboardId());
@@ -757,7 +802,9 @@ final class MediaDevStoryboardRuntime implements AutoCloseable {
             view.put("artifactId", audio.artifactId());
             view.put("artifactVersionId", audio.versionId());
             view.put("startMs", scene.startMs());
-            view.put("durationMs", narrationMs.get(scene.sceneId()));
+            long samples = narrationSamples.get(scene.sceneId());
+            view.put("durationMs", samples * 1000 / MediaDevCompositePlan.AUDIO_RATE);
+            view.put("durationSamples", samples);
             narrations.add(view);
         }
         out.put("narration", narrations);

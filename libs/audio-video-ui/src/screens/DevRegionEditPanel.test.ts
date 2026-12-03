@@ -21,7 +21,7 @@ const version = (n: number, kind: string, c: string, extra: Record<string, unkno
   versionNumber: n, kind, requestId: `req-${n}`, parentVersionNumber: n === 1 ? null : n - 1, restoresVersionNumber: null,
   artifact: { artifactId: `art-${c}`, artifactVersionId: versionId(c), sha256: hex(c), sizeBytes: 5 }, detail: {}, ...extra });
 const lineageBody = (versions: Record<string, unknown>[], undo: boolean, extra: Record<string, unknown> = {}): unknown => ({
-  scope: "DEV_ONLY", lineageId: "L1", headVersion: versions.length, undoAvailable: undo, versions, ...extra });
+  scope: "DEV_ONLY", lineageId: "L1", headVersion: versions.length, undoAvailable: undo, headArtifact: versions.at(-1)?.artifact, versions, ...extra });
 const manifest = (): unknown => ({
   videoGeometry: { width: 64, height: 48, timeBase: { num: 1, den: 10240 } }, maskedFrames: 2, effect: { type: "PIXELATE" }, encoder: { crf: 0 },
   drift: { observations: 3, maxGapFrames: 2, maxCenterErrorPx: 1.5, meanCenterErrorPx: 1.5, minIou: 0.9 },
@@ -80,6 +80,16 @@ describe("region edit parsers", () => {
     const wrongCount = editBody() as { manifest: { verification: { frameCount: number } } };
     wrongCount.manifest.verification.frameCount = 9;
     expect(() => parseRegionOutcome({ status: 201, body: wrongCount })).toThrow(DevRegionEditHostError);
+  });
+
+  it("rejects an undo with matching bytes but the wrong exact version, and a conflicting returned mutation", () => {
+    const v2 = version(2, "EDIT", "b");
+    const wrongVersion = version(3, "UNDO", "a", { restoresVersionNumber: 1,
+      artifact: { artifactId: "art-a", artifactVersionId: versionId("alternate"), sha256: hex("a"), sizeBytes: 5 } });
+    expect(() => parseRegionLineage({ status: 200, body: lineageBody([base, v2, wrongVersion], false) })).toThrow(DevRegionEditHostError);
+    const divergent = editBody() as { version: Record<string, unknown> };
+    divergent.version = { ...divergent.version, requestId: "unrelated-request" };
+    expect(() => parseRegionOutcome({ status: 201, body: divergent })).toThrow(DevRegionEditHostError);
   });
 
   it("finds the manifest frame shown at a time on a variable-rate timeline", () => {
@@ -211,6 +221,28 @@ describe("DevRegionEditPanel", () => {
     expect(document.querySelector("[data-version-number='3'][data-version-kind='UNDO']")!.textContent).toContain("restores version 1");
   });
 
+  it("reopens the current video with the lineage's exact artifact version and SHA-256", async () => {
+    const bytes = new TextEncoder().encode("12345");
+    const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const artifact = { artifactId: "art-b", artifactVersionId: versionId("b"), sha256, sizeBytes: bytes.byteLength };
+    const edited = version(2, "EDIT", "b", { artifact });
+    URL.createObjectURL = vi.fn(() => "blob:reopened-video") as never;
+    URL.revokeObjectURL = vi.fn() as never;
+    const port = fakePort({
+      getLineage: vi.fn(() => ok(200, lineageBody([base, edited], true))),
+      readArtifactContent: vi.fn(() => Promise.resolve({ status: 200, contentType: "video/mp4", bytes })),
+    });
+    await mounted(port);
+    fill("Lineage id", "L1");
+    fireEvent.click(screen.getByRole("button", { name: "Load lineage" }));
+    const current = await screen.findByRole("region", { name: "Current lineage video" });
+    fireEvent.click(within(current).getByRole("button", { name: "Preview MP4 (verify bytes first)" }));
+    await waitFor(() => expect(current.querySelector("video")?.getAttribute("src")).toBe("blob:reopened-video"));
+    expect(port.readArtifactContent).toHaveBeenCalledWith(expect.objectContaining({
+      artifactId: artifact.artifactId, artifactVersionId: artifact.artifactVersionId, sha256,
+    }));
+  });
+
   it("shows a denied alert for revoked rights and renders nothing", async () => {
     const port = fakePort({ edit: vi.fn(() => Promise.reject(new DevRegionEditHostError("RIGHTS_DECISION_REVOKED", 403, "no"))) });
     await withLineage(port);
@@ -231,8 +263,9 @@ describe("DevRegionEditPanel", () => {
   it("plays the video only after the registered SHA-256 matches and draws the manifest mask", async () => {
     const bytes = new TextEncoder().encode("12345");
     const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
-    const body = editBody() as { versions: { artifact: Record<string, unknown> }[]; version: { artifact: Record<string, unknown> } };
+    const body = editBody() as { versions: { artifact: Record<string, unknown> }[]; version: { artifact: Record<string, unknown> }; headArtifact: Record<string, unknown> };
     for (const entry of [body.versions[1]!, body.version]) entry.artifact = { ...entry.artifact, sha256: sha, artifactVersionId: versionId("b") };
+    body.headArtifact = body.version.artifact;
     URL.createObjectURL = vi.fn(() => "blob:video") as never;
     URL.revokeObjectURL = vi.fn() as never;
     const port = fakePort({ edit: vi.fn(() => ok(201, body)), readArtifactContent: vi.fn(() => Promise.resolve({ status: 200, contentType: "video/mp4", bytes })) });

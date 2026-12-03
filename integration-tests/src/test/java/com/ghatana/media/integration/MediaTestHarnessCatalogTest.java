@@ -49,6 +49,7 @@ class MediaTestHarnessCatalogTest {
                         "launcher-postgres-localstack",
                         "explorer-browser-render-outputs",
                         "source-free-canonical-runtime-selected",
+                        "recorder-canonical-render-restart",
                         "postgres-localstack-restart-and-policy",
                         "postgres-stt-fencing",
                         "postgres-authorized-stt-restart",
@@ -272,7 +273,7 @@ class MediaTestHarnessCatalogTest {
                 .contains("no licensed voice/model", "journey completion is established");
         var j02 = profiles.get("journey-outcome-j02");
         String j02SdkSelector = "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT"
-                + ".ownerIssuedDevIdentityCompletesAndReadsBackUploadAndDiagnosticJobAcrossRestart";
+                + ".ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart";
         String j02CliResumeSelector = "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT"
                 + ".devOnlyCliResumesPartialOpenUploadFromSameIdempotencyKeyAfterLauncherRestart";
         String j02BrowserSelector = "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT"
@@ -371,6 +372,8 @@ class MediaTestHarnessCatalogTest {
                 ".product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml",
                 ".product-experience/pdp-3-product-experience/cli/local-development-command-registry.yaml",
                 "libs/audio-video-client/package.json",
+                "libs/audio-video-client/scripts/test-isolated-package-consumer.mjs",
+                "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
                 "libs/audio-video-client/src/cli-dev.ts",
                 "libs/audio-video-client/src/cli.ts",
                 "libs/audio-video-client/src/canonical-operations.ts",
@@ -381,9 +384,9 @@ class MediaTestHarnessCatalogTest {
                 "apps/media-experience-explorer/test/dev-job-restart-live-browser.mjs",
                 "scripts/media-dev-identity-token.mjs");
         assertThat(j20.resources()).contains("host FFmpeg/ffprobe 8.0.1", "Playwright Chromium browser");
-        assertThat(j20.evidenceLimit()).contains("completed local-diagnostic job across launcher restart",
+        assertThat(j20.evidenceLimit()).contains("caller-scoped readback and local transcode across launcher restart",
                 "definitive typed synthetic provider receipt", "PostgreSQL",
-                "runtime/store reconstruction", "do not prove real provider output",
+                "runtime/store reconstruction", "establish no real provider effect or transformed output",
                 "after a test-owned LOCAL cancellation callback begins",
                 "persisted cancellation fingerprint", "no second provider call",
                 "does not establish journey completion");
@@ -483,6 +486,8 @@ class MediaTestHarnessCatalogTest {
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevStructuredCliBatchIT.java",
                 "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherProcessFixtures.java",
                 "libs/audio-video-client/package.json",
+                "libs/audio-video-client/scripts/test-isolated-package-consumer.mjs",
+                "libs/audio-video-types/package.json",
                 "libs/audio-video-client/src/cli-dev.ts",
                 "libs/audio-video-client/src/dev-batch.ts",
                 "pnpm-lock.yaml",
@@ -490,12 +495,13 @@ class MediaTestHarnessCatalogTest {
         assertThat(j24Batch.prerequisites()).contains(
                 "JDK/Gradle integration-tests test task and Docker daemon",
                 "pnpm install and pnpm --filter @audio-video/client build",
-                "Node.js runtime",
+                "Node.js runtime, npm, tar, and built Media development packages",
+                "DEV_ONLY FFmpeg and FFprobe executable paths",
                 "loopback TCP port availability");
         assertThat(j24Batch.resources()).contains(
                 "Testcontainers PostgreSQL 16",
                 "Testcontainers LocalStack S3 (localstack/localstack:3.8)",
-                "built CLI in a separate Node.js process",
+                "offline-installed CLI and SDK package in isolated Node.js processes",
                 "loopback TCP HTTP fault forwarder");
         assertThat(j24Batch.safety()).contains(
                 "unique synthetic tenant/principal and bucket",
@@ -503,6 +509,8 @@ class MediaTestHarnessCatalogTest {
                 "DEV_ONLY test token",
                 "No customer data");
         assertThat(j24Batch.evidenceLimit()).contains(
+                "exact CLI and SDK terminal job readback",
+                "FFprobe-verified FLAC bytes",
                 "OUTCOME_UNKNOWN",
                 "same-file replay",
                 "launcher kill/restart without duplicate jobs",

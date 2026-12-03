@@ -589,7 +589,7 @@ groups:
         expr: |
           max by (service) (
             media_workflow_lease_overdue{contract_version="v1"}
-            and on (service, contract_version)
+            and on (job, instance, service, contract_version)
             (media_workflow_aggregate_store_queries_supported{contract_version="v1"} == 1)
           ) > 0
         for: 10m
@@ -605,7 +605,7 @@ groups:
         expr: |
           max by (service) (
             media_workflow_outbox_lease_overdue{contract_version="v1"}
-            and on (service, contract_version)
+            and on (job, instance, service, contract_version)
             (media_workflow_outbox_aggregate_store_queries_supported{contract_version="v1"} == 1)
           ) > 0
         for: 10m
@@ -621,7 +621,7 @@ groups:
         expr: |
           max by (service) (
             media_workflow_outbox_unknown{contract_version="v1"}
-            and on (service, contract_version)
+            and on (job, instance, service, contract_version)
             (media_workflow_outbox_unknown_store_queries_supported{contract_version="v1"} == 1)
           ) > 0
         for: 5m
@@ -637,7 +637,7 @@ groups:
         expr: |
           max by (service) (
             media_workflow_unknown_backlog{contract_version="v1"}
-            and on (service, contract_version)
+            and on (job, instance, service, contract_version)
             (media_workflow_aggregate_store_queries_supported{contract_version="v1"} == 1)
           ) > 25
         for: 15m
@@ -681,7 +681,7 @@ groups:
         expr: |
           max by (service) (
             media_workflow_queue_depth{contract_version="v1"}
-            and on (service, contract_version)
+            and on (job, instance, service, contract_version)
             (media_workflow_aggregate_store_queries_supported{contract_version="v1"} == 1)
           ) > 500
         for: 10m

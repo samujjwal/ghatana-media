@@ -49,6 +49,29 @@ export type CanonicalReadEffectFinality =
   | "OUTPUT_REGISTRATION_UNVERIFIED" | "PUBLISHED"
   | "CONTINUATION_FINALITY_UNVERIFIED" | "CANCELLATION_EFFECTS_UNFENCED";
 
+interface CanonicalRecorderScopedArtifactVersion {
+  readonly tenantId: string;
+  readonly artifactId: string;
+  readonly versionId: string;
+}
+
+export interface CanonicalRecorderCaptionCompanion {
+  readonly kind: "CAPTION_WEBVTT_SIDECAR";
+  readonly expectedOutputSlotRef: string;
+  readonly tenantId: string;
+  readonly artifactVersionRef: CanonicalRecorderScopedArtifactVersion;
+  readonly contentDigest: string;
+  readonly exactCaptionSourceVersionRefs: readonly CanonicalRecorderScopedArtifactVersion[];
+  readonly captionCueTimingDigest: string;
+  readonly registrationReceiptRef: {
+    readonly owner: "media_processing_attempt_outputs";
+    readonly tenantId: string;
+    readonly jobId: string;
+    readonly attemptNumber: number;
+    readonly artifactVersionRef: CanonicalRecorderScopedArtifactVersion;
+  };
+}
+
 export interface CanonicalRecorderRenderResult {
   readonly schemaVersion: "media.recorder.render-result.v2";
   readonly requestId: string;
@@ -78,6 +101,8 @@ export interface CanonicalRecorderRenderResult {
     readonly attemptNumber: number;
     readonly artifactVersionRef: { readonly artifactId: string; readonly versionId: string };
   };
+  /** Present on current v2 hosts, including an empty list for renders without captions. */
+  readonly companionArtifacts?: readonly CanonicalRecorderCaptionCompanion[];
   readonly decoderProbeEvidenceRef: string;
   readonly purposeBinding: { readonly purpose: string; readonly purposeRef: string };
   readonly sourceRightsDecisionRefs: readonly {
@@ -623,7 +648,7 @@ export function parseCanonicalNativeLifecycleFeedRecord(input: unknown): Canonic
   return { recordVersion: 1, event, data: Object.freeze({ ...data }) } as unknown as CanonicalNativeLifecycleFeedRecord;
 }
 
-function parseCanonicalLifecycleEventPage(input: unknown, limit: number): CanonicalLifecycleEventPage {
+function parseCanonicalLifecycleEventPage(input: unknown, limit: number, requestedCursor: string): CanonicalLifecycleEventPage {
   const value = asRecord(input, "Media lifecycle event page");
   exactFields(value, ["authorityRef", "records", "checkpointVersion"], ["nextCursor", "deliveryReceipt"], "Media lifecycle event page");
   if (!Array.isArray(value.records) || value.records.length > limit) throw new TypeError("Media lifecycle records exceed the requested limit.");
@@ -632,6 +657,16 @@ function parseCanonicalLifecycleEventPage(input: unknown, limit: number): Canoni
   const deliveryReceipt = value.deliveryReceipt === undefined ? undefined : requiredBoundedText(value, "deliveryReceipt", "Media lifecycle event page", 16384);
   if (records.length === 0 ? nextCursor !== undefined || deliveryReceipt !== undefined : !deliveryReceipt) {
     throw new TypeError("Media lifecycle page token presence does not match its records.");
+  }
+  if (nextCursor !== undefined && nextCursor === requestedCursor) {
+    throw new TypeError("Media lifecycle page does not provide a valid forward continuation.");
+  }
+  if (new Set(records.map((record) => record.event.eventRef)).size !== records.length) {
+    throw new TypeError("Media lifecycle page contains duplicate event identities.");
+  }
+  const tenantRef = records[0]?.event.tenantRef;
+  if (records.some((record) => record.event.tenantRef !== tenantRef)) {
+    throw new TypeError("Media lifecycle page contains records from different tenants.");
   }
   return {
     authorityRef: requiredText(value, "authorityRef", "Media lifecycle event page"),
@@ -879,6 +914,93 @@ function canonicalArtifactVersionRef(artifactId: string, versionId: string): str
   return `media-artifact-version:v1:${encodePart(artifactId)}:${encodePart(versionId)}`;
 }
 
+const RECORDER_COMPANION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+
+function parseCompanionVersion(input: unknown): CanonicalRecorderScopedArtifactVersion {
+  const label = "PDP-1 caption companion artifact version";
+  const ref = asRecord(input, label);
+  exactFields(ref, ["tenantId", "artifactId", "versionId"], [], label);
+  const tenantId = boundedText(ref, "tenantId", label, 1, 128);
+  const artifactId = boundedText(ref, "artifactId", label, 1, 128);
+  const versionId = boundedText(ref, "versionId", label, 1, 128);
+  if (!RECORDER_COMPANION_ID.test(tenantId) || !RECORDER_COMPANION_ID.test(artifactId)) {
+    throw new TypeError("PDP-1 caption companion artifact identity is invalid.");
+  }
+  return { tenantId, artifactId, versionId };
+}
+
+function parseRecorderCompanions(
+  input: unknown,
+  render: CanonicalRecorderRenderResult,
+): readonly CanonicalRecorderCaptionCompanion[] {
+  if (!Array.isArray(input) || input.length > 1) {
+    throw new TypeError("PDP-1 recorder companionArtifacts must contain at most one caption sidecar.");
+  }
+  return input.map((rawCompanion) => {
+    const label = "PDP-1 caption companion";
+    const companion = asRecord(rawCompanion, label);
+    exactFields(companion, ["kind", "expectedOutputSlotRef", "tenantId", "artifactVersionRef", "contentDigest",
+      "exactCaptionSourceVersionRefs", "captionCueTimingDigest", "registrationReceiptRef"], [], label);
+    if (companion.kind !== "CAPTION_WEBVTT_SIDECAR") throw new TypeError("PDP-1 recorder companion kind is invalid.");
+    const expectedOutputSlotRef = boundedText(companion, "expectedOutputSlotRef", label, 1, 384);
+    const tenantId = boundedText(companion, "tenantId", label, 1, 128);
+    const artifactVersionRef = parseCompanionVersion(companion.artifactVersionRef);
+    const contentDigest = boundedText(companion, "contentDigest", label, 64, 64);
+    const captionCueTimingDigest = boundedText(companion, "captionCueTimingDigest", label, 71, 71);
+    if (!/^[a-f0-9]{64}$/u.test(contentDigest) || !/^sha256:[a-f0-9]{64}$/u.test(captionCueTimingDigest)) {
+      throw new TypeError("PDP-1 caption companion digest fields are invalid.");
+    }
+    const rawSources = companion.exactCaptionSourceVersionRefs;
+    if (!Array.isArray(rawSources) || rawSources.length < 1 || rawSources.length > 256) {
+      throw new TypeError("PDP-1 caption companion exact sources must contain between one and 256 occurrences.");
+    }
+    const exactCaptionSourceVersionRefs = rawSources.map(parseCompanionVersion);
+    let sourceIndex = 0;
+    for (const caption of exactCaptionSourceVersionRefs) {
+      const matchesCaption = (source: CanonicalRecorderScopedArtifactVersion): boolean =>
+        source.tenantId === caption.tenantId && source.artifactId === caption.artifactId && source.versionId === caption.versionId;
+      while (sourceIndex < render.exactSourceVersionRefs.length && !matchesCaption(render.exactSourceVersionRefs[sourceIndex]!)) {
+        sourceIndex += 1;
+      }
+      if (sourceIndex === render.exactSourceVersionRefs.length) {
+        throw new TypeError("PDP-1 caption companion sources do not match the exact source manifest order.");
+      }
+      sourceIndex += 1;
+    }
+    const receiptLabel = "PDP-1 caption companion registration receipt";
+    const receipt = asRecord(companion.registrationReceiptRef, receiptLabel);
+    exactFields(receipt, ["owner", "tenantId", "jobId", "attemptNumber", "artifactVersionRef"], [], receiptLabel);
+    if (receipt.owner !== "media_processing_attempt_outputs") {
+      throw new TypeError("PDP-1 caption companion registration receipt owner is invalid.");
+    }
+    const receiptTenantId = boundedText(receipt, "tenantId", receiptLabel, 1, 128);
+    const jobId = boundedText(receipt, "jobId", receiptLabel, 1, 128);
+    const attemptNumber = requiredInt(receipt, "attemptNumber", 1, receiptLabel);
+    const receiptVersion = parseCompanionVersion(receipt.artifactVersionRef);
+    if (!RECORDER_COMPANION_ID.test(jobId)) throw new TypeError("PDP-1 caption companion receipt job identity is invalid.");
+    inspectEqual(expectedOutputSlotRef, render.expectedOutputSlotRef, "caption companion output slot");
+    inspectEqual(tenantId, render.jobRevisionRef.tenantId, "caption companion tenant");
+    inspectEqual(artifactVersionRef.tenantId, tenantId, "caption companion artifact tenant");
+    inspectEqual(receiptTenantId, tenantId, "caption companion receipt tenant");
+    inspectEqual(jobId, render.logicalJobId, "caption companion receipt job");
+    inspectEqual(attemptNumber, render.resultAuthorityRef.attemptNumber, "caption companion attempt");
+    inspectEqual(receiptVersion.tenantId, tenantId, "caption companion receipt artifact tenant");
+    inspectEqual(receiptVersion.artifactId, artifactVersionRef.artifactId, "caption companion receipt artifact");
+    inspectEqual(receiptVersion.versionId, artifactVersionRef.versionId, "caption companion receipt version");
+    if (artifactVersionRef.artifactId === render.artifactVersionRef.artifactId
+      && artifactVersionRef.versionId === render.artifactVersionRef.versionId) {
+      throw new TypeError("PDP-1 caption companion must have a separate artifact version from the playable output.");
+    }
+    return {
+      kind: companion.kind, expectedOutputSlotRef, tenantId, artifactVersionRef, contentDigest,
+      exactCaptionSourceVersionRefs, captionCueTimingDigest,
+      registrationReceiptRef: {
+        owner: receipt.owner, tenantId: receiptTenantId, jobId, attemptNumber, artifactVersionRef: receiptVersion,
+      },
+    };
+  });
+}
+
 function parseRecorderRenderResult(input: unknown): CanonicalRecorderRenderResult {
   const value = asRecord(input, "PDP-1 recorder render result");
   const resultFields = ["schemaVersion", "requestId", "requestFingerprint", "logicalJobId", "jobRevisionRef",
@@ -886,7 +1008,7 @@ function parseRecorderRenderResult(input: unknown): CanonicalRecorderRenderResul
     "resolvedPlanVersionRef", "renderProfileRef", "renderProfileVersionRef", "expectedOutputSlotRef",
     "artifactVersionRef", "contentDigest", "registrationReceiptRef", "decoderProbeEvidenceRef",
     "purposeBinding", "sourceRightsDecisionRefs", "resultAuthorityRef"];
-  exactFields(value, resultFields, [], "PDP-1 recorder render result");
+  exactFields(value, resultFields, ["companionArtifacts"], "PDP-1 recorder render result");
   if (value.schemaVersion !== "media.recorder.render-result.v2") {
     throw new TypeError("PDP-1 recorder render result schemaVersion is unsupported.");
   }
@@ -1043,7 +1165,9 @@ function parseRecorderRenderResult(input: unknown): CanonicalRecorderRenderResul
   if (sourceRightsDecisionRefs.length !== exactSourceVersionRefs.length) {
     throw new TypeError("PDP-1 source rights decision count does not match exact sources.");
   }
-  return result;
+  return Object.hasOwn(value, "companionArtifacts")
+    ? { ...result, companionArtifacts: parseRecorderCompanions(value.companionArtifacts, result) }
+    : result;
 }
 
 type ParsedInspectJobResult =
@@ -1824,7 +1948,7 @@ export class MediaCanonicalClient {
     if (cursor) query.set("cursor", cursor);
     return this.transport.request(
       "GET", `${canonicalMediaHttpRoutes.listLifecycleEvents}?${query.toString()}`, undefined,
-      { parse: (input: unknown) => parseCanonicalLifecycleEventPage(input, limit) }, options.signal,
+      { parse: (input: unknown) => parseCanonicalLifecycleEventPage(input, limit, cursor) }, options.signal,
     );
   }
 
@@ -1841,13 +1965,21 @@ export class MediaCanonicalClient {
     signal?: AbortSignal,
   ): Promise<CanonicalLifecycleCheckpoint> {
     this.requirePrincipalId("lifecycle checkpoint ACK");
-    if (!request || !Number.isSafeInteger(request.expectedVersion) || request.expectedVersion < 0) {
-      throw new Error("Lifecycle checkpoint ACK must contain a safe expectedVersion and opaque receipt.");
+    const expectedVersion = request?.expectedVersion;
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || expectedVersion >= Number.MAX_SAFE_INTEGER) {
+      throw new Error("Lifecycle checkpoint ACK must contain an incrementable safe expectedVersion.");
     }
     const deliveryReceipt = requiredOpaqueToken(request.deliveryReceipt, "Lifecycle delivery receipt");
     return this.transport.request("PUT", canonicalMediaHttpRoutes.acknowledgeLifecycleEvents,
-      { expectedVersion: request.expectedVersion, deliveryReceipt },
-      { parse: parseCanonicalLifecycleCheckpoint }, signal);
+      { expectedVersion, deliveryReceipt },
+      { parse: (input: unknown) => {
+        const checkpoint = parseCanonicalLifecycleCheckpoint(input);
+        // An exact replay can return the current checkpoint after additional ranges have been acknowledged.
+        if (checkpoint.version <= expectedVersion) {
+          throw new TypeError("Lifecycle checkpoint ACK did not advance beyond its expectedVersion.");
+        }
+        return checkpoint;
+      } }, signal);
   }
 
   /** GET /api/v1/jobs/by-lifecycle-ref/{aggregateRef}; returns no raw canonical job identifier. */

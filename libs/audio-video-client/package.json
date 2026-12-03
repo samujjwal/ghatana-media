@@ -126,6 +126,11 @@
       "import": "./dist/dev-creative-output.js",
       "require": "./dist-cjs/dev-creative-output.js"
     },
+    "./dev-stream-inspection": {
+      "types": "./dist/dev-stream-inspection.d.ts",
+      "import": "./dist/dev-stream-inspection.js",
+      "require": "./dist-cjs/dev-stream-inspection.js"
+    },
     "./dev-simulation": {
       "types": "./dist/dev-simulation.d.ts",
       "import": "./dist/dev-simulation.js",

@@ -237,6 +237,15 @@ try {
   await connect(reviewerPage, reviewerToken);
   const assignedRow = reviewerPage.locator(`[data-assigned-table] tr[data-case-id='${caseId1}']`);
   await assignedRow.waitFor({ timeout: 15_000 });
+  const casePath = `/dev/v1/reviews/${caseId1}`;
+  await reviewerPage.route(`**${casePath}`, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, reviewCaseId: "unrelated-review-case" } });
+  }, { times: 1 });
+  await assignedRow.getByRole("button", { name: "Open this review" }).click();
+  await alertOf(reviewerPage, "INVALID_RESPONSE");
+  assert.equal(await reviewerPage.locator("[data-case-panel]").count(), 0, "a mismatched review case cannot expose controls or playback");
   await assignedRow.getByRole("button", { name: "Open this review" }).click();
   await reviewerPage.locator("[data-case-panel]").waitFor({ timeout: 15_000 });
   assert.equal(await reviewerPage.locator("[data-case-panel]").getAttribute("data-role"), "REVIEWER");

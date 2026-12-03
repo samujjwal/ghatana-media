@@ -681,6 +681,23 @@ try {
   assert.deepEqual(submittedRig.sourceVersions, projectLineage.sourceVersions);
   await assertVerifiedContent(glbId, "glb", glbSha, "spatial GLB");
 
+  // A real same-request replay may never present a result whose exact source lineage changed in transit.
+  await page.route("**/dev/v1/creative-outputs/spatial-glb", async (route) => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    const body = await response.json();
+    body.lineage.sources[0].artifactVersionId = "av1_mismatched_browser_replay";
+    await route.fulfill({ response, json: body });
+  }, { times: 1 });
+  const refusedReplay = page.waitForResponse((response) =>
+    response.request().method() === "POST" && new URL(response.url()).pathname === "/dev/v1/creative-outputs/spatial-glb");
+  await page.getByRole("button", { name: "Export GLB" }).click();
+  assert.equal((await refusedReplay).status(), 200);
+  await page.locator("#spatial-status", { hasText: "INVALID_RESPONSE" }).waitFor({ timeout: 30_000 });
+  assert.equal(await result.getAttribute("data-output-id"), glbId);
+  assert.ok(!(await result.textContent()).includes("av1_mismatched_browser_replay"));
+
+
   const installedClientBytes = new Map();
   const clientAudioBytes = await readWithInstalledClient(creativeOutputClient, audioId,
     "AUDIO_REPAIR_CANDIDATE", audioSha, "created audio", undefined, undefined,

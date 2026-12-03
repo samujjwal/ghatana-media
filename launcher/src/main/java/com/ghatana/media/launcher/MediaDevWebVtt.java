@@ -6,6 +6,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -80,15 +81,14 @@ final class MediaDevWebVtt {
             if (lines[index].isEmpty()) { index++; continue; }
             int blockStart = index;
             while (index < lines.length && !lines[index].isEmpty()) index++;
-            List<String> block = List.of(lines).subList(blockStart, index);
-            String head = block.get(0);
+            String head = lines[blockStart];
             if (head.equals("NOTE") || head.startsWith("NOTE ") || head.startsWith("NOTE\t")
                     || head.trim().equals("STYLE") || head.trim().equals("REGION")) {
                 continue;
             }
-            int timingLine = head.contains("-->") ? 0 : 1;
-            if (timingLine == 1 && block.size() < 2) throw malformed("cue identifier has no timing line");
-            String timing = block.get(timingLine);
+            int timingLine = head.contains("-->") ? blockStart : blockStart + 1;
+            if (timingLine >= index) throw malformed("cue identifier has no timing line");
+            String timing = lines[timingLine];
             Matcher match = TIMING.matcher(timing);
             if (!match.matches()) throw malformed("cue timing is malformed");
             if (match.group(9) != null && !match.group(9).isBlank()) {
@@ -102,9 +102,10 @@ final class MediaDevWebVtt {
             if (start < previousEnd) {
                 throw new WebVttException("CAPTION_CUES_OVERLAP", "overlapping cues are not supported");
             }
-            if (block.size() <= timingLine + 1) throw malformed("cue has no text");
+            if (timingLine + 1 >= index) throw malformed("cue has no text");
             StringBuilder cueText = new StringBuilder();
-            for (String line : block.subList(timingLine + 1, block.size())) {
+            for (int textLine = timingLine + 1; textLine < index; textLine++) {
+                String line = lines[textLine];
                 if (line.contains("-->")) throw malformed("cue text must not contain a timing arrow");
                 if (line.indexOf('<') >= 0) {
                     throw new WebVttException("CAPTION_MARKUP_NOT_SUPPORTED",
@@ -127,8 +128,22 @@ final class MediaDevWebVtt {
         return List.copyOf(cues);
     }
 
+    static String timingLine(Cue cue) {
+        return timestamp(cue.startMillis()) + " --> " + timestamp(cue.endMillis());
+    }
+
+    private static String timestamp(long millis) {
+        return String.format(Locale.ROOT, "%02d:%02d:%02d.%03d", millis / 3_600_000, millis / 60_000 % 60,
+                millis / 1_000 % 60, millis % 1_000);
+    }
+
     private static long millis(Matcher match, int group) {
-        long hours = match.group(group) == null ? 0 : Long.parseLong(match.group(group));
+        long hours;
+        try {
+            hours = match.group(group) == null ? 0 : Long.parseLong(match.group(group));
+        } catch (NumberFormatException outOfRange) {
+            throw new WebVttException("RENDER_LIMIT_EXCEEDED", "cue time exceeds the ceiling");
+        }
         if (hours > 10_000) throw new WebVttException("RENDER_LIMIT_EXCEEDED", "cue time exceeds the ceiling");
         return ((hours * 60 + Long.parseLong(match.group(group + 1))) * 60 + Long.parseLong(match.group(group + 2)))
                 * 1000 + Long.parseLong(match.group(group + 3));

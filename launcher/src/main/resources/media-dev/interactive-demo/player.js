@@ -213,6 +213,13 @@
     });
   }
 
+  function playCurrentScene() {
+    var token = loadToken;
+    video.play().catch(function () {
+      if (token === loadToken) showFault("MEDIA_PLAYBACK_FAILED", "the browser did not start playback");
+    });
+  }
+
   function enter(id, autoplay) {
     var token = ++loadToken;
     var node = nodes[id];
@@ -253,7 +260,7 @@
       $("scene-heading").focus();
       setControls();
       say(node.label + " is ready. Its files match their recorded SHA-256 digests.");
-      if (autoplay) video.play().catch(function () { showFault("MEDIA_PLAYBACK_FAILED", "the browser did not start playback"); });
+      if (autoplay) playCurrentScene();
     }).catch(function (failure) {
       if (token !== loadToken) return;
       if (failure instanceof Fault) showFault(failure.code, failure.message);
@@ -292,7 +299,7 @@
     ended = false;
     video.currentTime = 0;
     renderChoices();
-    video.play().catch(function () { showFault("MEDIA_PLAYBACK_FAILED", "the browser did not start playback"); });
+    playCurrentScene();
   }
 
   function onEnded(played) {
@@ -357,7 +364,7 @@
       else if (ended && leftTheEnd()) { ended = false; setControls(); }
     });
     video.addEventListener("error", function () { if (video.getAttribute("src") !== null) showFault("MEDIA_PLAYBACK_FAILED", "the browser could not decode the verified video"); });
-    $("play").addEventListener("click", function () { video.play().catch(function () { showFault("MEDIA_PLAYBACK_FAILED", "the browser did not start playback"); }); });
+    $("play").addEventListener("click", playCurrentScene);
     $("pause").addEventListener("click", function () { video.pause(); });
     $("replay-scene").addEventListener("click", replayScene);
     $("replay-path").addEventListener("click", replayPath);

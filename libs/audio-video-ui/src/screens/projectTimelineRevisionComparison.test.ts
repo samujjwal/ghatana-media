@@ -38,7 +38,7 @@ describe("compareProjectRevisions", () => {
       storyStart: { ticks: "0", rateNumerator: "1", rateDenominator: "1", clock: "STORY" as const },
       storyDuration: { ticks: "1", rateNumerator: "1", rateDenominator: "1", clock: "STORY" as const },
     };
-    const populatedGraph = (timelineId: string) => ({
+    const populatedGraph = (timelineId: string): DevProjectRevision["timelines"][number]["graph"] => ({
       timelineId,
       scenes: [{ sceneId: "scene", order: 0 }],
       tracks: [{ trackId: "track", sceneId: "scene", kind: "VIDEO", order: 0 }],
@@ -89,6 +89,20 @@ describe("compareProjectRevisions", () => {
     } }]);
     expect(compareProjectRevisions(before, changed).changes).toEqual([
       { timelineId: "cut", kind: "clip", entityId: "clip", change: "changed" },
+    ]);
+  });
+
+  it("reports a track change when only the recorder credit role changes", () => {
+    const track = { trackId: "slate", sceneId: "scene", kind: "OVERLAY", order: 0 } as const;
+    const from = empty("rev-1", [{ semanticVersionId: "cut-1", graph: {
+      timelineId: "cut", scenes: [{ sceneId: "scene", order: 0 }], tracks: [track], clips: [],
+    } }]);
+    const to = empty("rev-2", [{ semanticVersionId: "cut-2", graph: {
+      timelineId: "cut", scenes: [{ sceneId: "scene", order: 0 }],
+      tracks: [{ ...track, semanticRole: "CREDIT" }], clips: [],
+    } }]);
+    expect(compareProjectRevisions(from, to).changes).toEqual([
+      { timelineId: "cut", kind: "track", entityId: "slate", change: "changed" },
     ]);
   });
 

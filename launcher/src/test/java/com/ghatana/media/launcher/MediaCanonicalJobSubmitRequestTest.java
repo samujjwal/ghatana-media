@@ -39,6 +39,72 @@ class MediaCanonicalJobSubmitRequestTest {
     Path tempDir;
 
     @Test
+    void parsesExactTranscodeIntentWithoutAdmittingTheRenderTransport() throws Exception {
+        Map<String, Object> request = transcodeIntent();
+        var parsed = MediaCanonicalJobSubmitRequest.parseTranscode(JSON.writeValueAsBytes(request));
+        assertThat(parsed.canonicalRequest()).isEqualTo(request);
+        assertThat(parsed.inputs().source().artifactId()).isEqualTo("source-1");
+        assertThat(parsed.inputs().source().versionId()).isEqualTo("source-v1");
+        assertThat(parsed.inputs().profileVersion()).isEqualTo("v2");
+        assertThat(parsed.inputs().destinationRef()).isEqualTo("target@v1");
+        assertThatThrownBy(() -> MediaCanonicalJobSubmitRequest.parse(
+                JSON.writeValueAsBytes(request), JSON, "tenant-1")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void rejectsAmbiguousOrUnboundTranscodeRequestFields() throws Exception {
+        Map<String, Object> request = transcodeIntent();
+        List<?> typedInputs = (List<?>) request.get("typedInputs");
+        request.put("typedInputs", List.of(typedInputs.get(1), typedInputs.get(0)));
+        assertThatThrownBy(() -> MediaCanonicalJobSubmitRequest.parseTranscode(JSON.writeValueAsBytes(request)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("input1.artifactType");
+
+        request.put("typedInputs", typedInputs);
+        request.put("directRequestFields", Map.of("providerHint", "provider-not-authorized"));
+        assertThatThrownBy(() -> MediaCanonicalJobSubmitRequest.parseTranscode(JSON.writeValueAsBytes(request)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("directRequestFields");
+        request.remove("directRequestFields");
+
+        request.put("typedInputs", List.of(Map.of("artifactType", "accepted-media-artifact-or-composition",
+                "payload", Map.of("kind", "accepted-media-artifact", "artifactId", "source-1", "versionId", "latest")), typedInputs.get(1)));
+        assertThatThrownBy(() -> MediaCanonicalJobSubmitRequest.parseTranscode(JSON.writeValueAsBytes(request)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("exact opaque version");
+
+        request.put("typedInputs", typedInputs);
+        String valid = new String(JSON.writeValueAsBytes(request), StandardCharsets.UTF_8);
+        for (String invalid : List.of("{\"requestId\":\"other\"," + valid.substring(1), valid + "{}")) {
+            assertThatThrownBy(() -> MediaCanonicalJobSubmitRequest.parseTranscode(invalid.getBytes(StandardCharsets.UTF_8)))
+                    .isInstanceOf(tools.jackson.core.JacksonException.class);
+        }
+    }
+
+    private static Map<String, Object> transcodeIntent() {
+        var request = new LinkedHashMap<String, Object>();
+        request.put("operationRef", "media.operation.job.submit.v1");
+        request.put("operationVersion", 1);
+        request.put("capabilityRef", "media.deliver.transcode");
+        request.put("targetOperationRef", "media.operation.capability.media-deliver-transcode");
+        request.put("targetOperationVersion", 1);
+        request.put("requestId", "transcode-1");
+        request.put("typedInputs", List.of(
+                Map.of("artifactType", "accepted-media-artifact-or-composition",
+                        "payload", Map.of("kind", "accepted-media-artifact", "artifactId", "source-1", "versionId", "source-v1")),
+                Map.of("artifactType", "requested-delivery-profile-and-destination",
+                        "payload", Map.of("profileId", "delivery", "profileVersion", "v2"))));
+        request.put("parameters", Map.of("destinationRef", "target@v1", "deliveryProfileRef", "delivery@v2",
+                "expectedSourceVersionRefs", List.of("source@v1")));
+        request.put("profile", Map.of("profileRef", "codec@v1", "profileVersion", "v1", "profileVersionRef", "codec@v1",
+                "configurationDigest", "sha256:" + "a".repeat(64)));
+        request.put("fallbackPolicy", Map.of("mode", "DENY", "alternatives", List.of()));
+        request.put("deadline", Map.of("maximumDurationMs", 2_000));
+        request.put("resourceBudget", Map.of("maximumInputBytes", 1024, "maximumOutputBytes", 1024,
+                "maximumAttempts", 1, "maximumCostUnits", 1));
+        request.put("purpose", "delivery");
+        request.put("purposeRef", "delivery-purpose@v1");
+        return request;
+    }
+
+    @Test
     void genericRenderSubmissionIsRejectedBeforeJobOrAttemptAdmission() {
         LocalMediaRuntimeSupport.JobStore jobs = new LocalMediaRuntimeSupport.JobStore();
         AtomicInteger admissionEffects = new AtomicInteger();

@@ -114,11 +114,13 @@ compare-and-set on the head, so any head change makes a draft conflict; there is
 no auto-merge. A stale draft shows both versions (mine; the server changes since
 its base) and offers "Keep mine (rebase onto current head)" (new requestId, new
 CAS, still needs Review and Confirm) or "Take theirs (discard my draft)". (4) A
-lost response is reconciled from the revision history: the child of the base
-holding the draft's exact effects is `APPLIED_CONFIRMED` (nothing is re-sent;
-the user confirms removal), a head still equal to the base is a safe "Retry same
-requestId", and an unprovable history stays fenced. (5) A corrupt, tampered or
-key-orphaned draft store fails closed as `DRAFTS_UNREADABLE` with no host call;
+lost response can be reconciled with the exact owner receipt when the isolated
+DEV_ONLY observer is enabled. `APPLIED` lets the user acknowledge the draft
+without resending it. `IDEMPOTENCY_CONFLICT` explains the identity collision and
+keeps the original draft. With an unchanged head and no receipt conflict, an
+explicit retry preserves the original request ID and compare-and-set base.
+A moved head without an exact receipt leaves the outcome unresolved. (5) A
+corrupt, tampered or key-orphaned draft store fails closed as `DRAFTS_UNREADABLE` with no host call;
 only an explicit "Discard unreadable local drafts" removes it. Real-launcher
 check: `test/dev-offline-reconnect-live-browser.mjs` driven by
 `MediaDevExplorerOfflineReconnectLiveIT` (Docker, PostgreSQL + S3).

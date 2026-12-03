@@ -250,6 +250,7 @@ try {
   await page.getByRole("button", { name: "Read source artifact" }).click();
   const inspectedArtifact = page.getByLabel("Inspected source artifact");
   await inspectedArtifact.getByText(expectedArtifactId, { exact: true }).waitFor();
+  await inspectedArtifact.getByText(expectedArtifactVersionId, { exact: true }).waitFor();
   await inspectedArtifact.getByText(expectedArtifactSha256, { exact: true }).waitFor();
   const artifactRead = apiRequests.find(({ method, url }) => method === "GET"
     && new URL(url).pathname === `/dev/v1/projects/${projectId}/source-artifacts/${expectedArtifactId}/metadata`);
@@ -457,6 +458,27 @@ try {
   assert.equal(exactClipRevision.parentRevisionId, trackRevisionId);
   assert.deepEqual(exactClipRevision.timelines[0].graph.clips, [expectedClip],
     "launcher restart must preserve the exact immutable clip revision with its source SHA256 and rational strings");
+  // Re-read through the current owner-project host, so a retained browser observation
+  // cannot stand in for the source metadata after the launcher restart.
+  const metadataPath = `/dev/v1/projects/${projectId}/source-artifacts/${expectedArtifactId}/metadata`;
+  const metadataResponse = page.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === metadataPath);
+  await page.getByLabel("Source artifact ID to inspect").fill(expectedArtifactId);
+  await page.getByRole("button", { name: "Read source artifact" }).click();
+  const refreshed = await metadataResponse;
+  assert.equal(refreshed.status(), 200);
+  await inspectedArtifact.getByText(expectedArtifactId, { exact: true }).waitFor();
+  await inspectedArtifact.getByText(expectedArtifactVersionId, { exact: true }).waitFor();
+  await inspectedArtifact.getByText(expectedArtifactSha256, { exact: true }).waitFor();
+  const refreshedMetadata = await refreshed.json();
+  assert.equal(refreshedMetadata.projectId, projectId);
+  assert.equal(refreshedMetadata.artifactId, expectedArtifactId);
+  assert.equal(refreshedMetadata.scope, "DEV_ONLY");
+  assert.equal(refreshedMetadata.artifactVersionId, exactClipRevision.timelines[0].graph.clips[0].source.artifactVersionId);
+  assert.equal(refreshedMetadata.sha256, expectedArtifactSha256);
+  await inspectedArtifact.getByText(`observed at ${refreshedMetadata.observedAt}`).waitFor();
+  assert.equal(Object.hasOwn(refreshedMetadata, "objectReference"), false,
+    "owner-project source metadata must not expose the backing object reference");
   assert.ok(!apiRequests.slice(requestCountBeforeRestart).some(({ method }) => method === "POST"),
     "the post-restart read phase must not mutate");
   assert.deepEqual(pageErrors, [], `browser page errors: ${safeDiagnostic(pageErrors)}`);
@@ -478,6 +500,7 @@ try {
     clipRevisionId,
     removeClipRevisionId: removeClipRevision.revisionId,
     artifactId: expectedArtifactId,
+    artifactVersionId: refreshedMetadata.artifactVersionId,
     artifactSha256: expectedArtifactSha256,
   })}\n`);
 } finally {

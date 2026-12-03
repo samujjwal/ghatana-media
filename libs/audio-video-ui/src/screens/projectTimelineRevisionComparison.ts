@@ -27,11 +27,10 @@ const sameClip = (left: DevTimelineClip, right: DevTimelineClip): boolean =>
   && sameTime(left.sourceIn, right.sourceIn) && sameTime(left.sourceOut, right.sourceOut)
   && sameTime(left.storyStart, right.storyStart) && sameTime(left.storyDuration, right.storyDuration);
 
-const stringField = (value: Readonly<Record<string, unknown>>, key: string): string => {
-  const field = value[key];
-  if (typeof field !== "string") throw new Error(`Timeline ${key} identity is malformed.`);
-  return field;
-};
+function stringIdentity(value: unknown, field: string): string {
+  if (typeof value !== "string") throw new Error(`Timeline ${field} identity is malformed.`);
+  return value;
+}
 
 function uniqueById<T>(values: readonly T[], idOf: (value: T) => string, label: string): Map<string, T> {
   const result = new Map<string, T>();
@@ -75,10 +74,11 @@ export function compareProjectRevisions(from: DevProjectRevision, to: DevProject
     const left = before.get(timelineId);
     const right = after.get(timelineId);
     return [
-      ...changesById(timelineId, "scene", left?.scenes ?? [], right?.scenes ?? [], (scene) => stringField(scene, "sceneId"),
+      ...changesById(timelineId, "scene", left?.scenes ?? [], right?.scenes ?? [], (scene) => stringIdentity(scene.sceneId, "sceneId"),
         (a, b) => a.sceneId === b.sceneId && a.order === b.order),
-      ...changesById(timelineId, "track", left?.tracks ?? [], right?.tracks ?? [], (track) => stringField(track, "trackId"),
-        (a, b) => a.trackId === b.trackId && a.sceneId === b.sceneId && a.kind === b.kind && a.order === b.order),
+      ...changesById(timelineId, "track", left?.tracks ?? [], right?.tracks ?? [], (track) => stringIdentity(track.trackId, "trackId"),
+        (a, b) => a.trackId === b.trackId && a.sceneId === b.sceneId && a.kind === b.kind && a.order === b.order
+          && a.semanticRole === b.semanticRole),
       ...changesById(timelineId, "clip", left?.clips ?? [], right?.clips ?? [], (clip) => clip.clipId, sameClip),
     ];
   }).sort((a, b) => a.timelineId.localeCompare(b.timelineId)

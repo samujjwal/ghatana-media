@@ -151,6 +151,10 @@ globalThis.fetch = async (input, init = {}) => {
   }
 
   if (mode === 'job-submit-success') return json(job, 202);
+  if (mode === 'job-submit-readback-forbidden') {
+    return init.method === 'POST' ? json(job, 202)
+      : json({ error: { code: 'FORBIDDEN', message: 'read denied', retryable: false } }, 403);
+  }
   if (mode === 'job-get-success') return json(job, 200);
 
   if (mode === 'timeout') {

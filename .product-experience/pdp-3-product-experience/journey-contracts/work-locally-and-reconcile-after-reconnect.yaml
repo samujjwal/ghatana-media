@@ -65,6 +65,17 @@ pdp1ResultEvidence:
         Exact-target scoped owner observation with requestId, exactTargetRef, ownerReceipt, and observedAt; this read does not imply a command effect or terminal state.
       unknownDisposition: >-
         Missing, stale, unavailable, or incomplete evidence remains UNKNOWN; absence is scoped only and no command replay is authorized.
+devOnlyTimelineEditReceiptReconciliation:
+  authorityRef: .product-experience/pdp-1-domain-data/offline-sync.yaml#ownerDefinedOfflineSemantics/projectTimelineEditReceiptLookup
+  interfaceRef: .product-experience/pdp-2-design-interface-system/api/idempotency.yaml#ownerDefinedDevTimelineEditReceiptRead
+  trigger: A user reconciling an ambiguous timeline edit requests a bounded read of the original owner receipt after reconnect.
+  originalRequest: Keep the original request ID, expected head and ordered edits, scoped to the same project and timeline. The action does not send an edit mutation.
+  outcomes:
+    APPLIED: Present the exact persisted successor and allow acknowledgment of the matching draft without sending another edit.
+    IDEMPOTENCY_CONFLICT: Explain that the request identity is bound to different material and retain the draft for resolution.
+    OUTCOME_UNKNOWN: Retain the original draft and request identity. Neither matching graph content nor a missing receipt permits an applied claim or automatic resubmission.
+    DENIED_OR_UNAVAILABLE: Leave the draft and state unchanged and expose no receipt data.
+  runtimeAdmission: NOT_ADMITTED
 preconditions:
   - An admitted local capability, offline mode, cached asset permission, and
     storage policy are explicitly established.

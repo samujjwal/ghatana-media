@@ -1,6 +1,6 @@
 import React from "react";
 import {
-  buildPlacementEdits, describeCompositeFailure, parseCompositeCapabilities, parseCompositeRender,
+  DevCompositeHostError, buildPlacementEdits, describeCompositeFailure, parseCompositeCapabilities, parseCompositeRender,
   type CompositeCapabilities, type CompositeClipRow, type CompositeFailure, type CompositeRenderRequest, type CompositeRenderView,
   type CompositeTrackKind, type DevCompositePort,
 } from "./devCompositeRender";
@@ -41,6 +41,7 @@ export function DevCompositeRenderPanel({ composite, locked = false, newRequestI
   const [projectId, setProjectId] = React.useState("");
   const [timelineId, setTimelineId] = React.useState("timeline-main");
   const [revisionId, setRevisionId] = React.useState("");
+  const [knownRenderId, setKnownRenderId] = React.useState("");
   const [scaffold, setScaffold] = React.useState(false);
   const [rows, setRows] = React.useState<readonly RowDraft[]>([]);
   const [overlays, setOverlays] = React.useState<readonly OverlayDraft[]>([]);
@@ -53,13 +54,14 @@ export function DevCompositeRenderPanel({ composite, locked = false, newRequestI
   const [brightness, setBrightness] = React.useState("0");
   const [contrast, setContrast] = React.useState("1");
   const [saturation, setSaturation] = React.useState("1");
-  const [pending, setPending] = React.useState<"place" | "render" | "head" | null>(null);
+  const [pending, setPending] = React.useState<"place" | "render" | "head" | "reopen" | null>(null);
   const [status, setStatus] = React.useState("Nothing rendered yet.");
   const [failure, setFailure] = React.useState<CompositeFailure | null>(null);
   const [formErrors, setFormErrors] = React.useState<readonly string[]>([]);
   const [result, setResult] = React.useState<CompositeRenderView | null>(null);
   const activeRequest = React.useRef<string | null>(null);
   const attempt = React.useRef<{ fingerprint: string; requestId: string } | null>(null);
+  const placementAttempt = React.useRef<{ fingerprint: string; requestId: string } | null>(null);
   const keyCounter = React.useRef(0);
   const resultHeading = React.useRef<HTMLHeadingElement | null>(null);
   const alive = React.useRef(true);
@@ -78,7 +80,7 @@ export function DevCompositeRenderPanel({ composite, locked = false, newRequestI
   const busy = locked || pending !== null;
   const update = <T extends { readonly key: number }>(list: readonly T[], key: number, patch: Partial<T>): T[] => list.map((item) => item.key === key ? { ...item, ...patch } : item);
 
-  const guard = async (kind: "place" | "render" | "head", work: () => Promise<void>): Promise<void> => {
+  const guard = async (kind: "place" | "render" | "head" | "reopen", work: () => Promise<void>): Promise<void> => {
     setPending(kind); setFailure(null);
     try { await work(); } catch (error) { if (alive.current) { const shown = describeCompositeFailure(error); setFailure(shown); setStatus(`${shown.code}: ${shown.text}`); } }
     finally { if (alive.current) setPending(null); }
@@ -117,8 +119,14 @@ export function DevCompositeRenderPanel({ composite, locked = false, newRequestI
     });
     setFormErrors(errors);
     if (errors.length > 0) return;
+    const edits = buildPlacementEdits(parsed, scaffold);
+    const fingerprint = JSON.stringify([projectId.trim(), timelineId.trim(), revisionId.trim(), edits]);
+    if (!placementAttempt.current || placementAttempt.current.fingerprint !== fingerprint) {
+      placementAttempt.current = { fingerprint, requestId: newRequestId() };
+    }
+    const requestId = placementAttempt.current.requestId;
     await guard("place", async () => {
-      const response = await composite.applyEdits(projectId.trim(), timelineId.trim(), revisionId.trim(), buildPlacementEdits(parsed, scaffold));
+      const response = await composite.applyEdits(projectId.trim(), timelineId.trim(), revisionId.trim(), edits, requestId);
       const body = response.body as { revision?: { revisionId?: unknown } } | null;
       const head = body?.revision?.revisionId;
       if (typeof head !== "string" || !head) throw new Error("invalid revision");
@@ -159,6 +167,24 @@ export function DevCompositeRenderPanel({ composite, locked = false, newRequestI
         const view = parseCompositeRender(await composite.render({ requestId, ...request }));
         if (alive.current) { setResult(view); setStatus(view.replayed ? "Render replayed (already registered)." : "Render registered."); }
       } finally { activeRequest.current = null; }
+    });
+  };
+
+  const validKnownRenderId = OPAQUE_ID.test(knownRenderId.trim());
+  const reopen = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault();
+    const id = knownRenderId.trim();
+    const read = composite.reopenRender;
+    if (!read || busy || !validKnownRenderId) return;
+    setResult(null);
+    setStatus("Reading the registered master…");
+    await guard("reopen", async () => {
+      const response = await read.call(composite, id);
+      const view = parseCompositeRender(response);
+      if (response.status !== 200 || view.renderId !== id) {
+        throw new DevCompositeHostError("INVALID_RESPONSE", response.status, "The host did not return the requested master.");
+      }
+      if (alive.current) { setResult(view); setStatus("Reopened registered master."); }
     });
   };
 
@@ -249,12 +275,18 @@ export function DevCompositeRenderPanel({ composite, locked = false, newRequestI
       </p>
     </form>
 
-    <p id="composite-status" role={failure ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={pending === "render"} data-composite-status>{status}</p>
+    {composite.reopenRender && <form onSubmit={(event) => void reopen(event)}>
+      <label>Known master ID<input value={knownRenderId} onChange={(event) => setKnownRenderId(event.target.value)} autoComplete="off" disabled={busy} /></label>
+      <button type="submit" disabled={busy || !validKnownRenderId}>Reopen master</button>
+    </form>}
+    <p id="composite-status" role={failure ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={pending === "render" || pending === "reopen"} data-composite-status>{status}</p>
     {failure && <dl data-failure data-tone={failure.tone}><dt>Outcome</dt><dd>{failure.code}</dd>{failure.path && <><dt>Path</dt><dd data-failure-path>{failure.path}</dd></>}</dl>}
 
     {result && <section aria-labelledby="composite-result" data-composite-result>
       <h3 id="composite-result" tabIndex={-1} ref={resultHeading}>Finished master {result.replayed ? "(replayed)" : ""}</h3>
       <dl>
+        <dt>Master ID</dt><dd>{result.renderId}</dd>
+        <dt>Project revision</dt><dd>{result.projectId} / {result.revisionId} / {result.timelineId}</dd>
         <dt>Picture</dt><dd data-result-picture>{result.width} x {result.height} at {result.framesPerSecond} fps, {result.frameCount} frames ({result.durationSeconds} s)</dd>
         <dt>Streams</dt><dd data-result-streams>video {result.measured.videoCodec}, audio {result.measured.audioCodec}, subtitles {result.measured.subtitleCodec}</dd>
         <dt>Captions</dt><dd>{result.captionMode} ({result.captionCueCount} cues)</dd>
@@ -267,7 +299,7 @@ export function DevCompositeRenderPanel({ composite, locked = false, newRequestI
         <tbody>{result.sources.map((source) => <tr key={source.clipId} data-source-clip={source.clipId}><th scope="row">{source.clipId}</th><td>{source.trackKind}</td>
           <td>{source.artifactId}</td><td>{source.artifactVersionId}</td><td>{source.sha256}</td></tr>)}</tbody>
       </table></div>
-      <DevVerifiedContent key={result.artifact.artifactVersionId} reader={composite.readArtifactContent ? { readArtifactContent: composite.readArtifactContent } : undefined}
+      <DevVerifiedContent key={[result.artifact.artifactId, result.artifact.artifactVersionId, result.artifact.sha256].join("/")} reader={composite.readArtifactContent ? { readArtifactContent: composite.readArtifactContent } : undefined}
         artifact={result.artifact} kind="mp4" locked={locked} maxBytes={64 * 1024 * 1024} />
     </section>}
   </section>;

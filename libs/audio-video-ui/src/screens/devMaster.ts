@@ -19,6 +19,7 @@ export interface DevMasterPort {
   getStatus(): Promise<DevMasterHostResponse>;
   generateStem(request: { readonly requestId: string; readonly spec: Readonly<Record<string, unknown>> }): Promise<DevMasterHostResponse>;
   master(request: Readonly<Record<string, unknown>>): Promise<DevMasterHostResponse>;
+  readMaster?(reportId: string): Promise<DevMasterHostResponse>;
   /** Optional exact-version content read; without it the master cannot be played on this page. */
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];
 }
@@ -109,6 +110,7 @@ export function parseStemView(response: DevMasterHostResponse): StemView {
 export interface MasterStemLine {
   readonly index: number;
   readonly artifactId: string;
+  readonly artifactVersionId: string;
   readonly origin: string;
   readonly channels: number;
   readonly frames: number;
@@ -139,10 +141,10 @@ export interface MasterView {
   readonly replayed: boolean;
 }
 
-export function parseMasterView(response: DevMasterHostResponse): MasterView {
+export function parseMasterView(response: DevMasterHostResponse, expected?: MasterRequest): MasterView {
   const bad = (): never => { throw new DevMasterHostError("INVALID_RESPONSE", response.status, "The host returned an invalid master."); };
   const body = response.body;
-  if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.report)) return bad();
+  if (!isRecord(body) || body.schema !== "media.dev.master.v1" || body.scope !== "DEV_ONLY" || !isRecord(body.report)) return bad();
   const report = body.report;
   const number = (value: unknown): number => finite(value) ?? bad();
   const target = isRecord(report.target) ? report.target : bad();
@@ -152,23 +154,41 @@ export function parseMasterView(response: DevMasterHostResponse): MasterView {
   const format = isRecord(report.format) ? report.format : bad();
   const outputs = isRecord(report.outputs) ? report.outputs : bad();
   const flac = isRecord(outputs.flac) ? outputs.flac : bad();
+  const wavArtifact = parseArtifact(body.wav) ?? bad();
+  const flacArtifact = parseArtifact(body.flac) ?? bad();
+  const reportArtifact = parseArtifact(body.reportArtifact) ?? bad();
+  const masterId = str(body.masterId) ?? bad();
+  const matches = (ref: unknown, artifact: RegisteredArtifact): boolean =>
+    isRecord(ref) && ref.artifactId === artifact.artifactId
+      && ref.artifactVersionId === artifact.artifactVersionId && ref.sha256 === artifact.sha256;
+  if (reportArtifact.artifactId !== masterId || reportArtifact.contentType !== "application/json"
+    || wavArtifact.contentType !== "audio/wav" || flacArtifact.contentType !== "audio/flac"
+    || !matches(outputs.wav, wavArtifact) || !matches(flac, flacArtifact)) return bad();
   const rights = isRecord(report.rightsDecision) ? report.rightsDecision : bad();
-  const stems = Array.isArray(report.stems) ? report.stems : bad();
+  const stems = (Array.isArray(report.stems) ? report.stems : bad()).map((entry): MasterStemLine => {
+    const s = isRecord(entry) ? entry : bad();
+    return { index: number(s.index), artifactId: str(s.artifactId) ?? bad(), artifactVersionId: str(s.artifactVersionId) ?? bad(),
+      origin: str(s.origin) ?? bad(), channels: number(s.channels), frames: number(s.frames), gainDb: number(s.gainDb),
+      pan: number(s.pan), startFrame: number(s.startFrame), fadeInFrames: number(s.fadeInFrames), fadeOutFrames: number(s.fadeOutFrames) };
+  });
+  if (expected && (stems.length !== expected.stems.length || stems.some((stem, index) => {
+    const submitted = expected.stems[index]!;
+    return stem.index !== index || stem.artifactId !== submitted.artifactId || stem.artifactVersionId !== submitted.artifactVersionId
+      || stem.gainDb !== submitted.gainDb || stem.pan !== submitted.pan || stem.startFrame !== submitted.startFrame
+      || stem.fadeInFrames !== submitted.fadeInFrames || stem.fadeOutFrames !== submitted.fadeOutFrames;
+  }))) {
+    throw new DevMasterHostError("MASTER_OUTCOME_UNKNOWN", response.status, "The reported stem versions or placements differ from the submitted mix.");
+  }
   return {
-    masterId: str(body.masterId) ?? bad(), wav: parseArtifact(body.wav) ?? bad(), flac: parseArtifact(body.flac) ?? bad(),
-    reportArtifact: parseArtifact(body.reportArtifact) ?? bad(), frames: number(format.frames), durationSeconds: number(format.durationSeconds),
+    masterId, wav: wavArtifact, flac: flacArtifact,
+    reportArtifact, frames: number(format.frames), durationSeconds: number(format.durationSeconds),
     target: { integratedLufs: number(target.integratedLufs), truePeakDbtp: number(target.truePeakDbtp) },
     measurement: {
       integratedLufs: number(m.integratedLufs), truePeakDbtp: number(m.truePeakDbtp), samplePeakDbfs: number(m.samplePeakDbfs),
       clippedSamples: number(m.clippedSamples), preLimiterGainDb: number(m.preLimiterGainDb), maxGainReductionDb: number(limiter.maxGainReductionDb),
       limitedFrames: number(limiter.limitedFrames), targetMet: m.targetMet === true, mixIntegratedLufs: number(mix.integratedLufs),
     },
-    stems: stems.map((entry): MasterStemLine => {
-      const s = isRecord(entry) ? entry : bad();
-      return { index: number(s.index), artifactId: str(s.artifactId) ?? bad(), origin: str(s.origin) ?? bad(), channels: number(s.channels),
-        frames: number(s.frames), gainDb: number(s.gainDb), pan: number(s.pan), startFrame: number(s.startFrame),
-        fadeInFrames: number(s.fadeInFrames), fadeOutFrames: number(s.fadeOutFrames) };
-    }),
+    stems,
     flacVerification: str(flac.verification) ?? "", uploadedStems: number(rights.uploadedStems), originalStems: number(rights.originalProceduralStems),
     replayed: body.replayed === true,
   };
@@ -221,6 +241,8 @@ export function describeMasterFailure(error: unknown): MasterFailure {
     }
     case "RIGHTS_AUTHORITY_UNAVAILABLE":
       return { code, tone: "unavailable", path, text: "The rights authority is not available on this host, so uploaded stems cannot be admitted. Nothing was mixed." };
+    case "MASTER_NOT_FOUND":
+      return { code, tone: "notFound", path: null, text: "This master report was not found in the current tenant and owner scope." };
     case "SOURCE_VERSION_NOT_FOUND":
       return { code, tone: "notFound", path: null, text: "The exact stem artifact version is not available to this identity. Nothing was mixed." };
     case "MASTER_REQUEST_ID_REUSED":
@@ -304,7 +326,13 @@ export interface AuthoredMaster {
   truePeakDbtp: string;
 }
 
-export function toMasterRequest(a: AuthoredMaster): { readonly request: Record<string, unknown>; readonly problems: readonly Problem[] } {
+interface MasterRequest {
+  readonly stems: readonly Pick<MasterStemLine, "artifactId" | "artifactVersionId" | "gainDb" | "pan" | "startFrame" | "fadeInFrames" | "fadeOutFrames">[];
+  readonly target: MasterView["target"];
+  readonly durationFrames?: number;
+}
+
+export function toMasterRequest(a: AuthoredMaster): { readonly request: MasterRequest; readonly problems: readonly Problem[] } {
   const problems: Problem[] = [];
   const stems = a.placements.map((p, i) => {
     const base = `$.stems[${i}]`;
@@ -315,10 +343,10 @@ export function toMasterRequest(a: AuthoredMaster): { readonly request: Record<s
       fadeOutFrames: num(p.fadeOutFrames, `${base}.fadeOutFrames`, problems, true),
     };
   });
-  const request: Record<string, unknown> = {
+  const request: MasterRequest = {
     stems,
     target: { integratedLufs: num(a.targetLufs, "$.target.integratedLufs", problems), truePeakDbtp: num(a.truePeakDbtp, "$.target.truePeakDbtp", problems) },
+    ...(a.durationFrames.trim() === "" ? {} : { durationFrames: num(a.durationFrames, "$.durationFrames", problems, true) }),
   };
-  if (a.durationFrames.trim() !== "") request.durationFrames = num(a.durationFrames, "$.durationFrames", problems, true);
   return { request, problems };
 }

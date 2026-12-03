@@ -27,6 +27,10 @@ export interface DevAudioVersionRef {
   readonly artifactVersionId: string;
 }
 
+interface ExactAudioVersionRef extends DevAudioVersionRef {
+  readonly sha256: string;
+}
+
 export interface DevAudioRestoreRequest extends DevAudioVersionRef {
   readonly requestId: string;
   readonly operations: DevAudioOperations;
@@ -44,6 +48,7 @@ export interface DevAudioRestorationPort {
   getStatus(): Promise<DevAudioHostResponse>;
   restore(request: DevAudioRestoreRequest): Promise<DevAudioHostResponse>;
   compare(request: DevAudioCompareRequest): Promise<DevAudioHostResponse>;
+  readOutput?(artifactId: string): Promise<DevAudioHostResponse>;
   /** Optional exact-version content read; without it the A/B clips cannot be played on this page. */
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];
 }
@@ -109,7 +114,7 @@ export function isOpaqueArtifactVersionId(value: string): boolean {
   return OPAQUE_ID.test(value) && !VERSION_DIGEST.test(value);
 }
 
-export function parseAudioRestorationView(response: DevAudioHostResponse): AudioRestorationView {
+export function parseAudioRestorationView(response: DevAudioHostResponse, expectedSource?: DevAudioVersionRef): AudioRestorationView {
   const bad = (): never => { throw new DevAudioHostError("INVALID_RESPONSE", response.status, "The host returned an invalid restoration view."); };
   const body = response.body;
   if (!isRecord(body) || body.scope !== "DEV_ONLY" || body.kind !== "RESTORATION" || !isRecord(body.artifact) || !isRecord(body.lineage)) return bad();
@@ -126,7 +131,9 @@ export function parseAudioRestorationView(response: DevAudioHostResponse): Audio
   const graph = str(lineage.filterGraph);
   if (!artifactId || !version || !sha || !contentType || !sourceSha || !sourceVersion || !graph
     || !isOpaqueArtifactVersionId(version) || !SHA.test(sha) || !SHA.test(sourceSha) || !isOpaqueArtifactVersionId(sourceVersion)
-    || lineage.kind !== "LOCAL_AUDIO_RESTORED") return bad();
+    || contentType !== "audio/wav" || body.outputId !== artifactId || lineage.kind !== "LOCAL_AUDIO_RESTORED"
+    || (expectedSource !== undefined && (source?.artifactId !== expectedSource.artifactId
+      || sourceVersion !== expectedSource.artifactVersionId))) return bad();
   return {
     outputId: str(body.outputId) ?? artifactId,
     replayed: body.replayed === true,
@@ -161,6 +168,7 @@ export interface AudioTranscriptDiff {
 
 export interface AudioComparisonReport {
   readonly outputId: string;
+  readonly artifact: RegisteredArtifact;
   readonly replayed: boolean;
   readonly hasReference: boolean;
   readonly source: AudioSideMetrics;
@@ -200,6 +208,15 @@ export function parseAudioComparisonView(response: DevAudioHostResponse): AudioC
   const bad = (): never => { throw new DevAudioHostError("INVALID_RESPONSE", response.status, "The host returned an invalid comparison view."); };
   const body = response.body;
   if (!isRecord(body) || body.scope !== "DEV_ONLY" || body.kind !== "COMPARISON" || !isRecord(body.report)) return bad();
+  const artifact = isRecord(body.artifact) ? body.artifact : {};
+  const outputId = str(body.outputId);
+  const versionId = str(artifact.artifactVersionId);
+  const sha256 = str(artifact.sha256);
+  const sizeBytes = finite(artifact.sizeBytes);
+  if (!outputId || !OPAQUE_ID.test(outputId) || artifact.artifactId !== outputId
+    || !versionId || !isOpaqueArtifactVersionId(versionId) || !sha256 || !SHA.test(sha256)
+    || artifact.contentType !== "application/json" || sizeBytes === null
+    || !Number.isSafeInteger(sizeBytes) || sizeBytes < 1) return bad();
   const report = body.report;
   const metrics = isRecord(report.metrics) ? report.metrics : null;
   const verdict = isRecord(report.verdict) ? report.verdict : null;
@@ -212,7 +229,8 @@ export function parseAudioComparisonView(response: DevAudioHostResponse): AudioC
   const transcript = isRecord(report.transcript) ? report.transcript : {};
   const reference = side(metrics.reference);
   return {
-    outputId: str(body.outputId) ?? "",
+    outputId,
+    artifact: { artifactId: outputId, artifactVersionId: versionId, contentType: "application/json", sizeBytes, sha256 },
     replayed: body.replayed === true,
     hasReference: reference !== null && isRecord(report.reference),
     source, restored, reference,
@@ -231,6 +249,65 @@ export function parseAudioComparisonView(response: DevAudioHostResponse): AudioC
     },
     note: str(body.note),
   };
+}
+
+function comparisonBindings(response: DevAudioHostResponse) {
+  const invalid = (): never => {
+    throw new DevAudioHostError("INVALID_RESPONSE", response.status, "The comparison does not join the exact source, restored and reference versions.");
+  };
+  const body = isRecord(response.body) ? response.body : invalid();
+  const document = isRecord(body.report) ? body.report : invalid();
+  const lineage = isRecord(body.lineage) ? body.lineage : invalid();
+  const exact = (value: unknown): ExactAudioVersionRef => {
+    const ref = isRecord(value) ? value : invalid();
+    const artifactId = str(ref.artifactId);
+    const artifactVersionId = str(ref.artifactVersionId);
+    const sha256 = str(ref.sha256);
+    if (!artifactId || !OPAQUE_ID.test(artifactId) || !artifactVersionId || !isOpaqueArtifactVersionId(artifactVersionId)
+      || !sha256 || !SHA.test(sha256)) return invalid();
+    return { artifactId, artifactVersionId, sha256 };
+  };
+  const source = exact(document.source);
+  const restored = exact(document.restored);
+  const reference = document.reference === undefined ? undefined : exact(document.reference);
+  if (!sameAudioVersion(exact(lineage.source), source) || !sameAudioVersion(exact(lineage.restored), restored)
+    || (reference === undefined ? lineage.reference !== undefined : !sameAudioVersion(exact(lineage.reference), reference))) return invalid();
+  return { source, restored, reference, invalid };
+}
+
+function sameAudioIdentity(actual: DevAudioVersionRef, expected: DevAudioVersionRef): boolean {
+  return actual.artifactId === expected.artifactId && actual.artifactVersionId === expected.artifactVersionId;
+}
+
+function sameAudioVersion(actual: ExactAudioVersionRef, expected: ExactAudioVersionRef): boolean {
+  return sameAudioIdentity(actual, expected) && actual.sha256 === expected.sha256;
+}
+
+/** Join fresh measurement to the exact restoration and comparison inputs before showing its values. */
+export function parseBoundAudioComparison(
+  response: DevAudioHostResponse,
+  source: DevAudioVersionRef,
+  restoration: AudioRestorationView,
+  reference?: DevAudioVersionRef,
+): AudioComparisonReport {
+  const report = parseAudioComparisonView(response);
+  const bound = comparisonBindings(response);
+  if (!sameAudioVersion(bound.source, { ...source, sha256: restoration.sourceSha256 })
+    || !sameAudioVersion(bound.restored, restoration.artifact)
+    || (bound.reference === undefined ? reference !== undefined
+      : reference === undefined || !sameAudioIdentity(bound.reference, reference))) return bound.invalid();
+  return report;
+}
+
+/** Reopen a saved comparison and its exact restoration through the existing read-only owner surface. */
+export async function reopenAudioComparison(id: string, read: NonNullable<DevAudioRestorationPort["readOutput"]>) {
+  const response = await read(id);
+  const report = parseAudioComparisonView(response);
+  const { source, restored, invalid } = comparisonBindings(response);
+  if (report.outputId !== id) return invalid();
+  const restoration = parseAudioRestorationView(await read(restored.artifactId), source);
+  if (!sameAudioVersion(restoration.artifact, restored) || restoration.sourceSha256 !== source.sha256) return invalid();
+  return { restoration, report, source };
 }
 
 /** Plain-language sentence for the host's overall verdict; never says "better" unless the host's numbers did. */
@@ -261,6 +338,8 @@ export function describeAudioFailure(error: unknown): AudioFailure {
       + "Press the button again; the same request identifier is reused so the host registers at most one restoration." };
   }
   switch (code) {
+    case "INVALID_RESPONSE":
+      return { code, tone: "invalid", text: host.message };
     case "AUDIO_PARAMETERS_INVALID":
       return { code, tone: "invalid", text: `${host.message} Nothing was processed.` };
     case "SOURCE_VERSION_STALE":

@@ -367,6 +367,30 @@ describe("recaptureScenario", () => {
     expect(single).toHaveLength(1);
   });
 
+  it("hands selective recapture to persistence without transferring the caller's frame", async () => {
+    const plan = orchestrateScenario(scenario());
+    const results = await recaptureScenario(plan, { check: () => "ADMITTED" }, { capture: async () => frame }, {
+      sceneIds: ["intro"],
+      onCaptured: (run, captured) => {
+        expect(run.sceneId).toBe("intro");
+        expect(captured.bytes).toEqual(Uint8Array.of(7));
+        structuredClone(captured.bytes.buffer, { transfer: [captured.bytes.buffer] });
+      },
+    });
+    expect(results.map((captured) => captured.bytes)).toEqual([Uint8Array.of(7)]);
+  });
+
+  it("stops recapture on uncertain persistence without treating it as a denial", async () => {
+    const plan = orchestrateScenario(scenario());
+    let captureCalls = 0;
+    await expect(recaptureScenario(plan, { check: () => "ADMITTED" }, {
+      capture: async () => { captureCalls++; return frame; },
+    }, {
+      onCaptured: () => { throw new CaptureNotAdmittedError("BROWSER", "NOT_ADMITTED"); },
+    })).rejects.toMatchObject({ name: "CaptureOutcomeUnknownError", reason: "PERSISTENCE_UNCONFIRMED" });
+    expect(captureCalls).toBe(1);
+  });
+
   it.each([Number.NaN, Number.POSITIVE_INFINITY, 0, -1, 1.5, 257])(
     "rejects invalid maxScenes bound %s before eligibility or capture", async (maxScenes) => {
       const plan = orchestrateScenario(scenario());
@@ -681,6 +705,28 @@ describe("executeScenario", () => {
       new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new Uint8Array([7]).buffer)),
     ).map((b) => b.toString(16).padStart(2, "0")).join("");
     expect(record.attempts[0]!.sourceDigest).toBe(expected);
+  });
+
+  it("keeps the original capture digest when persistence detaches the frame buffer", async () => {
+    const plan = orchestrateScenario(scenario());
+    const record = await executeScenario(plan, { check: () => "ADMITTED" }, {
+      capture: async (request) => ({
+        ...frame,
+        ...request,
+        bytes: Uint8Array.of(7),
+      }),
+    }, {
+      sceneIds: ["intro"],
+      onCaptured: (_run, captured) => {
+        structuredClone(captured.bytes.buffer, { transfer: [captured.bytes.buffer] });
+      },
+    });
+
+    expect(record.attempts).toEqual([expect.objectContaining({
+      outcome: "CAPTURED",
+      sourceDigest: "ca358758f6d27e6cf45272937977a748fd88391db679ceda7dc7bf1f005ee879",
+      capturedBytes: 1,
+    })]);
   });
 
   it("records NOT_ADMITTED for denied scenes and OUTCOME_UNKNOWN for lost ack — never coerced", async () => {

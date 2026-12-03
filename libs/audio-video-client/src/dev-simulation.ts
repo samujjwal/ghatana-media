@@ -152,6 +152,11 @@ function parseSimulation(
     throw new TypeError("Canonical Media DEV_ONLY simulation identity, lineage, or evidence scope is invalid.");
   }
 
+  if (outcome === "ABSTAINED" && (!Array.isArray(result.reasons) || result.reasons.length === 0
+    || ["trace", "observables", "verification", "impact", "plot"].some((field) => Object.hasOwn(result, field)))) {
+    throw new TypeError("Canonical Media DEV_ONLY simulation abstention must give reasons and withhold simulation outputs.");
+  }
+
   const plot = value.plotArtifact === undefined
     ? undefined : parseArtifact(value.plotArtifact, "plotArtifact", "image/png");
   const video = value.videoArtifact === undefined

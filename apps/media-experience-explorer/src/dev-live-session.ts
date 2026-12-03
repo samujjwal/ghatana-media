@@ -6,6 +6,9 @@
  * unknown) as the end of the session: it stops capturing and never reports a stored result it did not receive. After the
  * host has stored the stream the page reads the stored WAV back and compares it byte for byte with what it sent.
  */
+import { describeContentFailure, readVerifiedContent } from "@audio-video/ui/screens";
+import { createDevArtifactContentClient } from "./dev-artifact-content-client";
+
 const origin = window.location.origin;
 const RATE = 48_000;
 const FRAME_SAMPLES = 960;
@@ -25,6 +28,7 @@ const field = (selector: string): HTMLElement => {
 };
 
 let bearerToken: string | null = null;
+const outputReader = { readArtifactContent: createDevArtifactContentClient({ origin, bearerToken: () => bearerToken ?? "" }) };
 const connectForm = byId<HTMLFormElement>("connect-form");
 const tokenInput = byId<HTMLInputElement>("dev-token");
 const disconnectButton = byId<HTMLButtonElement>("disconnect");
@@ -280,21 +284,60 @@ async function stopAndStore(): Promise<void> {
     const sent = new Uint8Array(current.frames.length * FRAME_BYTES);
     current.frames.forEach((frame, index) => sent.set(frame, index * FRAME_BYTES));
     const sentSha = hex(await crypto.subtle.digest("SHA-256", sent));
-    text("[data-wav-id]", json.outputs.wav.artifactId);
-    text("[data-index-id]", json.outputs.ptsIndex.artifactId);
+    const wavRef = json.outputs?.wav;
+    const indexRef = json.outputs?.ptsIndex;
+    if (wavRef?.contentType !== "audio/wav" || !Number.isSafeInteger(wavRef.sizeBytes)
+      || wavRef.sizeBytes < 44 + sent.length || indexRef?.contentType !== "application/json"
+      || !Number.isSafeInteger(indexRef.sizeBytes) || indexRef.sizeBytes <= 0 || json.outputs.pcmSha256 !== sentSha
+      || json.outputs.frameCount !== current.frames.length) {
+      showFailure("STREAM_OUTPUT_MISMATCH", "The host's recorded output metadata does not match this capture.");
+      startButton.disabled = false;
+      return;
+    }
+    let wav: Uint8Array;
+    let index;
+    try {
+      const [audio, timestamps] = await Promise.all([
+        readVerifiedContent(outputReader, wavRef, { maxBytes: sent.length + 4096 }),
+        readVerifiedContent(outputReader, indexRef, { maxBytes: current.frames.length * 128 + 4096 }),
+      ]);
+      wav = audio.bytes;
+      index = JSON.parse(new TextDecoder().decode(timestamps.bytes));
+    } catch (error) {
+      const failure = describeContentFailure(error);
+      showFailure(failure.code, failure.text);
+      startButton.disabled = false;
+      return;
+    }
+    const wavHeader = new DataView(wav.buffer, wav.byteOffset, 44);
+    const stored = wav.subarray(44, 44 + sent.length);
+    const same = wavHeader.getUint32(36, true) === 0x61746164
+      && wavHeader.getUint32(40, true) === sent.length
+      && stored.every((value, offset) => value === sent[offset])
+      && index?.schema === "media.dev.live-pts-index.v1" && index.scope === "DEV_ONLY"
+      && index.sessionId === current.sessionId && index.pcmSha256 === sentSha && index.wavSha256 === wavRef.sha256
+      && index.timebase?.numerator === 1 && index.timebase.denominator === RATE
+      && index.frameCount === current.frames.length && index.startPtsSamples === 0
+      && Array.isArray(index.frames) && index.frames.length === current.frames.length
+      && current.frames.every((frame, sequence) => {
+        const position = index.frames[sequence];
+        return position?.sequence === sequence && position.ptsSamples === sequence * FRAME_SAMPLES
+          && position.samples === FRAME_SAMPLES && position.crc32 === crc32(frame);
+      });
+    if (!same) {
+      showFailure("STREAM_OUTPUT_MISMATCH", "The verified WAV or frame timing index does not match this capture.");
+      startButton.disabled = false;
+      return;
+    }
+    text("[data-wav-id]", wavRef.artifactId);
+    text("[data-index-id]", indexRef.artifactId);
     text("[data-stored-frames]", String(json.outputs.frameCount));
     text("[data-host-sha]", json.outputs.pcmSha256);
     text("[data-sent-sha256]", sentSha);
-    // Read the stored WAV back by its exact version and compare it with what was sent, byte for byte.
-    const content = await fetch(`${origin}/dev/v1/artifacts/${encodeURIComponent(json.outputs.wav.artifactId)}/content`, {
-      headers: { Authorization: `Bearer ${bearerToken}`, "If-Match": json.outputs.wav.artifactVersionId }, credentials: "omit", cache: "no-store" });
-    const wav = new Uint8Array(await content.arrayBuffer());
-    const stored = wav.subarray(44, 44 + sent.length);
-    const same = content.ok && stored.length === sent.length && stored.every((value, index) => value === sent[index]);
-    text("[data-verified]", same ? `yes (${sent.length / 2} samples)` : "NO");
+    text("[data-verified]", `yes (${sent.length / 2} samples)`);
     resultBox.hidden = false;
     byId<HTMLElement>("live-result-heading").focus();
-    statusLine.textContent = same ? "Stored. The stored audio equals what this page sent." : "Stored, but the read-back did not match what was sent.";
+    statusLine.textContent = "Stored. The stored audio equals what this page sent.";
     startButton.disabled = false;
   } catch (error) {
     if (error instanceof HostFailure && error.info.status !== 429 && error.info.status !== 503) await terminal(error);

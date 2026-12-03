@@ -151,6 +151,29 @@ describe("DevErasurePanel", () => {
     expect(erase.mock.calls[0]![0].erasureId).toBe(erase.mock.calls[1]![0].erasureId);
   });
 
+  it.each([{ erasureId: "other" }, { rootArtifactId: "other" }])(
+    "keeps a mismatched erase receipt unknown and reconciles the same request (%j)",
+    async (mismatch) => {
+      const erase = vi.fn()
+        .mockResolvedValueOnce({ status: 201, body: receiptBody(mismatch) })
+        .mockResolvedValueOnce({ status: 200, body: receiptBody() });
+      await review(port({ erase }));
+      fireEvent.click(screen.getByRole("button", { name: "Erase this tree…" }));
+      const dialog = screen.getByRole("alertdialog");
+      fireEvent.click(within(dialog).getByLabelText("I understand this is permanent"));
+      fireEvent.change(within(dialog).getByLabelText("Type the root artifact ID to confirm"), { target: { value: "root" } });
+      const submit = within(dialog).getByRole("button", { name: "Erase permanently" });
+      fireEvent.click(submit);
+
+      expect((await screen.findByRole("alert")).textContent).toContain("OUTCOME_UNKNOWN");
+      expect(screen.queryByRole("table", { name: "What was erased" })).toBeNull();
+      fireEvent.click(submit);
+      await screen.findByRole("table", { name: "What was erased" });
+      expect(erase).toHaveBeenCalledTimes(2);
+      expect(erase.mock.calls[1]).toEqual(erase.mock.calls[0]);
+    },
+  );
+
   it("shows a typed hold refusal and a gone artifact without inventing a receipt", async () => {
     const erase = vi.fn().mockRejectedValue(new DevErasureHostError("LEGAL_HOLD_ACTIVE", 409, "held"));
     await review(port({ erase }));

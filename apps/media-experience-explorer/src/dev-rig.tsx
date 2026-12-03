@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { sha256Hex } from "@audio-video/ui/screens";
+import { readRigGlbDocument } from "./dev-rig-glb";
 import { createDevRigClient, DevRigHostError, type DevRigPort } from "./dev-rig-client";
 
 const origin = window.location.origin;
@@ -36,6 +37,8 @@ async function requestIdFor(text: string): Promise<string> {
 function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
   const [status, setStatus] = useState<Json | null>(null);
   const [specText, setSpecText] = useState<string>(() => JSON.stringify(SAMPLE_SPEC, null, 2));
+  const [renderId, setRenderId] = useState("");
+  const [reopenError, setReopenError] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -44,6 +47,7 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
   const [loaded, setLoaded] = useState<Loaded>({ video: null, glb: null });
   const [playback, setPlayback] = useState<string>("");
   const [glbInfo, setGlbInfo] = useState<string>("");
+  const connectedRef = useRef(true);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const specRef = useRef<HTMLTextAreaElement | null>(null);
@@ -51,19 +55,45 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
   useEffect(() => { port.getStatus().then((response) => setStatus(response.body as Json)).catch((error: unknown) => {
     setFailure({ code: error instanceof DevRigHostError ? error.code : "STATUS_FAILED", status: 0, message: "The host status could not be read.", details: {} });
   }); }, [port]);
+  useEffect(() => {
+    connectedRef.current = true;
+    return () => { connectedRef.current = false; };
+  }, []);
   useEffect(() => { if (result) titleRef.current?.focus(); }, [result]);
   useEffect(() => () => { if (loaded.video) URL.revokeObjectURL(loaded.video); }, [loaded.video]);
+  useEffect(() => () => { if (loaded.glb) URL.revokeObjectURL(loaded.glb); }, [loaded.glb]);
+
+  const resetResult = (): void => {
+    setResult(null);
+    setLoaded({ video: null, glb: null });
+    setPlayback("");
+    setGlbInfo("");
+    setFrame(0);
+  };
+
+  const reopen = async (): Promise<void> => {
+    setFailure(null);
+    setParseError(null);
+    setReopenError("");
+    setBusy(true);
+    resetResult();
+    try {
+      const response = await port.reopen(renderId.trim());
+      setResult(response.body as Json);
+    } catch (error) {
+      setReopenError(error instanceof DevRigHostError ? error.message : "The stored render could not be read.");
+    } finally { setBusy(false); }
+  };
 
   const render = async (): Promise<void> => {
-    setFailure(null); setParseError(null);
+    setFailure(null); setParseError(null); setReopenError("");
     let spec: unknown;
     try { spec = JSON.parse(specText); } catch { setParseError("The spec is not valid JSON. Nothing was sent."); specRef.current?.focus(); return; }
     setBusy(true);
+    resetResult();
     try {
       const requestId = await requestIdFor(JSON.stringify(spec));
       const response = await port.render({ requestId, spec, encoder: { crf: 14 } });
-      if (loaded.video) URL.revokeObjectURL(loaded.video);
-      setLoaded({ video: null, glb: null }); setPlayback(""); setGlbInfo(""); setFrame(0);
       setResult(response.body as Json);
     } catch (error) {
       setResult(null);
@@ -76,31 +106,49 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
 
   const loadVideo = async (): Promise<void> => {
     const registered = result?.video as Json;
+    setBusy(true);
+    setLoaded((previous) => ({ ...previous, video: null }));
     setPlayback("Reading the exact registered version…");
     try {
       const content = await port.readArtifactContent({ artifactId: registered.artifactId, artifactVersionId: registered.artifactVersionId, sha256: registered.sha256, maxBytes: MAX_CONTENT_BYTES });
       const digest = await sha256Hex(content.bytes);
       if (digest !== registered.sha256) { setPlayback("The bytes do not match the registered SHA-256. Nothing is shown."); return; }
+      if (content.contentType?.split(";", 1)[0]?.trim().toLowerCase() !== "video/mp4"
+        || content.bytes.byteLength !== registered.sizeBytes) {
+        setPlayback("The video type or size does not match the registered version. Nothing is shown.");
+        return;
+      }
+      if (!connectedRef.current) return;
       const url = URL.createObjectURL(new Blob([content.bytes as BlobPart], { type: "video/mp4" }));
       setLoaded((previous) => ({ ...previous, video: url }));
       setPlayback(`Bytes verified against the registered version (sha256 ${digest}).`);
     } catch { setPlayback("The video could not be read. Nothing is shown."); }
+    finally { setBusy(false); }
   };
 
   const verifyGlb = async (): Promise<void> => {
     const registered = result?.glb as Json;
+    setLoaded((previous) => ({ ...previous, glb: null }));
+    setBusy(true);
     setGlbInfo("Reading the exact registered version…");
     try {
       const content = await port.readArtifactContent({ artifactId: registered.artifactId, artifactVersionId: registered.artifactVersionId, sha256: registered.sha256, maxBytes: MAX_CONTENT_BYTES });
       const digest = await sha256Hex(content.bytes);
       if (digest !== registered.sha256) { setGlbInfo("The bytes do not match the registered SHA-256. Nothing is shown."); return; }
-      const view = new DataView(content.bytes.buffer, content.bytes.byteOffset, content.bytes.byteLength);
-      const jsonLength = view.getUint32(12, true);
-      const json = JSON.parse(new TextDecoder().decode(content.bytes.subarray(20, 20 + jsonLength))) as Json;
-      const names = (json.nodes as Json[]).map((node) => node.name).join(", ");
+      if (content.contentType?.split(";", 1)[0]?.trim().toLowerCase() !== "model/gltf-binary"
+        || content.bytes.byteLength !== registered.sizeBytes) {
+        throw new TypeError("Unexpected GLB type or size");
+      }
+      const json = readRigGlbDocument(content.bytes);
+      const names = json.nodes.map((node) => node.name).join(", ");
       const channels = (json.animations?.[0]?.channels ?? []).length;
-      setGlbInfo(`GLB ${view.getUint32(4, true)}.0 verified (sha256 ${digest}): ${(json.nodes as Json[]).length} nodes (${names}), ${channels} animation channels, ${json.extras?.mediaSpatial?.handedness} ${(json.extras?.mediaSpatial?.axisDirections ?? []).join("/")}.`);
+      const summary = `GLB 2.0 verified (sha256 ${digest}): ${json.nodes.length} nodes (${names}), ${channels} animation channels, ${json.extras?.mediaSpatial?.handedness} ${(json.extras?.mediaSpatial?.axisDirections ?? []).join("/")}.`;
+      if (!connectedRef.current) return;
+      const url = URL.createObjectURL(new Blob([content.bytes as BlobPart], { type: "model/gltf-binary" }));
+      setLoaded((previous) => ({ ...previous, glb: url }));
+      setGlbInfo(summary);
     } catch { setGlbInfo("The GLB could not be read or parsed. Nothing is shown."); }
+    finally { setBusy(false); }
   };
 
   const manifest = result?.manifest as Json | undefined;
@@ -124,27 +172,39 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
         <small id="rig-spec-help" className="animation-count">Rotations are axis-angle deltas from each bone's rest orientation; a joint limit is the allowed angular deviation from rest. Floor texture assets are exact artifact versions and need a processing rights statement.</small>
       </div>
       {parseError ? <p role="alert" className="animation-failure" data-parse-error>{parseError}</p> : null}
-      <button type="button" onClick={() => { void render(); }} disabled={busy}>{busy ? "Rendering…" : "Render"}</button>
+      <button type="button" onClick={() => { void render(); }} disabled={busy}>Render</button>
+      <form onSubmit={(event) => { event.preventDefault(); void reopen(); }}>
+        <div className="animation-field">
+          <label htmlFor="rig-render-id">Stored render ID</label>
+          <input id="rig-render-id" value={renderId} onChange={(event) => setRenderId(event.target.value)} />
+        </div>
+        <button type="submit" disabled={busy || !renderId.trim()}>Reopen render</button>
+        {reopenError ? <p role="alert">{reopenError}</p> : null}
+      </form>
       <div aria-live="polite">
         {failure ? (
           <div role="alert" className="animation-failure" data-failure-code={failure.code} data-failure-path={typeof failure.details.path === "string" ? failure.details.path : undefined}>
             <h3 tabIndex={-1}>Not rendered: {failure.code}</h3>
-            <p>{failure.message}{typeof failure.details.path === "string" ? ` Path ${failure.details.path}.` : ""}{typeof failure.details.requested === "number" ? ` Ceiling ${String(failure.details.ceiling)}, requested ${failure.details.requested}.` : ""}{typeof failure.details.verdict === "string" ? ` Rights verdict ${failure.details.verdict}.` : ""}{failure.status === 0 ? " The outcome is unknown; pressing Render again reuses the same request identifier." : ""}</p>
-            <p>Nothing was rendered or registered.</p>
+            <p>{failure.message}{typeof failure.details.path === "string" ? ` Path ${failure.details.path}.` : ""}{typeof failure.details.requested === "number" ? ` Ceiling ${String(failure.details.ceiling)}, requested ${failure.details.requested}.` : ""}{typeof failure.details.verdict === "string" ? ` Rights verdict ${failure.details.verdict}.` : ""}{failure.code === "OUTCOME_UNKNOWN" ? " Pressing Render again with the same spec reuses the same request identifier." : ""}</p>
+            <p>{failure.code === "OUTCOME_UNKNOWN" ? "No verified render is available to display." : "Nothing was rendered or registered."}</p>
           </div>
         ) : null}
       </div>
       {result && manifest ? (
         <div className="rig-result" data-render-result role="region" aria-labelledby="rig-result-title">
           <h3 id="rig-result-title" ref={titleRef} tabIndex={-1}>Rendered rig</h3>
+          <p>Render ID <code data-render-id>{result.renderId}</code></p>
           <p data-render-summary>{`${frames.length} frames of ${manifest.profile.width} by ${manifest.profile.height} at ${manifest.profile.fpsNumerator}/${manifest.profile.fpsDenominator}`}{result.replayed ? " Replayed: the same request identifier returned the stored result." : ""}</p>
           <p data-verification>{`Verified before registration: ${manifest.verification.codec} ${manifest.verification.pixelFormat}, every frame time exact: ${manifest.verification.ptsExact ? "yes" : "no"}; decoded PSNR min ${fmt(manifest.quality.minPsnrDb, 2)} dB, mean ${fmt(manifest.quality.meanPsnrDb, 2)} dB.`}</p>
           <p>Frame set SHA-256: <code data-frame-set-sha256>{manifest.frameSetSha256}</code></p>
           <p>Coordinate frame: <span data-coordinate-frame>{`${manifest.coordinateFrame.handedness} ${manifest.coordinateFrame.axisDirections.join("/")} (Y up), metres`}</span></p>
           <div>
-            <button type="button" onClick={() => { void loadVideo(); }}>Load the video (verify its SHA-256)</button>
+            <button type="button" onClick={() => { void loadVideo(); }} disabled={busy}>Load the video (verify its SHA-256)</button>
             <p data-playback-status role="status">{playback}</p>
-            {loaded.video ? <video ref={videoRef} src={loaded.video} controls muted data-verified-preview="rig-video" aria-label="Rendered 3D rig animation" /> : null}
+            {loaded.video ? <>
+              <video ref={videoRef} src={loaded.video} controls muted data-verified-preview="rig-video" aria-label="Rendered 3D rig animation" />
+              <a href={loaded.video} download="rig.mp4">Download verified video</a>
+            </> : null}
           </div>
           <div className="animation-field">
             <label htmlFor="rig-frame">Frame {frame} of {frames.length - 1}</label>
@@ -168,8 +228,9 @@ function RigPanel({ port }: { readonly port: DevRigPort }): React.ReactElement {
           </div>
           <p data-end-effector>{`End effector (${current?.endEffector?.bone}) at ${(current?.endEffector?.world ?? []).map((v: number) => fmt(v, 4)).join(", ")} m, pixel ${fmt(current?.endEffector?.pixel?.x, 2)}, ${fmt(current?.endEffector?.pixel?.y, 2)}, depth ${fmt(current?.endEffector?.pixel?.depth, 3)} m; frame PSNR ${fmt(current?.psnrDb, 2)} dB.`}</p>
           <div>
-            <button type="button" onClick={() => { void verifyGlb(); }}>Verify the GLB export</button>
+            <button type="button" onClick={() => { void verifyGlb(); }} disabled={busy}>Verify the GLB export</button>
             <p data-glb-status role="status">{glbInfo}</p>
+            {loaded.glb ? <a href={loaded.glb} download="rig.glb">Download verified GLB</a> : null}
           </div>
           <p>Artifacts: video <code>{result.video.artifactId}</code>, GLB <code data-glb-id>{result.glb.artifactId}</code>, manifest <code>{result.manifestArtifact.artifactId}</code>.</p>
           <p>{result.note}</p>

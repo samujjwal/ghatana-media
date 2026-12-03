@@ -1831,7 +1831,10 @@ $defs:
         enum:
           - INITIATE_IDENTITY_HANDOFF
           - SELECT_CONFIRMED_WORKSPACE
-        description: Exact PXD-082 identity action.
+        description: >-
+          Exact PXD-082 identity action. Initiation navigates without a workspace.
+          Authenticated selection is the only candidate binding for the Shared
+          workspace continuation.
         examples:
           - INITIATE_IDENTITY_HANDOFF
       mediaRequest:

@@ -43,6 +43,8 @@ export interface DevCaptionVersion {
   readonly captionId: string;
   readonly artifactVersionId: string;
   readonly sha256: string;
+  readonly contentType: string;
+  readonly sizeBytes: number;
   readonly kind: "LOCAL_STT_WEBVTT_UNREVIEWED" | "LOCAL_CAPTION_USER_CORRECTED";
   readonly cues: readonly DevCaptionCue[];
   readonly parent: { readonly artifactId: string; readonly artifactVersionId: string } | null;
@@ -104,6 +106,10 @@ export function parseCaptionVersion(body: unknown): DevCaptionVersion {
   if (!isOpaqueArtifactVersionId(artifactVersionId)) throw invalid("artifactVersionId");
   const sha256 = text(artifact.sha256, "artifact.sha256");
   if (!SHA256.test(sha256)) throw invalid("artifact.sha256");
+  const contentType = text(artifact.contentType, "artifact.contentType");
+  if (contentType.split(";")[0]?.trim().toLowerCase() !== "text/vtt") throw invalid("artifact.contentType");
+  const sizeBytes = artifact.sizeBytes;
+  if (typeof sizeBytes !== "number" || !Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) throw invalid("artifact.sizeBytes");
   const kind = view.kind;
   if (kind !== "LOCAL_STT_WEBVTT_UNREVIEWED" && kind !== "LOCAL_CAPTION_USER_CORRECTED") throw invalid("kind");
   if (!Array.isArray(view.cues) || view.cues.length > MAX_CUES) throw invalid("cues");
@@ -121,7 +127,7 @@ export function parseCaptionVersion(body: unknown): DevCaptionVersion {
   const num = (value: unknown): number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
   const source = lineage.source === undefined ? null : record(lineage.source, "lineage.source");
   return {
-    captionId, artifactVersionId, sha256, kind, cues,
+    captionId, artifactVersionId, sha256, contentType, sizeBytes, kind, cues,
     parent: ref(lineage.parent, "lineage.parent"),
     machineVersion: ref(lineage.machineVersion, "lineage.machineVersion"),
     correctedByPrincipalId: typeof lineage.correctedByPrincipalId === "string" ? lineage.correctedByPrincipalId : null,

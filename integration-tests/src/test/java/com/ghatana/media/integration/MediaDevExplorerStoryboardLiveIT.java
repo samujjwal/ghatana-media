@@ -54,8 +54,8 @@ class MediaDevExplorerStoryboardLiveIT {
             host.attest(a, media.videoA());
             host.attest(b, media.videoB());
             Map<String, Object> sources = new LinkedHashMap<>();
-            sources.put("a", ref(a, media.videoA()));
-            sources.put("b", ref(b, media.videoB()));
+            sources.put("a", ref(host, a));
+            sources.put("b", ref(host, b));
 
             Path repoRoot = findMediaRepoRoot();
             Path script = repoRoot.resolve("apps/media-experience-explorer/test/dev-storyboard-live-browser.mjs");
@@ -121,8 +121,8 @@ class MediaDevExplorerStoryboardLiveIT {
         }
     }
 
-    private static Map<String, String> ref(String artifactId, byte[] bytes) throws Exception {
-        return Map.of("id", artifactId, "version", "sha256:" + sha256(bytes));
+    private static Map<String, String> ref(Host host, String artifactId) throws Exception {
+        return Map.of("id", artifactId, "version", MediaDevStoryboardSupport.version(host, host.owner, artifactId));
     }
 
     private static Path findMediaRepoRoot() {

@@ -1,3 +1,4 @@
+import { readRigGlbDocument } from "../src/dev-rig-glb.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -63,4 +64,33 @@ test("the rig page is DEV_ONLY, memory-token only and same-origin", async () => 
   assert.match(adapter, /\/dev\/v1\/rigs\/status/u);
   assert.match(adapter, /\/dev\/v1\/rigs\/renders/u);
   assert.ok(!/https?:\/\//u.test(adapter), "the adapter never names another origin");
+});
+
+test("GLB readback refuses incomplete or mismatched animation binary chunks", () => {
+  function glb(document, binaryLength, recordedLength = binaryLength) {
+    const json = Buffer.from(JSON.stringify(document));
+    const paddedLength = Math.ceil(json.length / 4) * 4;
+    const binaryOffset = 20 + paddedLength;
+    const output = Buffer.alloc(binaryOffset + (binaryLength === undefined ? 0 : 8 + binaryLength));
+    output.writeUInt32LE(0x46546c67, 0);
+    output.writeUInt32LE(2, 4);
+    output.writeUInt32LE(output.length, 8);
+    output.writeUInt32LE(paddedLength, 12);
+    output.writeUInt32LE(0x4e4f534a, 16);
+    output.fill(0x20, 20, binaryOffset);
+    json.copy(output, 20);
+    if (binaryLength !== undefined) {
+      output.writeUInt32LE(recordedLength, binaryOffset);
+      output.writeUInt32LE(0x004e4942, binaryOffset + 4);
+    }
+    return output;
+  }
+
+  const staticRig = { asset: { version: "2.0" }, nodes: [{ name: "bone" }] };
+  const animatedRig = { ...staticRig, buffers: [{ byteLength: 4 }] };
+  assert.deepEqual(readRigGlbDocument(glb(staticRig)), staticRig);
+  assert.deepEqual(readRigGlbDocument(glb(animatedRig, 4)), animatedRig);
+  assert.throws(() => readRigGlbDocument(glb(animatedRig)), /Invalid GLB binary chunk/u);
+  assert.throws(() => readRigGlbDocument(glb(animatedRig, 4, 8)), /Invalid GLB binary chunk length/u);
+  assert.throws(() => readRigGlbDocument(glb(staticRig, 4)), /Invalid GLB binary chunk length/u);
 });

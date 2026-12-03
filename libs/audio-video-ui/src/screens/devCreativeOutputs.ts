@@ -24,10 +24,18 @@ export interface DevSimulationRequest {
   readonly requestId: string;
   readonly scenario: Readonly<Record<string, unknown>>;
 }
+interface SpatialRigIdentity {
+  readonly id: string;
+  readonly sourceProjectRevisionRef?: string;
+  readonly sourceVersions: readonly DevAudioRepairRequest["source"][];
+}
+
 export interface DevSpatialGlbRequest {
   readonly requestId: string;
   readonly rig: Readonly<Record<string, unknown>>;
 }
+
+export type BuiltSpatialGlbRequest = DevSpatialGlbRequest & { readonly rig: SpatialRigIdentity };
 
 export interface DevCreativeOutputsPort {
   repairAudio(request: DevAudioRepairRequest): Promise<DevCreativeHostResponse>;
@@ -122,7 +130,7 @@ const scalars = (value: unknown): Scalar[] => isRecord(value)
   : [];
 
 /** Accept a creative-output body only when it is internally consistent. Anything else is an invalid host response. */
-export function parseCreativeView(raw: unknown, expected: { readonly kind?: CreativeKind; readonly audioSource?: DevAudioRepairRequest["source"] } = {}): CreativeView {
+export function parseCreativeView(raw: unknown, expected: { readonly kind?: CreativeKind; readonly audioSource?: DevAudioRepairRequest["source"]; readonly spatialRequest?: BuiltSpatialGlbRequest } = {}): CreativeView {
   if (!isRecord(raw) || raw.scope !== "DEV_ONLY") throw new Error("Creative output response is not a DEV_ONLY body.");
   const artifact = raw.artifact;
   const lineage = raw.lineage;
@@ -178,14 +186,27 @@ export function parseCreativeView(raw: unknown, expected: { readonly kind?: Crea
   if (!isRecord(rights) || rights.productionGrant !== false || !str(rights.authority)) {
     throw new Error("Host body did not carry a DEV_ONLY rights decision with productionGrant=false.");
   }
-  const sources = (Array.isArray(lineage.sources) ? lineage.sources : []).flatMap((entry) =>
+  const sourceEntries = Array.isArray(lineage.sources) ? lineage.sources : [];
+  const sources = sourceEntries.flatMap((entry) =>
     isRecord(entry) && str(entry.artifactId) && str(entry.artifactVersionId)
       ? [{ artifactId: String(entry.artifactId), artifactVersionId: String(entry.artifactVersionId) }] : []);
-  if (sources.length === 0) throw new Error("Spatial GLB lineage has no exact source versions.");
+  if (sources.length === 0 || sources.length !== sourceEntries.length) throw new Error("Spatial GLB lineage lacks exact source versions.");
+  const rigId = str(lineage.rigId);
+  const sourceProjectRevisionRef = str(lineage.sourceProjectRevisionRef);
+  const expectedRequest = expected.spatialRequest;
+  if (expectedRequest && (view.requestId !== expectedRequest.requestId || rigId !== expectedRequest.rig.id
+    || sourceProjectRevisionRef !== (expectedRequest.rig.sourceProjectRevisionRef ?? null)
+    || sources.length !== expectedRequest.rig.sourceVersions.length
+    || sources.some((actual, index) => {
+      const requested = expectedRequest.rig.sourceVersions[index]!;
+      return actual.artifactId !== requested.artifactId || actual.artifactVersionId !== requested.artifactVersionId;
+    }))) {
+    throw new Error("Spatial GLB lineage does not match the exact submitted request, rig, revision, and source versions.");
+  }
   const loss = lineage.float32LossFields;
   if (!Array.isArray(loss) || loss.some((entry) => typeof entry !== "string")) throw new Error("Spatial GLB lineage lacks float32LossFields.");
   return { ...view, audio: null, simulation: null, spatial: {
-    rigId: str(lineage.rigId), sourceProjectRevisionRef: str(lineage.sourceProjectRevisionRef), sources,
+    rigId, sourceProjectRevisionRef, sources,
     coordinateFrame: scalars(isRecord(lineage.coordinateFrame) ? { ...lineage.coordinateFrame, axisDirections: Array.isArray(lineage.coordinateFrame.axisDirections) ? lineage.coordinateFrame.axisDirections.join(", ") : undefined } : null),
     timeEncoding: str(lineage.timeEncoding), lossDisposition: str(lineage.lossDisposition), float32LossFields: loss as string[],
     rights: { authority: String(rights.authority), outcome: str(rights.outcome), productionGrant: false },
@@ -462,7 +483,7 @@ const RIG_LIMIT = 4096;
  * Client-side shape validation for the rig JSON. This mirrors the host's declared shape so a malformed rig is
  * refused locally; the engine still decides what it supports (frame, joint bounds, float32 time collapse, ...).
  */
-export function buildSpatialGlbRequest(text: string, requestId: string): Built<DevSpatialGlbRequest> {
+export function buildSpatialGlbRequest(text: string, requestId: string): Built<BuiltSpatialGlbRequest> {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return { ok: false, errors: ["Rig JSON could not be parsed."] }; }
   const errors: string[] = [];
@@ -534,7 +555,7 @@ export function buildSpatialGlbRequest(text: string, requestId: string): Built<D
     }
   }
   if (errors.length > 0) return { ok: false, errors: errors.slice(0, 12) };
-  return { ok: true, request: { requestId, rig: rig as Json } };
+  return { ok: true, request: { requestId, rig: rig as BuiltSpatialGlbRequest["rig"] } };
 }
 
 /** An illustrative rig with placeholder source ids; client validation refuses it until real ids replace them. */

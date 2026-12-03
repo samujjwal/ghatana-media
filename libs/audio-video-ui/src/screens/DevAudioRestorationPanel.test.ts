@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DevAudioRestorationPanel } from "./DevAudioRestorationPanel";
 import {
   DevAudioHostError, describeAudioFailure, describeAudioVerdict, parseAudioComparisonView, parseAudioHostStatus, parseAudioRestorationView,
-  type DevAudioHostResponse, type DevAudioRestorationPort,
+  type DevAudioCompareRequest, type DevAudioHostResponse, type DevAudioRestorationPort,
 } from "./devAudioRestoration";
 
 afterEach(cleanup);
@@ -29,27 +29,34 @@ const restorationBody = (over: { replayed?: boolean } = {}): unknown => ({
     filterGraph: "adeclip=threshold=10,afftdn=nr=12.0", engine: { version: "ffmpeg version 7.0.2-static" } },
 });
 const side = (over: Record<string, unknown>): unknown => ({ clippedSamples: 0, peakAbs: 1000, rmsDbfs: -27, noiseFloor: { rmsDbfs: -40, spectralFlatness: 0.7, frames: 40 }, snrDb: null, segmentalSnrDb: null, ...over });
-const comparisonBody = (verdict = "IMPROVED", withReference = true): unknown => ({
-  schema: "media.dev.audio-comparison.v1", kind: "COMPARISON", scope: "DEV_ONLY", outputId: "cmp-1", replayed: false,
-  report: {
-    reference: withReference ? { artifactId: "ref-1" } : undefined,
-    metrics: {
-      source: side({ clippedSamples: 346, snrDb: withReference ? 9.98 : null, segmentalSnrDb: withReference ? 2.87 : null, noiseFloor: { rmsDbfs: -38, spectralFlatness: 0.675, frames: 45 } }),
-      restored: side({ clippedSamples: 0, snrDb: withReference ? 11.51 : null, segmentalSnrDb: withReference ? 4.14 : null, noiseFloor: { rmsDbfs: -42.18, spectralFlatness: 0.841, frames: 45 } }),
-      ...(withReference ? { reference: side({ noiseFloor: { rmsDbfs: -83.9, spectralFlatness: 0.245, frames: 45 } }) } : {}),
-      delta: { snrDb: withReference ? 1.53 : null, segmentalSnrDb: withReference ? 1.27 : null, clippedSamples: -346, noiseFloorDbfs: -4.18, noiseFloorSpectralFlatness: 0.166 },
+const comparisonBody = (verdict = "IMPROVED", withReference = true): unknown => {
+  const source = { artifactId: "src-1", artifactVersionId: SRC_VERSION, sha256: SRC_SHA };
+  const restored = { artifactId: "out-1", artifactVersionId: OUT_VERSION, sha256: OUT_SHA };
+  const reference = withReference ? { artifactId: "ref-1", artifactVersionId: REF_VERSION, sha256: REF_SHA } : undefined;
+  return {
+    schema: "media.dev.audio-comparison.v1", kind: "COMPARISON", scope: "DEV_ONLY", outputId: "cmp-1", replayed: false,
+    artifact: { artifactId: "cmp-1", artifactVersionId: "cmp-version-1", contentType: "application/json", sizeBytes: 12, sha256: OUT_SHA },
+    lineage: { source, restored, reference },
+    report: {
+      source, restored, reference,
+      metrics: {
+        source: side({ clippedSamples: 346, snrDb: withReference ? 9.98 : null, segmentalSnrDb: withReference ? 2.87 : null, noiseFloor: { rmsDbfs: -38, spectralFlatness: 0.675, frames: 45 } }),
+        restored: side({ clippedSamples: 0, snrDb: withReference ? 11.51 : null, segmentalSnrDb: withReference ? 4.14 : null, noiseFloor: { rmsDbfs: -42.18, spectralFlatness: 0.841, frames: 45 } }),
+        ...(withReference ? { reference: side({ noiseFloor: { rmsDbfs: -83.9, spectralFlatness: 0.245, frames: 45 } }) } : {}),
+        delta: { snrDb: withReference ? 1.53 : null, segmentalSnrDb: withReference ? 1.27 : null, clippedSamples: -346, noiseFloorDbfs: -4.18, noiseFloorSpectralFlatness: 0.166 },
+      },
+      verdict: { overall: verdict, snr: withReference ? "IMPROVED" : "NOT_MEASURED", segmentalSnr: withReference ? "IMPROVED" : "NOT_MEASURED", clipping: "REDUCED", noiseFloorLevel: "LOWER" },
+      transcript: { status: "NOT_REQUESTED" },
     },
-    verdict: { overall: verdict, snr: withReference ? "IMPROVED" : "NOT_MEASURED", segmentalSnr: withReference ? "IMPROVED" : "NOT_MEASURED", clipping: "REDUCED", noiseFloorLevel: "LOWER" },
-    transcript: { status: "NOT_REQUESTED" },
-  },
-});
+  };
+};
 const ok = (status: number, body: unknown): Promise<DevAudioHostResponse> => Promise.resolve({ status, body });
 type FakePort = { [K in keyof DevAudioRestorationPort]-?: ReturnType<typeof vi.fn> };
 function fakePort(over: Partial<DevAudioRestorationPort> = {}): FakePort {
   return {
     getStatus: vi.fn(() => ok(200, statusBody())),
     restore: vi.fn(() => ok(201, restorationBody())),
-    compare: vi.fn(() => ok(201, comparisonBody())),
+    compare: vi.fn((request: DevAudioCompareRequest) => ok(201, comparisonBody("IMPROVED", request.reference !== undefined))),
     readArtifactContent: undefined,
     ...over,
   } as unknown as FakePort;
@@ -67,6 +74,57 @@ const submit = () => fireEvent.click(screen.getByRole("button", { name: /Restore
 
 describe("DevAudioRestorationPanel", () => {
   beforeEach(() => { vi.restoreAllMocks(); });
+
+  it.each([false, true])("reopens exact comparison versions without another write (mismatch=%s)", async (mismatch) => {
+    const source = { artifactId: "src-1", artifactVersionId: SRC_VERSION, sha256: SRC_SHA };
+    const restored = { artifactId: "out-1", artifactVersionId: OUT_VERSION, sha256: OUT_SHA };
+    const comparison = comparisonBody("IMPROVED", false) as { report: Record<string, unknown> };
+    const saved = { ...comparison, report: { ...comparison.report, source, restored }, lineage: { source, restored } };
+    const readOutput = vi.fn((id: string) => ok(200, id === "cmp-1" ? saved
+      : mismatch ? { ...(restorationBody() as object), artifact: { ...restored, artifactVersionId: "other-version",
+        contentType: "audio/wav", sizeBytes: 4 } } : restorationBody()));
+    const port = fakePort({ readOutput });
+    await mounted(port);
+    set("Comparison artifact ID", "cmp-1");
+    fireEvent.click(screen.getByRole("button", { name: "Reopen comparison" }));
+    if (mismatch) {
+      await waitFor(() => expect(document.querySelector("[data-failure-code='INVALID_RESPONSE']")).toBeTruthy());
+      expect(document.querySelector("[data-audio-result]")).toBeNull();
+    } else {
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Restored version" })).toBeTruthy());
+      expect(document.querySelector("[data-restored-version]")?.textContent).toBe(OUT_VERSION);
+    }
+    expect(readOutput.mock.calls).toEqual([["cmp-1"], ["out-1"]]);
+    expect(port.restore).not.toHaveBeenCalled();
+    expect(port.compare).not.toHaveBeenCalled();
+  });
+
+  it("refuses a comparison for another restored version while keeping the verified restoration available", async () => {
+    const comparison = comparisonBody("IMPROVED", false) as {
+      report: { restored: { artifactVersionId: string } }; lineage: { restored: { artifactVersionId: string } };
+    };
+    comparison.report.restored = { ...comparison.report.restored, artifactVersionId: "other-restored-version" };
+    comparison.lineage.restored = { ...comparison.lineage.restored, artifactVersionId: "other-restored-version" };
+    const port = fakePort({ compare: vi.fn(() => ok(201, comparison)) });
+    await mounted(port);
+    fillSource();
+    submit();
+    await waitFor(() => expect(document.querySelector("[data-failure-code='INVALID_RESPONSE']")).toBeTruthy());
+    expect(document.querySelector("[data-restored-version]")?.textContent).toBe(OUT_VERSION);
+    expect(document.querySelector("[data-audio-measurement]")).toBeNull();
+  });
+
+  it("refuses a restoration for another source before requesting a comparison", async () => {
+    const restoration = restorationBody() as { lineage: { source: { artifactVersionId: string } } };
+    restoration.lineage.source.artifactVersionId = "other-source-version";
+    const port = fakePort({ restore: vi.fn(() => ok(201, restoration)) });
+    await mounted(port);
+    fillSource();
+    submit();
+    await waitFor(() => expect(document.querySelector("[data-failure-code='INVALID_RESPONSE']")).toBeTruthy());
+    expect(document.querySelector("[data-audio-result]")).toBeNull();
+    expect(port.compare).not.toHaveBeenCalled();
+  });
 
   it("reads the engine status from the host and disables the form when the engine is not ready", async () => {
     await mounted(fakePort());
@@ -314,6 +372,9 @@ describe("audio parsers", () => {
     expect(() => parseAudioRestorationView({ status: 201, body: badSourceSha })).toThrow(DevAudioHostError);
     expect(() => parseAudioRestorationView({ status: 201, body: { ...(restorationBody() as object), scope: "PRODUCTION" } })).toThrow(DevAudioHostError);
     expect(() => parseAudioComparisonView({ status: 201, body: { scope: "DEV_ONLY", kind: "COMPARISON" } })).toThrow(DevAudioHostError);
+    const valid = comparisonBody() as Record<string, unknown>;
+    expect(() => parseAudioComparisonView({ status: 201, body: { ...valid, outputId: "different-artifact" } }))
+      .toThrow(DevAudioHostError);
     expect(() => parseAudioHostStatus({ status: 200, body: {} })).toThrow(DevAudioHostError);
   });
 });

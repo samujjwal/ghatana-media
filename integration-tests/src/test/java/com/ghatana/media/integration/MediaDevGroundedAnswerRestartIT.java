@@ -54,7 +54,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 class MediaDevGroundedAnswerRestartIT {
     private static final String ANSWERS = "/dev/v1/grounded-answers";
     private static final String NARRATION = "Quarterly revenue grew by twelve percent, driven by strong demand in Europe.";
-    private static final String QUESTION = "What does the narrator say about revenue?";
+    private static final String QUESTION = "What does the narrator say about revenue, and what object is detected on the slide? Cite the boxed object evidence for the second answer.";
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -191,6 +191,11 @@ class MediaDevGroundedAnswerRestartIT {
             // The real children produced the evidence the answer is built from.
             String allText = evidenceText(document).toLowerCase(Locale.ROOT);
             assertThat(allText).as("Whisper heard the narration").contains("revenue").containsAnyOf("twelve", "12");
+            Set<String> offered = new LinkedHashSet<>();
+            document.path("evidenceOffered").forEach(item -> offered.add(item.asString()));
+            assertThat(document.path("evidence").valueStream().anyMatch(item -> offered.contains(item.path("evidenceId").asString())
+                    && Set.of("FRAME_TEXT", "FRAME_OBJECT").contains(item.path("kind").asString()) && item.has("box")))
+                    .as("the answer model received real boxed Florence evidence bound to a source frame").isTrue();
             JsonNode children = document.path("children");
             assertThat(children.get(0).path("status").asString()).isEqualTo("COMPLETED");
             assertThat(children.get(1).path("status").asString()).isEqualTo("COMPLETED");

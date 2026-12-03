@@ -424,9 +424,17 @@ objects:
       storageMeaning: logical append-only owner record attached to the canonical (tenantId, jobId) ProcessingJob; this shape does not select or assert a physical table, migration, adapter, or runtime admission
       originalAcceptedSubmission:
         fields: [acceptedRequestSnapshotRef, originalSubmitRequestId, originalSubmissionFingerprint]
-        source: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/acceptedRequestSnapshot
+        source: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/dispatchProtocol/acceptedRequestSnapshot
         mutability: immutable-from-acceptance-through-job-and-evidence-retention-expiry
         bindingRule: exact snapshot ref, original request ID, and fingerprint must agree with the persisted job acceptance record; historical embedded authority or rights never supplies current permission
+      transcodeSubmissionBoundary:
+        targetOperationSource: .product-experience/pdp-1-domain-data/operations.yaml#capabilityOperationContracts/records/@id=media.operation.capability.media-deliver-transcode
+        targetOperationVersion: 1
+        snapshotSource: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.job.submit.v1/dispatchProtocol/acceptedRequestSnapshot
+        producer: The existing Media job acceptance owner validates the closed typed target request. Preserve the exact artifact-or-composition identity and version, selected delivery profile identity and version, destination reference, ordered source version references, and accepted purpose in the same acceptance transaction.
+        legacyDisposition: A generic TRANSCODE job, digest precondition, provider flag, or provider receipt cannot establish the canonical target or recreate a missing accepted snapshot. Historical jobs without a qualifying snapshot remain ineligible for this reconciliation command.
+        dispatchBoundary: Saved destination and profile describe original intent only. Reconciliation cannot dispatch a provider, deliver to a destination, or infer current authority from saved inputs.
+        runtimeAdmission: NOT_ADMITTED
       reconciliationRequest:
         fields: [reconciliationRequestId, reconciliationRequestFingerprint, expectedJobVersion, acceptedRequestSnapshotRef, originalSubmissionFingerprint, resolvedAttemptId]
         identity: (tenantId, principalId, jobId, reconciliationRequestId)
@@ -872,6 +880,43 @@ objects:
     timing: integer-startTick-and-endTick-on-recorded-sourceClockId-with-ticksPerSecond-and-sourceDurationTicks; never-convert-to-wall-clock-or-milliseconds-without-an-explicit-qualified-map
     lifecycle: append-only-immutable-after-registration; corrections-create-a-new-captionVersionId-and-parent-link; no-mutation-of-source-transcript-or-prior-caption-version
     registrationBoundary: registration-receipt-and-version-creation-do-not-mean-reviewed-approved-delivered-or-published
+    recorderWebVttSourceBinding:
+      decisionRef: .product-experience/decision-log.md#pxd-289--bind-recorder-capture-and-caption-source-receipts
+      version: 1
+      status: SOURCE_DEFINED_RUNTIME_NOT_ADMITTED
+      inputIdentity: [tenantId, sourceArtifactId, sourceArtifactVersionId, captionVersionId]
+      consumerRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan/clipRoleMapping/CAPTION
+      inputProvenance: Resolve the immutable registered caption version, its typed parent, registration receipt, and authoritative clock for the same exact source. Reject missing or contradictory provenance, foreign scope, aliases, and stale or unreadable versions.
+      authority: Use the current trusted principal and purpose-scoped source-read, caption-derivation, and artifact-registration decisions through the existing Media owners. Recheck required current rights at materialization and before recorder use or disclosure. Stored lineage is historical evidence.
+      timing:
+        qualifiedMap: This profile accepts only an authoritative zero-origin elapsed-media source clock with no offset or discontinuity. Source tick zero maps to WebVTT time zero.
+        sourceClockEvidence:
+          authority: The existing owner of the exact source artifact resolves current typed evidence for the elapsed-media clock map before derivation.
+          sourceJoin: [tenantId, sourceArtifactId, sourceArtifactVersionId, sourceContentSha256]
+          captionClockJoin: [sourceClockId, ticksPerSecond, sourceDurationTicks]
+          requiredFacts: [zero-origin, no-offset, no-discontinuities]
+          refusal: Missing, stale, opaque-only or contradictory evidence blocks derivation. A mappingEvidenceRef without resolved owner facts, a probe start timestamp, and a first sample index of zero cannot establish this map on their own.
+        conversion: For every cue start and end, compute tick times 1000 divided by ticksPerSecond using exact integer arithmetic. Refuse a nonintegral or unrepresentable millisecond timestamp, an unordered or overlapping interval, or a missing clock map. No rounding, clamping, reordering, or wall-clock conversion.
+        storyPlacement: WebVTT cue timestamps remain source-relative. The existing recorder resolved plan applies the exact clip source range and STORY placement and checks its own timebase requirements.
+      encoding: Deterministic UTF-8 WebVTT with WEBVTT signature, LF line endings, no byte-order mark, cue identifiers or settings, exact HH:MM:SS.mmm timestamps, and ordered unchanged cue text. Use a blank line after the signature and each cue. Refuse blank cues, blank-line delimiters inside cue text, unsupported markup, timing arrows, disallowed control characters, and output beyond the recorder reader limits. Confirm that the recorder reader recovers the exact cue text, ordering, and timings before registration.
+      bounds: {maxEncodedBytes: 1048576, maxCues: 5000, maxCueUtf16CodeUnits: 4096, maxLineUtf16CodeUnits: 4096}
+      output:
+        owner: Media canonical artifact owner
+        contentType: text/vtt
+        persistedBinding: [exactCaptionVersionRef, captionRegistrationReceiptRef, exactSourceClock, bindingVersion, exactArtifactVersionRef, contentSha256, artifactRegistrationReceiptRef]
+        identityRule: Persist the exact opaque artifact version and byte digest separately. A corrected caption version has a distinct binding even if its serialization yields identical bytes.
+        replayKey: The artifact owner scopes the stable materialization identity to the exact inputIdentity and binding version. Same-identity replay returns the same authoritative artifact version or outcome. Conflicting provenance cannot overwrite the binding.
+        finality: Only durable artifact registration with exact matching provenance and authorized readback establishes an eligible CAPTION source. Preserve the original binding and reconcile an uncertain registration before any new effect. Erasure and revocation do not trigger regeneration.
+      candidatePreparationRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#canonicalOperationProposals/records/@id=media.recorder.operation.scene.compile.v1/captionCandidatePreparation
+      artifactRegistrationDispatch:
+        operationRef: media.operation.artifact.output.register.v1
+        operationVersion: 1
+        contractRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.artifact.output.register.v1
+        trigger: The materialization owner dispatches only after an explicitly authorized materialization invocation has resolved this exact caption version, verified the qualified clock and staged an immutable candidate reference. The artifact registration command consumes the candidate and does not derive it.
+        projection: Supply the owner-resolved candidate reference, SHA-256, byte length, text/vtt media type, exact source artifact version, exact authorized target revision and governance context. Retain caption identity, caption receipt and clock evidence in the owner-resolved candidate lineage and the persisted caption binding. Do not substitute a caption version for a source artifact version or extend the existing closed request.
+        receiptJoin: Verify that the owner receipt joins the original candidate, request identity, exact target and output artifact version before exposing the binding. Reconcile uncertainty against the original request and fingerprint. A changed target or candidate cannot reuse the attempt as a second registration.
+        runtimeAdmission: NOT_ADMITTED
+      operationBoundary: The existing Media artifact owner performs the registration effect. Caption registration and comparison retain their original contracts, and recorder plan resolution consumes only an already registered exact version.
     observedProjection: libs/media-experience-simulation/src/model.ts#CaptionVersionRecord-and-fixtures; fixture-record-uses-untyped-parentVersionId-and-sourceArtifactVersion-only
     scopeStatus: canonical-owner-semantics-bounded-under-PXD-058; observed-fixture-shape-remains-synthetic; runtime-NOT_ADMITTED; independent-PDP1-review-open
     sourceRefs:

@@ -40,6 +40,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
 
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.TENANT;
@@ -70,11 +71,14 @@ class MediaDevLiveSessionHttpTest {
     private final Set<String> admitted = ConcurrentHashMap.newKeySet();
     private final Set<String> revokedIds = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean unavailable = new AtomicBoolean();
+    private final AtomicInteger decisionsBeforeOutage = new AtomicInteger(-1);
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
-            if (unavailable.get()) return Resolution.unavailable(resolverId());
+            if (unavailable.get() || decisionsBeforeOutage.getAndUpdate(remaining -> Math.max(-1, remaining - 1)) == 0) {
+                return Resolution.unavailable(resolverId());
+            }
             if (!admitted.contains(request.artifactId())) return new Resolution(Verdict.DENIED, Set.of(Reason.NO_ATTESTATION), List.of(), resolverId());
             if (revokedIds.contains(request.artifactId())) return new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
             return new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-" + request.artifactId()), resolverId());
@@ -447,6 +451,21 @@ class MediaDevLiveSessionHttpTest {
         assertThat(artifactCount(rig.runtime) - before)
                 .as("the WAV is already registered when the later index attempt fails")
                 .isEqualTo(2);
+
+        // Let the initial consent check succeed, then lose the authority just before registration.
+        // The accepted EOS must still fence this partial registration and any later frame.
+        decisionsBeforeOutage.set(1);
+        HttpResponse<String> outage = rig.post(id + "/eos", OWNER, "{\"finalSequence\":3}");
+        assertThat(outage.statusCode()).as(outage.body()).isEqualTo(503);
+        assertThat(outage.body()).contains("RIGHTS_AUTHORITY_UNAVAILABLE");
+        assertThat(read(rig.get(id, OWNER).body())).containsEntry("state", "FINALIZING");
+        HttpResponse<String> additionalFrame = rig.frames(id, OWNER, List.of(4), 0, 0);
+        assertThat(additionalFrame.statusCode()).isEqualTo(409);
+        assertThat(additionalFrame.body()).contains("SESSION_FINALIZING");
+        HttpResponse<String> changedEos = rig.post(id + "/eos", OWNER, "{\"finalSequence\":4}");
+        assertThat(changedEos.statusCode()).isEqualTo(409);
+        assertThat(changedEos.body()).contains("EOS_FINAL_SEQUENCE_CHANGED");
+        assertThat(rig.registrationAttempts).containsExactly(wavKey, indexKey);
 
         HttpResponse<String> retry = rig.post(id + "/eos", OWNER, "{\"finalSequence\":3}");
         assertThat(retry.statusCode()).as(retry.body()).isEqualTo(201);

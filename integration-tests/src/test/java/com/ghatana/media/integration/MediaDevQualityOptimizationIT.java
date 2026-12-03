@@ -106,7 +106,7 @@ class MediaDevQualityOptimizationIT {
             Path sourceFile = work.resolve("p-source.mp4");
             Files.write(sourceFile, source);
             String sourceId = upload(port, tenant, principal, token, run + "-src", "source.mp4", "video/mp4", source);
-            String sourceVersion = "sha256:" + sha256(source);
+            String sourceVersion = storedArtifact(POSTGRES, tenant, principal, sourceId).versionId();
             int uploadedVideos = countArtifacts(tenant, principal, "video/mp4");
             assertThat(uploadedVideos).isEqualTo(1);
 
@@ -137,7 +137,7 @@ class MediaDevQualityOptimizationIT {
             // ---- rights granted for the exact version; stale, foreign principal and foreign tenant are 404 ----
             String attestation = attest(port, tenant, token, sourceId, sourceVersion);
             HttpResponse<String> stale = send(port, tenant, token, "POST", OPTIMIZATIONS, JSON.writeValueAsString(
-                    request("stale-" + run, "lin-stale", sourceId, "sha256:" + "2".repeat(64), minBytes("ssim", 0.9), 16, 40, 4)));
+                    request("stale-" + run, "lin-stale", sourceId, "av1-stale-source-version", minBytes("ssim", 0.9), 16, 40, 4)));
             assertThat(stale.statusCode()).as(stale.body()).isEqualTo(404);
             assertThat(stale.body()).contains("SOURCE_VERSION_NOT_FOUND");
             String otherPrincipalToken = issueDevToken(tenant, "someone-else-" + run);

@@ -63,7 +63,7 @@ export interface ArtifactUploadCapability {
 type IntakeTransfer = { readonly state: "idle" | "uploading" | "complete" | "denied" | "unknown" | "unavailable"; readonly code?: "HASHING_UNAVAILABLE"; readonly message: string };
 type UploadInspection =
   | { readonly state: "loading" }
-  | { readonly state: "observed"; readonly session: ArtifactUploadSession }
+  | { readonly state: "observed"; readonly session: ArtifactUploadSession; readonly capability: ArtifactUploadCapability }
   | { readonly state: "failed" };
 type BoundUploadRequest = Pick<CreateUploadSessionRequest,
   "fileName" | "contentType" | "expectedSizeBytes" | "expectedSha256" | "classification" | "retention" | "metadata">;
@@ -239,10 +239,6 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
     if (reconcileBegin && (!retainedBegin || retainedBegin.capability.client !== uploadCapability.client
       || retainedBegin.request.idempotencyKey !== requestKey || transfer?.state !== "unknown" || uploadId)) return;
     if (controller.current) return;
-    const hasCurrentAdmission = (): boolean => {
-      const current = uploadCapabilityRef.current;
-      return current === uploadCapability && current?.runtimeAdmission === "ADMITTED";
-    };
     const hashFile = uploadCapability.hashFile;
     const subtleCrypto = globalThis.crypto?.subtle;
     if (selectedFile.size < 1 || selectedFile.size > MAX_UPLOAD_SIZE_BYTES) {
@@ -265,6 +261,12 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
     setTransfer({ state: "uploading", message: "Preparing the selected source for the admitted upload route." });
     const abortController = new AbortController();
     controller.current = abortController;
+    const requireCurrentAdmission = (): void => {
+      if (abortController.signal.aborted || uploadCapabilityRef.current !== uploadCapability
+        || uploadCapabilityRef.current?.runtimeAdmission !== "ADMITTED") {
+        throw Object.assign(new Error("The host upload capability changed."), { hostAdmissionWithdrawn: true });
+      }
+    };
     let phase: "hashing" | "begin" | "chunks" | "complete" = "hashing";
     let confirmedUploadId: string | undefined;
     try {
@@ -281,9 +283,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       }
       // The runtime normalizes internal digests, but the canonical wire form is lowercase.
       const sha256 = retainedBegin?.request.expectedSha256 ?? computedSha256!.toLowerCase();
-      if (!hasCurrentAdmission()) {
-        throw Object.assign(new Error("The host upload capability was withdrawn."), { hostAdmissionWithdrawn: true });
-      }
+      requireCurrentAdmission();
       const request = retainedBegin?.request ?? Object.freeze({
         fileName: selectedFile.name,
         contentType: selectedFile.type || "application/octet-stream",
@@ -300,6 +300,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       }
       phase = "begin";
       let session = await uploadCapability.client.createUploadSession(request, abortController.signal);
+      requireCurrentAdmission();
       if (!sessionBindsRequest(session, request)) {
         throw new TypeError("Upload-session receipt does not bind to the retained immutable begin request.");
       }
@@ -313,9 +314,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       phase = "chunks";
       const chunkBytes = Math.min(uploadCapability.maxChunkBytes, MAX_CLIENT_UPLOAD_CHUNK_BYTES);
       while (session.bytesReceived < selectedFile.size) {
-        if (!hasCurrentAdmission()) {
-          throw Object.assign(new Error("The host upload capability was withdrawn."), { hostAdmissionWithdrawn: true });
-        }
+        requireCurrentAdmission();
         if (!sessionIsUnexpired(session)) {
           throw Object.assign(new Error("The upload session expired before the next transfer command."), { uploadSessionExpired: true });
         }
@@ -323,6 +322,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
         const offset = previous.bytesReceived;
         const part = selectedFile.slice(offset, Math.min(offset + chunkBytes, selectedFile.size));
         session = await uploadCapability.client.uploadPart(previous, previous.nextChunkIndex, part, { signal: abortController.signal });
+        requireCurrentAdmission();
         if (!sessionBindsRequest(session, request)
           || !chunkReceiptBindsPosition(previous, session, selectedFile.size, part.size)) {
           throw new TypeError("Chunk receipt does not bind to the exact upload and expected chunk position.");
@@ -330,9 +330,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
         setActiveUpload({ file: selectedFile, capability: uploadCapability, request, session });
         setAcknowledgedBytes(session.bytesReceived);
       }
-      if (!hasCurrentAdmission()) {
-        throw Object.assign(new Error("The host upload capability was withdrawn."), { hostAdmissionWithdrawn: true });
-      }
+      requireCurrentAdmission();
       if (!sessionIsUnexpired(session)) {
         throw Object.assign(new Error("The upload session expired before completion."), { uploadSessionExpired: true });
       }
@@ -340,6 +338,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       const pendingCompletion = { file: selectedFile, capability: uploadCapability, request, session };
       setCompletionReplay(pendingCompletion);
       const artifact = await uploadCapability.client.completeUploadSession(session, abortController.signal);
+      requireCurrentAdmission();
       setCompletionReplay(undefined);
       setTransfer({ state: "complete", message: `Upload completion acknowledged for artifact ${artifact.artifactId}. Availability, rights, consent, and downstream use are not established.` });
       try { onArtifactCompleted?.(artifact); } catch { /* Host observation cannot change the server receipt outcome. */ }
@@ -351,7 +350,9 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
         setTransfer({ state: "unavailable", code: "HASHING_UNAVAILABLE", message: "Source hashing failed before upload began. No upload request was sent." });
         setLocked(false);
       } else if (hostAdmissionWithdrawn) {
-        setTransfer({ state: "denied", message: "Upload stopped because the current host no longer admits the route. No further request was sent." });
+        setTransfer({ state: "unknown", message: confirmedUploadId
+          ? "The host upload capability changed. Inspect the same upload identity before any further command; no automatic retry was attempted."
+          : "The host upload capability changed before begin was acknowledged. Keep the same request identity for reconciliation; no new upload was started." });
       } else if (uploadSessionExpired) {
         setTransfer({ state: "unknown", message: "The upload session expired before the next command. No further request was sent; inspect the same upload identity before any retry." });
       } else if (status === 400 || status === 401 || status === 403) {
@@ -369,7 +370,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
 
   const inspectUnknownUpload = async (): Promise<void> => {
     const currentUpload = activeUpload;
-    if (!uploadCapability || uploadCapability.runtimeAdmission !== "ADMITTED" || !uploadId || !currentUpload
+    if (controller.current || !uploadCapability || uploadCapability.runtimeAdmission !== "ADMITTED" || !uploadId || !currentUpload
       || currentUpload.capability.client !== uploadCapability.client || currentUpload.session.uploadId !== uploadId
       || transfer?.state !== "unknown" || inspection?.state === "loading") return;
     const abortController = new AbortController();
@@ -377,6 +378,11 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
     setInspection({ state: "loading" });
     try {
       const session = await uploadCapability.client.getUploadSession(uploadId, abortController.signal);
+      if (abortController.signal.aborted || uploadCapabilityRef.current !== uploadCapability
+        || uploadCapabilityRef.current?.runtimeAdmission !== "ADMITTED") {
+        setInspection({ state: "failed" });
+        return;
+      }
       if (session.uploadId !== uploadId || session.tenantId !== currentUpload.session.tenantId
         || session.principalId !== currentUpload.session.principalId || !sessionBindsRequest(session, currentUpload.request)
         || !hasConsistentChunkPosition(session, currentUpload.file.size) || !sessionIsUnexpired(session)) {
@@ -384,7 +390,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       }
       setActiveUpload({ ...currentUpload, session });
       setAcknowledgedBytes(session.bytesReceived);
-      setInspection({ state: "observed", session });
+      setInspection({ state: "observed", session, capability: uploadCapability });
     } catch {
       setInspection({ state: "failed" });
     } finally {
@@ -393,7 +399,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
   };
   const resumeObservedUpload = async (): Promise<void> => {
     const current = activeUpload;
-    const observed = inspection?.state === "observed" ? inspection.session : undefined;
+    const observed = inspection?.state === "observed" && inspection.capability === uploadCapability ? inspection.session : undefined;
     if (!current || !uploadCapability || current.capability.client !== uploadCapability.client || uploadCapability.runtimeAdmission !== "ADMITTED"
       || transfer?.state !== "unknown" || !observed || observed.status !== "OPEN"
       || observed.uploadId !== current.session.uploadId || !sessionBindsRequest(observed, current.request)
@@ -525,6 +531,12 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
     setInspection(undefined);
     const abortController = new AbortController();
     controller.current = abortController;
+    const requireCurrentAdmission = (): void => {
+      if (abortController.signal.aborted || uploadCapabilityRef.current !== capability
+        || uploadCapabilityRef.current?.runtimeAdmission !== "ADMITTED") {
+        throw Object.assign(new Error("The host upload capability changed."), { hostAdmissionWithdrawn: true });
+      }
+    };
     let session = observed;
     try {
       setActiveUpload({ ...current, session });
@@ -532,10 +544,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       setAcknowledgedBytes(session.bytesReceived);
       const chunkBytes = Math.min(capability.maxChunkBytes, MAX_CLIENT_UPLOAD_CHUNK_BYTES);
       while (session.bytesReceived < current.file.size) {
-        if (abortController.signal.aborted || uploadCapabilityRef.current !== capability
-          || uploadCapabilityRef.current?.runtimeAdmission !== "ADMITTED") {
-          throw Object.assign(new Error("The host upload capability was withdrawn."), { hostAdmissionWithdrawn: true });
-        }
+        requireCurrentAdmission();
         if (!sessionIsUnexpired(session)) {
           throw Object.assign(new Error("The upload session expired before the next transfer command."), { uploadSessionExpired: true });
         }
@@ -543,6 +552,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
         const offset = previous.bytesReceived;
         const part = current.file.slice(offset, Math.min(offset + chunkBytes, current.file.size));
         session = await capability.client.uploadPart(previous, previous.nextChunkIndex, part, { signal: abortController.signal });
+        requireCurrentAdmission();
         if (session.tenantId !== current.session.tenantId || session.principalId !== current.session.principalId
           || !sessionBindsRequest(session, current.request)
           || !chunkReceiptBindsPosition(previous, session, current.file.size, part.size)) {
@@ -551,6 +561,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
         setActiveUpload({ ...current, session });
         setAcknowledgedBytes(session.bytesReceived);
       }
+      requireCurrentAdmission();
       if (session.bytesReceived !== current.file.size || session.status !== "OPEN") {
         throw new TypeError("Observed upload is not complete and OPEN for finalization.");
       }
@@ -560,6 +571,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
       const pending = { ...current, session };
       setCompletionReplay(pending);
       const artifact = await capability.client.completeUploadSession(session, abortController.signal);
+      requireCurrentAdmission();
       setCompletionReplay(undefined);
       setTransfer({ state: "complete", message: `Upload completion acknowledged for artifact ${artifact.artifactId}. Availability, rights, consent, and downstream use are not established.` });
       if (isRecovery) {
@@ -570,7 +582,10 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
     } catch (error) {
       const status = error && typeof error === "object" && "statusCode" in error ? (error as { statusCode?: unknown }).statusCode : undefined;
       const expired = error && typeof error === "object" && "uploadSessionExpired" in error;
-      const message = expired
+      const hostChanged = error && typeof error === "object" && "hostAdmissionWithdrawn" in error;
+      const message = hostChanged
+        ? "The host upload capability changed. Inspect the same upload identity before any further command; no automatic retry was attempted."
+        : expired
         ? "The upload session expired before the next command. No further request was sent; inspect the same upload identity again."
         : status === 400 || status === 401 || status === 403
         ? "Upload was denied by the current authenticated route. No retry was attempted."
@@ -584,7 +599,7 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
   }
   const replayUnknownCompletion = async (): Promise<void> => {
     const retained = completionReplay;
-    const observed = inspection?.state === "observed" ? inspection.session : undefined;
+    const observed = inspection?.state === "observed" && inspection.capability === uploadCapability ? inspection.session : undefined;
     if (!retained || !uploadCapability || retained.capability.client !== uploadCapability.client || uploadCapability.runtimeAdmission !== "ADMITTED"
       || transfer?.state !== "unknown" || !observed || observed.status !== "COMPLETED"
       || observed.uploadId !== retained.session.uploadId || !sessionBindsRequest(observed, retained.request) || controller.current) return;
@@ -595,12 +610,18 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
     controller.current = abortController;
     try {
       const artifact = await uploadCapability.client.completeUploadSession(retained.session, abortController.signal);
+      if (abortController.signal.aborted || uploadCapabilityRef.current !== uploadCapability
+        || uploadCapabilityRef.current?.runtimeAdmission !== "ADMITTED") {
+        setTransfer({ state: "unknown", message: "The completion replay could not be confirmed under the current host. Inspect the same upload identity again." });
+        return;
+      }
       setCompletionReplay(undefined);
       setTransfer({ state: "complete", message: `Upload completion acknowledged for artifact ${artifact.artifactId}. Availability, rights, consent, and downstream use are not established.` });
       try { onArtifactCompleted?.(artifact); } catch { /* Host observation cannot change the server receipt outcome. */ }
     } catch (error) {
       const status = error && typeof error === "object" && "statusCode" in error ? (error as { statusCode?: unknown }).statusCode : undefined;
-      setTransfer(status === 400 || status === 401 || status === 403
+      const currentHost = !abortController.signal.aborted && uploadCapabilityRef.current === uploadCapability;
+      setTransfer(currentHost && (status === 400 || status === 401 || status === 403)
         ? { state: "denied", message: "Upload was denied by the current authenticated route. No retry was attempted." }
         : { state: "unknown", message: "Completion outcome is unknown. Inspect the same upload identity before any further command; no automatic retry was attempted." });
     } finally {
@@ -678,16 +699,16 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
         </button>}
         {inspection?.state === "loading" && <p role="status">Inspecting the same upload under current caller scope…</p>}
         {inspection?.state === "failed" && <p role="status">Upload inspection failed or was concealed. This does not establish absence or authorize another command.</p>}
-        {inspection?.state === "observed" && <dl aria-label="Scoped upload observation">
+        {inspection?.state === "observed" && inspection.capability === uploadCapability && <dl aria-label="Scoped upload observation">
           <div><dt>Observed upload status</dt><dd>{inspection.session.status}</dd></div>
           <div><dt>Server-acknowledged bytes</dt><dd>{inspection.session.bytesReceived}</dd></div>
           <div><dt>Next chunk index</dt><dd>{inspection.session.nextChunkIndex}</dd></div>
         </dl>}
-        {inspection?.state === "observed" && inspection.session.status === "OPEN" && activeUpload
+        {inspection?.state === "observed" && inspection.capability === uploadCapability && inspection.session.status === "OPEN" && activeUpload
           && <button type="button" onClick={() => { void resumeObservedUpload(); }}>Resume from observed upload</button>}
-        {inspection?.state === "observed" && inspection.session.status === "COMPLETED" && completionReplay
+        {inspection?.state === "observed" && inspection.capability === uploadCapability && inspection.session.status === "COMPLETED" && completionReplay
           && <button type="button" onClick={() => { void replayUnknownCompletion(); }}>Replay exact completion request</button>}
-        {inspection?.state === "observed" && <p>Read-only upload-session observation; this does not establish artifact availability, rights, consent, or authorize another command.</p>}
+        {inspection?.state === "observed" && inspection.capability === uploadCapability && <p>Read-only upload-session observation; this does not establish artifact availability, rights, consent, or authorize another command.</p>}
         <section aria-labelledby="existing-upload-recovery-title">
           <h4 id="existing-upload-recovery-title">Recover an interrupted upload</h4>
           <p>After reopening this page, enter the existing upload ID and reselect the same file. The file and ID stay in page memory only. Inspection is read-only; a separate confirmation is required before any remaining bytes are sent.</p>

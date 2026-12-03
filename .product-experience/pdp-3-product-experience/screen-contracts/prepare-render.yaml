@@ -27,7 +27,8 @@ operationRefs:
   - media.operation.action.validate-exact-snapshot
   - media.operation.action.review-estimates-and-rights-effects
   - media.operation.action.submit-render
-requirementRefs: []
+requirementRefs:
+  - MEDIA-REQ-CAP-JOB
 requirementBindingStatus: no-direct-action-capability-requirement-crosswalk
 stateRefs: []
 entry:
@@ -206,8 +207,10 @@ actionConsequences:
       - media.editor
     runtimeAdmission: NOT_ADMITTED
   - actionId: media.action.submit-render
-    capabilityRefs: []
-    requirementRefs: []
+    capabilityRefs:
+      - media.job.submit
+    requirementRefs:
+      - MEDIA-REQ-CAP-JOB
     referenceBindingStatus: EXACT_ACTION_REGISTRY_TYPED_DEFINITION;
       PROPOSAL_AND_REVIEW_STATUS_PRESERVED
     operationRef: media.operation.action.submit-render
@@ -283,7 +286,7 @@ fieldBindingStatus:
   domainObjectRefs: Exact P1 owner-action/operation and linked journey-step object
     refs; runtime NOT_ADMITTED
   operationRefs: Exact action registry and journey-step operation refs; runtime NOT_ADMITTED
-  requirementRefs: no-direct-action-capability-requirement-crosswalk
+  requirementRefs: action-capability-crosswalk-recorded; semantic-review-pending
   stateRefs: no-PDP1-state-references-declared
   entry: Exact action-registry guards; runtime NOT_ADMITTED
   exit: Exact action-registry effects/finality/recovery; runtime NOT_ADMITTED

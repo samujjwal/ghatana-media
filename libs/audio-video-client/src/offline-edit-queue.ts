@@ -601,6 +601,25 @@ export class OfflineEditQueue {
     }
   }
 
+  /** Explicit no-effect reconciliation can re-arm the exact same edit without deleting its durable fence. */
+  public async rearmUnknown<T>(edit: OfflineEdit<T>, confirmedNotApplied: boolean): Promise<void> {
+    if (!confirmedNotApplied) throw new Error("OUTCOME_UNKNOWN requires authoritative no-effect reconciliation.");
+    const stableEdit = snapshotEdit(edit);
+    const expectedPayload = encoder.encode(serializeJsonPayload(stableEdit.payload, this.maximumPayloadBytes));
+    const compareAndSet = this.options.store.compareAndSet;
+    if (!compareAndSet) throw new OfflineEditQueueError("STORE_CAS_UNAVAILABLE");
+    const previous = (await this.listScoped(stableEdit)).find((record) => record.editId === stableEdit.editId);
+    if (previous?.envelopeVersion !== 2 || previous.state !== "OUTCOME_UNKNOWN"
+      || previous.idempotencyKey !== stableEdit.idempotencyKey || previous.expectedVersion !== stableEdit.expectedVersion
+      || !equalBytes(await this.decryptPayloadBytes(previous), expectedPayload)) {
+      throw new OfflineEditQueueError("REVIEW_REQUIRED");
+    }
+    const replacement = await this.encrypt(stableEdit, expectedPayload, "PENDING");
+    if (!await compareAndSet.call(this.options.store, previous, replacement)) {
+      throw new OfflineEditQueueError("STORE_RECORD_CHANGED");
+    }
+  }
+
   /** Remove only after an authoritative reconciliation proves no effect occurred. */
   public async discardUnknown(scope: OfflineEditScope, editId: string, confirmedNotApplied: boolean): Promise<void> {
     const stableScope = snapshotScope(scope);

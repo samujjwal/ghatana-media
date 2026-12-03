@@ -125,26 +125,38 @@ try {
     if (message.type() === "error" && !/Failed to load resource/u.test(message.text())) consoleErrors.push(message.text());
   });
   page.on("request", (request) => {
-    const path = new URL(request.url()).pathname;
-    if (path.startsWith("/dev/v1/") || path.startsWith("/api/v1/artifacts")) apiRequests.push({ method: request.method(), path, headers: request.headers() });
-    const match = /\/chunks\/(\d+)$/u.exec(path);
-    if (request.method() === "PUT" && match) chunkPuts.push({ index: Number(match[1]), sha: request.headers()["x-chunk-sha256"], status: null });
+    const url = new URL(request.url());
+    const path = url.pathname;
+    if (path.startsWith("/dev/v1/") || path.startsWith("/api/v1/artifacts")) {
+      apiRequests.push({ method: request.method(), path, versionId: url.searchParams.get("versionId"), headers: request.headers() });
+    }
+    const match = /\/uploads\/([^/]+)\/chunks\/(\d+)$/u.exec(path);
+    if (request.method() === "PUT" && match) chunkPuts.push({ uploadId: match[1], index: Number(match[2]), sha: request.headers()["x-chunk-sha256"], status: null });
   });
   page.on("requestfinished", async (request) => {
-    const match = /\/chunks\/(\d+)$/u.exec(new URL(request.url()).pathname);
+    const match = /\/uploads\/([^/]+)\/chunks\/(\d+)$/u.exec(new URL(request.url()).pathname);
     if (request.method() !== "PUT" || !match) return;
     const response = await request.response();
-    const entry = [...chunkPuts].reverse().find((put) => put.index === Number(match[1]) && put.status === null);
+    const entry = [...chunkPuts].reverse().find((put) => put.uploadId === match[1] && put.index === Number(match[2]) && put.status === null);
     if (entry && response) entry.status = response.status();
   });
   page.on("requestfailed", (request) => {
-    const match = /\/chunks\/(\d+)$/u.exec(new URL(request.url()).pathname);
+    const match = /\/uploads\/([^/]+)\/chunks\/(\d+)$/u.exec(new URL(request.url()).pathname);
     if (request.method() !== "PUT" || !match) return;
-    const entry = [...chunkPuts].reverse().find((put) => put.index === Number(match[1]) && put.status === null);
+    const entry = [...chunkPuts].reverse().find((put) => put.uploadId === match[1] && put.index === Number(match[2]) && put.status === null);
     if (entry) entry.status = "FAILED";
   });
   const text = (selector) => page.locator(selector).textContent();
   const progressValue = () => page.locator("#progress").evaluate((element) => element.value);
+  const waitForCompletedUpload = async (timeout) => {
+    await page.waitForFunction(() => {
+      const progressText = document.getElementById("progress-text")?.textContent;
+      return progressText === "Upload complete." || progressText?.includes("intake version is unconfirmed")
+        || Boolean(document.getElementById("upload-error")?.textContent?.trim());
+    }, null, { timeout });
+    assert.equal(await text("#progress-text"), "Upload complete.",
+      `upload error: ${await text("#upload-error")}; intake: ${await text("#register-status")}`);
+  };
 
   // 1. Connect (token in memory only) and read the host's own policy.
   await page.goto(`${baseUrl}/dev-resumable-upload.html`, { waitUntil: "networkidle" });
@@ -180,10 +192,20 @@ try {
   const valueAtLoss = await progressValue();
   assert.ok(valueAtLoss > pausedValue && valueAtLoss < size1, `connection lost partway: ${valueAtLoss} of ${size1}`);
   assert.equal(await page.locator("#progress-text").getAttribute("aria-live"), "polite");
-  await page.waitForFunction(() => document.getElementById("progress-text")?.textContent === "Upload complete.", null, { timeout: 240_000 });
+  await waitForCompletedUpload(240_000);
   assert.equal(await progressValue(), size1);
 
   // 4. Chunk accounting: every chunk was acknowledged once; at most the one in-flight at the kill was re-sent.
+  const uploadId = chunkPuts[0]?.uploadId;
+  assert.ok(uploadId && chunkPuts.every((put) => put.uploadId === uploadId),
+    "the original upload session is used for all resumed chunks");
+  assert.equal(apiRequests.filter((entry) => entry.method === "POST"
+    && entry.path === `/dev/v1/artifacts/uploads/${uploadId}/completion`).length, 1);
+  assert.ok(!apiRequests.some((entry) => entry.path === `/api/v1/artifacts/uploads/${uploadId}/complete`),
+    "the exact owner projection is the only completion command");
+  assert.equal(apiRequests.filter((entry) => entry.method === "GET" && entry.versionId
+    && /\/artifacts\/[^/]+\/metadata$/u.test(entry.path)).length, 1,
+    "the browser confirms metadata for the exact artifact version before registration");
   const acknowledged = chunkPuts.filter((put) => put.status === 200).map((put) => put.index);
   assert.deepEqual([...acknowledged].sort((a, b) => a - b), Array.from({ length: totalChunks1 }, (_, i) => i),
     `each chunk acknowledged exactly once: ${JSON.stringify(chunkPuts)}`);
@@ -215,14 +237,14 @@ try {
   await page.getByLabel("Media file (audio or video)").setInputFiles(fileV2);
   await page.getByLabel("Pause between chunks (milliseconds, for slow links)").fill("0");
   await page.getByRole("button", { name: "Start upload", exact: true }).click();
-  await page.waitForFunction(() => document.getElementById("progress-text")?.textContent === "Upload complete.", null, { timeout: 120_000 });
+  await waitForCompletedUpload(120_000);
   await page.waitForFunction(() => document.querySelectorAll("#versions-body tr").length === 2, null, { timeout: 30_000 });
   table = await rows();
   assert.equal(table[1][0], "v2");
-  assert.equal(table[1][1], `${sha1.slice(0, 12)}…`, "parent is version 1");
+  assert.match(table[1][1], /…$/u, "the second version has an opaque parent reference");
   assert.ok(table[1][2].startsWith(sha2.slice(0, 16)));
   assert.ok(table[1][6].startsWith("Not usable"), "version 2 does not inherit version 1's statement");
-  assert.ok(table[0][6].startsWith("Usable") || true);
+  assert.ok(table[0][6].startsWith("Usable"), table[0][6]);
   assert.match(await text("#register-status"), /Registered as version 2/u);
 
   // 8. Uploading the first file again dedupes onto version 1 (no new version).
@@ -253,7 +275,7 @@ try {
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");
   process.stdout.write(`${JSON.stringify({
-    event: "uploaded", pausedAtBytes: pausedValue, lostAtBytes: valueAtLoss, size: size1, totalChunks: totalChunks1,
+    event: "uploaded", uploadId, pausedAtBytes: pausedValue, lostAtBytes: valueAtLoss, size: size1, totalChunks: totalChunks1,
     chunkPutCount: chunkPuts.length, unconfirmedChunks: unconfirmed.map((put) => put.index), sha1, sha2,
   })}\n`);
 } finally {

@@ -86,7 +86,7 @@ class MediaRuntimeCanonicalStreamFramePortTest {
                 assertThat(event.eventType()).isEqualTo("media.stream.opened");
                 assertThat(event.eventVersion()).isEqualTo("1.0.0");
                 assertThat(event.tenantId()).isEqualTo("tenant-a");
-                assertThat(event.principalRef()).isEmpty();
+                assertThat(event.principalRef()).isEqualTo(registration.session().principalId());
                 assertThat(event.correlationId()).isEqualTo("correlation-open-intent");
                 assertThat(event.aggregateType()).isEqualTo("stream-session");
                 assertThat(event.aggregateId()).isEqualTo(registration.session().sessionId());
@@ -98,7 +98,7 @@ class MediaRuntimeCanonicalStreamFramePortTest {
                         "streamState", "OPEN"));
                 assertThat(event.toPayload()).containsEntry("eventVersion", "1.0.0")
                         .containsEntry("dataClassification", "RESTRICTED")
-                        .doesNotContainKey("principalRef");
+                        .containsEntry("principalRef", registration.session().principalId());
             });
             assertThat(runtime.closeStream(
                     "tenant-a", registration.session().sessionId(), registration.connectionToken()).state())
@@ -418,6 +418,53 @@ class MediaRuntimeCanonicalStreamFramePortTest {
             assertThat(port.offer(binding, frame(0)).disposition())
                     .isEqualTo(CanonicalStreamFramePort.Disposition.NOT_ADMITTED);
             assertThat(provider.calls()).isEqualTo(1);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void unconfirmedFrameReservationNeverDispatchesProvider() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-audio-stream-reservation-");
+        var provider = new LocalStreamingProvider();
+        var backingStore = new LocalMediaRuntimeSupport.StreamStore();
+        MediaStreamSessionStore streamStore = (MediaStreamSessionStore) Proxy.newProxyInstance(
+                MediaStreamSessionStore.class.getClassLoader(),
+                new Class<?>[] {MediaStreamSessionStore.class},
+                (proxy, method, arguments) -> {
+                    try {
+                        Object result = method.invoke(backingStore, arguments);
+                        return method.getName().equals("beginFrame") ? arguments[0] : result;
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 1, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                streamStore,
+                null,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()),
+                List.of(provider));
+
+        try {
+            var registration = runtime.openStream(request(provider, "correlation-readback"));
+            runtime.connectStream("tenant-a", registration.session().sessionId(), registration.connectionToken());
+            var port = runtime.audioStreamFramePort(
+                    "tenant-a", "principal-a", registration.session().sessionId(), registration.connectionToken());
+            var binding = port.currentBinding(
+                    "tenant-a", registration.session().sessionId(), "principal-a").orElseThrow();
+
+            assertThat(port.offer(binding, frame(0)).disposition())
+                    .isEqualTo(CanonicalStreamFramePort.Disposition.OUTCOME_UNKNOWN);
+            assertThat(port.offer(binding, frame(0)).disposition())
+                    .isEqualTo(CanonicalStreamFramePort.Disposition.NOT_ADMITTED);
+            assertThat(provider.calls()).isZero();
+            var persisted = runtime.stream("tenant-a", "principal-a", registration.session().sessionId()).orElseThrow();
+            assertThat(persisted.lastSequence()).isEqualTo(-1L);
+            assertThat(persisted.inFlightSequence()).isEqualTo(0L);
         } finally {
             runtime.close();
         }

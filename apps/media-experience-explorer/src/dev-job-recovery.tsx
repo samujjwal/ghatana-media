@@ -1,6 +1,6 @@
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MediaCanonicalClient } from "@audio-video/client/canonical-operations";
+import { MediaCanonicalClient, type CanonicalProcessingJob } from "@audio-video/client/canonical-operations";
 import { JobRecoveryScreen } from "@audio-video/ui/screens";
 import type { MediaTaskScreenProps } from "@audio-video/ui/screens";
 
@@ -66,10 +66,11 @@ const watchStatus = byId<HTMLParagraphElement>("watch-status");
 const watchDetail = byId<HTMLElement>("watch-detail");
 const observations = byId<HTMLOListElement>("observations");
 const WATCH_INTERVAL_MS = 1000;
+const WATCH_READ_TIMEOUT_MS = 5000;
 let watchTimer: number | null = null;
 let watchAbort: AbortController | null = null;
 let lastObserved: string | null = null;
-let lastStatus: { status: string; version: number } | null = null;
+let lastStatus: CanonicalProcessingJob | null = null;
 let hostDown = false;
 const setWatchStatus = (state: string, text: string): void => { watchStatus.dataset.state = state; watchStatus.textContent = text; };
 const addObservation = (text: string): void => {
@@ -100,6 +101,22 @@ const stopWatching = (): void => {
   watchToggle.textContent = "Start watching";
   setWatchStatus("idle", "Not watching.");
 };
+const exactSnapshot = (value: unknown): string => JSON.stringify(value, (_key, child: unknown) =>
+  child !== null && typeof child === "object" && !Array.isArray(child)
+    ? Object.fromEntries(Object.entries(child).sort(([left], [right]) => left < right ? -1 : left === right ? 0 : 1))
+    : child);
+const continuesJob = (job: CanonicalProcessingJob, prior: CanonicalProcessingJob): boolean =>
+  job.jobId === prior.jobId && job.requestId === prior.requestId && job.requestFingerprint === prior.requestFingerprint
+  && job.tenantId === prior.tenantId && job.principalId === prior.principalId
+  && job.artifactId === prior.artifactId && job.expectedArtifactVersion === prior.expectedArtifactVersion
+  && job.jobType === prior.jobType && job.createdAt === prior.createdAt && job.version >= prior.version
+  && (job.version > prior.version || exactSnapshot(job) === exactSnapshot(prior));
+const stopWithUnknown = (state: "unknown" | "denied", message: string): void => {
+  stopWatching();
+  watchDetail.replaceChildren();
+  watchDetail.hidden = true;
+  setWatchStatus(state, message);
+};
 const pollOnce = async (): Promise<void> => {
   const current = client;
   const jobId = renderedJobId;
@@ -107,26 +124,42 @@ const pollOnce = async (): Promise<void> => {
   const controller = new AbortController();
   watchAbort = controller;
   try {
-    const job = await current.getJob(jobId, controller.signal);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(WATCH_READ_TIMEOUT_MS)]);
+    const job = await current.getJob(jobId, signal);
     if (controller.signal.aborted) return;
+    if (lastStatus && !continuesJob(job, lastStatus)) {
+      stopWithUnknown("unknown", "Canonical job readback changed identity or returned inconsistent progress. Watching stopped.");
+      return;
+    }
     const key = `${job.status}@${job.version}`;
     if (hostDown) { addObservation("Local host reachable again."); hostDown = false; }
     if (key !== lastObserved) {
       lastObserved = key;
-      lastStatus = { status: job.status, version: job.version };
+      lastStatus = job;
       addObservation(`${job.status} (version ${job.version})${job.failureCode ? ` ${job.failureCode}` : ""}`);
     }
     showDetail(job);
-    const terminal = job.status === "COMPLETED" || job.status === "FAILED" || job.status === "CANCELLED" || job.status === "OUTCOME_UNKNOWN";
+    if (job.status === "OUTCOME_UNKNOWN") {
+      stopWatching();
+      setWatchStatus("unknown", `OUTCOME_UNKNOWN (version ${job.version}). Start watching again to read the same job.`);
+      return;
+    }
+    const terminal = job.status === "COMPLETED" || job.status === "FAILED" || job.status === "CANCELLED";
     setWatchStatus(terminal ? "final" : "live", terminal
       ? `Final state observed: ${job.status} (version ${job.version}).`
       : `Job is ${job.status} (version ${job.version}).`);
-    if (terminal) { watchTimer = null; watchToggle.textContent = "Start watching"; return; }
+    if (terminal) { watchTimer = null; watchAbort = null; watchToggle.textContent = "Start watching"; return; }
   } catch (error) {
     if (controller.signal.aborted) return;
     const statusCode = error && typeof error === "object" && "statusCode" in error ? (error as { statusCode?: unknown }).statusCode : undefined;
-    if (statusCode === 401 || statusCode === 403) { setWatchStatus("denied", "Job read was denied. Watching stopped."); stopWatching(); setWatchStatus("denied", "Job read was denied. Watching stopped."); return; }
-    if (statusCode === 404) { setWatchStatus("unknown", "Canonical job status is unknown. Watching stopped."); stopWatching(); setWatchStatus("unknown", "Canonical job status is unknown. Watching stopped."); return; }
+    if (statusCode === 401 || statusCode === 403) {
+      stopWithUnknown("denied", "Job read was denied. Watching stopped.");
+      return;
+    }
+    if (statusCode === 404) {
+      stopWithUnknown("unknown", "Canonical job status is unknown. Watching stopped.");
+      return;
+    }
     if (!hostDown) { hostDown = true; addObservation("Local host unreachable or restarting."); }
     setWatchStatus("host-unavailable", `Local host is unavailable. Last observed state: ${lastStatus ? `${lastStatus.status} (version ${lastStatus.version})` : "none"}. Still watching.`);
   }

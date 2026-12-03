@@ -12,6 +12,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSpec;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptObservation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SttSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
 import org.junit.jupiter.api.Test;
@@ -82,7 +83,7 @@ class PostgresqlMediaTerminalOutputManifestTest {
         var migrated = Flyway.configure().dataSource(dataSource)
                 .locations(MediaRuntimeMigrations.locations(MediaRuntimeMigrations.H2))
                 .validateMigrationNaming(true).load().migrate();
-        assertThat(migrated.migrationsExecuted).isEqualTo(55);
+        assertThat(migrated.migrationsExecuted).isEqualTo(59);
         try (Connection connection = dataSource.getConnection();
              PreparedStatement attemptColumn = connection.prepareStatement(
                      "SELECT outputs_recorded FROM media_processing_attempts WHERE 1=0");
@@ -773,6 +774,88 @@ class PostgresqlMediaTerminalOutputManifestTest {
 
             assertFinalizationWasRejectedWithoutWrites(store, fixture);
         }
+    }
+
+    @Test
+    void persistsExactTranscodeAcceptanceAndRejectsLegacyOrChangedReplay() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = bucket("typed-transcode", suffix);
+        createBucket(bucket);
+        try (AutoCloseable ignored = MediaAwsPostgresqlRuntimeState.installForTesting(environment(bucket));
+             PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
+            String artifactId = "source-" + suffix;
+            String tenant = "tenant-" + suffix;
+            String principal = "principal-" + suffix;
+            String requestId = "request-" + suffix;
+            String sourceSha = sha256("source:" + suffix);
+            String sourceVersion = insertArtifact(tenant, principal, artifactId, sourceSha, bucket);
+            Instant at = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            ProcessingJob accepted = typedTranscodeJob("job-" + suffix, requestId, tenant, principal, artifactId, sourceSha, at);
+            var retained = transcodeSnapshot(accepted, sourceVersion, "destination@v1");
+
+            assertThatThrownBy(() -> store.create(accepted, FINGERPRINT))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> store.createTranscodeJob(accepted, FINGERPRINT,
+                    transcodeSnapshot(accepted, "different-source-version", "destination@v1"), acceptedEventFor(accepted)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("exact owned source version");
+            assertThat(store.findByRequest(tenant, requestId)).isEmpty();
+
+            assertThat(store.createTranscodeJob(accepted, FINGERPRINT, retained, acceptedEventFor(accepted))).isEqualTo(accepted);
+            ProcessingJob retry = typedTranscodeJob("replay-" + suffix, requestId, tenant, principal, artifactId, sourceSha, at);
+            assertThat(store.createTranscodeJob(retry, FINGERPRINT,
+                    transcodeSnapshot(retry, sourceVersion, "destination@v1"), acceptedEventFor(retry))).isEqualTo(accepted);
+            assertThatThrownBy(() -> store.createTranscodeJob(retry, FINGERPRINT,
+                    transcodeSnapshot(retry, sourceVersion, "destination@v2"), acceptedEventFor(retry)))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("different transcode submission snapshot");
+
+            ProcessingJob legacy = new ProcessingJob("legacy-" + suffix, requestId, tenant, principal,
+                    artifactId, JobType.TRANSCODE, "provider-local", JobStatus.ACCEPTED, at, null, null, Map.of(), "",
+                    1, "sha256:" + sourceSha, accepted.requestFingerprint());
+            assertThatThrownBy(() -> store.create(legacy, FINGERPRINT))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("different submission");
+            assertThat(store.findTranscodeSubmissionSnapshot("foreign-tenant", accepted.jobId())).isEmpty();
+            try (PostgresqlMediaJobStore restarted = new PostgresqlMediaJobStore()) {
+                assertThat(restarted.findTranscodeSubmissionSnapshot(tenant, accepted.jobId())).contains(retained);
+                assertThat(restarted.findTranscodeSubmissionSnapshot(tenant, retry.jobId())).isEmpty();
+            }
+            try (Connection connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 PreparedStatement query = connection.prepareStatement(
+                         "SELECT COUNT(*) FROM media_processing_lifecycle_outbox WHERE tenant_id=? AND event_type='media.job.accepted'")) {
+                query.setString(1, tenant);
+                try (ResultSet row = query.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getLong(1)).isEqualTo(1);
+                }
+            }
+        }
+    }
+
+    private static ProcessingJob typedTranscodeJob(String jobId, String requestId, String tenant, String principal,
+            String artifactId, String sourceSha, Instant at) {
+        return new ProcessingJob(jobId, requestId, tenant, principal, artifactId, JobType.TRANSCODE, "provider-local",
+                JobStatus.ACCEPTED, at, null, null, Map.of(), "", 1, "sha256:" + sourceSha, "sha256:" + FINGERPRINT,
+                MediaTranscodeSubmissionSnapshot.OPERATION_REF, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+    }
+
+    private static MediaTranscodeSubmissionSnapshot transcodeSnapshot(ProcessingJob job, String sourceVersion, String destination) {
+        var source = new MediaArtifactVersionReference(job.artifactId(), sourceVersion);
+        return new MediaTranscodeSubmissionSnapshot(MediaTranscodeSubmissionSnapshot.SCHEMA_VERSION,
+                job.tenantId(), job.principalId(), job.jobId(), job.requestId(),
+                MediaTranscodeSubmissionSnapshot.OPERATION_REF, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
+                "sha256:" + PROVENANCE, MediaTranscodeSubmissionSnapshot.CAPABILITY_REF, "profile", "v1", "profile@v1",
+                "delivery", "purpose@v1", job.requestFingerprint(),
+                new MediaTranscodeSubmissionSnapshot.Inputs("accepted-media-artifact", source, source.canonicalRef(),
+                        "delivery-profile", "v1", destination, "delivery-profile@v1", List.of(source.canonicalRef())));
+    }
+
+    private static MediaLifecycleEvent acceptedEventFor(ProcessingJob job) {
+        return new MediaLifecycleEvent("media:media.job.accepted:" + job.jobId() + ":" + job.version(),
+                "media.job.accepted", job.tenantId(), job.principalId(), "correlation-" + job.jobId(),
+                job.requestId(), "processing-job", job.jobId(), job.version(), "INTERNAL", job.createdAt(),
+                Map.of("jobId", job.jobId(), "operationRef", "media.operation-slice.submit-job", "admissionState", "ACCEPTED"));
     }
 
     @Test

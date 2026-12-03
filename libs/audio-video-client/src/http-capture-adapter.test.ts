@@ -198,6 +198,23 @@ describe("HttpApiCaptureAdapter", () => {
     });
   }, 15_000);
 
+  it("times out endpoint resolution and sends no request after a late result", async () => {
+    let resolveEndpoint!: (endpoint: string) => void;
+    const endpoint = new Promise<string>((resolve) => { resolveEndpoint = resolve; });
+    const fetchImpl = vi.fn<typeof fetch>();
+    const adapter = new HttpApiCaptureAdapter({
+      resolveEndpoint: () => endpoint,
+      fetchImpl,
+      timeoutMillis: 10,
+    });
+
+    await expect(captureWithAdmission(admitted, adapter, request))
+      .rejects.toMatchObject({ reason: "ADAPTER_REJECTED" });
+    resolveEndpoint("http://127.0.0.1:8093/capture");
+    await Promise.resolve();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("rejects plain-HTTP non-loopback endpoints before any request", async () => {
     let fetchCalls = 0;
     const adapter = new HttpApiCaptureAdapter({

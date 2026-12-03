@@ -90,6 +90,7 @@ class MediaAwsPostgresqlRuntimeStateTest {
                     assertThat(jobs.ready()).isTrue();
                     assertThat(streams.ready()).isTrue();
 
+                    verifiesExactLineageVersions(environment.get("MEDIA_POSTGRES_JDBC_URL"));
                     verifiesFailedAppendRemovesUnownedChunk(environment, admin, bucket, artifacts);
 
                     byte[] content = new byte[5 * 1024 * 1024 + 257];
@@ -1131,6 +1132,47 @@ class MediaAwsPostgresqlRuntimeStateTest {
         assertThat(admin.headObject(HeadObjectRequest.builder()
                 .bucket(bucket).key(chunkObjectKey).build()).contentLength()).isEqualTo((long) chunk.length);
         assertThat(artifacts.upload(upload.tenantId(), upload.uploadId())).isPresent();
+    }
+
+    private static void verifiesExactLineageVersions(String jdbcUrl) throws Exception {
+        String tenant = "tenant-version-ledger";
+        String principal = "principal-version-ledger";
+        String lineage = "artifact-history";
+        String digest = "1".repeat(64);
+        String legacy = "sha256:" + digest;
+        String first = "av1_" + "a".repeat(124);
+        String second = "av1_" + "b".repeat(124);
+        try (var connection = DriverManager.getConnection(jdbcUrl);
+             var insert = connection.prepareStatement("""
+                     INSERT INTO media_dev_artifact_versions (tenant_id, principal_id, lineage_id, version_number,
+                         artifact_id, artifact_version_id, content_sha256, size_bytes, probe_json, created_at)
+                     VALUES (?, ?, ?, 1, 'legacy-artifact', ?, ?, 1, '{}', CURRENT_TIMESTAMP)
+                     """)) {
+            insert.setString(1, tenant);
+            insert.setString(2, principal);
+            insert.setString(3, lineage);
+            insert.setString(4, legacy);
+            insert.setString(5, digest);
+            insert.executeUpdate();
+        }
+
+        try (var ledger = new PostgresqlMediaArtifactVersionLedger()) {
+            var registered = ledger.register(tenant, principal, lineage, "artifact-a", first, digest, 1, "{}");
+            assertThat(registered.version().parentArtifactVersionId()).isEqualTo(legacy);
+            assertThat(registered.deduplicated()).isFalse();
+            assertThat(ledger.register(tenant, principal, lineage, "artifact-a", first, digest, 1, "{}").deduplicated())
+                    .isTrue();
+            assertThat(ledger.register(tenant, principal, lineage, "artifact-b", second, digest, 1, "{}")
+                    .version().parentArtifactVersionId()).isEqualTo(first);
+            assertThat(ledger.find(tenant, principal, lineage, legacy).orElseThrow().artifactId())
+                    .isEqualTo("legacy-artifact");
+            assertThat(ledger.find(tenant, principal, lineage, first).orElseThrow().artifactId()).isEqualTo("artifact-a");
+            assertThatThrownBy(() -> ledger.register(tenant, principal, lineage, "different", first, digest, 1, "{}"))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("different immutable");
+            assertThatThrownBy(() -> ledger.register(tenant, principal, lineage, "digest-only", legacy, digest, 1, "{}"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThat(ledger.versions(tenant, principal, lineage)).hasSize(3);
+        }
     }
 
     private static void verifiesFailedAppendRemovesUnownedChunk(

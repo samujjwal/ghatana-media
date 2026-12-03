@@ -283,8 +283,8 @@ try {
   assert.ok(playback.advanced > 0.3, `playback must advance, got ${playback.advanced}`);
   assert.equal(playback.trackKind, "captions");
   // The same exact version fetched independently of the page hashes to the registered digest.
-  const independent = await fetch(`${baseUrl}/dev/v1/artifacts/${audioArtifact.artifactId}/content`, {
-    headers: { Authorization: `Bearer ${token}`, "If-Match": audioArtifact.artifactVersionId } });
+  const independent = await fetch(`${baseUrl}/dev/v1/artifacts/${audioArtifact.artifactId}/content?versionId=${encodeURIComponent(audioArtifact.artifactVersionId)}`, {
+    headers: { Authorization: `Bearer ${token}`, "If-Match": `sha256:${audioArtifact.sha256}` } });
   assert.equal(independent.status, 200);
   assert.equal(sha256Of(Buffer.from(await independent.arrayBuffer())), audioArtifact.sha256);
 

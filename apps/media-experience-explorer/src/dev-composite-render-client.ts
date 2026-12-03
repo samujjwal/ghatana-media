@@ -43,10 +43,11 @@ export function createDevCompositeRenderClient(options: {
   return {
     getCapabilities: () => call("GET", "/dev/v1/composite-renders/capabilities", undefined, false),
     readHead: (projectId) => call("GET", `/dev/v1/projects/${segment(projectId)}`, undefined, false),
-    applyEdits: (projectId, timelineId, expectedHeadRevisionId, edits) =>
-      call("POST", `/dev/v1/projects/${segment(projectId)}/timelines/${segment(timelineId)}/edits`, { expectedHeadRevisionId, edits }, true),
+    applyEdits: (projectId, timelineId, expectedHeadRevisionId, edits, requestId) =>
+      call("POST", `/dev/v1/projects/${segment(projectId)}/timelines/${segment(timelineId)}/edits`, { expectedHeadRevisionId, edits, requestId }, true),
     render: (request) => call("POST", "/dev/v1/composite-renders", request, true),
     cancel: (requestId) => call("POST", `/dev/v1/composite-renders/${segment(requestId)}/cancel`, {}, true),
+    reopenRender: (renderId) => call("GET", "/dev/v1/composite-renders/" + segment(renderId), undefined, false),
     readArtifactContent: createDevArtifactContentClient(options),
   };
 }

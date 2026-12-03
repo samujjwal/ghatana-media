@@ -228,6 +228,10 @@ export function InteractiveDemoPlayer({
             onLoadedMetadata={(event) => {
               const media = event.currentTarget;
               if (networkOnlineRef.current !== true || !mediaKey || !isCurrentMedia(media)) return;
+              if (Number.isFinite(media.duration) && media.duration < activeScene.endMs / 1_000) {
+                failPlayback();
+                return;
+              }
               metadataReadyMedia.current = { key: mediaKey, element: media };
               setPositionedMedia(undefined);
               const target = viewState.positionMs / 1_000;

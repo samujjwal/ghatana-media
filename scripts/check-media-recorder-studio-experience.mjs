@@ -322,7 +322,29 @@ export function verifyRecorderStudioExperience({ root=defaultRoot, overrides={} 
        e.pdp2EditorArea!==origin.gui || e.owningProjectMutation!==origin.owningProjectMutation ||
        e.expectedRevisionRequired!==true)
       fail(e.kind+': manual edit identity, editor parity or revision guard drifted');
-    if(!sameIds(Object.keys(e),['kind','pdp2CanonicalIntentRef','pdp2EditorArea','owningProjectMutation','expectedRevisionRequired']))
+    const fields=['kind','pdp2CanonicalIntentRef','pdp2EditorArea','owningProjectMutation','expectedRevisionRequired'];
+    if(e.kind==='title' || e.kind==='credits' || e.kind==='narration') {
+      fields.push('producerBindingRef','producerOutcome');
+      const expectedRef=`.product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml#manualOperationParity/operations/@kind=${e.kind}/producerBindingRef`;
+      const expectedSource=e.kind==='narration'
+        ? '/@id=media.recorder.value.audio-narration.v1/recorderSourceBinding'
+        : '/@id=media.recorder.edit-operation/creditTitleSourceBinding';
+      const pendingOutcome=e.kind==='narration'
+        ? 'pending until an exact registered audio version, current rights and source-time mapping'
+        : 'pending until an exact registered artifact and current rights';
+      if(e.producerBindingRef!==expectedRef ||
+         !origin?.producerBindingRef?.endsWith(expectedSource) ||
+         !e.producerOutcome?.includes(pendingOutcome))
+        fail(e.kind+': producer binding or pending outcome drifted');
+    }
+    if(e.kind==='credits') {
+      fields.push('slatePreparationProfileRef');
+      const profileRef='.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#canonicalOperationProposals/records/@id=media.recorder.operation.scene.compile.v1/creditSlateCandidatePreparation';
+      const projectionRef='.product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml#manualOperationParity/operations/@kind=credits/slatePreparationProfileRef';
+      if(origin?.slatePreparationProfileRef!==profileRef || e.slatePreparationProfileRef!==projectionRef)
+        fail('credits: static slate candidate projection drifted');
+    }
+    if(!sameIds(Object.keys(e),fields))
       fail(e.kind+': duplicated manual semantic authority or runtime status');
   }
   const pages=p3.productionStudioWorkspace?.pages??[];

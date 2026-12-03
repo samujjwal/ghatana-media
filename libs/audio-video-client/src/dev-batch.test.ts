@@ -204,6 +204,36 @@ describe('DEV_ONLY J-24 job submission batch', () => {
     ]);
   });
 
+  it('withholds conflicting or unrelated errors and preserves a request-bound known job', async () => {
+    const items = parsed(validItem('first', 'request-1'), validItem('second', 'request-2'));
+    const denied = failure('FORBIDDEN', 4);
+    const error = JSON.parse(denied.stderr);
+    for (const candidate of [
+      { ...denied, exitCode: 0 },
+      { ...denied, stdout: JSON.stringify(jobResult(items[0]!)) },
+      { ...denied, stderr: JSON.stringify({ ...error, jobId: 'job-other' }) },
+      { ...denied, stderr: JSON.stringify({ ...error, requestId: 'request-2', jobId: 'job-other' }) },
+    ]) {
+      const report = await runBatch(items, { ...runOptions, dispatch: async () => candidate });
+      expect(report.exitCode).toBe(10);
+      expect(report.document.items).toMatchObject([
+        { status: 'OUTCOME_UNKNOWN', error: { code: 'OUTCOME_UNKNOWN' } },
+        { status: 'NOT_RUN' },
+      ]);
+      expect(JSON.stringify(report.document.items)).not.toContain('job-other');
+    }
+
+    const timedOut = await runBatch(items, { ...runOptions, dispatch: async () => ({
+      ...denied, exitCode: 6,
+      stderr: JSON.stringify({ ...error, code: 'JOB_NOT_FINAL', requestId: 'request-1', jobId: 'job-request-1' }),
+    }) });
+    expect(timedOut.exitCode).toBe(10);
+    expect(timedOut.document.items).toMatchObject([
+      { status: 'OUTCOME_UNKNOWN', jobId: 'job-request-1', error: { code: 'JOB_NOT_FINAL' } },
+      { status: 'NOT_RUN' },
+    ]);
+  });
+
   it('marks malformed output, transport failure and process interruption UNKNOWN without new identities', async () => {
     const items = parsed(validItem('first', 'request-1'));
     for (const dispatch of [

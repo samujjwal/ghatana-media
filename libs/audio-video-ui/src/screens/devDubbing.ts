@@ -1,3 +1,4 @@
+import { isOpaqueArtifactVersionId, isOpaqueId } from "./devCaptions";
 /**
  * DEV_ONLY translation and dubbing host boundary (capabilities, translate, revise, dub).
  *
@@ -140,8 +141,10 @@ function parseArtifact(value: unknown): RegisteredArtifact | null {
   const version = str(value.artifactVersionId);
   const sha = str(value.sha256);
   const contentType = str(value.contentType);
-  if (!artifactId || !version || !sha || !contentType || !SHA.test(sha) || version !== `sha256:${sha}`) return null;
-  return { artifactId, artifactVersionId: version, contentType, sizeBytes: finite(value.sizeBytes), sha256: sha };
+  const sizeBytes = finite(value.sizeBytes);
+  if (!artifactId || !isOpaqueId(artifactId) || !version || !isOpaqueArtifactVersionId(version)
+    || !sha || !contentType || !SHA.test(sha) || sizeBytes === null || !Number.isSafeInteger(sizeBytes) || sizeBytes < 1) return null;
+  return { artifactId, artifactVersionId: version, contentType, sizeBytes, sha256: sha };
 }
 
 export function parseTranslationView(response: DevDubbingHostResponse): TranslationView {
@@ -152,7 +155,9 @@ export function parseTranslationView(response: DevDubbingHostResponse): Translat
   const lineage = isRecord(body.translation.lineage) ? body.translation.lineage : null;
   const source = str(body.sourceLanguage);
   const target = str(body.targetLanguage);
-  if (!artifact || !source || !target || body.segments.length === 0) return bad();
+  const translationId = str(body.translationId);
+  if (!artifact || artifact.contentType !== "application/json" || translationId !== artifact.artifactId
+    || body.translation.outputId !== artifact.artifactId || !source || !target || body.segments.length === 0) return bad();
   const segments: DubbingSegment[] = [];
   for (const entry of body.segments) {
     if (!isRecord(entry)) return bad();
@@ -165,7 +170,7 @@ export function parseTranslationView(response: DevDubbingHostResponse): Translat
     segments.push({ segmentId: id, startMillis: start, endMillis: end, sourceText, text });
   }
   return {
-    translationId: str(body.translationId) ?? artifact.artifactId, artifact, kind: lineage ? str(lineage.kind) : null,
+    translationId, artifact, kind: lineage ? str(lineage.kind) : null,
     sourceLanguage: source, targetLanguage: target, segments, replayed: body.replayed === true, note: str(body.note),
   };
 }
@@ -238,7 +243,10 @@ export function parseDubView(response: DevDubbingHostResponse): DubView {
   const timingArtifact = pick("timing");
   const segments = parseDubbingTimingSegments(body.timing.segments);
   const dubId = str(body.dubId);
-  if (!audio || !captions || !timingArtifact || !segments || segments.length === 0 || !dubId) return bad();
+  if (!audio || audio.contentType !== "audio/wav" || !captions || captions.contentType !== "text/vtt"
+    || !timingArtifact || timingArtifact.contentType !== "application/json" || dubId !== timingArtifact.artifactId
+    || new Set([audio.artifactId, captions.artifactId, timingArtifact.artifactId]).size !== 3
+    || !segments || segments.length === 0) return bad();
   const totals = isRecord(body.timing.totals) ? body.timing.totals : {};
   const lip = isRecord(body.timing.lipTiming) ? body.timing.lipTiming : {};
   return {

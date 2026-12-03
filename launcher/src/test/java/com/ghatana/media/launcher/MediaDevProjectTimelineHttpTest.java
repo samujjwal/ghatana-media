@@ -681,6 +681,55 @@ class MediaDevProjectTimelineHttpTest {
     }
 
     @Test
+    void exactEditReceiptIsReadOnlyAndOwnerScoped() throws Exception {
+        Path root = Files.createTempDirectory("media-dev-project-edit-receipt-");
+        MediaRuntime mediaRuntime = runtime(root);
+        MediaDevProjectTimelineRuntime projectRuntime =
+                new MediaDevProjectTimelineRuntime(new InMemoryManagedStore(), true);
+        HttpServer server = server(mediaRuntime, projectRuntime);
+        try {
+            String base = base(server);
+            String projectId = createProject(base, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, "Edit receipt");
+            String initial = projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId();
+            String timelineBase = projectRuntime.createTimeline(TENANT, PRINCIPAL, projectId,
+                    initial, "timeline-main", "create-timeline").revisionId();
+            String editPath = "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits";
+            String receiptPath = editPath + "/receipt";
+            Set<String> readOnly = Set.of("media:project:dev:read");
+            String edit = JSON.writeValueAsString(Map.of("expectedHeadRevisionId", timelineBase,
+                    "requestId", "request-edit", "edits", List.of(Map.of("type", "addScene", "sceneId", "one", "order", 0))));
+            var unknown = send(base, "POST", receiptPath, edit, PRINCIPAL, TENANT, readOnly, true);
+            assertThat(unknown.statusCode()).as(unknown.body()).isEqualTo(200);
+            assertThat(read(unknown.body())).isEqualTo(Map.of(
+                    "scope", "DEV_ONLY", "requestId", "request-edit", "outcome", "OUTCOME_UNKNOWN"));
+            assertThat(projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId()).isEqualTo(timelineBase);
+
+            var committed = send(base, "POST", editPath, edit, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
+            assertThat(committed.statusCode()).as(committed.body()).isEqualTo(201);
+            String successor = (String) object(read(committed.body()).get("revision")).get("revisionId");
+            var receipt = send(base, "POST", receiptPath, edit, PRINCIPAL, TENANT, readOnly, true);
+            assertThat(receipt.statusCode()).as(receipt.body()).isEqualTo(200);
+            assertThat(read(receipt.body())).isEqualTo(Map.of("scope", "DEV_ONLY", "requestId", "request-edit",
+                    "outcome", "APPLIED", "revisionId", successor));
+
+            var conflict = send(base, "POST", receiptPath, edit.replace("\"one\"", "\"two\""),
+                    PRINCIPAL, TENANT, readOnly, true);
+            assertThat(conflict.statusCode()).as(conflict.body()).isEqualTo(200);
+            assertThat(read(conflict.body())).isEqualTo(Map.of(
+                    "scope", "DEV_ONLY", "requestId", "request-edit", "outcome", "IDEMPOTENCY_CONFLICT"));
+            assertThat(send(base, "POST", receiptPath, edit, "other-principal", TENANT, readOnly, true).statusCode())
+                    .isEqualTo(404);
+            assertThat(send(base, "POST", receiptPath, edit, PRINCIPAL, TENANT, Set.of("media:project:dev:write"), true)
+                    .statusCode()).isEqualTo(403);
+            assertThat(projectRuntime.currentRevision(TENANT, PRINCIPAL, projectId).revisionId()).isEqualTo(successor);
+        } finally {
+            server.stop(0);
+            projectRuntime.close();
+            mediaRuntime.close();
+        }
+    }
+
+    @Test
     void devTimelinePersistsCreditRoleOnlyOnOverlayTracks() throws Exception {
         Path root = Files.createTempDirectory("media-dev-project-credit-role-");
         MediaRuntime mediaRuntime = runtime(root);
@@ -721,8 +770,8 @@ class MediaDevProjectTimelineHttpTest {
             List<?> tracks = (List<?>) graph.get("tracks");
             assertThat(object(tracks.get(0))).containsEntry("kind", "OVERLAY")
                     .containsEntry("semanticRole", "CREDIT");
-            assertThat(object(tracks.get(1))).containsEntry("kind", "OVERLAY");
-            assertThat(object(tracks.get(1)).get("semanticRole")).isNull();
+            assertThat(object(tracks.get(1))).containsEntry("kind", "OVERLAY")
+                    .doesNotContainKey("semanticRole");
 
             String editPath = "/dev/v1/projects/" + projectId + "/timelines/timeline-credit/edits";
             HttpResponse<String> unknownRole = send(base, "POST", editPath,

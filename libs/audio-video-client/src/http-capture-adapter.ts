@@ -183,11 +183,28 @@ export class HttpApiCaptureAdapter {
     if (request === null || typeof request !== "object" || request.kind !== this.kind) {
       throw new TypeError("capture request kind does not match this adapter");
     }
+    const controller = new AbortController();
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const expired = new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => {
+          const failure = captureFailure("capture deadline exceeded");
+          controller.abort(failure);
+          reject(failure);
+        }, this.timeoutMillis);
+      });
+      return await Promise.race([expired, this.captureWithinDeadline(request, controller.signal)]);
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  private async captureWithinDeadline(request: CaptureRequest, signal: AbortSignal): Promise<CapturedFrame> {
     const resolved = await this.resolveEndpoint(request);
     let current = this.validateEndpoint(resolved);
-    const signal = AbortSignal.timeout(this.timeoutMillis);
 
     for (let hop = 0; ; hop += 1) {
+      signal.throwIfAborted();
       let response: Response;
       try {
         response = await this.fetchImpl(current, {

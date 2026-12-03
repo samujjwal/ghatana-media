@@ -147,7 +147,7 @@ class MediaDevVisionTrackingLiveIT {
 
             // ---- stale version, foreign principal, malformed/out-of-frame ROI: typed refusals ----
             HttpResponse<String> stale = send(port, tenant, token, "POST", TRACKS, JSON.writeValueAsString(Map.of(
-                    "requestId", "stale-" + run, "artifactId", videoId, "artifactVersionId", "sha256:" + "2".repeat(64))));
+                    "requestId", "stale-" + run, "artifactId", videoId, "artifactVersionId", "av1-stale-tracking-source")));
             assertThat(stale.statusCode()).isEqualTo(404);
             assertThat(stale.body()).contains("SOURCE_VERSION_NOT_FOUND");
             String otherToken = issueDevToken(tenant, "someone-else-" + run);
@@ -217,6 +217,8 @@ class MediaDevVisionTrackingLiveIT {
                     "tasks", List.of("ocr"), "frameIndex", 0, "roi", roi(0, 0, 320, 100))));
             assertThat(roiOcr.statusCode()).as(roiOcr.body()).isEqualTo(422);
             assertThat(roiOcr.body()).contains("DOCUMENT_INTELLIGENCE_NOT_ADMITTED").contains("NOT_ADMITTED");
+            assertThat(countArtifacts(tenant, principal, "application/json"))
+                    .as("refused OCR registers no result").isEqualTo(1);
 
             // ---- real Chromium on the Explorer page, launcher restart, reopen, revocation ----
             Path repoRoot = findMediaRepoRoot();
@@ -232,6 +234,7 @@ class MediaDevVisionTrackingLiveIT {
             Map<String, String> env = builder.environment();
             env.put("MEDIA_DEV_VISION_BROWSER_TOKEN", token);
             env.put("MEDIA_DEV_VISION_BROWSER_VIDEO_ID", videoId);
+            env.put("MEDIA_DEV_VISION_BROWSER_VIDEO_VERSION", version);
             env.put("MEDIA_DEV_VISION_BROWSER_VIDEO_SHA256", sha256(video));
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
             env.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
@@ -243,12 +246,13 @@ class MediaDevVisionTrackingLiveIT {
                 JsonNode created = readBrowserEvent(browser, output, "created", log, 700);
                 System.out.println("J05-BROWSER-CREATED " + created);
                 String browserOutputId = created.path("outputId").asString();
+                assertThat(browserOutputId).isNotBlank().isNotEqualTo(outputId);
                 String browserSha = created.path("outputSha").asString();
                 StoredArtifact browserRow = storedArtifact(POSTGRES, tenant, principal, browserOutputId);
                 assertThat(browserRow.sha256()).isEqualTo(browserSha);
                 assertThat(sha256(s3Bytes(LOCALSTACK, bucket, browserRow))).isEqualTo(browserSha);
-                // The browser used a different request than the HTTP run above: two tracks outputs plus one ROI.
-                assertThat(countArtifacts(tenant, principal, "application/json")).isEqualTo(3);
+                // The browser and the direct HTTP run each register one distinct tracking output.
+                assertThat(countArtifacts(tenant, principal, "application/json")).isEqualTo(2);
 
                 stopLauncher(launcher);
                 launcher = startLauncher(classpath, environment, log);
@@ -271,7 +275,7 @@ class MediaDevVisionTrackingLiveIT {
                 assertThat(browser.waitFor(120, TimeUnit.SECONDS)).isTrue();
                 assertThat(browser.exitValue()).as("live browser script must pass; see " + log).isZero();
                 assertThat(countArtifacts(tenant, principal, "application/json"))
-                        .as("the denied request registered nothing").isEqualTo(3);
+                        .as("the denied request registered nothing").isEqualTo(2);
             }
             browser = null;
 
@@ -290,6 +294,7 @@ class MediaDevVisionTrackingLiveIT {
             attest(port, tenant, token, videoId, version, "second");
             Map<String, Object> killBody = Map.of("requestId", "kill-" + run, "artifactId", videoId,
                     "artifactVersionId", version, "maxFrames", 30);
+            int jsonBefore = countArtifacts(tenant, principal, "application/json");
             final String killToken = token;
             final int killPort = port;
             final String killTenant = tenant;
@@ -309,11 +314,14 @@ class MediaDevVisionTrackingLiveIT {
             System.out.println("J05-IT-KILL " + unknown.statusCode() + " " + unknown.body());
             assertThat(unknown.statusCode()).as(unknown.body()).isEqualTo(503);
             assertThat(unknown.body()).contains("VISION_OUTCOME_UNKNOWN").contains("\"outcome\":\"UNKNOWN\"");
-            int jsonBefore = countArtifacts(tenant, principal, "application/json");
-            assertThat(jsonBefore).as("nothing was registered by the killed run").isEqualTo(3);
+            assertThat(countArtifacts(tenant, principal, "application/json"))
+                    .as("nothing was registered by the killed run").isEqualTo(jsonBefore);
             HttpResponse<String> stillDown = send(port, tenant, token, "POST", TRACKS, JSON.writeValueAsString(killBody));
             assertThat(stillDown.statusCode()).isEqualTo(503);
-            assertThat(stillDown.body()).contains("VISION_OUTCOME_UNKNOWN");
+            assertThat(stillDown.body()).contains("LOCAL_VISION_UNAVAILABLE")
+                    .contains("\"outcome\":\"UNAVAILABLE\"").contains("\"fallback\":\"NONE\"");
+            assertThat(countArtifacts(tenant, principal, "application/json"))
+                    .as("retry while the sidecar is absent registered nothing").isEqualTo(jsonBefore);
 
             sidecar = startSidecar(python, script, models, home, sidecarPort, sidecarToken, digestCache);
             awaitSidecar(sidecar, sidecarPort, sidecarToken);
@@ -323,7 +331,7 @@ class MediaDevVisionTrackingLiveIT {
             assertThat(again.path("replayed").asBoolean()).isTrue();
             assertThat(again.path("outputId").asString()).isEqualTo(retried.path("outputId").asString());
             assertThat(countArtifacts(tenant, principal, "application/json"))
-                    .as("exactly one new output from the unknown-then-retried request").isEqualTo(4);
+                    .as("exactly one new output from the unknown-then-retried request").isEqualTo(jsonBefore + 1);
             passed = true;
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);

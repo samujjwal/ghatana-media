@@ -142,6 +142,14 @@ tasks.test {
     useJUnitPlatform()
     inputs.property("mediaDevRenderFfmpeg", providers.environmentVariable("MEDIA_DEV_RENDER_FFMPEG").orElse(""))
     inputs.property("mediaDevRenderFfprobe", providers.environmentVariable("MEDIA_DEV_RENDER_FFPROBE").orElse(""))
+    val streamInspectionSdk = providers.environmentVariable("MEDIA_DEV_STREAM_INSPECTION_SDK").orElse("")
+    inputs.property("mediaDevStreamInspectionSdk", streamInspectionSdk)
+    inputs.files(streamInspectionSdk.map { path ->
+        if (path.isBlank()) emptyList() else {
+            val module = file(path)
+            listOf(module, module.resolveSibling("http-core.js"), module.resolveSibling("operations.js"))
+        }
+    }).withPropertyName("mediaDevStreamInspectionSdkFiles")
     doFirst {
         systemProperty("media.child.classpath", sourceSets.test.get().runtimeClasspath.asPath)
     }

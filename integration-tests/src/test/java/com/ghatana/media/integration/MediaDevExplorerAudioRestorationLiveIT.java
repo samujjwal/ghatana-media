@@ -36,7 +36,7 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
  * with real Kokoro clean speech, known degradations, real FFmpeg restoration and a real Whisper transcript diff. The
  * browser checks the host's numbers on screen, plays verified source and restored clips through one player that switches
  * at the same position (mouse, then keyboard only), and checks focus, labels and the phone layout. The Java side then
- * re-derives the measured improvement from independently decoded bytes and proves the source is byte-identical. The
+ * re-derives the improvement and restarts the launcher to verify the exact stored artifacts and receipts. The
  * principal and statements are clearly synthetic TEST identities.
  */
 @Testcontainers(disabledWithoutDocker = true)
@@ -94,11 +94,14 @@ class MediaDevExplorerAudioRestorationLiveIT {
                     Map.of("requestId", "j07-ui-clean-" + run, "text", TEXT, "voice", "am_michael", "locale", "en"), 201);
             String cleanId = synthesized.path("artifact").path("artifactId").asString();
             String cleanVersion = synthesized.path("artifact").path("artifactVersionId").asString();
-            byte[] cleanBytes = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, cleanId));
+            var cleanArtifact = storedArtifact(POSTGRES, tenant, principal, cleanId);
+            assertThat(cleanArtifact.versionId()).isEqualTo(cleanVersion);
+            byte[] cleanBytes = s3Bytes(LOCALSTACK, bucket, cleanArtifact);
             Wav clean = decodeWithFfmpeg(cleanBytes);
             byte[] degradedBytes = wav(clean.sampleRate(), degrade(clean.samples(), clean.sampleRate(), 12.0, 330.0, 0.6, 20261114L));
             String sourceId = upload(port, tenant, principal, token, "j07-ui-degraded-" + run, "degraded.wav", "audio/wav", degradedBytes);
-            String sourceVersion = storedArtifact(POSTGRES, tenant, principal, sourceId).versionId();
+            var sourceArtifact = storedArtifact(POSTGRES, tenant, principal, sourceId);
+            String sourceVersion = sourceArtifact.versionId();
             for (String[] target : new String[][] {{sourceId, sourceVersion}, {cleanId, cleanVersion}}) {
                 post(port, tenant, token, "/dev/v1/rights/attestations", Map.of("artifactId", target[0], "artifactVersionId", target[1],
                         "statementKind", "MEDIA_RIGHTS", "scopes", List.of("PROCESSING"),
@@ -144,8 +147,11 @@ class MediaDevExplorerAudioRestorationLiveIT {
 
             // Independently re-derive the improvement from the registered bytes; the source is unchanged.
             String restoredId = event.path("restored").path("artifactId").asString();
-            byte[] restoredBytes = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, restoredId));
-            assertThat(sha256(restoredBytes)).isEqualTo(event.path("restored").path("sha256").asString());
+            var restoredArtifact = storedArtifact(POSTGRES, tenant, principal, restoredId);
+            assertThat(restoredArtifact.versionId()).isEqualTo(event.path("restored").path("artifactVersionId").asString());
+            assertThat(restoredArtifact.sha256()).isEqualTo(event.path("restored").path("sha256").asString());
+            byte[] restoredBytes = s3Bytes(LOCALSTACK, bucket, restoredArtifact);
+            assertThat(sha256(restoredBytes)).isEqualTo(restoredArtifact.sha256());
             Wav restored = decodeWithFfmpeg(restoredBytes);
             Wav degraded = decodeWithFfmpeg(degradedBytes);
             double before = snrDb(degraded.samples(), clean.samples());
@@ -156,10 +162,36 @@ class MediaDevExplorerAudioRestorationLiveIT {
             assertThat(after).as("restored is closer to the clean reference").isGreaterThan(before + 1.0);
             assertThat(event.path("snrRestored").asDouble()).isCloseTo(after, org.assertj.core.data.Offset.offset(0.01));
             assertThat(clippedSamples(restored.samples())).isLessThanOrEqualTo(clippedSamples(degraded.samples()) / 10);
-            assertThat(s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, sourceId))).isEqualTo(degradedBytes);
-            JsonNode reopened = get(port, tenant, token, "/dev/v1/audio/outputs/" + event.path("comparisonId").asString(), 200);
-            assertThat(reopened.path("report").path("verdict").path("overall").asString()).isEqualTo("IMPROVED");
-            assertThat(reopened.path("report").path("transcript").path("status").asString()).isEqualTo("MEASURED");
+            String comparisonPath = "/dev/v1/audio/outputs/" + event.path("comparisonId").asString();
+            JsonNode comparison = get(port, tenant, token, comparisonPath, 200);
+            JsonNode report = comparison.path("report");
+            assertThat(report.path("verdict").path("overall").asString()).isEqualTo("IMPROVED");
+            assertThat(report.path("transcript").path("status").asString()).isEqualTo("MEASURED");
+
+            // Reopen the browser-produced evidence using the same durable stores and a fresh launcher.
+            stopLauncher(launcher);
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+            token = issueDevToken(tenant, principal);
+            JsonNode reopened = get(port, tenant, token, comparisonPath, 200);
+            assertThat(reopened.path("artifact")).isEqualTo(comparison.path("artifact"));
+            assertThat(reopened.path("report")).isEqualTo(report);
+            assertReportArtifact(report.path("source"), sourceId, sourceArtifact);
+            assertReportArtifact(report.path("reference"), cleanId, cleanArtifact);
+            assertReportArtifact(report.path("restored"), restoredId, restoredArtifact);
+            JsonNode reopenedRestoration = get(port, tenant, token, "/dev/v1/audio/outputs/" + restoredId, 200);
+            JsonNode reopenedOutput = reopenedRestoration.path("artifact");
+            assertThat(reopenedOutput.path("artifactId").asString()).isEqualTo(restoredId);
+            assertThat(reopenedOutput.path("artifactVersionId").asString()).isEqualTo(restoredArtifact.versionId());
+            assertThat(reopenedOutput.path("sha256").asString()).isEqualTo(restoredArtifact.sha256());
+            JsonNode reopenedSource = reopenedRestoration.path("lineage").path("source");
+            assertThat(reopenedSource.path("artifactId").asString()).isEqualTo(sourceId);
+            assertThat(reopenedSource.path("artifactVersionId").asString()).isEqualTo(sourceVersion);
+            assertThat(reopenedSource.path("sha256").asString()).isEqualTo(sha256(degradedBytes));
+
+            assertArtifactReadback(tenant, principal, bucket, sourceId, sourceArtifact, degradedBytes);
+            assertArtifactReadback(tenant, principal, bucket, cleanId, cleanArtifact, cleanBytes);
+            assertArtifactReadback(tenant, principal, bucket, restoredId, restoredArtifact, restoredBytes);
             assertThat(countArtifacts(POSTGRES, tenant, principal, "audio/wav")).as("clean + source + one restoration").isEqualTo(3);
             browser = null;
             passed = true;
@@ -172,6 +204,19 @@ class MediaDevExplorerAudioRestorationLiveIT {
             else System.err.println("Explorer audio restoration live failure log retained at " + log);
             deleteTree(services);
         }
+    }
+
+    private static void assertReportArtifact(JsonNode reference, String artifactId, StoredArtifact expected) {
+        assertThat(reference.path("artifactId").asString()).isEqualTo(artifactId);
+        assertThat(reference.path("artifactVersionId").asString()).isEqualTo(expected.versionId());
+        assertThat(reference.path("sha256").asString()).isEqualTo(expected.sha256());
+    }
+
+    private static void assertArtifactReadback(String tenant, String principal, String bucket, String artifactId,
+            StoredArtifact expected, byte[] expectedBytes) throws Exception {
+        var stored = storedArtifact(POSTGRES, tenant, principal, artifactId);
+        assertThat(stored).as("stored identity for %s", artifactId).isEqualTo(expected);
+        assertThat(s3Bytes(LOCALSTACK, bucket, stored)).as("stored bytes for %s", artifactId).isEqualTo(expectedBytes);
     }
 
     private static void stopProcessTree(Process process) throws InterruptedException {

@@ -67,6 +67,7 @@ final class MediaDevAckRig implements AutoCloseable {
         classpath = services + java.io.File.pathSeparator + child;
         environment = new HashMap<>(environment(postgres, localstack, bucket, port, schema));
         environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+        environment.put("MEDIA_DEV_REVIEW_ENABLED", "true");
         environment.put("MEDIA_DELIVERY_DEV_ENABLED", "true");
         environment.put("MEDIA_DELIVERY_DEV_DISPATCH_LEASE_MS", dispatchLeaseMs);
         environment.put("MEDIA_DELIVERY_DEV_RECEIVER_URL", receiver.url());
@@ -114,9 +115,29 @@ final class MediaDevAckRig implements AutoCloseable {
         byte[] bytes = out.toByteArray();
         String token = ownerToken();
         String artifactId = uploadChunked(token, label, bytes);
-        String versionId = "sha256:" + sha256(bytes);
+        String versionId = storedArtifact(postgres, tenant, owner, artifactId).versionId();
+        review(artifactId, versionId);
         if (attested) attest(artifactId, versionId);
         return new Artifact(artifactId, versionId, bytes);
+    }
+
+    /** Exercises the current DEV_ONLY review prerequisite with the fixture's separate synthetic principal. */
+    private void review(String artifactId, String versionId) throws Exception {
+        String ownerToken = ownerToken();
+        String reviewerToken = issueDevToken(tenant, confirmer);
+        String caseId = post(port, tenant, ownerToken, "/dev/v1/reviews",
+                Map.of("subject", Map.of("kind", "ARTIFACT_VERSION", "artifactId", artifactId,
+                        "artifactVersionId", versionId)), 201).path("reviewCaseId").asString();
+        String reviewPath = "/dev/v1/reviews/" + caseId;
+        post(port, tenant, ownerToken, reviewPath + "/assignments", Map.of(
+                "requestId", "assign-" + artifactId, "expectedCaseRevision", 0,
+                "reviewerPrincipalId", confirmer, "scopes", List.of("APPROVAL"),
+                "expiresAt", java.time.Instant.now().plusSeconds(1200).toString()), 201);
+        long revision = get(port, tenant, reviewerToken, reviewPath, 200).path("caseRevision").asLong();
+        JsonNode decision = post(port, tenant, reviewerToken, reviewPath + "/decisions", Map.of(
+                "requestId", "review-" + artifactId, "expectedCaseRevision", revision, "decision", "ACCEPT",
+                "scope", "APPROVAL", "reason", "TEST: exact synthetic fixture version", "confirmed", true), 201);
+        assertThat(decision.path("establishesApproval").asBoolean()).isFalse();
     }
 
     String attest(String artifactId, String versionId) throws Exception {

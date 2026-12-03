@@ -191,26 +191,49 @@ final class MediaDevSimulationRuntime {
                 .filter(artifact -> SCHEMA.equals(artifact.metadata().get("simulationSchema"))
                         && KIND_RESULT.equals(artifact.metadata().get("kind")));
         if (result.isEmpty()) return Optional.empty();
-        MediaArtifact plot = null;
-        MediaArtifact video = null;
-        if (result.get().metadata().get("siblings") instanceof Map<?, ?> siblings) {
-            if (siblings.get("plot") instanceof Map<?, ?> ref) {
-                plot = sibling(tenantId, principalId, ref, KIND_PLOT);
-                if (plot == null) return Optional.empty();
-            }
-            if (siblings.get("video") instanceof Map<?, ?> ref) {
-                video = sibling(tenantId, principalId, ref, KIND_VIDEO);
-                if (video == null) return Optional.empty();
-            }
+        MediaArtifact resultArtifact = result.get();
+        Map<String, Object> lineage = lineageOf(resultArtifact);
+        Map<String, Object> document = readDocument(tenantId, principalId, resultArtifact);
+        if (document == null || !RESULT_SCHEMA.equals(document.get("schema"))
+                || !Objects.equals(lineage.get("requestId"), document.get("requestId"))
+                || !Objects.equals(lineage.get("scenarioSha256"), document.get("scenarioSha256"))
+                || !Objects.equals(lineage.get("outcome"), document.get("outcome"))) {
+            throw invalidStoredResult();
         }
-        return Optional.of(new Run(result.get(), readDocument(tenantId, principalId, result.get()), plot, video,
-                lineageOf(result.get()), true));
+        Object storedSiblings = lineage.get("siblings");
+        Object storedPlot = document.get("plot");
+        if (storedSiblings == null && storedPlot == null) {
+            return Optional.of(new Run(resultArtifact, document, null, null, lineage, true));
+        }
+        if (!"COMPLETED".equals(document.get("outcome"))
+                || !(storedSiblings instanceof Map<?, ?> siblings)
+                || !(storedPlot instanceof Map<?, ?> plotDocument)
+                || !(siblings.get("plot") instanceof Map<?, ?> plotRef)
+                || !plotRef.equals(plotDocument.get("plot"))
+                || !Objects.equals(siblings.get("video"), plotDocument.get("video"))) {
+            throw invalidStoredResult();
+        }
+        MediaArtifact plot = sibling(tenantId, principalId, plotRef, KIND_PLOT);
+        if (plot == null) return Optional.empty();
+        MediaArtifact video = null;
+        if (siblings.containsKey("video")) {
+            if (!(siblings.get("video") instanceof Map<?, ?> videoRef)) throw invalidStoredResult();
+            video = sibling(tenantId, principalId, videoRef, KIND_VIDEO);
+            if (video == null) return Optional.empty();
+        }
+        return Optional.of(new Run(resultArtifact, document, plot, video, lineage, true));
+    }
+
+    private static SimulationRefusedException invalidStoredResult() {
+        return new SimulationRefusedException(422, "SIMULATION_RESULT_INVALID",
+                "the stored result does not bind its exact request and output versions", Map.of());
     }
 
     private MediaArtifact sibling(String tenantId, String principalId, Map<?, ?> ref, String kind) {
         if (!(ref.get("artifactId") instanceof String id) || !(ref.get("artifactVersionId") instanceof String version)) return null;
         return runtime.artifact(tenantId, principalId, id)
-                .filter(artifact -> artifact.versionId().equals(version) && kind.equals(artifact.metadata().get("kind")))
+                .filter(artifact -> artifact.versionId().equals(version) && kind.equals(artifact.metadata().get("kind"))
+                        && artifact.sha256().equals(ref.get("sha256")))
                 .orElse(null);
     }
 

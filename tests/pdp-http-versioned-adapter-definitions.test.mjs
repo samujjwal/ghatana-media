@@ -108,7 +108,7 @@ function schemaSample(schema, rootSchema = schema) {
   if (schema.type === "string") {
     if (schema.format === "date-time") return "2026-10-09T12:00:00Z";
     if (schema.pattern) {
-      const candidates = ["id-1", "tenant-1", "v1", "en-US", "application/json", "image/png", "video/mp4", "sha256:" + "a".repeat(64), "2026-10-09T12:00:00Z"];
+      const candidates = ["id-1", "tenant-1", "v1", "en-US", "application/json", "image/png", "video/mp4", "sha256:" + "a".repeat(64), "2026-10-09T12:00:00Z", "postgresql-stream-session-row-v1:1"];
       const match = candidates.find((candidate) => new RegExp(schema.pattern, "u").test(candidate));
       if (match) return match;
       throw new Error(`No sample satisfies schema pattern ${schema.pattern}`);
@@ -268,8 +268,14 @@ function dynamicSchemaAssessmentErrors(record, assessment = parity.typedHttpCano
     if (!entry.rejection?.includes("reject") || !entry.selectorRule?.includes("exact")) fail(`${path}: rejection and exact selector semantics are required`);
   }
   const typedRules = validator?.directFieldAdapters ?? [];
-  if (typedRules.length !== 2 || typedRules.some((rule) => !resolveRef(rule.targetRequestSchemaRef)
-      || !rule.directFields?.length || !rule.validation?.includes("before fingerprinting"))) {
+  const expectedDirectAdapterIds = [
+    "media.job-submit-direct-fields.artifact-derive.v1",
+    "media.job-submit-direct-fields.artifact-import.v1",
+    "media.job-submit-direct-fields.recorder-final-render.v1",
+  ];
+  if (JSON.stringify(typedRules.map(({ id }) => id).sort()) !== JSON.stringify(expectedDirectAdapterIds)
+      || typedRules.some((rule) => !resolveRef(rule.targetRequestSchemaRef)
+        || !rule.directFields?.length || !rule.validation?.includes("before fingerprinting"))) {
     fail("direct field adapters must resolve exact target request schemas and validate before fingerprinting");
   }
   if (!assessment.parameterRuleRef?.endsWith("/parameterBindingRule")
@@ -458,20 +464,33 @@ test("canonical HTTP envelopes validate a closed outer shape and the exact opera
       }),
     };
     const resultPayload = applyConditionalSamples(resultSchema, schemaSample(resultSchema, resultSchema), resultSchema);
+    const observedAt = "2026-10-09T12:00:00.000Z";
+    if (adapter.identity === "getMediaJob") {
+      resultPayload.job.artifactId = "artifact-1";
+      resultPayload.readObservation.observedAt = observedAt;
+      resultPayload.readObservation.readAuthorityRef = ".product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/jobOwnerInspectRead";
+    }
     const result = {
       operationRef: adapter.canonicalOperationRef,
       operationVersion: 1,
       outcome: "SUCCEEDED",
-      observedAt: "2026-10-09T12:00:00Z",
+      observedAt,
       authorityRef: host.authorityRef,
       ownerResult: alignRepeatedFacts(resultPayload, {
         operationRef: adapter.canonicalOperationRef, operationVersion: 1,
-        observedAt: "2026-10-09T12:00:00Z", authorityRef: host.authorityRef,
+        observedAt, authorityRef: host.authorityRef,
         outcome: adapter.resultOutcomeBinding?.outerToOwnerValues?.SUCCEEDED?.[0] ?? "SUCCEEDED",
       }),
     };
     assert.equal(validate.request(request), true, `${adapter.identity} request: ${JSON.stringify(validate.request.errors)}`);
     assert.equal(validate.result(result), true, `${adapter.identity} result: ${JSON.stringify(validate.result.errors)} value=${JSON.stringify(result.ownerResult)}`);
+    if (adapter.identity === "getMediaJob") {
+      const withoutMilliseconds = structuredClone(result);
+      withoutMilliseconds.ownerResult.readObservation.observedAt = "2026-10-09T12:00:00Z";
+      assert.equal(validate.result(withoutMilliseconds), false);
+      assert.ok(validate.result.errors.some((error) =>
+        error.instancePath === "/ownerResult/readObservation/observedAt" && error.keyword === "pattern"));
+    }
   }
 
   const record = adapters.records.find(({ identity }) => identity === "listMediaConsents");

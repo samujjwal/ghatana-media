@@ -274,11 +274,17 @@ try {
 
   // 7. Fetch the stored bytes independently of the page: SHA-256 equals the registered one.
   for (const scene of created.scenes) {
-    const independent = await fetch(`${baseUrl}/dev/v1/artifacts/${scene.artifactId}/content`, {
-      headers: { Authorization: `Bearer ${token}`, "If-Match": scene.artifactVersionId } });
+    const independent = await fetch(`${baseUrl}/dev/v1/artifacts/${scene.artifactId}/content?versionId=${encodeURIComponent(scene.artifactVersionId)}`, {
+      headers: { Authorization: `Bearer ${token}`, "If-Match": `sha256:${scene.sha256}` } });
     assert.equal(independent.status, 200);
     assert.equal(sha256Of(Buffer.from(await independent.arrayBuffer())), scene.sha256);
   }
+
+  const download = page.waitForEvent("download", { timeout: 10_000 });
+  await page.getByRole("link", { name: "Download scene 2", exact: true }).click();
+  const downloaded = await readFile(await (await download).path());
+  assert.equal(downloaded.length, created.scenes[1].sizeBytes);
+  assert.equal(sha256Of(downloaded), created.scenes[1].sha256);
 
   // 8. Regenerate: byte-identical, nothing registered.
   const regeneratePost = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/regenerations"), { timeout: 60_000 });
@@ -296,6 +302,18 @@ try {
   assert.equal(replayResponse.status(), 200);
   assert.equal((await replayResponse.json()).replayed, true);
   await page.waitForFunction(() => document.querySelectorAll("img[data-scene]").length === 3, null, { timeout: 30_000 });
+
+  const secondScene = `**/dev/v1/artifacts/${created.scenes[1].artifactId}/content**`;
+  await page.route(secondScene, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, contentType: "application/octet-stream" });
+  });
+  await page.getByRole("button", { name: "Generate scenes", exact: true }).click();
+  await page.getByRole("heading", { name: "Refused: CONTENT_TYPE_MISMATCH" }).waitFor();
+  assert.equal(await page.locator("img[data-scene]").count(), 0, "one failed content check withholds the entire gallery");
+  await page.unroute(secondScene);
+  await page.getByRole("button", { name: "Generate scenes", exact: true }).click();
+  await page.locator("img[data-scene]").nth(2).waitFor();
 
   // 10. Accessibility and responsiveness.
   const audit = await page.evaluate(() => {
@@ -339,8 +357,9 @@ try {
   const runBodies = apiRequests.filter((entry) => entry.method === "POST" && entry.path === "/dev/v1/reference-scenes/runs").map((entry) => JSON.parse(entry.body));
   assert.equal(runBodies.filter((body) => body.mode === "MODEL").length, 1);
   const templateBodies = runBodies.filter((body) => body.mode === "TEMPLATE");
-  assert.equal(templateBodies.length, 5);
-  assert.equal(templateBodies[3].requestId, templateBodies[4].requestId, "the replay reuses the request identifier");
+  assert.equal(templateBodies.length, 7);
+  assert.deepEqual(templateBodies.slice(3).map((body) => body.requestId),
+    Array(4).fill(created.manifest.requestId), "the original run and all three replays share the same request identifier");
   assert.equal(new Set(templateBodies.map((body) => body.requestId)).size, 4);
   assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");

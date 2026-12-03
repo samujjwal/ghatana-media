@@ -542,6 +542,9 @@ class MediaDevIssuerHeadlessRestartIT {
             String validProject = createRecorderProject(port, tenant, token, run, "approved", sources);
             String deniedProject = createRecorderProject(port, tenant, token, run, "unattested",
                     withNarration(sources, deniedNarration));
+            Map<String, RecorderSource> wrongRoleSources = withNarration(sources, sources.get("caption"));
+            wrongRoleSources.put("caption", sources.get("narration"));
+            String wrongRoleProject = createRecorderProject(port, tenant, token, run, "wrong-role", wrongRoleSources);
             for (RecorderSource source : sources.values()) {
                 HttpResponse<String> attested = send(port, tenant, token, "POST", "/dev/v1/rights/attestations",
                         JSON.writeValueAsString(Map.of(
@@ -609,6 +612,19 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
                     tenant, "render-denied-" + run)).isZero();
 
+            String wrongRoleRequestId = "render-wrong-role-" + run;
+            Map<String, Object> wrongRoleRequest = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
+                    environment, tenant, principal, wrongRoleProject,
+                    projectRevision(port, tenant, token, wrongRoleProject), wrongRoleRequestId);
+            HttpResponse<String> wrongRole = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    JSON.writeValueAsString(wrongRoleRequest), "application/json", null);
+            assertThat(wrongRole.statusCode()).as(wrongRole.body()).isEqualTo(422);
+            JsonNode wrongRoleError = JSON.readTree(wrongRole.body()).path("error");
+            assertThat(wrongRoleError.path("code").asString()).isEqualTo("UNSUPPORTED");
+            assertThat(wrongRoleError.path("message").asString()).contains("NARRATION");
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_jobs WHERE tenant_id=? AND request_id=?",
+                    tenant, wrongRoleRequestId)).isZero();
+
             String revisionId = projectRevision(port, tenant, token, validProject);
             String renderRequestId = "render-approved-" + run;
             Map<String, Object> requestBody = com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
@@ -667,6 +683,7 @@ class MediaDevIssuerHeadlessRestartIT {
             JsonNode publishedAfterRestart = awaitCanonicalPublished(port, tenant, token, jobId);
             assertThat(publishedAfterRestart.path("job").path("result"))
                     .isEqualTo(publishedBeforeRestart.path("job").path("result"));
+            assertRecorderSdkDownload(port, tenant, principal, acknowledgmentA, ffmpeg, work);
             HttpResponse<String> replay = send(port, tenant, token, "POST", "/api/v2/jobs",
                     requestJson, "application/json", null);
             assertThat(replay.statusCode()).as(replay.body()).isEqualTo(202);
@@ -911,6 +928,55 @@ class MediaDevIssuerHeadlessRestartIT {
             assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
                     tenant, uploadAckGateJobId)).isEqualTo(1L);
             assertNoAdditionalMuxInvocation(muxGate.dispatchLog(), muxCountBeforeUploadAckGate + 1, 3);
+
+            // A killed encoder after durable dispatch stays UNKNOWN even when the same provider is usable again.
+            String encoderOutageRequestId = "render-encoder-outage-" + run;
+            Map<String, Object> encoderOutageRequest =
+                    com.ghatana.media.launcher.MediaCanonicalRenderRequestFixture.resolve(
+                            environment, tenant, principal, validProject, revisionId, encoderOutageRequestId);
+            String encoderOutageJson = JSON.writeValueAsString(encoderOutageRequest);
+            int muxCountBeforeEncoderOutage = Files.readAllLines(muxGate.dispatchLog(), StandardCharsets.UTF_8).size();
+            Files.writeString(muxGate.armed(), "kill-encoder", StandardCharsets.UTF_8);
+            HttpResponse<String> encoderOutageSubmit = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    encoderOutageJson, "application/json", null);
+            assertThat(encoderOutageSubmit.statusCode()).as(encoderOutageSubmit.body()).isEqualTo(202);
+            JsonNode encoderOutageReceipt = JSON.readTree(encoderOutageSubmit.body()).path("durableAdmissionReceipt");
+            String encoderOutageJobId = encoderOutageReceipt.path("jobId").asString();
+            assertThat(encoderOutageJobId).isNotBlank();
+            Path encoderKilled = work.resolve("canonical-render-encoder-killed");
+            awaitFileExists(encoderKilled, launcher, "encoder termination", 15);
+            assertThat(Files.readString(encoderKilled)).isEqualTo("137");
+            long encoderOutageDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            JsonNode encoderOutageJob;
+            do {
+                HttpResponse<String> observed = send(port, tenant, token, "GET",
+                        "/api/v2/jobs/" + encoderOutageJobId, "", "application/json", null);
+                assertThat(observed.statusCode()).as(observed.body()).isEqualTo(200);
+                encoderOutageJob = JSON.readTree(observed.body()).path("job");
+                if ("OUTCOME_UNKNOWN".equals(encoderOutageJob.path("status").asString())) break;
+                Thread.sleep(50);
+            } while (System.nanoTime() < encoderOutageDeadline);
+            assertThat(encoderOutageJob.path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(encoderOutageJob.path("failureCode").asString()).isEqualTo("RENDER_OUTCOME_UNKNOWN");
+            assertThat(encoderOutageJob.path("result").has("outputVersionRefs")).isFalse();
+
+            Files.delete(muxGate.armed());
+            HttpResponse<String> encoderOutageReplay = send(port, tenant, token, "POST", "/api/v2/jobs",
+                    encoderOutageJson, "application/json", null);
+            assertThat(encoderOutageReplay.statusCode()).as(encoderOutageReplay.body()).isEqualTo(202);
+            JsonNode replayedEncoderReceipt = JSON.readTree(encoderOutageReplay.body()).path("durableAdmissionReceipt");
+            assertThat(replayedEncoderReceipt.path("jobId").asString()).isEqualTo(encoderOutageJobId);
+            assertThat(replayedEncoderReceipt.path("requestFingerprint"))
+                    .isEqualTo(encoderOutageReceipt.path("requestFingerprint"));
+            assertThat(replayedEncoderReceipt.path("replayDisposition").asString()).isEqualTo("SAME_REQUEST_REPLAY");
+            assertNoAdditionalMuxInvocation(muxGate.dispatchLog(), muxCountBeforeEncoderOutage + 1, 3);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=? "
+                            + "AND attempt_number=1 AND state='OUTCOME_UNKNOWN'", tenant, encoderOutageJobId))
+                    .isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempts WHERE tenant_id=? AND job_id=?",
+                    tenant, encoderOutageJobId)).isEqualTo(1L);
+            assertThat(countRows("SELECT COUNT(*) FROM media_processing_attempt_outputs "
+                    + "WHERE tenant_id=? AND job_id=?", tenant, encoderOutageJobId)).isZero();
 
             // Crash after the final local mux returns successfully but before the launcher can inspect/upload it.
             String crashRequestId = "render-crash-after-mux-" + run;
@@ -1708,6 +1774,37 @@ class MediaDevIssuerHeadlessRestartIT {
         }
         throw new AssertionError("Timed out waiting for canonical recorder publication: "
                 + (latest == null ? "no inspect response" : latest.toString()));
+    }
+
+    private static void assertRecorderSdkDownload(int port, String tenant, String principal,
+            JsonNode acknowledgment, Path ffmpeg, Path work) throws Exception {
+        Path repoRoot = mediaRepoRoot();
+        Path script = repoRoot.resolve("integration-tests/src/test/resources/media-dev-recorder-download.mjs");
+        Path acknowledgmentFile = work.resolve("recorder-acknowledgment.json");
+        Path downloaded = work.resolve("recorder-sdk-download.mp4");
+        Path log = work.resolve("recorder-sdk-download.log");
+        Files.writeString(acknowledgmentFile, acknowledgment.toString(), StandardCharsets.UTF_8);
+        assertThat(Files.isRegularFile(repoRoot.resolve("libs/audio-video-client/dist/recorder-orchestrator.js")))
+                .as("build @audio-video/client before running the recorder integration test").isTrue();
+        String token = mintDevToken(repoRoot, tenant, principal,
+                List.of("media:job:read", "media:project:dev:read", "media:artifact:read"), 300);
+        ProcessBuilder builder = new ProcessBuilder("node", script.toString(), Integer.toString(port), tenant,
+                principal, acknowledgmentFile.toString(), downloaded.toString());
+        builder.directory(repoRoot.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+        builder.environment().put("GHATANA_MEDIA_BEARER_TOKEN", token);
+        Process consumer = builder.start();
+        if (!consumer.waitFor(30, TimeUnit.SECONDS)) {
+            consumer.destroyForcibly();
+            assertThat(consumer.waitFor(10, TimeUnit.SECONDS)).isTrue();
+            throw new AssertionError("Recorder SDK readback and download exceeded 30 seconds");
+        }
+        String output = Files.readString(log, StandardCharsets.UTF_8);
+        if (output.contains(token)) {
+            throw new AssertionError("Recorder SDK emitted credential material");
+        }
+        assertThat(consumer.exitValue()).as("Recorder SDK download: " + output).isZero();
+        runCommand(ffmpeg.toString(), "-v", "error", "-xerror", "-i", downloaded.toString(),
+                "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-");
     }
 
     private static void assertCanonicalRenderOutput(
@@ -2699,12 +2796,24 @@ class MediaDevIssuerHeadlessRestartIT {
                 after_mux=%s
                 wrapper_pid=%s
                 dispatch_log=%s
+                encoder_killed=%s
                 if [ "$1" = "-version" ]; then exec "$real" "$@"; fi
                 last=
                 for argument in "$@"; do last="$argument"; done
                 case "$last" in */out.mp4) ;; *) exec "$real" "$@" ;; esac
                 printf '%%s\\n' "$$" >> "$dispatch_log"
                 if [ ! -f "$armed" ]; then exec "$real" "$@"; fi
+                if [ "$(cat "$armed")" = "kill-encoder" ]; then
+                    "$real" -re "$@" &
+                    encoder=$!
+                    sleep 0.2
+                    kill -KILL "$encoder" || exit 1
+                    wait "$encoder"
+                    result=$?
+                    printf '%%s' "$result" > "$encoder_killed.tmp"
+                    mv "$encoder_killed.tmp" "$encoder_killed"
+                    exit "$result"
+                fi
                 "$real" "$@"
                 result=$?
                 if [ "$result" -ne 0 ]; then exit "$result"; fi
@@ -2713,7 +2822,8 @@ class MediaDevIssuerHeadlessRestartIT {
                 while [ -f "$armed" ]; do sleep 0.1; done
                 exit 0
                 """.formatted(shellQuote(realFfmpeg.toString()), shellQuote(armed.toString()),
-                shellQuote(afterMux.toString()), shellQuote(wrapperPid.toString()), shellQuote(dispatchLog.toString()));
+                shellQuote(afterMux.toString()), shellQuote(wrapperPid.toString()), shellQuote(dispatchLog.toString()),
+                shellQuote(root.resolve("canonical-render-encoder-killed").toString()));
         Files.writeString(wrapper, script, StandardCharsets.UTF_8);
         Files.setPosixFilePermissions(wrapper,
                 java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));

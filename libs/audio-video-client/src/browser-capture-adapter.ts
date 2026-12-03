@@ -231,19 +231,18 @@ export class BrowserCaptureAdapter implements CaptureSourceAdapter {
         }
         clockId = tick.clockId;
         clockUnit = tick.unit;
-        let clockTick: bigint;
-        try {
-          if (typeof tick.tick === "number" && !Number.isSafeInteger(tick.tick)) {
-            throw new TypeError("unsafe numeric clock tick");
-          }
-          clockTick = BigInt(tick.tick);
-        } catch {
+        if (typeof tick.tick !== "bigint"
+          && (typeof tick.tick !== "number" || !Number.isSafeInteger(tick.tick))) {
           throw failure("browser source reported an invalid frame clock tick");
         }
+        const clockTick = BigInt(tick.tick);
         if (lastTick !== null) {
-          const delta = clockTick > lastTick ? clockTick - lastTick : lastTick - clockTick;
-          const driftMillis = clockUnit === "NANOSECONDS" ? Number(delta) / 1e6 : Number(delta);
-          if (driftMillis > this.maxClockDriftMillis) {
+          const delta = clockTick - lastTick;
+          if (delta < 0n) {
+            throw failure("browser frame clock regressed during capture");
+          }
+          const ticksPerMillis = clockUnit === "NANOSECONDS" ? 1_000_000n : 1n;
+          if (delta > BigInt(this.maxClockDriftMillis) * ticksPerMillis) {
             throw failure("browser frame clock drift exceeded the bounded tolerance");
           }
         }
@@ -253,7 +252,8 @@ export class BrowserCaptureAdapter implements CaptureSourceAdapter {
         if (total > this.maxBytes) {
           throw failure("browser capture exceeds the capture byte bound");
         }
-        chunks.push(frame);
+        // A browser host may reuse its frame buffer on the next read or during detach.
+        chunks.push(new Uint8Array(frame));
       }
     } finally {
       this.activeSource = null;

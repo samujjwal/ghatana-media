@@ -136,6 +136,7 @@ export function createDevVoiceSynthesisClient(options: {
   return {
     getCapabilities: () => call("GET", "/dev/v1/speech/capabilities", undefined, false),
     synthesize: (request) => call("POST", "/dev/v1/speech/syntheses", request, true),
+    readOutput: (id) => call("GET", `/dev/v1/speech/outputs/${encodeURIComponent(id)}`, undefined, false),
     readArtifactContent: createDevArtifactContentClient(options),
     addToTimeline,
     projectId: () => projectId,

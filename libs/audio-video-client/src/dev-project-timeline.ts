@@ -206,6 +206,10 @@ export type DevTimelineEdit =
   | { readonly type: "putClip"; readonly clip: DevTimelineClip }
   | { readonly type: "removeClip"; readonly clipId: string };
 
+export type DevTimelineEditReceipt =
+  | { readonly outcome: "APPLIED"; readonly requestId: string; readonly revisionId: string }
+  | { readonly outcome: "OUTCOME_UNKNOWN" | "IDEMPOTENCY_CONFLICT"; readonly requestId: string };
+
 export interface EditDevTimelineRequest {
   readonly expectedHeadRevisionId: string;
   readonly edits: readonly DevTimelineEdit[];
@@ -391,7 +395,11 @@ export class MediaDevProjectTimelineClient {
     const query = new URLSearchParams({ workspaceId });
     if (pageToken !== undefined) query.set("pageToken", pageToken);
     const value = await this.request("GET", `/dev/v1/projects?${query.toString()}`, undefined, signal, false);
-    return parseProjectListResult(value, context, workspaceId, expectedFingerprint);
+    const page = await parseProjectListResult(value, context, workspaceId, expectedFingerprint);
+    if (page.outcome === "OBSERVED" && page.nextPageToken === pageToken) {
+      throw invalidResponse("Project list observation repeated the requested page token.");
+    }
+    return page;
   }
 
   async createTimeline(projectId: string, request: CreateDevTimelineRequest, signal?: AbortSignal): Promise<DevRevisionRead> {
@@ -453,6 +461,33 @@ export class MediaDevProjectTimelineClient {
       }
     }
     return result as unknown as DevRevisionRead;
+  }
+
+  async readEditReceipt(projectId: string, timelineId: string, request: EditDevTimelineRequest,
+                        signal?: AbortSignal): Promise<DevTimelineEditReceipt> {
+    const project = validateOpaqueId(projectId, "projectId");
+    const timeline = validateOpaqueId(timelineId, "timelineId");
+    validateOpaqueId(request.expectedHeadRevisionId, "expectedHeadRevisionId");
+    validateRequestId(request.requestId);
+    if (!exactKeys(request, ["expectedHeadRevisionId", "edits", "requestId"])) {
+      throw new MediaDevProjectTimelineError("INVALID_REQUEST", 0, "Timeline receipt request fields are invalid.");
+    }
+    validateTimelineEdits(request.edits);
+    const result = record(await this.request("POST",
+      `/dev/v1/projects/${project}/timelines/${timeline}/edits/receipt`, request, signal, false),
+      "timeline edit receipt");
+    if (result.scope === "DEV_ONLY" && result.requestId === request.requestId) {
+      if (result.outcome === "APPLIED" && exactKeys(result, ["scope", "outcome", "requestId", "revisionId"])
+        && typeof result.revisionId === "string" && result.revisionId !== request.expectedHeadRevisionId) {
+        validateOpaqueId(result.revisionId, "revisionId");
+        return { outcome: result.outcome, requestId: request.requestId, revisionId: result.revisionId };
+      }
+      if ((result.outcome === "OUTCOME_UNKNOWN" || result.outcome === "IDEMPOTENCY_CONFLICT")
+        && exactKeys(result, ["scope", "outcome", "requestId"])) {
+        return { outcome: result.outcome, requestId: request.requestId };
+      }
+    }
+    throw invalidResponse("Timeline edit receipt does not match the original request.");
   }
 
   async restoreRevision(projectId: string, request: RestoreDevProjectRevisionRequest,

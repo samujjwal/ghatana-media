@@ -714,6 +714,17 @@ describe("interactive demo player", () => {
     expect(screen.getByRole("status").textContent).toContain("trust attestation mismatch");
   });
 
+  it("leaves playback unavailable when decoded duration ends before the authored scene", () => {
+    const { container } = render(
+      React.createElement(InteractiveDemoPlayer, { manifest: BASE, verificationPort: testAuthority(BASE) }),
+    );
+    const video = container.querySelector("video")!;
+    Object.defineProperty(video, "duration", { value: 0.999 });
+    fireEvent.loadedMetadata(video);
+    expect(screen.getByRole("status").textContent).toContain("media playback failed");
+    expect(container.querySelector("video")).toBeNull();
+  });
+
   it("stops at the authored scene boundary without choosing a branch and reports media failure", () => {
     const { rerender } = render(React.createElement(InteractiveDemoPlayer, {
       manifest: BASE,

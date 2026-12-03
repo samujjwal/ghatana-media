@@ -243,7 +243,6 @@ function parseExport(input: unknown, expected: Partial<DevExportRequest>, httpSt
   if (withAck) {
     if (!["DELIVERED", "NOT_DELIVERED", "UNKNOWN"].includes(value.ackState as string)
       || (value.failure !== null && typeof value.failure !== "string")
-      || (value.destinationReceivedBytes !== null && positiveInt(value.destinationReceivedBytes, "export received bytes") < 0)
       || (value.observedAt !== null && typeof value.observedAt !== "string")) {
       throw new TypeError("Canonical Media DEV_ONLY export acknowledgement observation is invalid.");
     }
@@ -255,9 +254,14 @@ function parseExport(input: unknown, expected: Partial<DevExportRequest>, httpSt
   }
   const receipt = value.destinationReceiptRef === null ? null : text(value.destinationReceiptRef, "export receipt");
   const confirmed = value.destinationConfirmed;
+  const acknowledgedBytes = positiveInt(value.acknowledgedBytes, "export acknowledged bytes");
+  const receivedBytes = !withAck || value.destinationReceivedBytes === null ? null
+    : positiveInt(value.destinationReceivedBytes, "export received bytes");
   // Confirmation is only ever the combination of the confirmed status and a non-empty receipt.
   if (confirmed !== (status === "DESTINATION_CONFIRMED") || confirmed !== (receipt !== null)
-    || (createRoute && confirmed !== (httpStatus !== 202))) {
+    || (createRoute ? ![200, 201, 202].includes(httpStatus) || confirmed !== (httpStatus !== 202) : httpStatus !== 200)
+    || (withAck && (confirmed !== (value.ackState === "DELIVERED")
+      || (confirmed && (value.failure !== null || (receivedBytes !== null && receivedBytes !== acknowledgedBytes)))))) {
     throw new TypeError("Canonical Media DEV_ONLY export confirmation contradicts its status or receipt.");
   }
   const result: DevExportResult = {
@@ -265,15 +269,15 @@ function parseExport(input: unknown, expected: Partial<DevExportRequest>, httpSt
     requestId: text(value.requestId, "export request id", 128),
     artifactId: text(value.artifactId, "export artifact id", 128),
     artifactVersionId: text(value.artifactVersionId, "export artifact version", 128),
-    artifactDigest: text(value.artifactDigest, "export artifact digest", 64),
+    artifactDigest: text(value.artifactDigest, "export artifact digest", 71),
     destinationId: text(value.destinationId, "export destination", 128),
-    status, acknowledgedBytes: positiveInt(value.acknowledgedBytes, "export acknowledged bytes"),
+    status, acknowledgedBytes,
     destinationConfirmed: confirmed, destinationReceiptRef: receipt, replayed: value.replayed, httpStatus,
     ...(withAck ? { ackState: value.ackState as string, failure: value.failure as string | null,
-      destinationReceivedBytes: value.destinationReceivedBytes as number | null, observedAt: value.observedAt as string | null } : {}),
+      destinationReceivedBytes: receivedBytes, observedAt: value.observedAt as string | null } : {}),
   };
   if (!OPAQUE_ID.test(result.requestId) || !OPAQUE_ID.test(result.artifactId)
-    || !isOpaqueArtifactVersionId(result.artifactVersionId) || !SHA256.test(result.artifactDigest)
+    || !isOpaqueArtifactVersionId(result.artifactVersionId) || !/^(?:sha256:)?[0-9a-f]{64}$/u.test(result.artifactDigest)
     || !OPAQUE_ID.test(result.destinationId)
     || (expected.requestId !== undefined && result.requestId !== expected.requestId)
     || (expected.artifactId !== undefined && result.artifactId !== expected.artifactId)
@@ -287,22 +291,13 @@ function parseExport(input: unknown, expected: Partial<DevExportRequest>, httpSt
 /** Loopback-only adapter; keeps these DEV_ONLY operations out of the canonical production client. */
 export class MediaDevOnlyRenderExportClient {
   private readonly transport: MediaHttpTransport;
-  private lastStatus = 0;
 
   public constructor(config: MediaTransportConfig) {
     const endpoint = new URL(config.baseUrl);
     if (!new Set(["localhost", "127.0.0.1", "[::1]"]).has(endpoint.hostname.toLowerCase())) {
       throw new Error("DEV_ONLY render and export require a loopback Media endpoint.");
     }
-    const inner = config.fetchImpl ?? globalThis.fetch;
-    this.transport = new MediaHttpTransport({
-      ...config,
-      fetchImpl: async (input, init) => {
-        const response = await inner(input, init);
-        this.lastStatus = response.status;
-        return response;
-      },
-    });
+    this.transport = new MediaHttpTransport(config);
     const principal = Object.entries(this.transport.callerDefaultHeaders())
       .find(([name]) => name.toLowerCase() === "x-principal-id")?.[1];
     if (!safeIdentityHeader("principalId", principal)) {
@@ -311,11 +306,10 @@ export class MediaDevOnlyRenderExportClient {
   }
 
   private async mutate<T>(path: string, body: unknown, requestId: string,
-    parse: (input: unknown) => T, signal?: AbortSignal): Promise<T> {
+    parse: (input: unknown, status: number) => T, signal?: AbortSignal): Promise<T> {
     let dispatched = false;
     try {
-      this.lastStatus = 0;
-      return await this.transport.request("POST", path, body, { parse }, signal, {}, () => { dispatched = true; });
+      return await this.transport.request("POST", path, body, { parseWithStatus: parse }, signal, {}, () => { dispatched = true; });
     } catch (failure) {
       const definitive = failure instanceof MediaClientError && DEFINITIVE_STATUSES.has(failure.statusCode ?? 0);
       if (dispatched && !definitive && !(failure instanceof TypeError && failure.message.startsWith("Canonical Media DEV_ONLY")) && !(failure instanceof SyntaxError)) {
@@ -414,12 +408,12 @@ export class MediaDevOnlyRenderExportClient {
       throw new Error("export request identities must be bounded opaque values.");
     }
     return this.mutate("/dev/v1/exports", { ...request }, request.requestId,
-      (input) => parseExport(input, request, this.lastStatus, true), signal);
+      (input, status) => parseExport(input, request, status, true), signal);
   }
 
   public getExport(requestId: string, signal?: AbortSignal): Promise<DevExportResult> {
     if (!OPAQUE_ID.test(requestId)) throw new Error("export requestId must be a bounded opaque identity.");
     return this.transport.request("GET", `/dev/v1/exports/${encodeURIComponent(requestId)}`, undefined,
-      { parse: (input) => parseExport(input, { requestId }, 200, false) }, signal);
+      { parseWithStatus: (input, status) => parseExport(input, { requestId }, status, false) }, signal);
   }
 }

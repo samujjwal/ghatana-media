@@ -18,7 +18,7 @@ const FAILURE_TEXT: Readonly<Record<string, string>> = {
   DESTINATION_REJECTED: "The destination rejected the request.",
 };
 const ACK_TEXT: Readonly<Record<string, string>> = {
-  DELIVERED: "Delivered: the destination returned a signed receipt for these exact bytes and Media verified it.",
+  DELIVERED: "Delivered: Media verified the destination receipt for these exact bytes.",
   UNKNOWN: "Unknown: the destination has not given a verified receipt. Nothing is marked delivered.",
   NOT_DELIVERED: "Not delivered: the destination verifiably holds none of these bytes.",
 };
@@ -45,7 +45,7 @@ function DeliveryPanel({ client }: { client: DevDeliveryClient }): React.ReactEl
   const resultHeading = useRef<HTMLHeadingElement>(null);
 
   async function run(action: () => Promise<{ status: number; view: DevExportView }>): Promise<void> {
-    setBusy(true); setError(null);
+    setBusy(true); setError(null); setView(null);
     try {
       const outcome = await action();
       setView(outcome.view);
@@ -58,20 +58,21 @@ function DeliveryPanel({ client }: { client: DevDeliveryClient }): React.ReactEl
     }
   }
   const ready = requestId.trim() !== "" && artifactId.trim() !== "" && versionId.trim() !== "";
-  const settled = view?.ackState === "DELIVERED";
+  const matchingView = view?.requestId === requestId.trim() ? view : null;
+  const settled = matchingView?.ackState === "DELIVERED";
 
   return (
     <section className="panel" aria-labelledby="export-heading" aria-busy={busy}>
       <h2 id="export-heading">Export to a destination</h2>
       <form onSubmit={(event) => { event.preventDefault(); if (ready && !busy) void run(() => client.exportArtifact({ requestId: requestId.trim(), artifactId: artifactId.trim(), artifactVersionId: versionId.trim(), destinationId: destination })); }}>
         <label htmlFor="export-request">Request id (the idempotency identity of this delivery)</label>
-        <input id="export-request" type="text" value={requestId} onChange={(event) => setRequestId(event.target.value)} autoComplete="off" required />
+        <input id="export-request" type="text" value={requestId} disabled={busy} onChange={(event) => { setRequestId(event.target.value); setView(null); setError(null); }} autoComplete="off" required />
         <label htmlFor="export-artifact">Artifact id</label>
-        <input id="export-artifact" type="text" value={artifactId} onChange={(event) => setArtifactId(event.target.value)} autoComplete="off" required />
+        <input id="export-artifact" type="text" value={artifactId} disabled={busy} onChange={(event) => setArtifactId(event.target.value)} autoComplete="off" required />
         <label htmlFor="export-version">Exact artifact version ID (opaque; for example av1_output_01)</label>
-        <input id="export-version" type="text" value={versionId} onChange={(event) => setVersionId(event.target.value)} autoComplete="off" required />
+        <input id="export-version" type="text" value={versionId} disabled={busy} onChange={(event) => setVersionId(event.target.value)} autoComplete="off" required />
         <label htmlFor="export-destination">Registered destination</label>
-        <select id="export-destination" value={destination} onChange={(event) => setDestination(event.target.value)}>
+        <select id="export-destination" value={destination} disabled={busy} onChange={(event) => setDestination(event.target.value)}>
           <option value="dev-http-receiver">dev-http-receiver (signed-ACK local receiver)</option>
           <option value="dev-local-directory">dev-local-directory (read-back local directory)</option>
         </select>
@@ -84,22 +85,24 @@ function DeliveryPanel({ client }: { client: DevDeliveryClient }): React.ReactEl
       </form>
       <div id="delivery-result" role="status" aria-live="polite">
         <h3 ref={resultHeading} tabIndex={-1}>Acknowledgment</h3>
-        {view === null && error === null ? <p>No export checked yet.</p> : null}
-        {view !== null ? (
-          <div data-ack-state={view.ackState}>
-            <p className="ack-state"><strong>ACK state: <span id="ack-state">{view.ackState}</span></strong></p>
-            <p id="ack-explanation">{ACK_TEXT[view.ackState] ?? view.ackState}</p>
-            {view.failure !== null && !view.destinationConfirmed ? (
-              <p id="ack-failure" role="note"><strong>Failure: <span id="ack-failure-code">{view.failure}</span></strong> {FAILURE_TEXT[view.failure] ?? ""}</p>
+        {matchingView === null && error === null ? <p>No export checked yet.</p> : null}
+        {matchingView !== null ? (
+          <div data-ack-state={matchingView.ackState}>
+            <p className="ack-state"><strong>ACK state: <span id="ack-state">{matchingView.ackState}</span></strong></p>
+            <p id="ack-explanation">{ACK_TEXT[matchingView.ackState] ?? matchingView.ackState}</p>
+            {matchingView.failure !== null && !matchingView.destinationConfirmed ? (
+              <p id="ack-failure" role="note"><strong>Failure: <span id="ack-failure-code">{matchingView.failure}</span></strong> {FAILURE_TEXT[matchingView.failure] ?? ""}</p>
             ) : null}
             <dl>
-              <dt>Request</dt><dd>{view.requestId}</dd>
-              <dt>Destination</dt><dd>{view.destinationId}</dd>
-              <dt>Ledger status</dt><dd id="ledger-status">{view.status}</dd>
-              <dt>Bytes acknowledged by the destination</dt><dd id="acknowledged-bytes">{view.acknowledgedBytes}</dd>
-              <dt>Bytes the destination reported holding</dt><dd id="received-bytes">{view.destinationReceivedBytes ?? "not observed"}</dd>
-              <dt>Signed receipt</dt><dd id="receipt-ref">{view.destinationReceiptRef ?? "none"}</dd>
-              <dt>Replay of an existing operation</dt><dd>{view.replayed ? "yes" : "no"}</dd>
+              <dt>Request</dt><dd>{matchingView.requestId}</dd>
+              <dt>Artifact</dt><dd>{matchingView.artifactId}</dd>
+              <dt>Artifact version</dt><dd id="delivery-artifact-version">{matchingView.artifactVersionId}</dd>
+              <dt>Destination</dt><dd>{matchingView.destinationId}</dd>
+              <dt>Ledger status</dt><dd id="ledger-status">{matchingView.status}</dd>
+              <dt>Bytes acknowledged by the destination</dt><dd id="acknowledged-bytes">{matchingView.acknowledgedBytes}</dd>
+              <dt>Bytes the destination reported holding</dt><dd id="received-bytes">{matchingView.destinationReceivedBytes ?? "not observed"}</dd>
+              <dt>Destination receipt</dt><dd id="receipt-ref">{matchingView.destinationReceiptRef ?? "none"}</dd>
+              <dt>Replay of an existing operation</dt><dd>{matchingView.replayed ? "yes" : "no"}</dd>
             </dl>
           </div>
         ) : null}

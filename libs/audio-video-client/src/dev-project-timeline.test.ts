@@ -210,7 +210,7 @@ describe("Media DEV_ONLY project timeline client", () => {
         projectId: "project-1", workspaceId: context.selectedAuthorizedWorkspaceId,
         title: "Local edit", projectState: "ACTIVE", headRevisionId: "revision-1",
       }],
-      nextPageToken: "cursor.1",
+      nextPageToken: "cursor.2",
     };
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse(context))
@@ -223,6 +223,25 @@ describe("Media DEV_ONLY project timeline client", () => {
       "http://127.0.0.1:8093/dev/v1/projects?workspaceId=dev-workspace.abc123&pageToken=cursor.1",
     ]);
     expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ method: "GET", credentials: "omit", redirect: "error", cache: "no-store" });
+  });
+
+  it("withholds an observed page whose continuation repeats the requested token", async () => {
+    const workspaceId = context.selectedAuthorizedWorkspaceId;
+    const pageToken = "cursor.1";
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(context))
+      .mockResolvedValueOnce(jsonResponse({
+        operationRef: "media.operation-slice.list-projects", outcome: "OBSERVED",
+        tenantId: context.tenantId, principalId: context.principalId, workspaceId,
+        queryFingerprint: await listQueryFingerprint(workspaceId, pageToken),
+        snapshotRef: "snapshot-1", observedAt: "2026-11-25T18:30:00Z",
+        records: [], nextPageToken: pageToken,
+      }));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    await expect(client.listProjects(workspaceId, pageToken)).rejects.toMatchObject({
+      code: "INVALID_RESPONSE", message: expect.stringContaining("repeated the requested page token"),
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it("does not list a workspace outside the verified host context", async () => {
@@ -388,6 +407,22 @@ describe("Media DEV_ONLY project timeline client", () => {
       "http://127.0.0.1:8093/dev/v1/projects/project-1/revisions/revision-1",
       "http://127.0.0.1:8093/dev/v1/projects/project-1/timelines",
     ]);
+  });
+
+  it("reads an exact edit receipt via the read-only route and rejects a different request", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ scope: "DEV_ONLY", outcome: "APPLIED", requestId: "edit-1", revisionId: "revision-2" }, 200))
+      .mockResolvedValueOnce(jsonResponse({ scope: "DEV_ONLY", outcome: "APPLIED", requestId: "different", revisionId: "revision-2" }, 200));
+    const client = new MediaDevProjectTimelineClient({ baseUrl: "http://127.0.0.1:8093", bearerToken: "token", fetch: fetcher });
+    const request = { requestId: "edit-1", expectedHeadRevisionId: "revision-1", edits: [
+      { type: "addScene" as const, sceneId: "scene-main", order: 0 },
+    ] };
+    await expect(client.readEditReceipt("project-1", "timeline-main", request))
+      .resolves.toEqual({ outcome: "APPLIED", requestId: "edit-1", revisionId: "revision-2" });
+    await expect(client.readEditReceipt("project-1", "timeline-main", request))
+      .rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    expect(fetcher.mock.calls[0]?.[0]).toBe("http://127.0.0.1:8093/dev/v1/projects/project-1/timelines/timeline-main/edits/receipt");
+    expect(fetcher.mock.calls[0]?.[1]?.body).toBe(JSON.stringify(request));
   });
 
   it("commits typed scene and track edits from one exact project head", async () => {

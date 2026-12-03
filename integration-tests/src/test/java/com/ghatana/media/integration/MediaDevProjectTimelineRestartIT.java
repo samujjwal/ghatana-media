@@ -1013,6 +1013,7 @@ class MediaDevProjectTimelineRestartIT {
                 assertThat(timelineReadback.path("clipRevisionId").asString()).isEqualTo(clipRevisionId);
                 assertThat(timelineReadback.path("timelineRevisionId").asString()).isEqualTo(timelineRevisionId);
                 assertThat(timelineReadback.path("artifactId").asString()).isEqualTo(artifactId);
+                assertThat(timelineReadback.path("artifactVersionId").asString()).isEqualTo(artifactVersionId);
                 assertThat(timelineReadback.path("artifactSha256").asString()).isEqualTo(expectedSha256);
 
                 HttpResponse<String> artifactResponse = send(port, tenant, token, "GET",

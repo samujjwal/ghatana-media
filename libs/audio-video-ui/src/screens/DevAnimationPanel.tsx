@@ -30,14 +30,19 @@ const TONE_HEADING: Readonly<Record<AnimationFailure["tone"], string>> = {
   unknown: "Outcome unknown", unavailable: "Unavailable",
 };
 
-type Playback = { readonly phase: "idle" } | { readonly phase: "loading" }
+type OutputReadback = { readonly phase: "idle" } | { readonly phase: "loading" }
   | { readonly phase: "verified"; readonly url: string; readonly text: string } | { readonly phase: "failed"; readonly text: string };
 
-/** Loads the MP4 through the verified-content reader: playback starts only after the registered SHA-256 matches. */
-function VideoPlayback({ reader, video, locked, label }: {
-  readonly reader: DevAnimationPort["readArtifactContent"]; readonly video: RegisteredArtifact; readonly locked: boolean; readonly label: string;
+/** Makes registered output available only after its exact bytes are verified. */
+function VerifiedAnimationOutput({ reader, artifact, locked, kind }: {
+  readonly reader: DevAnimationPort["readArtifactContent"];
+  readonly artifact: RegisteredArtifact;
+  readonly locked: boolean;
+  readonly kind: "video" | "frame manifest";
 }): React.ReactElement {
-  const [state, setState] = React.useState<Playback>({ phase: "idle" });
+  const isVideo = kind === "video";
+  const [state, setState] = React.useState<OutputReadback>({ phase: "idle" });
+  const [playbackFailed, setPlaybackFailed] = React.useState(false);
   const urls = React.useRef<string[]>([]);
   const alive = React.useRef(true);
   React.useEffect(() => {
@@ -45,28 +50,38 @@ function VideoPlayback({ reader, video, locked, label }: {
     return () => { alive.current = false; for (const url of urls.current) URL.revokeObjectURL(url); urls.current = []; };
   }, []);
   const load = async (): Promise<void> => {
-    if (!reader || state.phase === "loading") return;
+    if (!reader || locked || state.phase === "loading" || state.phase === "verified") return;
     setState({ phase: "loading" });
     try {
-      const verified = await readVerifiedContent({ readArtifactContent: reader }, video);
+      const verified = await readVerifiedContent({ readArtifactContent: reader }, artifact);
+      if (!alive.current) return;
       const url = URL.createObjectURL(new Blob([verified.bytes as BlobPart], { type: verified.contentType }));
       urls.current.push(url);
-      if (alive.current) setState({ phase: "verified", url, text: `Bytes verified against the registered version: SHA-256 ${verified.sha256} (${verified.bytes.byteLength} bytes).` });
+      setState({ phase: "verified", url, text: `Bytes verified against the registered version: SHA-256 ${verified.sha256} (${verified.bytes.byteLength} bytes).` });
     } catch (error) {
       const shown = describeContentFailure(error);
       if (alive.current) setState({ phase: "failed", text: `${shown.code}: ${shown.text}` });
     }
   };
-  return <section aria-label="Rendered video playback" data-playback-state={state.phase}>
-    {!reader && <p role="note">This host exposes no DEV_ONLY content route to this page, so the video cannot be played here.</p>}
+  return <section aria-label={isVideo ? "Rendered video playback" : "Registered frame manifest"}
+    data-playback-state={isVideo ? state.phase : undefined} data-manifest-state={isVideo ? undefined : state.phase}>
+    {!reader && <p role="note">This host exposes no DEV_ONLY content route for the {kind}.</p>}
     {reader && <p><button type="button" onClick={() => void load()} disabled={locked || state.phase === "loading" || state.phase === "verified"}>
-      Load the video (verify bytes first)</button></p>}
-    <p role={state.phase === "failed" ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={state.phase === "loading"} data-playback-status>
-      {state.phase === "idle" && "Video not loaded."}
-      {state.phase === "loading" && "Reading the video and verifying its SHA-256…"}
+      Load the {kind} (verify bytes first)</button></p>}
+    <p role={state.phase === "failed" ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={state.phase === "loading"}
+      data-playback-status={isVideo || undefined}>
+      {state.phase === "idle" && (isVideo ? "Video not loaded." : "Frame manifest not loaded.")}
+      {state.phase === "loading" && `Reading the ${kind} and verifying its SHA-256…`}
       {(state.phase === "verified" || state.phase === "failed") && state.text}
     </p>
-    {state.phase === "verified" && <video controls preload="metadata" muted playsInline src={state.url} data-verified-preview="animation-video" aria-label={label} />}
+    {state.phase === "verified" && isVideo && !playbackFailed && <video controls preload="metadata" muted playsInline src={state.url}
+      onError={() => setPlaybackFailed(true)} data-verified-preview="animation-video"
+      aria-label={`Rendered animation ${artifact.artifactId}`} />}
+    {playbackFailed && <p role="alert" data-playback-failure="MEDIA_PLAYBACK_FAILED">
+      MEDIA_PLAYBACK_FAILED: This browser could not play the verified MP4.
+    </p>}
+    {state.phase === "verified" && !locked && <p><a href={state.url}
+      download={isVideo ? "animation.mp4" : "frame-manifest.json"}>Download verified {kind}</a></p>}
   </section>;
 }
 
@@ -125,7 +140,9 @@ export function DevAnimationPanel({ animation, locked = false, newRequestId = de
   const [authored, setAuthored] = React.useState<AuthoredSpec>(exampleSpec);
   const [crf, setCrf] = React.useState("14");
   const [previewFrame, setPreviewFrame] = React.useState(0);
-  const [pending, setPending] = React.useState(false);
+  const [pending, setPending] = React.useState<"render" | "reopen" | null>(null);
+  const [reopenId, setReopenId] = React.useState("");
+  const [reopened, setReopened] = React.useState(false);
   const [failure, setFailure] = React.useState<AnimationFailure | null>(null);
   const [problems, setProblems] = React.useState<readonly { readonly path: string; readonly message: string }[]>([]);
   const [result, setResult] = React.useState<AnimationRenderView | null>(null);
@@ -152,7 +169,7 @@ export function DevAnimationPanel({ animation, locked = false, newRequestId = de
 
   const status = state.phase === "loaded" ? state.status : null;
   const ready = !!status && status.ready;
-  const busy = locked || pending;
+  const busy = locked || pending !== null;
   const frameCount = Math.max(1, Math.min(240, Math.round(Number(authored.frameCount)) || 1));
   const patch = (change: Partial<AuthoredSpec>): void => { setAuthored({ ...authored, ...change }); setProblems([]); };
   const patchShape = (index: number, change: Partial<AuthoredShape>): void =>
@@ -179,14 +196,29 @@ export function DevAnimationPanel({ animation, locked = false, newRequestId = de
     const request = { spec: built.spec, encoder: { crf: crfValue } };
     const fingerprint = JSON.stringify(request);
     if (!attempt.current || attempt.current.fingerprint !== fingerprint) attempt.current = { fingerprint, requestId: newRequestId() };
-    setPending(true); setFailure(null);
+    setPending("render"); setFailure(null);
     try {
       const view = parseAnimationRenderView(await animation.render({ requestId: attempt.current.requestId, ...request }));
-      if (alive.current) setResult(view);
+      if (alive.current) { setResult(view); setReopened(false); }
     } catch (error) {
       const shown = describeAnimationFailure(error);
       if (alive.current) { setFailure(shown); setResult(null); }
-    } finally { if (alive.current) setPending(false); }
+    } finally { if (alive.current) setPending(null); }
+  };
+
+  const reopen = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (busy || !animation.reopen) return;
+    setPending("reopen");
+    setFailure(null);
+    setProblems([]);
+    setResult(null);
+    try {
+      const view = parseAnimationRenderView(await animation.reopen(reopenId), reopenId);
+      if (alive.current) { setResult(view); setReopened(true); }
+    } catch (error) {
+      if (alive.current) setFailure(describeAnimationFailure(error));
+    } finally { if (alive.current) setPending(null); }
   };
 
   const problemFor = (path: string): string | undefined => problems.find((problem) => problem.path === path)?.message;
@@ -298,11 +330,21 @@ export function DevAnimationPanel({ animation, locked = false, newRequestId = de
 
       {problems.length > 0 && <ul role="alert" className="animation-errors" data-problems>{problems.map((problem) =>
         <li key={problem.path}><code>{problem.path}</code> {problem.message}</li>)}</ul>}
-      <p><button type="submit" disabled={busy || !ready} aria-busy={pending}>{pending ? "Rendering…" : "Render"}</button></p>
+      <p><button type="submit" disabled={busy || !ready} aria-busy={pending === "render"}>{pending === "render" ? "Rendering…" : "Render"}</button></p>
     </form>
 
+    {animation.reopen && <form onSubmit={(event) => void reopen(event)} aria-label="Reopen a registered render">
+      <div className="animation-field">
+        <label htmlFor="animation-reopen-id">Render ID</label>
+        <input id="animation-reopen-id" type="text" value={reopenId} maxLength={128} required autoComplete="off"
+          disabled={busy} onChange={(event) => setReopenId(event.currentTarget.value)} />
+      </div>
+      <p><button type="submit" disabled={busy || !reopenId} aria-busy={pending === "reopen"}>Reopen render</button></p>
+    </form>}
+
     <p role="status" aria-live="polite" aria-atomic="true" data-render-status>
-      {pending ? "Rendering and encoding. The result is shown only after the host verifies and registers it." : result ? "Render registered." : "Nothing rendered yet."}
+      {pending === "render" ? "Rendering and encoding. The result is shown only after the host verifies and registers it."
+        : pending === "reopen" ? "Reading the registered render." : reopened && result ? "Render reopened." : result ? "Render registered." : "No render loaded."}
     </p>
 
     {failure && <div role="alert" className="animation-failure" data-failure-code={failure.code} data-failure-tone={failure.tone}
@@ -315,19 +357,21 @@ export function DevAnimationPanel({ animation, locked = false, newRequestId = de
       <h3 id="animation-result-title" ref={resultHeading} tabIndex={-1}>Render result</h3>
       <p data-render-summary>
         {result.frameCount} frames of {result.width} by {result.height} at {result.fpsNumerator}/{result.fpsDenominator} frames per second, H.264 {result.verification.pixelFormat}.
-        {result.replayed ? " Replayed: the same request identifier returned the stored render." : " Created."}
+        {reopened ? " Reopened." : result.replayed ? " Replayed: the same request identifier returned the stored render." : " Created."}
       </p>
       <dl>
         <dt>Verified by the host</dt><dd data-verification>{result.verification.codec}, average frame rate {result.verification.averageFrameRate}, time base {result.verification.timeBase}, every frame time exact: {result.verification.ptsExact ? "yes" : "no"}</dd>
         <dt>Frame set digest</dt><dd><code data-frame-set-sha256>{result.frameSetSha256}</code></dd>
+        <dt>Render ID</dt><dd><code>{result.renderId}</code></dd>
         <dt>Video artifact ID</dt><dd><code>{result.video.artifactId}</code></dd>
         <dt>Opaque artifact version ID</dt><dd><code>{result.video.artifactVersionId}</code></dd>
         <dt>Video content SHA-256</dt><dd><code>{result.video.sha256}</code> ({result.video.sizeBytes ?? "?"} bytes)</dd>
-        <dt>Manifest</dt><dd><code>{result.manifestArtifact.artifactId}</code></dd>
         <dt>Image assets</dt><dd>{result.assetCount}</dd>
       </dl>
-      <VideoPlayback key={result.video.artifactVersionId} reader={animation.readArtifactContent} video={result.video} locked={locked}
-        label={`Rendered animation ${result.video.artifactId}`} />
+      <VerifiedAnimationOutput key={`video:${result.video.artifactId}:${result.video.artifactVersionId}`}
+        reader={animation.readArtifactContent} artifact={result.video} locked={locked} kind="video" />
+      <VerifiedAnimationOutput key={`manifest:${result.manifestArtifact.artifactId}:${result.manifestArtifact.artifactVersionId}`}
+        reader={animation.readArtifactContent} artifact={result.manifestArtifact} locked={locked} kind="frame manifest" />
       <details><summary>Frame manifest ({result.frames.length} frames)</summary>
         <div className="animation-scroll" role="region" aria-label="Frame manifest" tabIndex={0}><table data-frame-table>
           <caption>Exact presentation time and digests of every rendered frame (before encoding)</caption>

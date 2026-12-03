@@ -17,6 +17,42 @@ objects:
     fields: [sourceKind, authorizedAdapterRef, providerProfileRef, opaqueCredentialsRef, capabilitySignals, exactRightsScope, originTimebase, capturePolicy]
     allowedSourceKinds: [browser, desktop, mobile, terminal, http-api, grpc-api, camera, media-file]
     negative: [raw-credential-in-project, unqualified-provider, hidden-privileged-operation, fabricated-source-pixels]
+    finalizationBinding:
+      decisionRef: .product-experience/decision-log.md#pxd-289--bind-recorder-capture-and-caption-source-receipts
+      scope: Owner-internal ingest of encoded media from one completed capture attempt. This binding defines no public command, adapter admission, or claim about the effects represented in the recording.
+      sourceRequirementRefs:
+        - .product-experience/pdp-0-product-truth/requirements.yaml#MEDIA-REC-P0-AC-009
+        - .product-experience/pdp-0-product-truth/requirements.yaml#MEDIA-REC-P0-AC-010
+        - .product-experience/pdp-0-product-truth/requirements.yaml#MEDIA-REC-P0-AC-011
+      preconditions:
+        attemptIdentity: [tenantId, runId, sourceId, captureAttemptId]
+        ownerResolution: Resolve the original authorized attempt, capture session, exact source, adapter, and capture fence from owner records under trusted tenant and principal context. Require authoritative completion of that attempt under its fence.
+        currentAuthority: Revalidate the authenticated principal, purpose, exact source rights, applicable consent, and permitted signals before binding the artifact as a recorder source. Capture authorization and stored decisions are historical and do not authorize later use.
+      encodedOutput:
+        fields: [encoderProfileRef, encoderProfileVersion, container, codec, byteLength, contentSha256, clockMapping]
+        integrity: The owner verifies the exact stored bytes, bounded length, and declared container and codec against the immutable supported encoder profile. SHA-256 identifies byte content separately from the artifact version identity.
+        clockMapping:
+          fields: [clockDomainRef, sourceTimebaseOrSampleRate, sourceOrigin, sourceInterval, encodedTimebaseOrSampleRate, encodedOrigin, encodedInterval, discontinuities, uncertainty, roundingAndIntervalPolicy]
+          rule: Bind the exact captured interval using the source presentation or audio sample clock, with explicit rational timebases or rates and mapping to encoded media time. Wall time and decode order are not substitutes for presentation time. Refuse unsupported or unresolved mappings.
+      registrationBinding:
+        beginRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.begin-upload
+        completeRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation-slice.complete-upload
+        reservationFields: [attemptIdentity, captureSessionRef, captureFenceRef, tenantId, principalId, purposeRef, sourceVersion, encodedOutput, uploadIdempotencyKey, canonicalUploadRequest, canonicalUploadRequestFingerprint]
+        reserveBeforeRegistration: After current authority is checked, the capture owner durably pins one reservation to the exact completed attempt before calling the artifact owner. A matching concurrent finalizer uses the existing reservation. A different binding conflicts without calling the artifact owner.
+        recoverExistingRegistration: Recover an uncertain begin using the same tenant, principal, upload key, and exact canonical upload request. Bind the returned uploadId durably to the reservation, then complete or reconcile only that upload. No new upload key, new upload identity, or digest-only artifact lookup is permitted for the reserved attempt.
+        commitAfterReadback: Compare the persisted reservation and upload association with authoritative readback of the completed upload and its exact artifact version, length, digest, and registration receipt. The capture owner attaches its final receipt by exact reservation compare-and-set after current source-use authorization. Upload completion alone supplies no recorder source.
+        unprovenRegistration: Missing, expired, or contradictory registration evidence leaves the capture receipt unavailable or unknown. No recorder source is exposed and the same attempt cannot allocate another upload.
+      receipt:
+        artifactVersionRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version
+        fields: [receiptRef, tenantId, principalId, runId, captureSessionRef, captureAttemptId, captureFenceRef, sourceId, sourceVersion, purposeRef, rightsDecisionRefs, encodedOutput, uploadId, exactArtifactVersionRef, registrationReceiptRef]
+        owner: Reuse the existing Media artifact owner for durable bytes and exact tenant, artifact, and opaque version identity. The capture owner binds its receipt to that exact artifact registration and verifies both through durable readback before exposing a source version.
+      idempotency:
+        identity: [tenantId, runId, sourceId, captureAttemptId]
+        replay: An exact repeat returns the same durable receipt and artifact version subject to current read authority. A changed actor, purpose, source version, fence, encoded output, or artifact binding for the same attempt conflicts and cannot register a second output.
+        uncertainCommit: Reconcile the same attempt and existing artifact registration. An unknown outcome exposes no new source and never triggers automatic recapture or another registration.
+      outcomeBoundary: A stop acknowledgment or stop confirmation establishes no artifact integrity. Expose the exact artifact version to the recorder source manifest only after durable finalization and current source-use authorization. Generic upload registration without the capture-owner join does not establish capture lineage.
+      negativeCases: [wrong-tenant-or-principal, revoked-rights-or-consent, absent-or-superseded-attempt-fence, stop-ack-only, substituted-source, unsupported-codec-or-clock-mapping, digest-or-length-mismatch, unverified-artifact-registration, registration-without-durable-reservation, rebound-upload-key-or-session, conflicting-attempt-replay, unknown-commit]
+      runtimeStatus: NOT_ADMITTED
   - id: media.recorder.scene-specification
     identity: [tenantId, projectId, revisionId, sceneId]
     fields: [sourceAnchors, eventAnchors, actorRef, storyboardRef, narrationRef, captionRefs, visualPlan, audioPlan, constraints, outputRefs]
@@ -27,6 +63,29 @@ objects:
     fields: [expectedRevisionId, actorRef, requestId, targetSemanticAnchor, operationKind, parameters, provenance, manualLock, editedBy, derivationInputs]
     operationKinds: [trim, roll, ripple, slip, slide, split, insert, move, reorder, snap, marker, nested-sequence, keyframe, easing, mask, redact, cursor-highlight, transform, zoom, pan, reframe, color-correction, shot-color-match, overlay, title, credits, brand-logo, transition, caption, subtitle-timing, dub, narration, audio-gain, audio-duck, audio-mix, audio-fade, camera-switch, picture-in-picture, hotspot, branch, undo, redo, scene-group, crop, cursor-click, background, frame, annotation, track-mute, track-solo, speed-ramp, audio-denoise]
     negative: [stale-CAS-override, implicit-human-edit-discard, destructive-original-write]
+    creditTitleSourceBinding:
+      status: SOURCE_AUTHORED_DEFINITION_ONLY
+      acceptanceCaseRefs: [MEDIA-REC-P0-AC-025, MEDIA-REC-P0-AC-083]
+      authoredEditKinds: [title, credits]
+      owner: existing-project-revision-and-timeline-owner
+      revisionBinding: Resolve the exact committed project revision and timeline snapshot. Reuse the existing edit operation and layer identity for each title or credits segment. Changes create a successor project revision and preserve undo and provenance.
+      orderedSegments:
+        identity: [tenantId, projectId, revisionId, editOperationId, layerRef]
+        fields: [approvedTextVersionRef, locale, exactStoryInterval, layoutRef, typographyRef, sourceRightsDecisionRefs]
+        timing: Exact half-open rational STORY interval on the owning timeline. Preserve existing timeline layer and order semantics and refuse undefined overlap, layout, or clock mapping.
+        presentation: Resolve approved text for the recorded locale and purpose, exact versioned layout and safe area, and exact typography including font asset version and style. Refuse missing glyph coverage or an unavailable approved font. Do not generate or substitute attribution.
+        authority: Revalidate current project access and purpose-scoped rights for the exact approved text, font, and any visual sources before compilation, registration, and recorder use.
+      producerHandoff:
+        candidatePreparationRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#canonicalOperationProposals/records/@id=media.recorder.operation.scene.compile.v1
+        artifactRegistrationRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.artifact.output.register.v1
+        candidate: An explicitly authorized compiler may stage private bytes bound to the exact committed revision, ordered segment material, approved typography and layout, immutable profile, byte length, and SHA-256.
+        receipt: Separately authorized registration through the artifact owner binds the same candidate and original request to an exact artifact version and durable registration receipt. Verify the join before using the artifact and reconcile uncertain registration by original request identity before any new effect.
+      recorderCreditProjection:
+        preparationProfileRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#canonicalOperationProposals/records/@id=media.recorder.operation.scene.compile.v1/creditSlateCandidatePreparation
+        planRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan/creditSlate
+        profile: The existing DEV_ONLY final MP4 candidate consumes one registered opaque full-frame PNG for exactly the final five STORY seconds of the VIDEO sequence. Only credit layouts that produce that static slate are eligible. The segment list does not add clips, extend duration, or define a TITLE role for this profile.
+      negativeCases: [wrong-tenant-or-stale-revision, unapproved-text-or-attribution, missing-font-rights, unsupported-layout-or-timing, missing-or-mismatched-registration-receipt, unknown-commit]
+      runtimeStatus: NOT_ADMITTED
   - id: media.recorder.production-run
     extends: media.domain.media-run
     identity: [tenantId, runId]
@@ -76,6 +135,24 @@ objects:
         targetPlanVersion: [planId, fingerprint]
         inputEquality: outer-media.operation.job.submit.v1.typedInputs-equals-the-exact-ordered-media.domain.artifact-version-identities-in-exact-target-request.sourceSnapshot.artifactVersionRefs; the-six-existing-directRequestFields-reconstruct-that-sourceSnapshot; acceptedRequestSnapshot.typedInputs-and-sourceSnapshot.artifactVersionRefs-must-remain-identical-in-length-identity-and-order
         sourceVersionLocation: acceptedRequestSnapshot.typedInputs-is-the-exact-ordered-projection-of-sourceSnapshot.artifactVersionRefs; retain-each-full-media.domain.artifact-version-identity-and-repeated-occurrence-in-manifest-order
+        renderProcessingBinding:
+          location: acceptedRequestSnapshot.resolvedPurposeAndRightsDecisionRefs.renderProcessingBinding
+          owner: local-Media-render-execution-owner
+          fields: [providerId, providerVersion, processingBoundary, processingRegion, providerRetention, toolchainIdentity]
+          scope: DEVELOPMENT-ONLY; runtime-effect-identity-separate-from-v1-profile-configuration-and-public-request-and-confirmation-digests
+          toolchainIdentity:
+            tools: [ffmpeg, ffprobe]
+            perToolFields: [executableSha256, buildIdentitySha256, capabilityEvidenceSha256]
+            executableSha256: lowercase-hex-SHA-256-of-the-owner-resolved-executable-bytes-used-for-invocation
+            buildIdentitySha256: lowercase-hex-SHA-256-of-canonical-json-v1-of-the-executable-version-build-configuration-and-reported-library-versions; include-material-linked-components-when-they-can-vary-independently
+            capabilityEvidenceSha256: lowercase-hex-SHA-256-of-canonical-json-v1-of-current-runtime-capability-evidence-for-that-tool-and-the-exact-profile-configuration
+            requiredCapabilities: FFmpeg-can-encode-the-exact-video-and-applicable-audio-and-caption-profile-and-mux-MP4; FFprobe-can-inspect-the-result-for-required-profile-and-stream-properties
+            untrustedInputs: caller-values-worker-assertions-executable-paths-and-version-banners-alone-cannot-establish-the-binding
+          acceptance: resolve-and-measure-both-tools-before-accepting-the-job; persist-the-exact-host-derived-binding-immutably-with-the-job
+          effectAndRecovery: before-starting-or-resuming-a-render-attempt-recompute-both-tool-identities-and-require-exact-equality; invoke-the-measured-executables-with-substitution-prevented; deny-effects-if-the-identity-is-missing-unverifiable-or-different
+          historicalJobs: preserve-accepted-snapshots-and-readbacks; a-missing-toolchainIdentity-cannot-be-inferred-or-backfilled-from-the-current-host-and-blocks-new-render-effects-once-required; recovery-cannot-create-a-second-attempt-or-automatically-resubmit
+          qualification: exact-toolchain-match-does-not-establish-codec-license-approval-runtime-admission-or-production-qualification; owner-approval-and-admission-remain-open
+          negativeCases: [reject-same-version-different-executable, reject-changed-build-or-required-capability-evidence, reject-replaced-or-unverifiable-probe, reject-unbound-historical-job-on-recovery]
         requiredCompanionArtifacts:
           persistence: immutable-host-derived-field-inside-the-existing-acceptedRequestSnapshot; never-a-caller-request-field-or-worker-assertion
           derivation: derive-from-the-exact-owner-resolved-plan-role-mapping-and-sourceSnapshot; include-one-CAPTION_WEBVTT_SIDECAR-entry-iff-one-or-more-CAPTION-source-clip-occurrences-exist; otherwise-empty
@@ -204,6 +281,27 @@ derivedValueObjects:
     identity: [tenantId, projectId, revisionId, narrationId]
     fields: [scriptVersionRef, language, voiceRightsRef, providerProfileRef, sourceTimeMap, audioAssetRef, approvalState]
     invariant: voice-provider-model-and-likeness-rights-gated
+    recorderSourceBinding:
+      acceptanceCaseRefs: [MEDIA-REC-P0-AC-026, MEDIA-REC-P0-AC-036]
+      status: SOURCE_AUTHORED_DEFINITION_ONLY
+      projectOwner: existing-project-revision-and-timeline-owner
+      bindingIdentity: [tenantId, projectId, revisionId, narrationId, sceneId, trackId, clipId]
+      exactInputs: [approvedScriptVersionRef, locale, purposeRef, sourceTimeMap, exactAudioArtifactVersionRef, audioContentSha256, sourceAuthorityEvidenceRefs]
+      sourceModes:
+        FILE:
+          artifactIdentityRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#ownerTypedIdentityContracts/records/@id=media.identity-contract.artifact-version
+          rule: Resolve the selected immutable audio file through its artifact owner and verify durable registration and current purpose-scoped use rights for the exact version. Bind the recorded performance to its approved script version and current applicable voice or likeness rights through the existing owners. Reuse the registered file and preserve its source identity.
+        TTS:
+          requestOriginRef: .product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedTtsRequestOriginContract
+          rule: Use the existing governed speech operation only when admitted for the exact script version, locale, voice and provider profile and authorized for this purpose. Match the accepted request's text and locale to the owner-resolved approved script version. Verify the same request origin, current applicable voice and likeness rights, and durable output registration before binding the audio version. Raw synthesis text or generic speech artifact metadata alone supplies no approved-script or request-origin proof.
+        NONE:
+          rule: An explicit choice of none supplies no narration clip or artifact. Silence cannot substitute for an unavailable or refused FILE or TTS selection.
+      timelineProjection:
+        roleRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan/clipRoleMapping/AUDIO
+        rule: Verify the exact AUDIO clip occurrence on the committed revision independently of other clips referencing the same artifact. Join the exact audio version and digest to the selected narration, preserve its source-sample interval and approved mapping onto its exact half-open STORY interval, and revalidate current rights before recorder use. Reject unqualified mappings and unsupported placement without silent retiming.
+      refusal: Missing, stale, unauthorized or contradictory evidence leaves the affected narration unavailable. Reconcile an uncertain generated output with the original speech request and artifact registration owners before any new effect.
+      negativeCases: [wrong-tenant-or-revision, substituted-artifact-or-clip-occurrence, stale-or-unapproved-script, unsupported-locale-or-provider, missing-or-revoked-voice-rights, unknown-registration, ambiguous-source-time-map]
+      runtimeStatus: NOT_ADMITTED
     classification: SCOPED_PROJECTION_OF_EXISTING_MEDIA_DOMAIN_NOT_NEW_INDEPENDENT_STORE
   - id: media.recorder.value.caption-track.v1
     identity: [tenantId, projectId, revisionId, captionTrackId]
@@ -424,6 +522,49 @@ canonicalOperationProposals:
       requestFields: [tenantId, projectRevision, sceneSpecificationRef, authoritativeSourceEventRefs, profileRef]
       resultVariants: [CANDIDATE, DENIED, NEEDS_REVIEW]
       invariant: no-product-proof-manufactured-by-editorial-compilation
+      captionCandidatePreparation:
+        status: SOURCE_AUTHORED_DEFINITION_ONLY
+        decisionRef: .product-experience/decision-log.md#pxd-289--bind-recorder-capture-and-caption-source-receipts
+        acceptanceCaseRef: .product-experience/pdp-0-product-truth/requirements.yaml#MEDIA-REC-P0-AC-036
+        profileRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#objects/@id=media.domain.caption-version/recorderWebVttSourceBinding
+        devOnlyCandidate:
+          profileId: media.recorder.profile.dev-caption-webvtt-preparation
+          profileVersion: "1"
+          scope: DEV_ONLY
+          status: SOURCE_AUTHORED_DEFINITION_ONLY
+          identityTuple: [tenantId, projectId, revisionId, profileId, profileVersion]
+          selection: Resolve the exact immutable profile through the existing project revision owner. The caller profileRef is a selector and supplies no authority.
+          input: One exact registered canonical caption version explicitly selected by the scene, with its exact source version, digest, owner clock evidence and current caption-derivation decision.
+          configurationRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#objects/@id=media.domain.caption-version/recorderWebVttSourceBinding
+          configurationRule: Bind the referenced derivation version, exact timing, encoding and bounds to the immutable profile version. Changing any of these inputs requires a successor profile version.
+          output: One private immutable text/vtt candidate scoped to the exact project revision and subject to separate artifact-owner registration.
+          approval: This candidate defines technical bounds only. The existing owner must approve the exact profile and independently authorize the invocation for its tenant, principal, purpose and source version.
+          refusal: Reject missing or unapproved profile versions, unresolved source-owner clock evidence, and timing or serialization that cannot meet the exact referenced rules. Do not substitute a profile or publish a partial candidate.
+          runtimeStatus: NOT_ADMITTED
+        applicability: The authorized scene compiler may prepare a private WebVTT candidate only for an exact canonical caption version explicitly selected by the scene, under an exact owner-approved compilation profile that authorizes that preparation for the authenticated principal and purpose. A general scene compilation or render intent supplies no such authorization.
+        inputs: Resolve the selected caption version and registration receipt through its owner. Join its exact source version and digest to the current source-owner clock evidence, the requested immutable project revision, and the existing caption-derivation decision before staging. Refuse missing, mismatched, stale, or unsupported inputs.
+        handoff: An immutable private candidate binds its reference, exact caption/source provenance, clock evidence, derivation binding version, digest, media type, byte length, and target project revision. It is eligible only as the candidate input to the separately authorized artifact-owner registration defined by the profile.
+        effectBoundary: Preparing the candidate does not register an artifact, edit the timeline, or start rendering. Caption registration, comparison, and plan resolution do not invoke this preparation.
+        failureBoundary: Refuse preparation when the current explicit authorization or qualified clock evidence is absent. A staged candidate and a compilation CANDIDATE result do not establish an eligible CAPTION source.
+        runtimeStatus: NOT_ADMITTED
+      creditSlateCandidatePreparation:
+        status: SOURCE_AUTHORED_DEFINITION_ONLY
+        profileId: media.recorder.profile.dev-static-credit-slate-preparation
+        profileVersion: "1"
+        scope: DEV_ONLY
+        identityTuple: [tenantId, projectId, revisionId, profileId, profileVersion]
+        committedInput: Resolve one or more credits edits from the exact committed timeline revision in its existing layer order. Every selected edit must cover exactly the final five STORY seconds, use this immutable layout, and resolve purpose-approved text and the same exact owner-approved typography and font asset version.
+        layout:
+          canvas: {widthPx: 640, heightPx: 360, backgroundRgb: "#000000", foregroundRgb: "#FFFFFF"}
+          safeArea: {leftPx: 48, topPx: 48, rightExclusivePx: 592, bottomExclusivePx: 312}
+          rows: {minimum: 1, maximum: 9, startXPx: 48, firstBaselineYPx: 72, baselineStepPx: 28, fontSizePx: 20}
+          text: {locale: en-US, minimumCodePointsPerRow: 1, maximumCodePointsPerRow: 80, allowedCodePoints: U+0020..U+007E}
+          composition: One approved text row per selected credit segment. Order by existing distinct timeline layer order. Place row i at baseline 72 + 28*i with i starting at zero. Render one static frame. Do not trim, wrap, reorder, edit, substitute or resize text.
+        immutableTooling: Resolve owner-approved exact font artifact version and digest, typography style, and pinned deterministic rasterizer and PNG encoder profile versions and digests. Font selection and toolchain identity are immutable instance inputs, not defaults supplied by this definition.
+        output: One private opaque 640 by 360 RGB8 PNG. Emit only IHDR, one or more IDAT chunks and IEND according to the pinned encoder profile. No animated frames or ancillary metadata. Hold the candidate privately with exact source lineage, immutable profile and tools, byte length and SHA-256; it is not a registered recorder source.
+        approval: This is a candidate layout and technical profile only. Require current owner approval of exact profile, typography, font use and text rights and separately authorized compilation and artifact registration for the exact tenant, principal, revision and purpose.
+        refusal: Reject non-credit selections, ambiguous layer ordering, missing, whitespace-only or unsupported text or glyphs, ink outside the safe area, mismatched target render dimensions, and missing, stale or unapproved source, font, profile or tool identity. Do not emit a partial candidate or add TITLE to the final render.
+        runtimeStatus: NOT_ADMITTED
       negativeCases: [wrong-tenant, stale-source-or-revision, unadmitted-provider, revoked-rights, wrong-actor, unknown-outcome-must-reconcile]
       runtimeStatus: NOT_ADMITTED
       authoritySource: .product-experience/pdp-1-domain-data/operations.yaml
@@ -890,6 +1031,9 @@ editKindParameterContracts:
     SourceAssetVersionRef: immutable-rights-checked-source-reference
     ApprovedStyleRef: immutable-accessible-style-ref-with-authorized-asset-and-purpose
     ApprovedTextRef: exact-approved-text-source-version-locale-and-use-scope
+    ApprovedTextLocaleRef: valid-BCP47-locale-equal-to-the-exact-approved-text-version-locale
+    ImmutableLayoutVersionRef: owner-resolved-immutable-layout-version-with-safe-area-and-output-geometry
+    ImmutableTypographyVersionRef: owner-resolved-immutable-typography-version-with-exact-font-version-digest-style-and-glyph-coverage
     AudioPitchPolicyRef: qualified-resampling-pitch-and-sample-time-preservation-policy
     AuthorizedNarrationSourceRef: file-or-TTS-provider-qualified-with-voice-and-likeness-rights
     Boolean: explicit-boolean-without-hidden-tristate-default
@@ -1163,8 +1307,14 @@ editKindParameterContracts:
       negative: missing-exact-asset-rights-or-layer-conflict
       unavailableBehavior: preserve-source-and-uncommitted-draft-with-typed-denial
     - kind: title
-      parameters: {approvedTextVersionRef: ApprovedTextRef, layerRef: LayerRef, timeRange: HalfOpenMediaRange}
-      requiredFields: [approvedTextVersionRef, layerRef, timeRange]
+      parameters: {approvedTextVersionRef: ApprovedTextRef, layerRef: LayerRef, timeRange: HalfOpenMediaRange, locale: ApprovedTextLocaleRef, layoutRef: ImmutableLayoutVersionRef, typographyRef: ImmutableTypographyVersionRef}
+      requiredFields: [approvedTextVersionRef, layerRef, timeRange, locale, layoutRef, typographyRef]
+      closedParameters: true
+      ownerResolvedReadback:
+        identity: [tenantId, projectId, revisionId, editOperationId, layerRef]
+        fields: [approvedTextVersionRef, locale, exactStoryInterval, layoutRef, typographyRef, sourceRightsDecisionRefs]
+        source: Resolve only from the committed successor project revision and its timeline; rights decision references come from the current owner, never from edit parameters.
+        refusal: Reject a stale expected revision, unknown parameter, unapproved text, non-STORY interval or unresolvable layout or typography version before creating a successor.
       acceptanceCaseRefs: [MEDIA-REC-P0-AC-025, MEDIA-REC-P0-AC-083]
       commitOwner: media.recorder.operation.edit.commit.v1
       fieldValidation: typed-and-unit-bounded-current-source-revision
@@ -1172,8 +1322,14 @@ editKindParameterContracts:
       negative: generated-title-substitutes-required-product-truth
       unavailableBehavior: preserve-source-and-uncommitted-draft-with-typed-denial
     - kind: credits
-      parameters: {approvedTextVersionRef: ApprovedTextRef, layerRef: LayerRef, timeRange: HalfOpenMediaRange}
-      requiredFields: [approvedTextVersionRef, layerRef, timeRange]
+      parameters: {approvedTextVersionRef: ApprovedTextRef, layerRef: LayerRef, timeRange: HalfOpenMediaRange, locale: ApprovedTextLocaleRef, layoutRef: ImmutableLayoutVersionRef, typographyRef: ImmutableTypographyVersionRef}
+      requiredFields: [approvedTextVersionRef, layerRef, timeRange, locale, layoutRef, typographyRef]
+      closedParameters: true
+      ownerResolvedReadback:
+        identity: [tenantId, projectId, revisionId, editOperationId, layerRef]
+        fields: [approvedTextVersionRef, locale, exactStoryInterval, layoutRef, typographyRef, sourceRightsDecisionRefs]
+        source: Resolve only from the committed successor project revision and its timeline; rights decision references come from the current owner, never from edit parameters.
+        refusal: Reject a stale expected revision, unknown parameter, unapproved text, non-STORY interval or unresolvable layout or typography version before creating a successor.
       acceptanceCaseRefs: [MEDIA-REC-P0-AC-025, MEDIA-REC-P0-AC-083]
       commitOwner: media.recorder.operation.edit.commit.v1
       fieldValidation: typed-and-unit-bounded-current-source-revision

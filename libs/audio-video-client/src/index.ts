@@ -744,6 +744,9 @@ export type {
   DevCreativeOutputLineage, DevCreativeOutputSourceVersion,
 } from './dev-creative-output.js';
 
+export { MediaDevOnlyStreamInspectionClient } from './dev-stream-inspection.js';
+export type { DevStreamInspection } from './dev-stream-inspection.js';
+
 export { MediaDevOnlySimulationClient } from './dev-simulation.js';
 export type {
   DevSimulation, DevSimulationArtifact, DevSimulationJsonValue, DevSimulationLineage,

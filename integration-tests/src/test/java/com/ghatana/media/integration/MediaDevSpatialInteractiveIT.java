@@ -265,7 +265,18 @@ class MediaDevSpatialInteractiveIT {
             JsonNode reopened = host.ownerGet("/dev/v1/spatial/exports/" + exportId, 200);
             assertThat(reopened.path("artifact").path("sha256").asString()).isEqualTo(sha256(exportBytes));
             assertThat(reopened.path("lineage").path("declaration").path("projection").asString()).isEqualTo("EQUIRECTANGULAR");
-            assertThat(sha256(host.artifactBytes(exportId))).isEqualTo(sha256(exportBytes));
+            String downloadPath = "/dev/v1/artifacts/" + exportId + "/content?versionId="
+                    + java.net.URLEncoder.encode(exportVersion, StandardCharsets.UTF_8);
+            String digest = reopened.path("artifact").path("sha256").asString();
+            HttpResponse<byte[]> downloaded = downloadExactSpatialExport(host, downloadPath, digest, host.ownerToken());
+            assertThat(downloaded.statusCode()).isEqualTo(200);
+            assertThat(downloaded.headers().firstValue("Content-Type")).contains("video/mp4");
+            assertThat(sha256(downloaded.body())).isEqualTo(digest);
+            assertThat(downloaded.body()).isEqualTo(exportBytes);
+            assertThat(downloadExactSpatialExport(host, downloadPath, digest, host.otherToken()).statusCode())
+                    .isEqualTo(404);
+            assertThat(downloadExactSpatialExport(host, downloadPath, "0".repeat(64), host.ownerToken()).statusCode())
+                    .isEqualTo(412);
             assertThat(host.owner("POST", "/dev/v1/spatial/exports", body).statusCode()).isEqualTo(200);
             assertThat(host.other("GET", "/dev/v1/spatial/exports/" + exportId, null).statusCode()).isEqualTo(404);
             assertThat(host.foreignTenant("GET", "/dev/v1/spatial/exports/" + exportId, null).statusCode()).isEqualTo(404);
@@ -667,6 +678,18 @@ class MediaDevSpatialInteractiveIT {
             }
         }
         return entries;
+    }
+
+    private static HttpResponse<byte[]> downloadExactSpatialExport(
+            Host host, String path, String digest, String token) throws Exception {
+        var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + host.port + path))
+                .header("Authorization", "Bearer " + token)
+                .header("X-Tenant-Id", host.tenant)
+                .header("If-Match", "sha256:" + digest)
+                .timeout(java.time.Duration.ofSeconds(30))
+                .GET().build();
+        return java.net.http.HttpClient.newHttpClient().send(
+                request, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
     }
 
     private static byte[] download(Host host, String path, int status) throws Exception {

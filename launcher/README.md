@@ -11,6 +11,19 @@ The installation at `launcher/build/install/launcher` contains two entrypoints:
 - `bin/launcher` starts the Media Runtime HTTP service.
 - `bin/vision-service` starts the standalone Vision gRPC server using the same packaged runtime classpath. This includes the launcher's `ComposedMediaRuntimePortFactory` ServiceLoader registration, without making Vision depend on the launcher.
 
+For a persistent host, include the owner-provisioned Shared policy provider on the
+launcher classpath. It must register exactly one open
+`com.ghatana.governance.PolicyEngine` through Java ServiceLoader and load the
+approved Media policies and audit sink. With the normal `MEDIA_*` configuration
+set, start the installed runtime on Linux with:
+
+```bash
+java -cp "$MEDIA_INSTALL/lib/*:$OWNER_POLICY_SPI_JAR" com.ghatana.media.launcher.MediaLauncher
+```
+
+This uses the installed application libraries and the external provider JAR.
+The generated `bin/launcher` script uses its packaged classpath.
+
 Set `VISION_CAPABILITY_PROFILE=OCR_ONLY` and the required `DI_*` endpoint/provider/model configuration to select the Document Intelligence consumer path. The launcher runtime must also be configured and admitted through the normal `MEDIA_*` environment settings. Missing factory/runtime/rights or DI admission remains fail-closed. This entrypoint does not itself qualify a DI worker, OCR quality, or source rights.
 
 The current runtime-backed scene-text source does not admit DI pixel dispatch: the source-rights probe does not expose the separate external-processing consent revalidation or bind trusted boundary, region and retention facts for the exact DI destination. The server can start, but an OCR request remains denied until the owning runtime supplies that authority. The current frame source also handles still images only; video-frame OCR remains unqualified.

@@ -279,11 +279,20 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Undo last project revision" }));
     expect(await screen.findByText(/OUTCOME_UNKNOWN: restore is still unresolved/)).toBeTruthy();
     expect(restoreCalls).toBe(1);
+    vi.mocked(client.getRevision).mockRejectedValueOnce(new Error("target read temporarily unavailable"));
+    fireEvent.click(screen.getByRole("button", { name: "Reconcile by replaying exact restore request" }));
+    expect(await screen.findByText(/No retry was sent\. The original restore remains unresolved/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo last project revision" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Add scene" })).toHaveProperty("disabled", true);
+    expect(restoreCalls).toBe(1);
+    expect(requestNumber).toBe(2);
+
     fireEvent.click(screen.getByRole("button", { name: "Reconcile by replaying exact restore request" }));
     expect(await screen.findByText(/Undo restored exact project revision revision-2 as new head revision-4/)).toBeTruthy();
-    expect(client.getRevision).toHaveBeenCalledTimes(2);
+    expect(client.getRevision).toHaveBeenCalledTimes(3);
     expect(client.getRevision).toHaveBeenNthCalledWith(1, project.projectId, "revision-2");
     expect(client.getRevision).toHaveBeenNthCalledWith(2, project.projectId, "revision-2");
+    expect(client.getRevision).toHaveBeenNthCalledWith(3, project.projectId, "revision-2");
     expect(client.restoreRevision).toHaveBeenNthCalledWith(1, project.projectId, {
       expectedHeadRevisionId: "revision-3", targetRevisionId: "revision-2", requestId: "timeline-command-2",
     });

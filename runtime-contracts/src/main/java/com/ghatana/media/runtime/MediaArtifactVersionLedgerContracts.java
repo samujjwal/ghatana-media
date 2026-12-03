@@ -10,12 +10,12 @@ import java.util.regex.Pattern;
 /**
  * DEV_ONLY versioned artifact intake ledger (J-02). A lineage is an owner-scoped named sequence of immutable artifact
  * versions. Registering a finalised, digest-verified artifact appends the next version (recording the parent it revises
- * and the media probe of its bytes); registering content the lineage already holds deduplicates to the existing version.
+ * and the media probe of its bytes). Re-registering the same exact artifact version deduplicates.
  * The ledger is append-only and is never an authority for rights.
  */
 public final class MediaArtifactVersionLedgerContracts {
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
-    private static final Pattern VERSION = Pattern.compile("sha256:[0-9a-f]{64}");
+    private static final Pattern LEGACY_VERSION = Pattern.compile("sha256:[0-9a-f]{64}");
 
     private MediaArtifactVersionLedgerContracts() { }
 
@@ -29,16 +29,22 @@ public final class MediaArtifactVersionLedgerContracts {
             if (!ID.matcher(lineageId).matches()) throw new IllegalArgumentException("lineageId is not a valid opaque id");
             if (versionNumber < 1) throw new IllegalArgumentException("versionNumber must be positive");
             Objects.requireNonNull(artifactId, "artifactId");
-            if (!VERSION.matcher(artifactVersionId).matches()) throw new IllegalArgumentException("artifactVersionId is invalid");
+            requireStoredVersionId(artifactVersionId);
             if (sizeBytes < 1) throw new IllegalArgumentException("sizeBytes must be positive");
-            if (parentArtifactVersionId != null && !VERSION.matcher(parentArtifactVersionId).matches()) {
-                throw new IllegalArgumentException("parentArtifactVersionId is invalid");
-            }
+            if (parentArtifactVersionId != null) requireStoredVersionId(parentArtifactVersionId);
             Objects.requireNonNull(probeJson, "probeJson");
         }
     }
 
-    /** {@code deduplicated} is true when the lineage already held this exact content and nothing was appended. */
+    private static void requireStoredVersionId(String value) {
+        // Preserve historical rows without converting their digest token to an opaque identity.
+        if (value != null && LEGACY_VERSION.matcher(value).matches()) return;
+        if (!MediaRuntimeContracts.requireOpaqueArtifactVersionId(value).equals(value)) {
+            throw new IllegalArgumentException("stored artifactVersionId must be exact");
+        }
+    }
+
+    /** {@code deduplicated} is true when the lineage already held this exact version and nothing was appended. */
     public record Registration(Version version, boolean deduplicated) { }
 
     /** The lineage exists but is owned by another principal (callers conceal this as "not found"). */
@@ -68,7 +74,7 @@ public final class MediaArtifactVersionLedgerContracts {
 
         /**
          * Atomically appends the artifact as the next version of the lineage (creating the lineage on first use), or
-         * returns the existing version when the lineage already holds this exact content. Concurrent registrations
+         * returns the existing version when the lineage already holds this exact artifact version. Concurrent registrations
          * serialise on the (lineage, version number) key, so version numbers are gapless and unique.
          *
          * @throws LineageOwnershipException when another principal owns the lineage

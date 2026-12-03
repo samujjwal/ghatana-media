@@ -76,17 +76,17 @@ test('applicable conflict paths bind exact P0 exception and recovery sources', a
   }, 'J-11'), assert.AssertionError);
 });
 
-test('all 132 PDP-3 journey steps preserve their exact source facts and action disposition', async () => {
+test('all 133 PDP-3 journey steps preserve their exact source facts and action disposition', async () => {
   const steps = [];
   for (const filename of journeyFiles) {
     const journey = parse(await readFile(`${base}/journey-contracts/${filename}`, 'utf8'));
     for (const [index, step] of journey.steps.entries()) steps.push({ filename, journey, index, step });
   }
-  assert.equal(steps.length, 132);
+  assert.equal(steps.length, 133);
   const oracleSteps = stepOracles.journeys.flatMap(({ steps: records }) => records);
-  assert.equal(oracleSteps.length, 132);
-  assert.equal(new Set(oracleSteps.map(({ canonicalBindings }) => canonicalBindings.bindingId)).size, 132);
-  assert.equal(new Set(oracleSteps.map(({ canonicalBindings }) => canonicalBindings.semanticDefinitionId)).size, 132);
+  assert.equal(oracleSteps.length, 133);
+  assert.equal(new Set(oracleSteps.map(({ canonicalBindings }) => canonicalBindings.bindingId)).size, 133);
+  assert.equal(new Set(oracleSteps.map(({ canonicalBindings }) => canonicalBindings.semanticDefinitionId)).size, 133);
   assert.ok(oracleSteps.every(({ canonicalBindings }) => canonicalBindings.semanticDefinitionId.startsWith('media.step-semantic-definition.')));
   let linked = 0;
   let unresolved = 0;
@@ -235,6 +235,8 @@ test('all 132 PDP-3 journey steps preserve their exact source facts and action d
       ? '.product-experience/decision-log.md#PXD-280'
       : journey.journeyId === 'J-15' && index === 0
       ? '.product-experience/decision-log.md#PXD-273'
+      : journey.journeyId === 'J-20' && index === 7
+      ? '.product-experience/decision-log.md#PXD-285'
       : '.product-experience/decision-log.md#PXD-075';
     assert.equal(binding.ownerDefinitionDecisionRef, expectedOwnerDefinitionDecisionRef);
     const expectedBindingStatus = journey.journeyId === 'J-15' && index === 0
@@ -253,7 +255,7 @@ test('all 132 PDP-3 journey steps preserve their exact source facts and action d
     assert.deepEqual(binding.action.exactOperationRefs, typed.exactOperationRefs);
     assert.equal(binding.action.runtimeAdmission, 'NOT_ADMITTED');
   }
-  assert.equal(linked, 122);
+  assert.equal(linked, 123);
   assert.equal(choiceSets, 5);
   assert.equal(ownerActionsBound, 1);
   assert.equal(unresolved, 4, 'only the passive exact query and J-29 no-dispatch observations/gates remain without action selection');
@@ -261,7 +263,7 @@ test('all 132 PDP-3 journey steps preserve their exact source facts and action d
   const current = journeyRegistry.currentStepBindingObservation;
   assert.equal(current.status, 'CURRENT_SOURCE_INVENTORY_ONLY; INDEPENDENT_REVIEW_AND_RUNTIME_OPEN');
   assert.deepEqual(current.actionDispositionCounts, {
-    exactSourceActionRef: 122,
+    exactSourceActionRef: 123,
     ownerDefinedActionRef: 1,
     explicitUnselectedChoiceSet: 5,
     passiveCanonicalQueryWithoutActionDispatch: 1,

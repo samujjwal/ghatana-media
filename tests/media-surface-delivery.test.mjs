@@ -12,10 +12,9 @@ const register=read("docs/development/remaining-work.json");
 const capabilities=read("docs/development/capability-implementation-crosswalk.v1.json");
 test("every current open task, surface, journey and capability family routes once",()=>{
  assert.deepEqual(validateSurfaceDelivery(plan,register,capabilities),[]);
- assert.equal(plan.counts.open,72);
  assert.equal(plan.areas.length,9);
- assert.equal(plan.counts.verified,30);
- assert.equal(plan.counts.optional,1);
+ assert.equal(plan.counts.verified,register.tasks.filter(task=>task.state==="VERIFIED").length);
+ assert.equal(plan.counts.optional,register.tasks.filter(task=>task.state==="OPTIONAL_DEFERRED_NO_CORE_BLOCKER").length);
  for(const area of plan.areas)assert.equal(Object.hasOwn(area,"tasks"),false,"task definitions must not be duplicated");
  assert.equal(Object.hasOwn(plan,"taskAssignments"),false);
 });

@@ -153,6 +153,32 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     expect(screen.getByText(/Availability, rights, consent, and downstream use are not established/)).toBeTruthy();
   });
 
+  it("ignores an old host completion receipt for a fresh upload", async () => {
+    type Receipt = Awaited<ReturnType<ArtifactUploadCapability["client"]["completeUploadSession"]>>;
+    let acknowledge!: (artifact: Receipt) => void;
+    const completeUploadSession = vi.fn(() => new Promise<Receipt>((resolve) => { acknowledge = resolve; }));
+    const capability = admittedCapability({ completeUploadSession });
+    const onArtifactCompleted = vi.fn();
+    const props = { ...baseProps, uploadCapability: capability, onArtifactCompleted };
+    const view = render(React.createElement(ArtifactIntakeScreen, props));
+    fireEvent.change(screen.getByLabelText("Choose source media"), {
+      target: { files: [new File(["abc"], "source.wav", { type: "audio/wav" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Upload selected source" }));
+    await waitFor(() => expect(completeUploadSession).toHaveBeenCalledTimes(1));
+
+    view.rerender(React.createElement(ArtifactIntakeScreen, {
+      ...props, uploadCapability: { ...capability, maxChunkBytes: capability.maxChunkBytes - 1 },
+    }));
+    acknowledge(await admittedCapability().client.completeUploadSession(uploadSession(), new AbortController().signal));
+
+    await screen.findAllByText(/The host upload capability changed\. Inspect the same upload identity/);
+    expect(screen.getByRole("button", { name: "Inspect same upload" })).toBeTruthy();
+    expect(onArtifactCompleted).not.toHaveBeenCalled();
+    expect(completeUploadSession).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Upload completion acknowledged for artifact artifact-1/)).toBeNull();
+  });
+
   it("does not send the first chunk when the created session is already expired", async () => {
     const createUploadSession = vi.fn(async (request) => uploadSession({
       fileName: request.fileName, contentType: request.contentType, expectedSizeBytes: request.expectedSizeBytes,
@@ -449,6 +475,45 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     expect(complete.mock.calls[1]![0]).toBe(complete.mock.calls[0]![0]);
   });
 
+  it.each(["inspection", "completion replay"] as const)("rejects a stale same-upload %s response after host replacement", async (stage) => {
+    let acknowledgeInspection!: (session: TestArtifactUploadSession) => void;
+    const session = uploadSession({ status: "COMPLETED", bytesReceived: 3, nextChunkIndex: 1 });
+    const getUploadSession = vi.fn(() => stage === "inspection"
+      ? new Promise<TestArtifactUploadSession>((resolve) => { acknowledgeInspection = resolve; })
+      : Promise.resolve(session));
+    const artifact = await admittedCapability().client.completeUploadSession(uploadSession(), new AbortController().signal);
+    let acknowledgeCompletion!: (value: typeof artifact) => void;
+    const completeUploadSession = vi.fn().mockRejectedValueOnce(new Error("lost completion acknowledgement"))
+      .mockImplementationOnce(() => new Promise<typeof artifact>((resolve) => { acknowledgeCompletion = resolve; }));
+    const capability = admittedCapability({ completeUploadSession, getUploadSession });
+    const onArtifactCompleted = vi.fn();
+    const props = { ...baseProps, uploadCapability: capability, onArtifactCompleted };
+    const view = render(React.createElement(ArtifactIntakeScreen, props));
+    fireEvent.change(screen.getByLabelText("Choose source media"), {
+      target: { files: [new File(["abc"], "source.wav", { type: "audio/wav" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Upload selected source" }));
+    await screen.findByText(/Upload outcome is unknown/);
+    fireEvent.click(screen.getByRole("button", { name: "Inspect same upload" }));
+    if (stage === "completion replay") {
+      fireEvent.click(await screen.findByRole("button", { name: "Replay exact completion request" }));
+      await waitFor(() => expect(completeUploadSession).toHaveBeenCalledTimes(2));
+    }
+    view.rerender(React.createElement(ArtifactIntakeScreen, {
+      ...props, uploadCapability: { ...capability, maxChunkBytes: capability.maxChunkBytes - 1 },
+    }));
+    if (stage === "inspection") {
+      acknowledgeInspection(session);
+      await screen.findByText(/Upload inspection failed or was concealed/);
+    } else {
+      acknowledgeCompletion(artifact);
+      await screen.findByText(/The completion replay could not be confirmed under the current host/);
+    }
+    expect(screen.queryByRole("button", { name: "Replay exact completion request" })).toBeNull();
+    expect(onArtifactCompleted).not.toHaveBeenCalled();
+    expect(completeUploadSession).toHaveBeenCalledTimes(stage === "inspection" ? 1 : 2);
+  });
+
   it("sanitizes a concealed or failed same-upload inspection and keeps the mutation lock", async () => {
     const capability = admittedCapability({
       uploadPart: vi.fn(async () => { throw new Error("lost acknowledgement"); }),
@@ -546,7 +611,7 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     view.rerender(React.createElement(ArtifactIntakeScreen, { ...baseProps, uploadCapability: undefined }));
     acknowledgeFirstChunk(uploadSession({ fileName: "large-source.wav", expectedSizeBytes: 5 * 1024 * 1024 + 1, bytesReceived: 5 * 1024 * 1024, nextChunkIndex: 1 }));
 
-    await screen.findByText(/Upload stopped because the current host no longer admits the route/);
+    await screen.findAllByText(/The host upload capability changed\. Inspect the same upload identity/);
     expect(capability.client.uploadPart).toHaveBeenCalledTimes(1);
     expect(capability.client.completeUploadSession).not.toHaveBeenCalled();
   });
@@ -616,7 +681,9 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
       ...baseProps,
       uploadCapability: { ...uploadCapability, maxChunkBytes: 1024 * 1024 },
     }));
-    fireEvent.click(screen.getByRole("button", { name: "Resume from observed upload" }));
+    expect(screen.queryByRole("button", { name: "Resume from observed upload" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Inspect same upload" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Resume from observed upload" }));
     await screen.findByText(/Upload completion acknowledged for artifact artifact-1/);
     expect(partCalls).toEqual([
       { index: 0, size: 2 * 1024 * 1024 },
@@ -701,6 +768,54 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     expect(completeUploadSession).toHaveBeenCalledTimes(1);
     expect(capability.client.createUploadSession).not.toHaveBeenCalled();
   });
+
+  it.each(["chunk", "completion"] as const)(
+    "ignores an old host %s receipt after the capability changes during resume",
+    async (pending) => {
+      const session = recoverySession();
+      const finished = recoverySession({ ...session, bytesReceived: 6, nextChunkIndex: 2 });
+      type ArtifactReceipt = Awaited<ReturnType<ArtifactUploadCapability["client"]["completeUploadSession"]>>;
+      const artifact: ArtifactReceipt = {
+        tenantId: session.tenantId, principalId: session.principalId, artifactId: "old-host-artifact",
+        fileName: session.fileName, contentType: session.contentType, sizeBytes: 6, sha256: recoveryDigest,
+        objectReference: "opaque-object-ref", classification: "INTERNAL",
+        createdAt: session.createdAt, expiresAt: session.expiresAt, metadata: recoveryMetadata,
+      };
+      let acknowledgeChunk!: (value: TestArtifactUploadSession) => void;
+      let acknowledgeCompletion!: (value: ArtifactReceipt) => void;
+      const uploadPart = vi.fn(() => pending === "chunk"
+        ? new Promise<TestArtifactUploadSession>((resolve) => { acknowledgeChunk = resolve; })
+        : Promise.resolve(finished));
+      const completeUploadSession = vi.fn(() => new Promise<ArtifactReceipt>((resolve) => {
+        acknowledgeCompletion = resolve;
+      }));
+      const onArtifactCompleted = vi.fn();
+      const capability = recoveryCapability(session, {}, { uploadPart, completeUploadSession });
+      const props = { ...baseProps, uploadCapability: capability, onArtifactCompleted };
+      const view = render(React.createElement(ArtifactIntakeScreen, props));
+      fireEvent.change(screen.getByLabelText("Existing upload ID to recover"), { target: { value: session.uploadId } });
+      fireEvent.change(screen.getByLabelText("Choose source file for recovery"), {
+        target: { files: [new File(["abcdef"], session.fileName, { type: session.contentType })] },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Inspect existing upload" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Resume from observed upload" }));
+      expect(uploadPart).toHaveBeenCalledTimes(1);
+      if (pending === "completion") {
+        await waitFor(() => expect(completeUploadSession).toHaveBeenCalledTimes(1));
+      }
+
+      view.rerender(React.createElement(ArtifactIntakeScreen, {
+        ...props, uploadCapability: { ...capability, maxChunkBytes: capability.maxChunkBytes - 1 },
+      }));
+      if (pending === "chunk") acknowledgeChunk(finished);
+      else acknowledgeCompletion(artifact);
+
+      await screen.findAllByText(/The host upload capability changed\. Inspect the same upload identity/);
+      expect(completeUploadSession).toHaveBeenCalledTimes(pending === "chunk" ? 0 : 1);
+      expect(onArtifactCompleted).not.toHaveBeenCalled();
+      expect(screen.queryByText(/old-host-artifact/)).toBeNull();
+    },
+  );
 
   it.each([0, Number.NaN, 32 * 1024 * 1024 + 1])("does not inspect or resume an existing upload with invalid chunk limit %s", async (maxChunkBytes) => {
     const getUploadSession = vi.fn(async () => recoverySession());

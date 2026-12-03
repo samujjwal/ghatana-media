@@ -38,6 +38,21 @@ test('Media identity adapter envelope stays typed and Shared wire names remain p
   assert.ok(handoff.adapterEnvelopeDefinition.result.sharedWireMapping.includes('unbound to Shared wire names'));
 });
 
+test('Shared continuation starts only after workspace selection and retains the owner gate', () => {
+  const candidate = handoff.sharedAuthGatewayCandidate;
+  assert.equal(candidate.runtimeAdmission, 'NOT_ADMITTED');
+  assert.equal(candidate.anonymousInitiation.appliesWorkspaceContinuation, false);
+  assert.equal(candidate.anonymousInitiation.effect, 'NAVIGATION_ONLY');
+  const selection = candidate.authenticatedWorkspaceSelection;
+  assert.deepEqual(selection.operations, ['createIdentityContinuation', 'completeIdentityContinuation', 'readIdentityContinuation']);
+  assert.deepEqual(selection.createRequiredFields, ['requestId', 'nonce', 'workspaceId', 'requestedScopes', 'returnTargetRef']);
+  assert.deepEqual(selection.completeRequiredFields, ['requestId', 'nonce']);
+  assert.equal(selection.membershipAcceptance.completionState, 'COMPLETED');
+  assert.equal(selection.membershipAcceptance.decision, 'ALLOWED');
+  assert.ok(selection.negativeCases.includes('revoked-or-expired-membership'));
+  assert.ok(selection.remainingOwnerInputs.includes('accepted-Shared-implementation-and-contract-receipt'));
+});
+
 test('anonymous initiation and authenticated workspace selection use distinct trusted host contexts', () => {
   assert.equal(validateMediaIdentityHandoffRequest(anonymousInitiation, routes), true);
   assert.equal(validateMediaIdentityHandoffRequest(authenticatedSelection, routes), true);

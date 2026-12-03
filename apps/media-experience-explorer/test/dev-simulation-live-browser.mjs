@@ -285,8 +285,49 @@ try {
   await page.locator("#f-constraints-0-limit-value").fill("0.2");
   const satisfied = await run(201);
   assert.equal(satisfied.body.outcome, "COMPLETED");
-  await page.locator("table[data-constraints]").waitFor({ timeout: 15_000 });
+  const constraintsTable = page.locator("table[data-constraints]");
+  await constraintsTable.waitFor({ timeout: 15_000 });
+  const constraintTrace = satisfied.body.result.trace;
+  const constrainedX = constraintTrace.columns.indexOf("positionXMeters");
+  assert.ok(constrainedX >= 0);
+  const sampleMaximum = Math.max(...constraintTrace.rows.map((row) => row[constrainedX]));
+  assert.ok(sampleMaximum <= 0.2);
+  assert.equal(satisfied.body.result.verification.constraints[0].observedSi, sampleMaximum);
+  assert.ok(Math.abs(Number(await constraintsTable.locator("tbody tr td").last().textContent()) - sampleMaximum) < 1e-9);
   await page.locator("#f-constrain").uncheck();
+
+  // Reopen each constrained run without executing the solver again.
+  const constraintPosts = apiRequests.filter((entry) => entry.method === "POST").length;
+  for (const stored of [satisfied.body, violated.body]) {
+    const path = `/dev/v1/simulations/${stored.simulationId}`;
+    const readback = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+    await page.locator("#sim-reopen-id").fill(stored.simulationId);
+    await page.getByRole("button", { name: "Reopen stored result" }).click();
+    const receipt = await (await readback).json();
+    assert.equal(receipt.replayed, true);
+    assert.deepEqual(receipt.resultArtifact, stored.resultArtifact);
+    assert.deepEqual(receipt.result, stored.result);
+    const storedView = page.locator(`[data-sim-result][data-outcome='${stored.outcome}']`);
+    await storedView.locator("[data-replayed]").waitFor();
+    assert.equal(await storedView.locator("[data-simulation-id]").textContent(), stored.simulationId);
+  }
+  assert.equal(apiRequests.filter((entry) => entry.method === "POST").length, constraintPosts);
+  await page.locator("[data-reason-code='CONSTRAINT_VIOLATED']").waitFor();
+  assert.equal(await page.locator("[data-trace], [data-observables], [data-verified-plot]").count(), 0);
+
+  // A corrupt abstention must not pass as an authoritative stored view.
+  const violatedRoute = `**/dev/v1/simulations/${violated.body.simulationId}`;
+  const leakTrace = (route) => route.fulfill({ json: {
+    ...violated.body, replayed: true, result: { ...violated.body.result, trace: satisfied.body.result.trace },
+  } });
+  await page.route(violatedRoute, leakTrace);
+  try {
+    await page.getByRole("button", { name: "Reopen stored result" }).click();
+    await page.locator('[data-failure-code="INVALID_RESPONSE"]').waitFor();
+    assert.equal(await page.locator("[data-sim-result], [data-trace], [data-observables], [data-verified-plot]").count(), 0);
+  } finally {
+    await page.unroute(violatedRoute, leakTrace);
+  }
 
   // 8. Reopen by id (the field is prefilled with the last result's id).
   const reopenPost = page.waitForResponse((response) => new URL(response.url()).pathname === `/dev/v1/simulations/${first.body.simulationId}`, { timeout: 30_000 });
@@ -295,12 +336,75 @@ try {
   const reopened = await (await reopenPost).json();
   assert.equal(reopened.result.trace.rows.length, rows.length);
   await page.locator("[data-sim-result][data-outcome='COMPLETED'] [data-replayed]").waitFor({ timeout: 15_000 });
+  // A different version of the same plot cannot be shown as a result sibling.
+  const firstRoute = `**/dev/v1/simulations/${first.body.simulationId}`;
+  const substitutePlot = (route) => route.fulfill({ json: {
+    ...reopened, plotArtifact: { ...reopened.plotArtifact, artifactVersionId: "different-plot-version" },
+  } });
+  await page.route(firstRoute, substitutePlot);
+  try {
+    await page.getByRole("button", { name: "Reopen stored result" }).click();
+    await page.locator('[data-failure-code="INVALID_RESPONSE"]').waitFor();
+    assert.equal(await page.locator("[data-sim-result], [data-verified-plot]").count(), 0);
+  } finally {
+    await page.unroute(firstRoute, substitutePlot);
+  }
+
   // an unknown id is a typed 404
   const missing = page.waitForResponse((response) => new URL(response.url()).pathname === "/dev/v1/simulations/does-not-exist", { timeout: 15_000 });
   await page.locator("#sim-reopen-id").fill("does-not-exist");
   await page.getByRole("button", { name: "Reopen stored result" }).click();
   assert.equal((await missing).status(), 404);
   await page.locator('[data-failure-code="SIMULATION_NOT_FOUND"]').waitFor({ timeout: 15_000 });
+
+  // J-14 constant-force reference: 2 kg, 6 N, 2 s, starting from rest at x = 0.
+  await page.locator("#f-model-type").selectOption("NEWTON_CONSTANT_FORCE");
+  const newton = await run(201);
+  assert.equal(newton.body.outcome, "COMPLETED");
+  await result.getByText(newton.body.simulationId, { exact: true }).waitFor({ timeout: 15_000 });
+  assert.deepEqual(newton.sent.scenario.model, {
+    type: "NEWTON_CONSTANT_FORCE", mass: { value: 2000, unit: "g" }, force: { value: 6000, unit: "mN" },
+  });
+  assert.deepEqual(newton.sent.scenario.initial, {
+    position: { value: 0, unit: "m" }, velocity: { value: 0, unit: "m/s" },
+  });
+  assert.deepEqual(newton.sent.scenario.solver, {
+    mode: "ADAPTIVE", duration: { value: 2000, unit: "ms" },
+    maxStep: { value: 0.5, unit: "s" }, minStep: { value: 0.0001, unit: "s" },
+    positionTolerance: { value: 1e-9, unit: "m" }, velocityTolerance: { value: 1e-9, unit: "m/s" },
+    maxAcceptedSteps: 1000, maxIterations: 100000,
+  });
+  for (const [key, expected] of Object.entries({
+    timeSeconds: 2,
+    positionXMeters: 6,
+    velocityXMetersPerSecond: 6,
+    accelerationXMetersPerSecondSquared: 3,
+  })) {
+    const shown = Number(await result.locator(`[data-observable='${key}']`).textContent());
+    assert.ok(Math.abs(shown - expected) < 1e-8, `${key}: ${shown} vs constant-force reference ${expected}`);
+  }
+  const newtonTrace = newton.body.result.trace;
+  const indexes = ["timeSeconds", "positionXMeters", "velocityXMetersPerSecond", "accelerationXMetersPerSecondSquared"]
+    .map((column) => newtonTrace.columns.indexOf(column));
+  assert.ok(indexes.every((index) => index >= 0));
+  assert.ok(newtonTrace.rows.length > 1);
+  for (const row of newtonTrace.rows) {
+    const [t, x, v, a] = indexes.map((index) => row[index]);
+    assert.ok(Math.abs(x - 1.5 * t ** 2) < 1e-8 && Math.abs(v - 3 * t) < 1e-8 && Math.abs(a - 3) < 1e-8,
+      `trace at ${t} s differs from x = 1.5t², v = 3t, a = 3`);
+  }
+  await result.locator("img[data-verified-plot]").waitFor({ timeout: 30_000 });
+  assert.ok((await result.locator("[data-plot-status]").textContent()).includes(newton.body.plotArtifact.sha256));
+  const resultArtifact = newton.body.resultArtifact;
+  assert.equal(resultArtifact.artifactId, newton.body.simulationId);
+  const downloadEvent = page.waitForEvent("download");
+  await result.getByRole("button", { name: "Download JSON", exact: true }).click();
+  const download = await downloadEvent;
+  assert.equal(download.suggestedFilename(), `${resultArtifact.artifactId}.json`);
+  const downloadedResult = await readFile(await download.path());
+  assert.equal(sha256Of(downloadedResult), resultArtifact.sha256);
+  assert.deepEqual(JSON.parse(downloadedResult), newton.body.result);
+
 
   // 9. Projectile with quadratic drag and the MP4: impact time and range against an independent RK4 reference; verified playback.
   await page.locator("#f-model-type").selectOption("PROJECTILE");
@@ -389,7 +493,9 @@ try {
   assert.equal(sha256Of(Buffer.from(await independent.arrayBuffer())), shot.body.videoArtifact.sha256);
   process.stdout.write(`${JSON.stringify({
     event: "simulated", springSimulationId: first.body.simulationId, springRequestId: first.sent.requestId, springFinalX: finalX, springTruthX: truth,
-    curvePixelHits: plotCheck.hits, shotSimulationId: shot.body.simulationId, shotVideoId: shot.body.videoArtifact.artifactId,
+    curvePixelHits: plotCheck.hits, newtonSimulationId: newton.body.simulationId, newtonRequestId: newton.sent.requestId,
+    newtonScenarioSha256: newton.body.result.scenarioSha256, newtonPlotSha256: newton.body.plotArtifact.sha256,
+    shotSimulationId: shot.body.simulationId, shotVideoId: shot.body.videoArtifact.artifactId,
     shotVideoSha256: shot.body.videoArtifact.sha256, impactTimeSeconds: shot.body.result.impact.timeSeconds, referenceImpactSeconds: reference.t,
     impactRangeMeters: shot.body.result.impact.rangeMeters, referenceRangeMeters: reference.x, playbackAdvancedSeconds: playback.advanced,
     videoWidth: playback.width, abstainedSimulationId: abstained.body.simulationId,

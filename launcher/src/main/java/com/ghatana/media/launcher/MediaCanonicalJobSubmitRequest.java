@@ -1,6 +1,12 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
@@ -28,6 +34,17 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
     private static final Pattern OPAQUE_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
     private static final Pattern VERSION_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$");
     private static final Pattern SNAPSHOT_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$");
+    private static final Pattern PROFILE_VERSION = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9.+:-]{0,127}$");
+    private static final Set<String> TRANSCODE_REQUIRED = Set.of(
+            "operationRef", "operationVersion", "capabilityRef", "targetOperationRef", "targetOperationVersion",
+            "parameters", "requestId", "typedInputs", "profile", "fallbackPolicy", "deadline", "resourceBudget",
+            "purpose", "purposeRef");
+    private static final Set<String> TRANSCODE_OPTIONAL = Set.of(
+            "directRequestFields", "projectContext", "consentRef", "rightsDecisionRef",
+            "retentionPolicyRef", "processingLocation");
+    private static final ObjectMapper TRANSCODE_JSON = JsonMapper.builder(
+                JsonFactory.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final Pattern SHA256 = Pattern.compile("^sha256:[a-f0-9]{64}$");
 
     public MediaCanonicalJobSubmitRequest {
@@ -86,6 +103,117 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
         exactKeys(direct, DIRECT_FIELDS, "directRequestFields");
         validateTargetFields(direct, profileRef, authenticatedTenantId, typedInputs);
         return new MediaCanonicalJobSubmitRequest(request);
+    }
+
+    /** Parsed intent only. This definition parser is not bound to the current (render-only) HTTP submit handler. */
+    record TranscodeRequest(Map<String, Object> canonicalRequest, MediaTranscodeSubmissionSnapshot.Inputs inputs) {
+        public TranscodeRequest {
+            canonicalRequest = freezeObject(canonicalRequest);
+        }
+    }
+
+    static TranscodeRequest parseTranscode(byte[] body) throws IOException {
+        if (body == null) throw invalid("Job request is required");
+        Map<String, Object> request = object(TRANSCODE_JSON.readValue(body, new TypeReference<Map<String, Object>>() { }), "request");
+        optionalKeys(request, TRANSCODE_REQUIRED, TRANSCODE_OPTIONAL, "request");
+        constant(request.get("operationRef"), "media.operation.job.submit.v1", "operationRef");
+        integer(request.get("operationVersion"), "operationVersion", 1, 1);
+        constant(request.get("capabilityRef"), MediaTranscodeSubmissionSnapshot.CAPABILITY_REF, "capabilityRef");
+        constant(request.get("targetOperationRef"), MediaTranscodeSubmissionSnapshot.OPERATION_REF, "targetOperationRef");
+        integer(request.get("targetOperationVersion"), "targetOperationVersion",
+                MediaTranscodeSubmissionSnapshot.OPERATION_VERSION, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+        text(request.get("requestId"), "requestId", 128, REQUEST_ID);
+        if (request.containsKey("directRequestFields")) {
+            exactKeys(object(request.get("directRequestFields"), "directRequestFields"), Set.of(), "directRequestFields");
+        }
+
+        List<Object> inputs = array(request.get("typedInputs"), "typedInputs");
+        if (inputs.size() != 2) throw invalid("Transcode requires both typed input slots in canonical order");
+        Map<String, Object> source = transcodeSlot(inputs.get(0), "input1", "accepted-media-artifact-or-composition");
+        optionalKeys(source, Set.of("kind", "artifactId", "versionId"), Set.of("sourceRef"), "input1.payload");
+        String kind = text(source.get("kind"), "input1.payload.kind", 32, null);
+        var sourceVersion = new MediaArtifactVersionReference(
+                text(source.get("artifactId"), "input1.payload.artifactId", 128, OPAQUE_ID),
+                transcodeVersion(source.get("versionId"), "input1.payload.versionId"));
+        String sourceRef = source.containsKey("sourceRef")
+                ? text(source.get("sourceRef"), "input1.payload.sourceRef", 384, null) : null;
+
+        Map<String, Object> delivery = transcodeSlot(inputs.get(1), "input2", "requested-delivery-profile-and-destination");
+        exactKeys(delivery, Set.of("profileId", "profileVersion"), "input2.payload");
+        Map<String, Object> parameters = object(request.get("parameters"), "parameters");
+        exactKeys(parameters, Set.of("destinationRef", "deliveryProfileRef", "expectedSourceVersionRefs"), "parameters");
+        List<String> expected = array(parameters.get("expectedSourceVersionRefs"), "expectedSourceVersionRefs").stream()
+                .map(value -> text(value, "expectedSourceVersionRef", 384, null)).toList();
+        var typed = new MediaTranscodeSubmissionSnapshot.Inputs(kind, sourceVersion, sourceRef,
+                text(delivery.get("profileId"), "input2.payload.profileId", 128, OPAQUE_ID),
+                text(delivery.get("profileVersion"), "input2.payload.profileVersion", 128, PROFILE_VERSION),
+                text(parameters.get("destinationRef"), "destinationRef", 384, null),
+                text(parameters.get("deliveryProfileRef"), "deliveryProfileRef", 384, null), expected);
+
+        validateTranscodeSubmissionControls(request);
+        return new TranscodeRequest(request, typed);
+    }
+
+    private static Map<String, Object> transcodeSlot(Object raw, String name, String artifactType) {
+        Map<String, Object> slot = object(raw, name);
+        exactKeys(slot, Set.of("artifactType", "payload"), name);
+        constant(slot.get("artifactType"), artifactType, name + ".artifactType");
+        return object(slot.get("payload"), name + ".payload");
+    }
+
+    private static String transcodeVersion(Object value, String name) {
+        String version = text(value, name, 128, VERSION_ID);
+        if (version.equalsIgnoreCase("latest") || version.equalsIgnoreCase("current")
+                || version.matches("(?i)(?:sha256:)?[a-f0-9]{64}")) {
+            throw invalid(name + " must use an exact opaque version");
+        }
+        return version;
+    }
+
+    private static void validateTranscodeSubmissionControls(Map<String, Object> request) {
+        validateTranscodeProfile(object(request.get("profile"), "profile"), "profile", true);
+        Map<String, Object> fallback = object(request.get("fallbackPolicy"), "fallbackPolicy");
+        exactKeys(fallback, Set.of("mode", "alternatives"), "fallbackPolicy");
+        List<Object> alternatives = array(fallback.get("alternatives"), "fallbackPolicy.alternatives");
+        if ("DENY".equals(fallback.get("mode"))) {
+            if (!alternatives.isEmpty()) throw invalid("Denied fallback cannot contain alternatives");
+        } else {
+            constant(fallback.get("mode"), "EXPLICIT_VERSIONED_CHAIN", "fallbackPolicy.mode");
+            if (alternatives.isEmpty() || alternatives.size() > 3) throw invalid("Fallback requires 1..3 explicit alternatives");
+            alternatives.forEach(value -> validateTranscodeProfile(object(value, "alternative profile"), "alternative profile", false));
+        }
+
+        Map<String, Object> deadline = object(request.get("deadline"), "deadline");
+        exactKeys(deadline, Set.of("maximumDurationMs"), "deadline");
+        integer(deadline.get("maximumDurationMs"), "deadline.maximumDurationMs", 1, 600_000);
+        Map<String, Object> budget = object(request.get("resourceBudget"), "resourceBudget");
+        exactKeys(budget, Set.of("maximumInputBytes", "maximumOutputBytes", "maximumAttempts", "maximumCostUnits"), "resourceBudget");
+        integer(budget.get("maximumInputBytes"), "resourceBudget.maximumInputBytes", 1, 1_073_741_824L);
+        integer(budget.get("maximumOutputBytes"), "resourceBudget.maximumOutputBytes", 1, 1_073_741_824L);
+        integer(budget.get("maximumAttempts"), "resourceBudget.maximumAttempts", 1, 4);
+        integer(budget.get("maximumCostUnits"), "resourceBudget.maximumCostUnits", 0, 100_000_000);
+        text(request.get("purpose"), "purpose", 240, null);
+        text(request.get("purposeRef"), "purposeRef", 256, null);
+
+        if (request.containsKey("projectContext")) {
+            Map<String, Object> project = object(request.get("projectContext"), "projectContext");
+            exactKeys(project, Set.of("projectId", "expectedRevisionId"), "projectContext");
+            text(project.get("projectId"), "projectContext.projectId", 128, OPAQUE_ID);
+            transcodeVersion(project.get("expectedRevisionId"), "projectContext.expectedRevisionId");
+        }
+        Map.of("consentRef", 256, "rightsDecisionRef", 384, "retentionPolicyRef", 384, "processingLocation", 128)
+                .forEach((name, length) -> {
+                    if (request.containsKey(name)) text(request.get(name), name, length, null);
+                });
+    }
+
+    private static void validateTranscodeProfile(Map<String, Object> profile, String name, boolean topLevel) {
+        exactKeys(profile, topLevel ? Set.of("profileRef", "profileVersion", "profileVersionRef", "configurationDigest")
+                : Set.of("profileRef", "profileVersion", "configurationDigest"), name);
+        text(profile.get("profileRef"), name + ".profileRef", 384, null);
+        text(profile.get("profileVersion"), name + ".profileVersion", 128, PROFILE_VERSION);
+        if (topLevel) text(profile.get("profileVersionRef"), name + ".profileVersionRef", 384, null);
+        digest(profile.get("configurationDigest"), name + ".configurationDigest");
     }
 
     public String requestId() {

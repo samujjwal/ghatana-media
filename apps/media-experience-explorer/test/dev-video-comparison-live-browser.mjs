@@ -12,10 +12,13 @@ const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const execFile = promisify(execFileCallback);
 const token = requiredEnv("MEDIA_DEV_VIDEO_BROWSER_TOKEN");
 const referenceId = requiredEnv("MEDIA_DEV_VIDEO_BROWSER_REFERENCE_ID");
+const referenceVersion = requiredEnv("MEDIA_DEV_VIDEO_BROWSER_REFERENCE_VERSION");
 const referenceSha = requiredEnv("MEDIA_DEV_VIDEO_BROWSER_REFERENCE_SHA256");
 const degradedId = requiredEnv("MEDIA_DEV_VIDEO_BROWSER_DEGRADED_ID");
+const degradedVersion = requiredEnv("MEDIA_DEV_VIDEO_BROWSER_DEGRADED_VERSION");
 const degradedSha = requiredEnv("MEDIA_DEV_VIDEO_BROWSER_DEGRADED_SHA256");
 const enhancedId = requiredEnv("MEDIA_DEV_VIDEO_BROWSER_ENHANCED_ID");
+const enhancedVersion = requiredEnv("MEDIA_DEV_VIDEO_BROWSER_ENHANCED_VERSION");
 const enhancedSha = requiredEnv("MEDIA_DEV_VIDEO_BROWSER_ENHANCED_SHA256");
 const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
 const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
@@ -128,23 +131,23 @@ try {
       throw new Error(`The comparison panel did not render. status=${JSON.stringify(connection)} pageErrors=${JSON.stringify(pageErrors)} consoleErrors=${JSON.stringify(consoleErrors)}`, { cause: error });
     }
   }
-  async function fillForm(baseline, baselineSha, candidate, candidateSha) {
+  async function fillForm(baseline, baselineVersion, candidate, candidateVersion) {
     await page.getByLabel("Clean reference artifact ID (optional)").fill(referenceId);
-    await page.getByLabel("Clean reference exact version (optional)").fill(`sha256:${referenceSha}`);
+    await page.getByLabel("Clean reference exact version (optional)").fill(referenceVersion);
     await page.getByLabel("Baseline artifact ID").fill(baseline);
-    await page.getByLabel("Baseline exact version").fill(`sha256:${baselineSha}`);
+    await page.getByLabel("Baseline exact version").fill(baselineVersion);
     await page.getByLabel("Candidate artifact ID").fill(candidate);
-    await page.getByLabel("Candidate exact version").fill(`sha256:${candidateSha}`);
+    await page.getByLabel("Candidate exact version").fill(candidateVersion);
   }
   const result = page.locator("#video-result");
 
   // Resolve the owner-issued version separately from the content digest before reading the registered document.
   async function fetchArtifactMetadata(bearer, artifactId) {
-    const response = await fetch(`http://127.0.0.1:${proxyPort}/api/v1/artifacts/${encodeURIComponent(artifactId)}`, {
+    const response = await fetch(`http://127.0.0.1:${proxyPort}/dev/v1/video/comparisons/${encodeURIComponent(artifactId)}`, {
       headers: { Accept: "application/json", Authorization: `Bearer ${bearer}` },
     });
     assert.equal(response.status, 200, `artifact metadata read ${response.status}`);
-    return response.json();
+    return (await response.json()).artifact;
   }
   // Independent read of the registered comparison document straight from the host (the page's own view is checked
   // against it): opaque version in the query, SHA-256 ETag in If-Match.
@@ -160,7 +163,7 @@ try {
   assert.equal(await page.locator("#dev-token").inputValue(), "", "token input must be cleared after connect");
 
   // ---- Measure the exact versions (clean reference + degraded vs enhanced) ----
-  await fillForm(degradedId, degradedSha, enhancedId, enhancedSha);
+  await fillForm(degradedId, degradedVersion, enhancedId, enhancedVersion);
   await page.getByRole("button", { name: "Measure exact versions" }).click();
   await page.locator("#video-compare-status", { hasText: "Measured (HTTP 201)" }).waitFor({ timeout: 600_000 });
   const outputId = await result.getAttribute("data-output-id");
@@ -348,7 +351,7 @@ try {
 
   // ---- Rights revoked by the host: a new measurement is denied and nothing new appears ----
   await nextCommand("rights-revoked");
-  await fillForm(enhancedId, enhancedSha, degradedId, degradedSha);
+  await fillForm(enhancedId, enhancedVersion, degradedId, degradedVersion);
   expectedErrors.push({ pathname: "/dev/v1/video/comparisons", status: 403 });
   await page.getByRole("button", { name: "Measure exact versions" }).click();
   await page.locator("#video-compare-status[data-failure^='RIGHTS_']").waitFor({ timeout: 60_000 });

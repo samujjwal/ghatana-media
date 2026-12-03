@@ -1,5 +1,5 @@
 /**
- * DEV_ONLY deterministic 2D animation host boundary (status, render) and the authoring model.
+ * DEV_ONLY deterministic 2D animation host boundary and authoring model.
  *
  * The author edits a keyframed scene (rectangles, ellipses, lines, optional image assets named by exact artifact
  * versions) as form state; {@link toRequestSpec} turns it into the host's `media.dev.animation-spec.v1` shape without
@@ -24,6 +24,7 @@ export interface DevAnimationRenderRequest {
 export interface DevAnimationPort {
   getStatus(): Promise<DevAnimationHostResponse>;
   render(request: DevAnimationRenderRequest): Promise<DevAnimationHostResponse>;
+  reopen?(renderId: string): Promise<DevAnimationHostResponse>;
   /** Optional exact-version content read; without it the video cannot be played on this page. */
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];
 }
@@ -129,7 +130,7 @@ function parseArtifact(value: unknown): RegisteredArtifact | null {
   return { artifactId, artifactVersionId: version, contentType, sizeBytes: finite(value.sizeBytes), sha256: sha };
 }
 
-export function parseAnimationRenderView(response: DevAnimationHostResponse): AnimationRenderView {
+export function parseAnimationRenderView(response: DevAnimationHostResponse, expectedRenderId?: string): AnimationRenderView {
   const bad = (): never => { throw new DevAnimationHostError("INVALID_RESPONSE", response.status, "The host returned an invalid animation render view."); };
   const body = response.body;
   if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.manifest)) return bad();
@@ -141,8 +142,11 @@ export function parseAnimationRenderView(response: DevAnimationHostResponse): An
   const verification = isRecord(manifest.verification) ? manifest.verification : null;
   const encoder = isRecord(manifest.encoder) ? manifest.encoder : {};
   const frameSetSha256 = str(manifest.frameSetSha256);
-  if (!renderId || !video || !manifestArtifact || !profile || !verification || !frameSetSha256 || !SHA.test(frameSetSha256)
-    || !Array.isArray(manifest.frames) || video.contentType !== "video/mp4") return bad();
+  if (!renderId || !video || !manifestArtifact || renderId !== manifestArtifact.artifactId
+    || (expectedRenderId !== undefined && renderId !== expectedRenderId)
+    || !profile || !verification || !frameSetSha256 || !SHA.test(frameSetSha256)
+    || !Array.isArray(manifest.frames) || video.contentType !== "video/mp4"
+    || manifestArtifact.contentType !== "application/json") return bad();
   const frames: AnimationFrameEntry[] = [];
   for (const entry of manifest.frames) {
     if (!isRecord(entry)) return bad();
@@ -191,6 +195,9 @@ export function describeAnimationFailure(error: unknown): AnimationFailure {
     : new DevAnimationHostError("INVALID_RESPONSE", 0, error instanceof Error ? error.message : "Unexpected failure.");
   const code = host.code;
   const path = str(host.details?.path);
+  if (code === "TRANSPORT_ERROR") return { code, tone: "unavailable", path: null, text: host.message };
+  if (code === "INVALID_RENDER_ID") return { code, tone: "invalid", path: null, text: host.message };
+  if (code === "ANIMATION_RENDER_NOT_FOUND") return { code, tone: "notFound", path: null, text: host.message };
   if (host.status === 0 || code === "OUTCOME_UNKNOWN" || code === "ANIMATION_OUTCOME_UNKNOWN") {
     return { code, tone: "unknown", path: null, text: "The outcome is unknown: nothing was confirmed and nothing is claimed. Press Render again; "
       + "the same request identifier is reused so the host never creates a second video." };
@@ -220,7 +227,7 @@ export function describeAnimationFailure(error: unknown): AnimationFailure {
     case "RENDER_CAPACITY_EXHAUSTED":
       return { code, tone: "unavailable", path: null, text: "The host is at its render capacity. Nothing was rendered; try again shortly." };
     case "ARTIFACT_PERMISSION_REQUIRED":
-      return { code, tone: "denied", path: null, text: "This identity lacks the artifact read and create permissions required to render." };
+      return { code, tone: "denied", path: null, text: host.message };
     default:
       return { code, tone: "unavailable", path, text: `${host.message || "The request failed."} Nothing was confirmed.` };
   }

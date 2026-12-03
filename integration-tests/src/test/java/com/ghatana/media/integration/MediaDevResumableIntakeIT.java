@@ -227,7 +227,8 @@ class MediaDevResumableIntakeIT {
             assertThat(putRaw(port, tenant, token, uploadId, totalChunks, real, null).statusCode()).isEqualTo(409);
 
             // ================= 5. register as version 1: ffprobe recorded, no statement means no processing =================
-            String mp4Version = "sha256:" + mp4Sha;
+            String mp4Version = stored.versionId();
+            assertThat(mp4Version).isNotBlank().isNotEqualTo(mp4Sha).isNotEqualTo("sha256:" + mp4Sha);
             JsonNode v1 = post(port, tenant, token, "/dev/v1/intakes", Map.of("lineageId", "clip-" + run,
                     "artifactId", artifactId, "artifactVersionId", mp4Version), 201);
             assertThat(v1.path("versionNumber").asInt()).isEqualTo(1);
@@ -235,7 +236,11 @@ class MediaDevResumableIntakeIT {
             assertThat(v1.path("deduplicated").asBoolean()).isFalse();
             JsonNode independent = com.ghatana.media.integration.MediaDevVoiceJourneySupport.probe(mp4, "mp4");
             JsonNode probe = v1.path("probe");
-            assertThat(probe.path("tool").asString()).startsWith("ffprobe 7.");
+            JsonNode probeBuild = JSON.readTree(MediaDevCompositeSupport.run(
+                    ffprobe(), "-v", "error", "-show_program_version", "-of", "json"));
+            String expectedProbeVersion = probeBuild.path("program_version").path("version").asString();
+            assertThat(expectedProbeVersion).isNotBlank();
+            assertThat(probe.path("tool").asString()).isEqualTo("ffprobe " + expectedProbeVersion);
             assertThat(probe.path("format").path("durationSeconds").asDouble())
                     .isCloseTo(independent.path("format").path("duration").asDouble(), org.assertj.core.data.Offset.offset(0.001));
             assertThat(probe.path("format").path("durationSeconds").asDouble()).isBetween(7.5, 8.5);
@@ -255,7 +260,10 @@ class MediaDevResumableIntakeIT {
             byte[] wav2 = wav(24_000, syntheticClip(24_000, 20.0, 12L));
             String wavLineage = "voice-" + run;
             String wavId1 = uploadChunked(port, tenant, token, "wav1-" + run, "take.wav", "audio/wav", wav1);
-            String wavVersion1 = "sha256:" + sha256(wav1);
+            StoredArtifact wavStored1 = storedArtifact(POSTGRES, tenant, owner, wavId1);
+            String wavVersion1 = wavStored1.versionId();
+            assertThat(wavStored1.sha256()).isEqualTo(sha256(wav1));
+            assertThat(s3Bytes(LOCALSTACK, bucket, wavStored1)).isEqualTo(wav1);
             JsonNode w1 = post(port, tenant, token, "/dev/v1/intakes", Map.of("lineageId", wavLineage,
                     "artifactId", wavId1, "artifactVersionId", wavVersion1), 201);
             assertThat(w1.path("versionNumber").asInt()).isEqualTo(1);
@@ -285,10 +293,15 @@ class MediaDevResumableIntakeIT {
 
             // a revised file is version 2 with lineage to version 1, and rights do NOT carry over to the new bytes
             String wavId2 = uploadChunked(port, tenant, token, "wav2-" + run, "take-revised.wav", "audio/wav", wav2);
-            String wavVersion2 = "sha256:" + sha256(wav2);
+            StoredArtifact wavStored2 = storedArtifact(POSTGRES, tenant, owner, wavId2);
+            String wavVersion2 = wavStored2.versionId();
+            assertThat(wavStored2.sha256()).isEqualTo(sha256(wav2));
+            assertThat(s3Bytes(LOCALSTACK, bucket, wavStored2)).isEqualTo(wav2);
             JsonNode w2 = post(port, tenant, token, "/dev/v1/intakes", Map.of("lineageId", wavLineage,
                     "artifactId", wavId2, "artifactVersionId", wavVersion2), 201);
             assertThat(w2.path("versionNumber").asInt()).isEqualTo(2);
+            assertThat(wavVersion2).isNotEqualTo(wavVersion1);
+            assertThat(w2.path("artifactVersionId").asString()).isEqualTo(wavVersion2);
             assertThat(w2.path("parentArtifactVersionId").asString()).isEqualTo(wavVersion1);
             assertThat(w2.path("processingAdmission").path("usableForProcessing").asBoolean()).isFalse();
             HttpResponse<String> revisedDenied = send(port, tenant, token, "POST", "/dev/v1/audio/restorations",
@@ -324,7 +337,7 @@ class MediaDevResumableIntakeIT {
             if (junkDone.statusCode() == 201) {
                 String junkId = JSON.readTree(junkDone.body()).path("artifactId").asString();
                 HttpResponse<String> junk = send(port, tenant, token, "POST", "/dev/v1/intakes", JSON.writeValueAsString(
-                        Map.of("lineageId", "junk-" + run, "artifactId", junkId, "artifactVersionId", "sha256:" + sha256(notMedia))));
+                        Map.of("lineageId", "junk-" + run, "artifactId", junkId, "artifactVersionId", storedArtifact(POSTGRES, tenant, owner, junkId).versionId())));
                 assertThat(junk.statusCode()).as(junk.body()).isEqualTo(422);
                 assertThat(code(junk)).isEqualTo("INTAKE_MEDIA_NOT_PROBEABLE");
                 assertThat(send(port, tenant, token, "GET", "/dev/v1/intakes/junk-" + run, null).statusCode()).isEqualTo(404);
@@ -332,7 +345,7 @@ class MediaDevResumableIntakeIT {
                 assertThat(junkDone.statusCode()).as("the canonical store itself refused the non-media bytes: " + junkDone.body()).isBetween(400, 422);
             }
             HttpResponse<String> staleVersion = send(port, tenant, token, "POST", "/dev/v1/intakes", JSON.writeValueAsString(
-                    Map.of("lineageId", wavLineage, "artifactId", wavId1, "artifactVersionId", "sha256:" + "0".repeat(64))));
+                    Map.of("lineageId", wavLineage, "artifactId", wavId1, "artifactVersionId", "av1_missing-" + run)));
             assertThat(staleVersion.statusCode()).isEqualTo(404);
             assertThat(code(staleVersion)).isEqualTo("ARTIFACT_VERSION_NOT_FOUND");
             assertThat(send(port, tenant, token, "POST", "/dev/v1/intakes", JSON.writeValueAsString(
@@ -383,6 +396,12 @@ class MediaDevResumableIntakeIT {
             assertThat(reread.path("versions").get(0).path("processingAdmission").path("verdict").asString()).isEqualTo("ADMITTED");
             JsonNode reopenedMp4 = get(port, tenant, token, "/dev/v1/intakes/clip-" + run, 200);
             assertThat(reopenedMp4.path("versions").get(0).path("probe")).isEqualTo(probe);
+            assertThat(reopenedMp4.path("versions").get(0).path("artifactVersionId").asString()).isEqualTo(mp4Version);
+            JsonNode replayedIntake = post(port, tenant, token, "/dev/v1/intakes", Map.of("lineageId", "clip-" + run,
+                    "artifactId", artifactId, "artifactVersionId", mp4Version), 200);
+            assertThat(replayedIntake.path("deduplicated").asBoolean()).isTrue();
+            assertThat(replayedIntake.path("artifactVersionId").asString()).isEqualTo(mp4Version);
+            assertThat(replayedIntake.path("sha256").asString()).isEqualTo(mp4Sha);
             assertThat(get(port, tenant, token, "/api/v1/artifacts/uploads/" + abortedUpload, 200).path("status").asString()).isEqualTo("ABORTED");
             JsonNode revoked = post(port, tenant, token, "/dev/v1/rights/attestations/" + attestationId + "/revoke",
                     Map.of("reason", "TEST: statement withdrawn"), 200);

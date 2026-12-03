@@ -65,6 +65,7 @@ function positivePort(value) {
 
 const videoId = requiredEnv("MEDIA_DEV_REGION_VIDEO_ID");
 const videoVersion = requiredEnv("MEDIA_DEV_REGION_VIDEO_VERSION");
+const videoSha256 = requiredEnv("MEDIA_DEV_REGION_VIDEO_SHA256");
 const tracksId = requiredEnv("MEDIA_DEV_REGION_TRACKS_ID");
 const tracksVersion = requiredEnv("MEDIA_DEV_REGION_TRACKS_VERSION");
 const trackId = requiredEnv("MEDIA_DEV_REGION_TRACK_ID");
@@ -232,8 +233,9 @@ try {
     setTimeout(() => rejectLoad(new Error("video data did not load")), 20_000);
   }));
   // The source video (verified against its own digest) in a second, hidden element for the pixel comparison.
-  const sourceInfo = await page.evaluate(async ({ id, version, bearer }) => {
-    const response = await fetch(`/dev/v1/artifacts/${id}/content`, { headers: { Authorization: `Bearer ${bearer}`, "If-Match": version } });
+  const sourceInfo = await page.evaluate(async ({ id, version, sha256, bearer }) => {
+    const response = await fetch(`/dev/v1/artifacts/${encodeURIComponent(id)}/content?versionId=${encodeURIComponent(version)}`,
+      { headers: { Authorization: `Bearer ${bearer}`, "If-Match": `sha256:${sha256}` } });
     const bytes = new Uint8Array(await response.arrayBuffer());
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
     const element = document.createElement("video");
@@ -248,9 +250,9 @@ try {
       setTimeout(() => rejectLoad(new Error("source video did not load")), 20_000);
     });
     return { status: response.status, digest, width: element.videoWidth, height: element.videoHeight };
-  }, { id: videoId, version: videoVersion, bearer: token });
+  }, { id: videoId, version: videoVersion, sha256: videoSha256, bearer: token });
   assert.equal(sourceInfo.status, 200);
-  assert.equal(sourceInfo.digest, videoVersion.replace("sha256:", ""), "the source video the page compares against is the registered original");
+  assert.equal(sourceInfo.digest, videoSha256, "the source video the page compares against is the registered original");
   const dims = await video.evaluate((element) => ({ width: element.videoWidth, height: element.videoHeight }));
   assert.deepEqual(dims, { width: sourceInfo.width, height: sourceInfo.height });
   assert.equal(dims.width, manifest.videoGeometry.width);
@@ -310,7 +312,17 @@ try {
   assert.equal(undoResponse.status(), 201, await undoResponse.text());
   assert.equal(JSON.parse(undoResponse.request().postData()).baseVersion, 2);
   await page.locator("[data-undo-summary]").waitFor({ timeout: 15_000 });
-  assert.equal(await page.locator("[data-head-sha256]").textContent(), videoVersion.replace("sha256:", ""), "undo restored the exact original artifact");
+  assert.equal(await page.locator("[data-head-sha256]").textContent(), videoSha256, "undo restored the exact original artifact");
+  const reversed = (await undoResponse.json()).version.artifact;
+  assert.equal(reversed.artifactId, videoId);
+  assert.equal(reversed.artifactVersionId, videoVersion);
+  const restoredPlayback = page.getByRole("region", { name: "Current lineage video" });
+  await restoredPlayback.getByRole("button", { name: "Preview MP4 (verify bytes first)" }).click();
+  const restoredPlaybackStatus = restoredPlayback.locator("[data-state='verified'], [data-state='failed']");
+  await restoredPlaybackStatus.waitFor({ timeout: 15_000 });
+  const restoredPlaybackMessage = await restoredPlaybackStatus.textContent();
+  assert.ok(restoredPlaybackMessage.includes(videoSha256), restoredPlaybackMessage);
+  await restoredPlayback.locator("video[data-verified-preview='mp4']").waitFor({ timeout: 5_000 });
   assert.equal(await page.locator("tr[data-version-number='3']").getAttribute("data-version-kind"), "UNDO");
   assert.ok((await page.locator("tr[data-version-number='3']").textContent()).includes("restores version 1"));
   assert.equal(await rowsOf(page).count(), 3);
@@ -378,6 +390,13 @@ try {
   assert.equal(await rowsOf(page).count(), 4);
   const digestsRestart = await page.locator("[data-version-table] tbody code[title]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("title")));
   assert.deepEqual(digestsRestart, digestsAfter, "the same versions with the same digests after the host restarted");
+  const reopenedPlayback = page.getByRole("region", { name: "Current lineage video" });
+  await reopenedPlayback.getByRole("button", { name: "Preview MP4 (verify bytes first)" }).click();
+  const reopenedPlaybackStatus = reopenedPlayback.locator("[data-state='verified'], [data-state='failed']");
+  await reopenedPlaybackStatus.waitFor({ timeout: 15_000 });
+  const reopenedPlaybackMessage = await reopenedPlaybackStatus.textContent();
+  assert.ok(reopenedPlaybackMessage.includes(digestsRestart[3]), reopenedPlaybackMessage);
+  await reopenedPlayback.locator("video[data-verified-preview='mp4']").waitFor({ timeout: 5_000 });
 
   // 8. Rights revoked by the host test: the next edit is a typed denial and registers nothing.
   emit({ event: "ready-for-revoke" });
@@ -437,8 +456,8 @@ try {
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token) && !stored.includes(freshToken), "token must never be persisted");
-  const independent = await fetch(`${baseUrl}/dev/v1/artifacts/${editedVersion.artifact.artifactId}/content`, {
-    headers: { Authorization: `Bearer ${freshToken}`, "If-Match": editedVersion.artifact.artifactVersionId } });
+  const independent = await fetch(`${baseUrl}/dev/v1/artifacts/${encodeURIComponent(editedVersion.artifact.artifactId)}/content?versionId=${encodeURIComponent(editedVersion.artifact.artifactVersionId)}`, {
+    headers: { Authorization: `Bearer ${freshToken}`, "If-Match": `sha256:${editedVersion.artifact.sha256}` } });
   assert.equal(independent.status, 200);
   assert.equal(sha256Of(Buffer.from(await independent.arrayBuffer())), editedVersion.artifact.sha256);
   emit({ event: "region-edited", lineageId, editedArtifactId: editedVersion.artifact.artifactId, editedSha256: editedVersion.artifact.sha256,

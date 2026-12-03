@@ -7,6 +7,7 @@ import {
   type DevProjectRevision,
   type DevRevisionRead,
   type DevTimelineEdit,
+  type DevTimelineEditReceipt,
   type EditDevTimelineRequest,
 } from "@audio-video/client/dev-project-timeline";
 import { OfflineDraftKeyCustody, offlineDraftKeyId, type OfflineDraftKeyScope } from "./offlineDraftKeyCustody";
@@ -28,9 +29,9 @@ import { OfflineDraftKeyCustody, offlineDraftKeyId, type OfflineDraftKeyScope } 
  *
  * This module reuses the existing OfflineEditQueue / IndexedDbOfflineEditStore /
  * OfflineReconnectCoordinator. The draft's requestId is the queue idempotency
- * key (the durable local replay fence); the DEV_ONLY host edit route receives
- * that requestId but does not currently expose owner-confirmed replay status.
- * Its source edit remains guarded by expectedHeadRevisionId compare-and-set.
+ * key (the durable local replay fence). The optional DEV_ONLY host observer
+ * can read the exact persisted receipt without replaying the edit. Writes
+ * remain guarded by expectedHeadRevisionId compare-and-set.
  */
 
 export interface TimelineDraftPayload {
@@ -54,7 +55,8 @@ export interface TimelineDraft {
 export type OfflineDraftsPort = {
   getProject(projectId: string, signal?: AbortSignal): Promise<DevProjectRead>;
   editTimeline(projectId: string, timelineId: string, request: EditDevTimelineRequest, signal?: AbortSignal): Promise<DevRevisionRead & { readonly replayed?: boolean }>;
-  /** Exact revision reads let a review show the other version and reconcile an unknown outcome. */
+  readEditReceipt?(projectId: string, timelineId: string, request: EditDevTimelineRequest): Promise<DevTimelineEditReceipt>;
+  /** Exact revision reads provide comparison context. */
   getRevision?(projectId: string, revisionId: string, signal?: AbortSignal): Promise<DevRevisionRead>;
 };
 
@@ -73,13 +75,11 @@ export interface DraftReview {
   /** True when the project head moved past the draft's base revision. */
   readonly stale: boolean;
   /**
-   * For OUTCOME_UNKNOWN drafts: what the head readback proves.
-   * APPLIED_CONFIRMED: the child of the base revision holds this draft's exact effects (never re-send).
-   * NOT_APPLIED_CONFIRMED: the head still is the base. NOT_APPLIED_STALE: the base's only child lacks the effects
-   * (compare-and-set means this draft lost), so it can only be rebased. POSSIBLY_APPLIED: not provable.
+   * For OUTCOME_UNKNOWN drafts: what the head readback and exact receipt establish.
+   * A current base allows an explicit retry with the original request identity.
+   * A moved head supplies comparison context only until the host confirms the exact request outcome.
    */
-  readonly reconciliation?: "NOT_APPLIED_CONFIRMED" | "POSSIBLY_APPLIED" | "APPLIED_CONFIRMED" | "NOT_APPLIED_STALE";
-  /** Set with APPLIED_CONFIRMED: the revision that already carries the draft's effects. */
+  readonly reconciliation?: "NOT_APPLIED_CONFIRMED" | "POSSIBLY_APPLIED" | "APPLIED_CONFIRMED" | "IDEMPOTENCY_CONFLICT";
   readonly appliedRevisionId?: string;
   /** For a stale draft: what changed on the server between the draft's base and the current head ("theirs"). */
   readonly theirs?: RevisionChanges;
@@ -221,19 +221,25 @@ export class OfflineTimelineDrafts {
     const headRevisionId = read.project.headRevisionId;
     this.observedHead = headRevisionId;
     const stale = headRevisionId !== draft.baseRevisionId;
+    const baseRevision = stale ? await this.readRevision(draft.baseRevisionId) : undefined;
     let reconciliation: DraftReview["reconciliation"];
     let appliedRevisionId: string | undefined;
-    let baseRevision: DevProjectRevision | undefined;
-    if (stale) baseRevision = await this.readRevision(draft.baseRevisionId);
     if (draft.state === "OUTCOME_UNKNOWN") {
-      if (!stale) {
-        // The CAS base is still the head: the unknown request cannot have committed.
-        reconciliation = "NOT_APPLIED_CONFIRMED";
-      } else {
-        const verdict = await this.reconcile(draft, read.currentRevision, baseRevision);
-        reconciliation = verdict.kind;
-        appliedRevisionId = verdict.revisionId;
-      }
+      reconciliation = stale ? "POSSIBLY_APPLIED" : "NOT_APPLIED_CONFIRMED";
+      try {
+        const receipt = await this.options.port.readEditReceipt?.(this.editScope.projectId, draft.timelineId, {
+          requestId: draft.requestId, expectedHeadRevisionId: draft.baseRevisionId, edits: draft.edits,
+        });
+        if (receipt?.requestId === draft.requestId) {
+          if (receipt.outcome === "IDEMPOTENCY_CONFLICT") {
+            reconciliation = "IDEMPOTENCY_CONFLICT";
+          } else if (receipt.outcome === "APPLIED" && typeof receipt.revisionId === "string"
+            && receipt.revisionId !== "" && receipt.revisionId !== draft.baseRevisionId) {
+            appliedRevisionId = receipt.revisionId;
+            reconciliation = "APPLIED_CONFIRMED";
+          }
+        }
+      } catch { /* Receipt unavailability adds no evidence to the head readback. */ }
     }
     const theirs: RevisionChanges | undefined = stale ? baseRevision
       ? { baseRevisionId: draft.baseRevisionId, headRevisionId, changes: summarizeRevisionChanges(baseRevision, read.currentRevision) }
@@ -252,28 +258,6 @@ export class OfflineTimelineDrafts {
   }
 
   /**
-   * Decides, from exact revision readbacks, whether an unknown-outcome draft committed. The edit route is a
-   * compare-and-set on the head, so at most one revision is a child of the draft's base: the draft either is that
-   * child or lost.
-   */
-  private async reconcile(draft: TimelineDraft, head: DevProjectRevision, base: DevProjectRevision | undefined):
-    Promise<{ kind: "APPLIED_CONFIRMED" | "NOT_APPLIED_STALE" | "POSSIBLY_APPLIED"; revisionId?: string }> {
-    if (!base) return { kind: "POSSIBLY_APPLIED" };
-    let child: DevProjectRevision | undefined = head;
-    for (let step = 0; step < 25 && child && child.parentRevisionId !== draft.baseRevisionId; step += 1) {
-      const parentId: string | null = child.parentRevisionId;
-      child = parentId ? await this.readRevision(parentId) : undefined;
-    }
-    if (!child || child.parentRevisionId !== draft.baseRevisionId) return { kind: "POSSIBLY_APPLIED" };
-    const before = base.timelines.find((item) => item.graph.timelineId === draft.timelineId)?.graph;
-    const after = child.timelines.find((item) => item.graph.timelineId === draft.timelineId)?.graph;
-    const flags = draft.edits.map((edit) => ({ now: effectPresent(edit, after), was: effectPresent(edit, before) }));
-    if (flags.every((flag) => flag.now && !flag.was)) return { kind: "APPLIED_CONFIRMED", revisionId: child.revisionId };
-    if (flags.every((flag) => !flag.now || flag.was)) return { kind: "NOT_APPLIED_STALE" };
-    return { kind: "POSSIBLY_APPLIED" };
-  }
-
-  /**
    * Re-arms an OUTCOME_UNKNOWN draft with the same editId, requestId and base
    * revision once the head readback proves it did not commit. Does not send.
    */
@@ -285,23 +269,17 @@ export class OfflineTimelineDrafts {
   }
 
   private async rearmSame(draft: TimelineDraft): Promise<void> {
-    await this.queue.discardUnknown(this.editScope, draft.editId, true);
-    await this.queue.enqueue<TimelineDraftPayload>({
+    await this.guard(() => this.queue.rearmUnknown<TimelineDraftPayload>({
       ...this.editScope, editId: draft.editId, idempotencyKey: draft.requestId, expectedVersion: draft.baseRevisionId,
       payload: { requestId: draft.requestId, timelineId: draft.timelineId, edits: draft.edits, capturedAt: draft.capturedAt },
-    });
+    }, true));
   }
 
-  /**
-   * An unknown-outcome draft whose effects the head readback PROVES are already committed: the local copy is
-   * removed without re-sending anything (a re-send could only conflict or duplicate).
-   */
-  public async acknowledgeApplied(review: DraftReview): Promise<string> {
+  public async acknowledgeApplied(review: DraftReview): Promise<void> {
     if (review.draft.state !== "OUTCOME_UNKNOWN" || review.reconciliation !== "APPLIED_CONFIRMED" || !review.appliedRevisionId) {
-      throw new Error("Only an unknown-outcome draft whose effects are confirmed in the head history can be acknowledged.");
+      throw new Error("The original request needs an exact host receipt before it can be acknowledged.");
     }
     await this.queue.discardUnknown(this.editScope, review.draft.editId, true);
-    return review.appliedRevisionId;
   }
 
   /** After a REVISION_CONFLICT the user may rebase the same edit onto the shown head (new requestId); still not sent. */
@@ -325,8 +303,7 @@ export class OfflineTimelineDrafts {
     const { draft } = review;
     if (!review.stale) throw new Error("Only a draft whose base is no longer the head needs a rebase.");
     if (draft.state === "CONFLICT") return this.rebaseConflict(draft.editId, review.headRevisionId);
-    const rebasable = draft.state === "PENDING" || (draft.state === "OUTCOME_UNKNOWN" && review.reconciliation === "NOT_APPLIED_STALE");
-    if (!rebasable) throw new Error("This draft cannot be rebased: its outcome is not known to be a no-effect.");
+    if (draft.state !== "PENDING") throw new Error("This draft cannot be rebased: its outcome is not known to be a no-effect.");
     const newId = this.options.newId ?? randomId;
     const requestId = newId();
     const editId = `draft-${newId()}`;
@@ -334,8 +311,7 @@ export class OfflineTimelineDrafts {
       ...this.editScope, editId, idempotencyKey: requestId, expectedVersion: review.headRevisionId,
       payload: { requestId, timelineId: draft.timelineId, edits: draft.edits, capturedAt: draft.capturedAt },
     }));
-    if (draft.state === "OUTCOME_UNKNOWN") await this.queue.discardUnknown(this.editScope, draft.editId, true);
-    else await this.store.remove(this.editScope, draft.editId);
+    await this.store.remove(this.editScope, draft.editId);
     return { editId, requestId, timelineId: draft.timelineId, edits: draft.edits, baseRevisionId: review.headRevisionId,
       capturedAt: draft.capturedAt, state: "PENDING" };
   }
@@ -431,7 +407,7 @@ export class OfflineTimelineDrafts {
           catch { /* fall through: stay fenced, never lost */ }
         }
         return { kind: "OUTCOME_UNKNOWN", editId, requestId: review.draft.requestId,
-          message: "The host did not confirm whether the edit committed. Review again to reconcile against the head history; the draft stays on this device." };
+          message: "The host did not confirm whether the edit committed. Review again to look up the original request receipt; the draft stays on this device." };
       }
       case "AUTHORIZATION_UNKNOWN":
         if (denial) return refused(denial);
@@ -475,28 +451,12 @@ export function refusalFor(error: unknown): Refusal | undefined {
   return undefined;
 }
 
-type Graph = DevProjectRevision["timelines"][number]["graph"];
-const idOf = (record: Readonly<Record<string, unknown>>, key: string): string => String(record[key] ?? "");
-
-/** Whether an edit's effect is visible in a timeline graph (an absent timeline shows no added element). */
-function effectPresent(edit: DevTimelineEdit, graph: Graph | undefined): boolean {
-  const scenes = graph?.scenes ?? [], tracks = graph?.tracks ?? [], clips = graph?.clips ?? [];
-  switch (edit.type) {
-    case "addScene": return scenes.some((scene) => idOf(scene, "sceneId") === edit.sceneId);
-    case "removeScene": return graph !== undefined && !scenes.some((scene) => idOf(scene, "sceneId") === edit.sceneId);
-    case "addTrack": return tracks.some((track) => idOf(track, "trackId") === edit.trackId);
-    case "removeTrack": return graph !== undefined && !tracks.some((track) => idOf(track, "trackId") === edit.trackId);
-    case "putClip": return clips.some((clip) => clip.clipId === edit.clip.clipId && clip.sceneId === edit.clip.sceneId && clip.trackId === edit.clip.trackId);
-    case "removeClip": return graph !== undefined && !clips.some((clip) => clip.clipId === edit.clipId);
-  }
-}
-
 /** Structural differences between two revisions ("theirs" relative to a draft's base). Deterministic order. */
 export function summarizeRevisionChanges(base: DevProjectRevision, head: DevProjectRevision): readonly string[] {
   const changes: string[] = [];
-  const ids = (items: readonly Readonly<Record<string, unknown>>[], key: string) => new Map(items.map((item) => [idOf(item, key), JSON.stringify(item)]));
-  const diff = (label: string, key: string, before: readonly Readonly<Record<string, unknown>>[], after: readonly Readonly<Record<string, unknown>>[], where: string): void => {
-    const was = ids(before, key), now = ids(after, key);
+  const diff = <T>(label: string, idOf: (item: T) => string, before: readonly T[], after: readonly T[], where: string): void => {
+    const was = new Map(before.map((item) => [idOf(item), JSON.stringify(item)]));
+    const now = new Map(after.map((item) => [idOf(item), JSON.stringify(item)]));
     for (const id of [...now.keys()].sort()) {
       if (!was.has(id)) changes.push(`Added ${label} ${id} in ${where}`);
       else if (was.get(id) !== now.get(id)) changes.push(`Changed ${label} ${id} in ${where}`);
@@ -507,9 +467,9 @@ export function summarizeRevisionChanges(base: DevProjectRevision, head: DevProj
   for (const { graph } of head.timelines) {
     const prior = before.get(graph.timelineId);
     if (!prior) { changes.push(`Added timeline ${graph.timelineId}`); continue; }
-    diff("scene", "sceneId", prior.scenes, graph.scenes, graph.timelineId);
-    diff("track", "trackId", prior.tracks, graph.tracks, graph.timelineId);
-    diff("clip", "clipId", prior.clips as never, graph.clips as never, graph.timelineId);
+    diff("scene", (scene) => String(scene.sceneId ?? ""), prior.scenes, graph.scenes, graph.timelineId);
+    diff("track", (track) => track.trackId, prior.tracks, graph.tracks, graph.timelineId);
+    diff("clip", (clip) => clip.clipId, prior.clips, graph.clips, graph.timelineId);
   }
   const after = new Set(head.timelines.map((item) => item.graph.timelineId));
   for (const id of [...before.keys()].sort()) if (!after.has(id)) changes.push(`Removed timeline ${id}`);

@@ -9,7 +9,11 @@ import { fileURLToPath } from 'node:url';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const typesRoot = path.resolve(packageRoot, '../audio-video-types');
-const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'audio-video-client-consumer-'));
+const [, , mode, requestedRoot, ...extraArgs] = process.argv;
+assert.ok(mode === undefined || (mode === '--install-only' && path.isAbsolute(requestedRoot ?? '')
+  && extraArgs.length === 0), 'usage: test-isolated-package-consumer.mjs [--install-only ABSOLUTE_DIRECTORY]');
+const tempRoot = requestedRoot ?? await mkdtemp(path.join(os.tmpdir(), 'audio-video-client-consumer-'));
+if (requestedRoot !== undefined) await mkdir(tempRoot, { recursive: false, mode: 0o700 });
 const typePackRoot = path.join(tempRoot, 'type-pack');
 const clientPackRoot = path.join(tempRoot, 'client-pack');
 const consumerRoot = path.join(tempRoot, 'consumer');
@@ -157,6 +161,12 @@ try {
   run('npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'],
     { cwd: consumerRoot, env: { ...process.env, npm_config_cache: npmCache } });
 
+  if (mode === undefined) await verifyInstalledConsumer(zodManifest.version);
+} finally {
+  if (requestedRoot === undefined) await rm(tempRoot, { recursive: true, force: true });
+}
+
+async function verifyInstalledConsumer(zodVersion) {
   await writeFile(path.join(consumerRoot, 'consumer.mjs'), `
     import assert from 'node:assert/strict';
     import * as client from '@audio-video/client';
@@ -863,6 +873,80 @@ try {
   assert.equal((packedDevSubmit.stdout + packedDevSubmit.stderr).includes(submitDevToken), false);
   assert.equal(JSON.stringify(packedDevSubmitRequests).includes(submitDevToken), false);
 
+  const installedDevBin = path.join(consumerRoot, 'node_modules/.bin/ghatanamedia-api-dev');
+  const batchFixture = path.join(consumerRoot, 'batch-fetch.mjs');
+  await cp(cliFetchFixture, batchFixture);
+  const batchRequestId = 'packed-batch-submit';
+  const batchItem = {
+    id: 'transcode', command: 'job submit',
+    options: { artifact: cliJob.artifactId, 'request-id': batchRequestId, 'job-type': 'TRANSCODE',
+      'await-finality-ms': 500 },
+  };
+  const batchFile = path.join(consumerRoot, 'batch.json');
+  const batchJob = { ...cliJob, requestId: batchRequestId, jobType: 'TRANSCODE' };
+
+  for (const scenario of ['completed', 'pending', 'readback-forbidden']) {
+    const completed = scenario === 'completed';
+    const denied = scenario === 'readback-forbidden';
+    const items = denied ? [batchItem, {
+      ...batchItem, id: 'later-transcode', options: { ...batchItem.options, 'request-id': 'packed-batch-later' },
+    }] : [batchItem];
+    const batchPlan = JSON.stringify({ schemaVersion: 'media.dev.batch.v1', items });
+    await writeFile(batchFile, batchPlan);
+    const planFingerprint = `sha256:${createHash('sha256').update(batchPlan).digest('hex')}`;
+    const batchArgs = ['batch', 'run', '--endpoint', 'http://127.0.0.1:8093', '--tenant', 'fixture-tenant',
+      '--principal', 'fixture-principal', '--file', 'batch.json', '--confirm-sha256', planFingerprint];
+    const log = path.join(consumerRoot, `packed-batch-${scenario}.jsonl`);
+    const invocation = spawnSync(installedDevBin, batchArgs, {
+      cwd: consumerRoot,
+      encoding: 'utf8',
+      timeout: 10_000,
+      env: {
+        ...process.env,
+        NODE_OPTIONS: `--import="${batchFixture}"`,
+        GHATANA_MEDIA_BEARER_TOKEN: submitDevToken,
+        GHATANA_MEDIA_CLI_TEST_FETCH_MODE: denied ? 'job-submit-readback-forbidden' : 'success',
+        GHATANA_MEDIA_CLI_TEST_EXPECT_BEARER: submitDevToken,
+        GHATANA_MEDIA_CLI_TEST_JOB: JSON.stringify(completed
+          ? { ...batchJob, status: 'COMPLETED', completedAt: '2026-10-30T12:00:02.000Z' }
+          : batchJob),
+        GHATANA_MEDIA_CLI_TEST_LOG: log,
+      },
+    });
+    assert.ifError(invocation.error);
+    assert.equal(invocation.stderr, '');
+    assert.equal(invocation.status, completed ? 0 : 10);
+    assert.equal(invocation.stdout.includes(submitDevToken), false);
+    const report = JSON.parse(invocation.stdout);
+    assert.equal(report.schemaVersion, 'media.cli-batch-result.v1');
+    assert.equal(report.commandId, 'media.cli.local-development.batch.run');
+    assert.equal(report.planFingerprint, planFingerprint);
+    assert.equal(report.batchId, planFingerprint);
+    assert.equal(report.summary.success, completed);
+    assert.equal(report.summary.outcomeUnknown, completed ? 0 : 1);
+    assert.equal(report.items.length, denied ? 2 : 1);
+    assert.equal(report.items[0].requestId, batchRequestId);
+    assert.equal(report.items[0].jobId, batchJob.jobId);
+    assert.equal(report.items[0].status, completed ? 'SUCCESS' : 'OUTCOME_UNKNOWN');
+    assert.equal(report.items[0].finality, completed ? 'COMPLETED' : 'UNKNOWN');
+    if (denied) {
+      assert.equal(report.items[1].id, 'later-transcode');
+      assert.equal(report.items[1].status, 'NOT_RUN');
+      assert.equal(report.summary.notRun, 1);
+    }
+    const requests = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const [submit, ...reads] = requests;
+    assert.equal(submit.method, 'POST');
+    assert.equal(submit.path, '/api/v1/jobs');
+    assert.equal(submit.idempotencyKey, batchRequestId);
+    assert.equal(submit.request.artifactId, batchJob.artifactId);
+    assert.ok(completed || reads.length > 0, 'pending jobs must be observed before reporting unknown');
+    assert.ok(reads.every(request => request.method === 'GET' && request.path === `/api/v1/jobs/${batchJob.jobId}`));
+    assert.ok(requests.every(request => request.bearerMatches && request.tenant === batchJob.tenantId
+      && request.principal === batchJob.principalId && request.redirect === 'error'));
+    assert.equal(JSON.stringify(requests).includes(submitDevToken), false);
+  }
+
   const packedDevMalformedJobLog = path.join(consumerRoot, 'packed-dev-malformed-job.jsonl');
   const packedDevMalformedJob = spawnSync(process.execPath, ['--import', cliFetchFixture, cliDev,
     'job', 'get', '--endpoint', 'http://127.0.0.1:8093', '--tenant', 'fixture-tenant',
@@ -1126,7 +1210,5 @@ try {
       'installed CLI must not expose credentials during endpoint validation');
   }
 
-  console.log(`Installed ESM/CJS/types consumers, DEV_ONLY timeline SDK and job-submit dispatch, local upload/inspect/job-get/cancel dispatch, production artifact-inspect/admission boundaries, credential/PII scan, and packed CLI checks passed (zod ${zodManifest.version}).`);
-} finally {
-  await rm(tempRoot, { recursive: true, force: true });
+  console.log(`Installed ESM/CJS/types consumers, DEV_ONLY timeline SDK and job-submit dispatch, local batch/upload/inspect/job-get/cancel dispatch, production artifact-inspect/admission boundaries, credential/PII scan, and packed CLI checks passed (zod ${zodVersion}).`);
 }

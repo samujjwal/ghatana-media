@@ -4,15 +4,15 @@ import {
   type DevArtifactContentReader, type DigestFunction, type RegisteredArtifact, type VerifiedContent,
 } from "./devArtifactContent";
 
-export type DevContentKind = "gif" | "mp4" | "wav" | "glb";
-const EXTENSION: Readonly<Record<DevContentKind, string>> = { gif: "gif", mp4: "mp4", wav: "wav", glb: "glb" };
-const LABEL: Readonly<Record<DevContentKind, string>> = { gif: "GIF", mp4: "MP4", wav: "WAV", glb: "GLB" };
+export type DevContentKind = "gif" | "mp4" | "wav" | "glb" | "json" | "vtt";
+const EXTENSION: Readonly<Record<DevContentKind, string>> = { gif: "gif", mp4: "mp4", wav: "wav", glb: "glb", json: "json", vtt: "vtt" };
+const LABEL: Readonly<Record<DevContentKind, string>> = { gif: "GIF", mp4: "MP4", wav: "WAV", glb: "GLB", json: "JSON", vtt: "WebVTT" };
 
 export interface DevVerifiedContentProps {
   readonly reader: DevArtifactContentReader | undefined;
   readonly artifact: RegisteredArtifact;
   readonly kind: DevContentKind;
-  /** GLB is download-only (a browser cannot preview it here). */
+  /** GLB, JSON and WebVTT are download-only (a browser cannot preview it here). */
   readonly previewable?: boolean;
   readonly locked?: boolean;
   /** Test seam; defaults to the browser's SHA-256. */
@@ -26,7 +26,7 @@ type Phase = "idle" | "loading" | "verified" | "failed";
  * Preview and Download for one registered artifact version. The content is read with the bearer token in a header,
  * and is shown or saved only after its SHA-256 equals the registered one. Mount it keyed by artifact version.
  */
-export function DevVerifiedContent({ reader, artifact, kind, previewable = kind !== "glb", locked = false, digest, maxBytes }: DevVerifiedContentProps): React.ReactElement {
+export function DevVerifiedContent({ reader, artifact, kind, previewable = kind !== "glb" && kind !== "json" && kind !== "vtt", locked = false, digest, maxBytes }: DevVerifiedContentProps): React.ReactElement {
   const [phase, setPhase] = React.useState<Phase>("idle");
   const [message, setMessage] = React.useState("Content not loaded.");
   const [failure, setFailure] = React.useState<string | null>(null);

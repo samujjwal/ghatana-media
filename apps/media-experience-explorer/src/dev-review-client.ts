@@ -60,10 +60,25 @@ export function createDevReviewClient(options: { readonly origin: string; readon
   }
 
   const id = encodeURIComponent;
+  async function getCase(caseId: string): Promise<DevReviewResponse> {
+    const result = await call("GET", `/dev/v1/reviews/${id(caseId)}`);
+    const { body, status } = result;
+    const subject = body?.subject;
+    const opaqueId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+    const version = subject?.artifactVersionId;
+    if (body?.schema !== "media.dev.versioned-review.v1" || body.scope !== "DEV_ONLY" || body.reviewCaseId !== caseId
+      || subject?.kind !== "ARTIFACT_VERSION" || typeof subject.artifactId !== "string" || !opaqueId.test(subject.artifactId)
+      || typeof version !== "string" || !opaqueId.test(version) || /^(?:(?:sha256:)?[0-9a-f]{64}|latest|current)$/iu.test(version)
+      || subject.reference !== `artifact_version:${subject.artifactId}@${version}`) {
+      throw new DevReviewHostError("INVALID_RESPONSE", status, "The response does not identify the requested exact artifact review case.");
+    }
+    return result;
+  }
+
   return {
     getContext: () => call("GET", "/dev/v1/context"),
     listAssigned: () => call("GET", "/dev/v1/reviews"),
-    getCase: (caseId) => call("GET", `/dev/v1/reviews/${id(caseId)}`),
+    getCase,
     getVersions: (caseId) => call("GET", `/dev/v1/reviews/${id(caseId)}/versions`),
     getLineage: (lineageId) => call("GET", `/dev/v1/review-lineages/${id(lineageId)}`),
     openReview: (artifactId, artifactVersionId) => call("POST", "/dev/v1/reviews", { subject: { kind: "ARTIFACT_VERSION", artifactId, artifactVersionId } }),

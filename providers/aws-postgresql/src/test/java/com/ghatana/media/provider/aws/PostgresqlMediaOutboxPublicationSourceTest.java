@@ -332,6 +332,52 @@ class PostgresqlMediaOutboxPublicationSourceTest {
     }
 
     @Test
+    void releaseDoesNotLockAttemptWhileWaitingForTheEventRow() throws Exception {
+        try (Fixture fixture = new Fixture("media_outbox_release_order");
+             PostgresqlMediaOutboxPublicationSource source = new PostgresqlMediaOutboxPublicationSource()) {
+            UUID eventId = fixture.append("tenant-lock", "job-lock", "MEDIA_JOB_ACCEPTED", "{}", 1_000L);
+            var claim = AsyncOperations.toFuture(source.claimBatch(
+                    "publisher", 1, fixture.now, Duration.ofSeconds(30))).join();
+
+            CompletableFuture<Integer> release;
+            try (Connection blocker = h2(fixture.jdbcUrl).getConnection();
+                 Connection observer = h2(fixture.jdbcUrl).getConnection()) {
+                blocker.setAutoCommit(false);
+                try (PreparedStatement event = blocker.prepareStatement(
+                        "SELECT event_id FROM media_lifecycle_outbox WHERE event_id=? FOR UPDATE")) {
+                    event.setObject(1, eventId);
+                    try (ResultSet rows = event.executeQuery()) { assertThat(rows.next()).isTrue(); }
+                }
+                try {
+                    release = AsyncOperations.toFuture(source.releaseClaim(claim.claimToken(), fixture.now.plusSeconds(1)));
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+                    boolean waiting = false;
+                    try (PreparedStatement blocked = observer.prepareStatement(
+                            "SELECT 1 FROM information_schema.sessions WHERE blocker_id IS NOT NULL "
+                                    + "AND executing_statement LIKE '%UPDATE media_lifecycle_outbox SET claim_owner=NULL%'")) {
+                        while (!waiting && System.nanoTime() < deadline) {
+                            try (ResultSet sessions = blocked.executeQuery()) { waiting = sessions.next(); }
+                            if (!waiting) Thread.sleep(10);
+                        }
+                    }
+                    assertThat(waiting).as("release waits for the locked event row").isTrue();
+                    // Same order as acknowledgement. Taking the attempt row here must not deadlock with release.
+                    try (PreparedStatement attempt = blocker.prepareStatement(
+                            "SELECT event_id FROM media_lifecycle_outbox_delivery_attempts WHERE event_id=? FOR UPDATE NOWAIT")) {
+                        attempt.setObject(1, eventId);
+                        try (ResultSet rows = attempt.executeQuery()) { assertThat(rows.next()).isTrue(); }
+                    }
+                } finally {
+                    blocker.rollback();
+                }
+            }
+            assertThat(release.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+            assertThat(fixture.attempts(eventId)).extracting(attempt -> attempt.status).containsExactly("CLAIM_RELEASED");
+            assertThat(fixture.publishedAt(eventId)).isNull();
+        }
+    }
+
+    @Test
     void releasingExpiredClaimPreservesUnknownBrokerOutcomeForNextAttempt() throws Exception {
         Fixture fixture = new Fixture("media_outbox_expired_release");
         try (fixture; PostgresqlMediaOutboxPublicationSource originalPublisher = new PostgresqlMediaOutboxPublicationSource();

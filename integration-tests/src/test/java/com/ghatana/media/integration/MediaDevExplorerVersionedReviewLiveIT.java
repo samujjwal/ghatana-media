@@ -94,8 +94,12 @@ class MediaDevExplorerVersionedReviewLiveIT {
             String uploaderApiToken = issueDevToken(tenant, uploader, "media:delivery:dev:export", "media:delivery:dev:read");
             String id1 = upload(port, tenant, uploader, uploaderApiToken, run + "-v1", "cut-v1.mp4", "video/mp4", mp4v1);
             String id2 = upload(port, tenant, uploader, uploaderApiToken, run + "-v2", "cut-v2.mp4", "video/mp4", mp4v2);
-            String ver1 = "sha256:" + sha256(mp4v1);
-            String ver2 = "sha256:" + sha256(mp4v2);
+            var storedV1 = storedArtifact(POSTGRES, tenant, uploader, id1);
+            var storedV2 = storedArtifact(POSTGRES, tenant, uploader, id2);
+            String ver1 = storedV1.versionId();
+            String ver2 = storedV2.versionId();
+            assertThat(storedV1.sha256()).isEqualTo(sha256(mp4v1));
+            assertThat(storedV2.sha256()).isEqualTo(sha256(mp4v2));
             post(port, tenant, uploaderApiToken, "/dev/v1/intakes", Map.of("lineageId", lineage, "artifactId", id1,
                     "artifactVersionId", ver1), 201);
 

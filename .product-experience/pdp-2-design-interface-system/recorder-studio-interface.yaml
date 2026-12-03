@@ -325,6 +325,7 @@ manualOperationParity:
     denial: stale-version-or-insufficient-rights-shows-unmodified-current-revision
   - kind: title
     parameterContractRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#editKindParameterContracts/kinds/@kind=title
+    producerBindingRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.edit-operation/creditTitleSourceBinding
     componentRef: media.component.scene-inspector
     semanticGroup: graphic-and-composition
     owningProjectMutation: media.recorder.operation.edit.commit.v1
@@ -336,6 +337,9 @@ manualOperationParity:
     denial: stale-version-or-insufficient-rights-shows-unmodified-current-revision
   - kind: credits
     parameterContractRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#editKindParameterContracts/kinds/@kind=credits
+    producerBindingRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.edit-operation/creditTitleSourceBinding
+    slatePreparationProfileRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#canonicalOperationProposals/records/@id=media.recorder.operation.scene.compile.v1/creditSlateCandidatePreparation
+    slatePreparationState: definition-only-candidate-without-owner-approval-or-runtime-admission
     componentRef: media.component.scene-inspector
     semanticGroup: graphic-and-composition
     owningProjectMutation: media.recorder.operation.edit.commit.v1
@@ -402,6 +406,7 @@ manualOperationParity:
     denial: stale-version-or-insufficient-rights-shows-unmodified-current-revision
   - kind: narration
     parameterContractRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#editKindParameterContracts/kinds/@kind=narration
+    producerBindingRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.audio-narration.v1/recorderSourceBinding
     componentRef: media.component.caption-track-editor
     semanticGroup: timed-text
     owningProjectMutation: media.recorder.operation.edit.commit.v1
@@ -755,12 +760,45 @@ pdp0AcceptanceCaseProjection:
         typedInputsBinding: exact-ordered-media.domain.artifact-version-identities-equal-sourceSnapshot.artifactVersionRefs-in-length-identity-and-order; no-flattening-or-substitution
         projectBackedTimelinePlanRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.resolved-plan/recorderFinalRenderBinding/projectBackedTimelinePlan
         timelineRoleMapping: [VIDEO=capture-source-version, AUDIO=narration-source-version, CAPTION=caption-source-version, OVERLAY.semanticRole=CREDIT=required-final-credit-slate]
+        narrationSourceBindingRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.audio-narration.v1/recorderSourceBinding
+        narrationSourceDisposition: Resolve the exact registered audio and current use evidence for the selected FILE or TTS at its committed AUDIO clip occurrence. Keep unresolved or unknown selections pending owner verification. Explicit NONE has no source.
+        producerReceiptConsumption:
+          decisionRef: .product-experience/decision-log.md#pxd-289--bind-recorder-capture-and-caption-source-receipts
+          captureFinalizationRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.capture-source/finalizationBinding
+          captionMaterializationRef: .product-experience/pdp-1-domain-data/domain-objects.yaml#objects/@id=media.domain.caption-version/recorderWebVttSourceBinding
+          captionPreparationRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#canonicalOperationProposals/records/@id=media.recorder.operation.scene.compile.v1/captionCandidatePreparation
+          captionPreparationProfileCandidateRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#canonicalOperationProposals/records/@id=media.recorder.operation.scene.compile.v1/captionCandidatePreparation/devOnlyCandidate
+          captionPreparationDisposition: Present a prepared candidate as private and pending artifact registration. Expose the exact artifact version as a ready timeline source only after the separate authorized registration has a matching durable receipt.
+          projection: >-
+            For VIDEO produced by a recorder capture attempt, require the durable capture finalization receipt and exact registered encoded artifact version.
+            For CAPTION derived from a canonical caption version, require the durable WebVTT binding and exact registered artifact version.
+            Join each receipt to its exact same-tenant timeline clip source through the existing owners and verify current source-use authority.
+            The submit request continues to carry the existing exact artifact-version identities in timeline occurrence order.
+          refusal: >-
+            Missing, stale, unreadable or mismatched receipts block submission of the affected source.
+            A stopped capture or a registered caption version alone cannot satisfy source readiness.
+            Where registration is uncertain, reconcile against the original identity with the producer owner before continuing.
+          runtimeStatus: NOT_ADMITTED
+        hostPreparation:
+          owner: existing-project-revision-and-timeline-owner
+          scope: existing-recorder-final-render-interaction
+          reads: [exactProjectRevisionRef, exactTimelineSnapshotIdentity, orderedExactArtifactVersionRefs, currentSourceUseAuthority, exactRenderProfileVersion]
+          presentation: >-
+            Present the selected revision, ordered source versions and immutable render profile from authorized owner readback.
+            Keep the action unavailable while required source provenance, authority, or profile is missing or unresolved.
+            A changed prepared target, source manifest or profile requires a fresh explicit intent.
+          boundary: owner-readback-within-existing-host-interaction-without-source-materialization-job-creation-or-separate-resolver-operation
         timelineOrderingAndTime: preserve-exact-TimelineSnapshot-order-and-rational-STORY-intervals; CFR-30-requires-exact-integer-frame-boundaries-or-denies-without-rounding
         renderProfile: exact-owner-resolved-reference-with-profileVersion-profileVersionRef-and-configurationDigest; selected-development-candidate=.product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#derivedValueObjects/@id=media.recorder.value.render-profile.v1/devOnlyCandidate
         renderProfileDisclosure: show-DEV_ONLY-MP4-H264-AAC-CFR30-mov_text-plus-VTT-sidecar-and-required-final-five-second-full-frame-credit-slate; codec-license-and-production-qualification-are-NOT_ASSERTED
         creditSlatePrecondition: exactly-one-OVERLAY.track.semanticRole=CREDIT-source-version-covering-the-final-five-rational-STORY-seconds-full-frame
         stableRequestIdentity: one-explicit-intent-reused-across-replay
         confirmation: bind-to-exact-actor-target-source-snapshot-and-effect
+        hostConfirmation:
+          receiptRef: .product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/durableJobSnapshot/hostObservedConfirmationReceipt
+          intent: explicitConfirmation.confirmed-on-the-authorized-submit-render-request
+          observation: host-authenticates-the-actor-re-resolves-the-exact-inputs-and-persists-its-effect-bound-receipt-with-acceptance
+          boundary: no-separate-confirmation-route-or-operation
         immediateResult: media.operation.job.submit.v1-REQUEST_ACKNOWLEDGED; map-same-requestId-fingerprint-jobId-as-logicalJobId-canonicalStatus-QUEUED-and-original-admission-receipt; include-exact-sourceSnapshotDigest-and-renderProfileRef/versionRef-from-the-accepted-request
         lostAcknowledgmentRecovery: replay-identical-media.operation.job.submit.v1-request-with-same-requestId-and-fingerprint-to-recover-original-jobId
         unknownRecovery: authenticate-exact-tenant-and-principal; GET /api/v2/jobs/{jobId} through media.operation-slice.inspect-job@1; require-readback-requestId-and-requestFingerprint-to-match-before-terminal-interpretation; reconcile-the-same-request-and-receipts-before-retry

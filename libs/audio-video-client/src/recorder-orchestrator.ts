@@ -11,12 +11,14 @@
 
 import {
   CaptureNotAdmittedError,
+  CaptureOutcomeUnknownError,
   captureWithAdmission,
   noAdmittedCaptureAdapter,
   type CaptureAdapterEligibility,
   type CaptureRequest,
   type CapturedFrame,
 } from "./capture-adapters.js";
+import type { CanonicalFinalRenderJobReadback, MediaCanonicalClient } from "./canonical-operations.js";
 import {
   MediaOperationAmbiguousError,
   MediaOperationNotAdmittedError,
@@ -348,7 +350,8 @@ function sameSceneMaterialization(left: SceneRun, right: SceneRun): boolean {
 /**
  * Noninteractive bounded recapture: executes at most `maxScenes` capture
  * plans, each through the eligibility seam. Unadmitted scenes fail the run
- * closed rather than producing synthetic frames.
+ * closed. When supplied, onCaptured is awaited once per accepted frame.
+ * An unconfirmed handoff stops the run so the caller can reconcile.
  */
 export async function recaptureScenario(
   plan: OrchestrationResult,
@@ -413,7 +416,15 @@ export async function recaptureScenario(
   }
   const frames: CapturedFrame[] = [];
   for (const run of selected) {
-    frames.push(await captureWithAdmission(eligibility, adapter, run.capturePlan));
+    const frame = await captureWithAdmission(eligibility, adapter, run.capturePlan);
+    if (options.onCaptured) {
+      try {
+        await options.onCaptured(run, { ...frame, bytes: frame.bytes.slice() });
+      } catch {
+        throw new CaptureOutcomeUnknownError(run.capturePlan.kind, "PERSISTENCE_UNCONFIRMED");
+      }
+    }
+    frames.push(frame);
   }
   return frames;
 }
@@ -520,14 +531,16 @@ export async function executeScenario(
       // Once capture returned a frame, callback errors cannot prove that the
       // source was never dispatched. Treat checkpoint/persistence failure as
       // UNKNOWN so a subsequent run must reconcile instead of recapturing.
+      const capturedBytes = frame.bytes.byteLength;
+      const sourceDigest = await sha256Hex(frame.bytes);
       await options.onCaptured?.(run, frame);
       attempts.push({
         sceneId: run.sceneId,
         lineageId: run.lineageId,
         sourceRevision: run.sourceRevision,
         outcome: "CAPTURED",
-        sourceDigest: await sha256Hex(frame.bytes),
-        capturedBytes: frame.bytes.byteLength,
+        sourceDigest,
+        capturedBytes,
         attemptedAtEpochMillis: attemptedAt,
       });
     } catch {
@@ -1124,6 +1137,29 @@ export async function submitFinalRenderJob(
     return unknownRenderJobSubmission(submission,
       "canonical job acceptance is unconfirmed; reconcile this exact request before any replay");
   }
+}
+
+/**
+ * Observe an acknowledged render without dispatching any effects. An active,
+ * unavailable or ambiguous observation can be read again using the same receipt.
+ */
+export async function readFinalRenderJobOutcome(
+  admission: FinalRenderJobAdmissionReceipt,
+  client: Pick<MediaCanonicalClient, "getFinalRenderJobReadback">,
+  signal?: AbortSignal,
+): Promise<CanonicalFinalRenderJobReadback> {
+  const observation = await client.getFinalRenderJobReadback(
+    admission.logicalJobId, admission.requestId, admission.requestFingerprint, signal,
+  );
+  if (observation.outcome === "OBSERVED" && observation.recorderRenderResult) {
+    const result = observation.recorderRenderResult;
+    if (result.sourceSnapshotDigest !== admission.sourceSnapshotDigest
+      || result.renderProfileRef !== admission.renderProfileRef
+      || result.renderProfileVersionRef.profileVersionRef !== admission.renderProfileVersionRef) {
+      throw new TypeError("Published render result does not match the acknowledged source snapshot and profile.");
+    }
+  }
+  return observation;
 }
 
 export interface RenderAdmissionDecision {

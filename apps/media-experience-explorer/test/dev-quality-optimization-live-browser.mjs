@@ -201,6 +201,8 @@ try {
     chosenAttempt: host.report.chosenAttempt, attempts: attempts.length });
 
   // ---- 4. Undo restores the previous head exactly (the source version), nothing is copied ----
+  await page.getByLabel("Lineage id").fill(`ui-other-${runId}`);
+  assert.equal(await page.locator("[data-loaded-lineage]").textContent(), lineageId);
   const undoPost = page.waitForResponse(isPost(`/dev/v1/quality/lineages/${lineageId}/undo`), { timeout: 60_000 });
   await page.getByRole("button", { name: "Undo to the previous version" }).click();
   const undoResponse = await undoPost;

@@ -2057,8 +2057,15 @@ public final class MediaRuntimeContracts {
             expectedArtifactVersion = optional(expectedArtifactVersion);
             if (!expectedArtifactVersion.isBlank()) new ArtifactVersion(expectedArtifactVersion);
             requestFingerprint = optional(requestFingerprint);
-            validateCanonicalTargetOperation(
-                    jobType, canonicalTargetOperationRef, canonicalTargetOperationVersion);
+            // Only persisted internal acceptance records may carry the exact transcode target.
+            // The generic ProcessingJobRequest intentionally retains its original transport validation.
+            boolean typedTranscode = jobType == JobType.TRANSCODE
+                    && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(canonicalTargetOperationRef)
+                    && java.util.Objects.equals(MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
+                            canonicalTargetOperationVersion);
+            if (!typedTranscode) {
+                validateCanonicalTargetOperation(jobType, canonicalTargetOperationRef, canonicalTargetOperationVersion);
+            }
             if (version < 1) throw new IllegalArgumentException("version must be positive");
         }
 
@@ -3052,6 +3059,16 @@ public final class MediaRuntimeContracts {
         /** Reconstructs the exact accepted submit-render request for restart and replay. */
         default Optional<RenderSubmissionSnapshot> findRenderSubmissionSnapshot(String tenantId, String jobId) {
             throw new UnsupportedOperationException("durable render submission snapshot readback is not supported");
+        }
+        /** Persists a typed transcode acceptance and its accepted event atomically. This method admits no transport. */
+        default ProcessingJob createTranscodeJob(
+                ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
+                MediaLifecycleEvent acceptedEvent) {
+            throw new UnsupportedOperationException("durable transcode submission snapshot persistence is not supported");
+        }
+        /** Reads an accepted snapshot from the internal job owner. Legacy transcode jobs have no snapshot. */
+        default Optional<MediaTranscodeSubmissionSnapshot> findTranscodeSubmissionSnapshot(String tenantId, String jobId) {
+            return Optional.empty();
         }
         /** Whether this store can atomically persist the accepted event with a newly-created job. */
         default boolean supportsAtomicAcceptedLifecycleEvent() { return false; }

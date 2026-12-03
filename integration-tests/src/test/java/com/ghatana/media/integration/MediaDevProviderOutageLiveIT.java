@@ -555,8 +555,14 @@ class MediaDevProviderOutageLiveIT {
     @Order(5)
     void visionLanesFailTypedWhenTheSidecarHangsDiesOrIsKilledMidRunAndRegisterOnceAfterRecovery() throws Exception {
         String principal = "media-dev-outage-vision-" + run;
-        String t = token(principal);
         Path videoWork = Files.createDirectory(work.resolve("vision"));
+        MediaDevLiveFixtures.installPackedCli(findMediaRepoRoot(), videoWork);
+        Path sdkConsumer = videoWork.resolve("packed-cli/consumer/vision-outage.mjs");
+        try (var resource = getClass().getResourceAsStream("/media-dev-vision-outage-sdk.mjs")) {
+            assertThat(resource).isNotNull();
+            Files.copy(resource, sdkConsumer);
+        }
+        String t = token(principal);
         byte[] video = TrackingVideoFixture.generate(ffmpegReal, videoWork, false);
         String videoId = upload(port, tenant, principal, t, run + "-video", "motion.mp4", "video/mp4", video);
         StoredArtifact storedVideo = storedArtifact(POSTGRES, tenant, principal, videoId);
@@ -581,14 +587,17 @@ class MediaDevProviderOutageLiveIT {
         //    connect at all, which is (truthfully) UNAVAILABLE because the request was never delivered.
         MediaDevFaultInjector.signal(sidecar.toHandle(), "STOP");
         long started = System.nanoTime();
-        HttpResponse<String> timedOut = send(port, tenant, t, "POST", analyses, JSON.writeValueAsString(Map.of(
-                "requestId", "v-timeout-" + run, "artifactId", videoId, "artifactVersionId", version, "tasks", List.of("detect"),
-                "frameTimeMs", 500)));
-        outage(timedOut, 504, "VISION_TIMEOUT", "TIMEOUT");
+        JsonNode timedOut = visionThroughPackedSdk(sdkConsumer, t, analyses, Map.of(
+                "requestId", "v-timeout-" + run, "artifactId", videoId, "artifactVersionId", version,
+                "tasks", List.of("detect"), "frameTimeMs", 500), 504);
+        assertOutageBody(timedOut, "VISION_TIMEOUT", "TIMEOUT");
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isBetween(Duration.ofSeconds(20), Duration.ofSeconds(60));
         assertThat(countAll(principal)).as("a timed-out analysis registers nothing").isEqualTo(sources);
         JsonNode degraded = awaitProvider(principal, "florence", "DEGRADED", Duration.ofSeconds(40));
         assertThat(degraded.path("reason").asString()).isEqualTo("SIDECAR_HEALTH_TIMEOUT");
+        JsonNode sdkDegraded = provider(visionThroughPackedSdk(sdkConsumer, t, CATALOG, null, 200), "florence");
+        assertThat(sdkDegraded.path("state").asString()).isEqualTo("DEGRADED");
+        assertThat(sdkDegraded.path("reason").asString()).isEqualTo("SIDECAR_HEALTH_TIMEOUT");
         MediaDevFaultInjector.signal(sidecar.toHandle(), "CONT");
         awaitProvider(principal, "florence", "READY", Duration.ofSeconds(40));
 
@@ -597,13 +606,16 @@ class MediaDevProviderOutageLiveIT {
         JsonNode gone = awaitProvider(principal, "florence", "UNAVAILABLE", Duration.ofSeconds(30));
         assertThat(gone.path("reason").asString()).isEqualTo("SIDECAR_UNREACHABLE");
         assertThat(awaitProvider(principal, "qwen", "UNAVAILABLE", Duration.ofSeconds(30)).path("reason").asString()).isEqualTo("SIDECAR_UNREACHABLE");
+        // An earlier published result remains readable without consulting the unavailable inference provider.
+        assertVisionOutputReadback(principal, t, analysed, videoId, storedVideo);
         Map<String, Object> analysisBody = Map.of("requestId", "v-down-" + run, "artifactId", videoId, "artifactVersionId", version,
                 "tasks", List.of("detect"), "frameTimeMs", 500);
         Map<String, Object> trackBody = Map.of("requestId", "v-track-" + run, "artifactId", videoId, "artifactVersionId", version, "maxFrames", 64);
         Map<String, Object> roiBody = Map.of("requestId", "v-roi-" + run, "artifactId", videoId, "artifactVersionId", version,
                 "tasks", List.of("detect"), "roi", Map.of("x", 0, "y", 200, "width", 300, "height", 150));
         outage(send(port, tenant, t, "POST", analyses, JSON.writeValueAsString(analysisBody)), 503, "LOCAL_VISION_UNAVAILABLE", "UNAVAILABLE");
-        outage(send(port, tenant, t, "POST", tracks, JSON.writeValueAsString(trackBody)), 503, "LOCAL_VISION_UNAVAILABLE", "UNAVAILABLE");
+        assertOutageBody(visionThroughPackedSdk(sdkConsumer, t, tracks, trackBody, 503),
+                "LOCAL_VISION_UNAVAILABLE", "UNAVAILABLE");
         outage(send(port, tenant, t, "POST", rois, JSON.writeValueAsString(roiBody)), 503, "LOCAL_VISION_UNAVAILABLE", "UNAVAILABLE");
         assertThat(countAll(principal)).isEqualTo(sources);
 
@@ -615,13 +627,16 @@ class MediaDevProviderOutageLiveIT {
         warmSidecar();
         awaitProvider(principal, "florence", "READY", Duration.ofSeconds(60));
         Files.deleteIfExists(sidecarRequestMarker);
-        CompletableFuture<HttpResponse<String>> tracking = async(() -> send(port, tenant, t, "POST", tracks, JSON.writeValueAsString(trackBody)));
+        CompletableFuture<JsonNode> tracking = CompletableFuture.supplyAsync(() -> {
+            try { return visionThroughPackedSdk(sdkConsumer, t, tracks, trackBody, 503); }
+            catch (Exception failure) { throw new IllegalStateException(failure); }
+        });
         String sidecarOperation = awaitSidecarEntry(Duration.ofMinutes(2));
         assertThat(UUID.fromString(sidecarOperation).toString()).isEqualTo(sidecarOperation);
         assertThat(tracking.isDone()).as("tracking must still be in flight after its first frame entered the sidecar").isFalse();
         killTree(sidecar);
-        HttpResponse<String> midRun = tracking.get(120, TimeUnit.SECONDS);
-        JsonNode error = outage(midRun, 503, "VISION_OUTCOME_UNKNOWN", "UNKNOWN");
+        JsonNode midRun = tracking.get(120, TimeUnit.SECONDS);
+        JsonNode error = assertOutageBody(midRun, "VISION_OUTCOME_UNKNOWN", "UNKNOWN");
         assertThat(error.path("details").path("framesCompleted").asInt()).isLessThan(error.path("details").path("framesPlanned").asInt());
         assertThat(countAll(principal)).as("a lost tracking run registers nothing").isEqualTo(sources);
         assertThat(ledger(principal, "vision.track", "v-track-" + run)).hasValueSatisfying(row -> assertThat(row.state()).isEqualTo("RELEASED"));
@@ -631,13 +646,20 @@ class MediaDevProviderOutageLiveIT {
         awaitSidecar();
         warmSidecar();
         awaitProvider(principal, "florence", "READY", Duration.ofSeconds(60));
-        JsonNode tracked = post(port, tenant, t, tracks, trackBody, 201);
+        JsonNode tracked = visionThroughPackedSdk(sdkConsumer, t, tracks, trackBody, 201);
         assertThat(tracked.path("artifact").path("contentType").asString()).isEqualTo("application/json");
         JsonNode roi = post(port, tenant, t, rois, roiBody, 201);
         JsonNode analysedAgain = post(port, tenant, t, analyses, analysisBody, 201);
         assertThat(countAll(principal)).as("one registration per recovered request").isEqualTo(sources + 3);
-        assertThat(post(port, tenant, t, tracks, trackBody, 200).path("replayed").asBoolean()).isTrue();
-        assertThat(post(port, tenant, t, rois, roiBody, 200).path("replayed").asBoolean()).isTrue();
+        JsonNode trackReplay = visionThroughPackedSdk(sdkConsumer, t, tracks, trackBody, 200);
+        JsonNode roiReplay = post(port, tenant, t, rois, roiBody, 200);
+        assertThat(trackReplay.path("replayed").asBoolean()).isTrue();
+        assertThat(roiReplay.path("replayed").asBoolean()).isTrue();
+        assertThat(trackReplay.path("artifact")).isEqualTo(tracked.path("artifact"));
+        assertThat(roiReplay.path("artifact")).isEqualTo(roi.path("artifact"));
+        for (JsonNode recovered : List.of(tracked, roi, analysedAgain)) {
+            assertVisionOutputReadback(principal, t, recovered, videoId, storedVideo);
+        }
         assertThat(countAll(principal)).isEqualTo(sources + 3);
         assertThat(ledger(principal, "vision.track", "v-track-" + run)).hasValueSatisfying(row -> {
             assertThat(row.state()).isEqualTo("COMPLETED");
@@ -833,16 +855,66 @@ class MediaDevProviderOutageLiveIT {
     @FunctionalInterface
     private interface ThrowingSupplier<T> { T get() throws Exception; }
 
+    private static void assertVisionOutputReadback(
+            String principal, String token, JsonNode published, String sourceId, StoredArtifact source) throws Exception {
+        String outputId = published.path("outputId").asString();
+        assertThat(outputId).isNotBlank();
+        JsonNode reopened = get(port, tenant, token, "/dev/v1/vision/outputs/" + outputId, 200);
+        assertThat(reopened.path("outputId").asString()).isEqualTo(outputId);
+        assertThat(reopened.path("artifact")).isEqualTo(published.path("artifact"));
+        assertThat(reopened.path("lineage")).isEqualTo(published.path("lineage"));
+        JsonNode lineageSource = reopened.path("lineage").path("source");
+        assertThat(lineageSource.path("artifactId").asString()).isEqualTo(sourceId);
+        assertThat(lineageSource.path("artifactVersionId").asString()).isEqualTo(source.versionId());
+        assertThat(lineageSource.path("sha256").asString()).isEqualTo(source.sha256());
+
+        StoredArtifact output = storedArtifact(POSTGRES, tenant, principal, outputId);
+        JsonNode version = reopened.path("artifact");
+        assertThat(version.path("artifactVersionId").asString()).isEqualTo(output.versionId());
+        assertThat(version.path("sha256").asString()).isEqualTo(output.sha256());
+        byte[] bytes = s3Bytes(LOCALSTACK, bucket, output);
+        assertThat(bytes.length).isEqualTo(version.path("sizeBytes").asInt());
+        assertThat(sha256(bytes)).isEqualTo(output.sha256());
+        assertThat(JSON.readTree(bytes).isObject()).isTrue();
+    }
+
     /** Asserts a typed provider-outage refusal: status, code, shared outcome vocabulary, no fallback, no output. */
+    private static JsonNode visionThroughPackedSdk(Path consumer, String token, String path,
+            Map<String, Object> body, int expectedStatus) throws Exception {
+        Path result = Files.createTempFile(consumer.getParent(), "vision-outage-", ".json");
+        ProcessBuilder builder = new ProcessBuilder("node", consumer.toString())
+                .directory(consumer.getParent().toFile()).redirectErrorStream(true).redirectOutput(result.toFile());
+        builder.environment().put("MEDIA_TEST_BASE_URL", "http://127.0.0.1:" + port);
+        builder.environment().put("MEDIA_TEST_TENANT", tenant);
+        builder.environment().put("MEDIA_TEST_TOKEN", token);
+        Process sdk = builder.start();
+        try {
+            try (var input = sdk.getOutputStream()) {
+                input.write(JSON.writeValueAsBytes(body == null ? Map.of("path", path) : Map.of("path", path, "body", body)));
+            }
+            assertThat(sdk.waitFor(115, TimeUnit.SECONDS)).as("installed SDK request completed").isTrue();
+            String text = Files.readString(result);
+            assertThat(sdk.exitValue()).as("installed SDK: %s", text).isZero();
+            JsonNode response = JSON.readTree(text);
+            assertThat(response.path("status").asInt()).as("%s", response.path("body")).isEqualTo(expectedStatus);
+            return response.path("body");
+        } finally {
+            if (sdk.isAlive()) sdk.destroyForcibly();
+        }
+    }
+
     private static JsonNode outage(HttpResponse<String> response, int status, String code, String outcome) throws Exception {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
-        JsonNode body = JSON.readTree(response.body());
+        return assertOutageBody(JSON.readTree(response.body()), code, outcome);
+    }
+
+    private static JsonNode assertOutageBody(JsonNode body, String code, String outcome) {
         JsonNode error = body.path("error");
-        assertThat(error.path("code").asString()).as(response.body()).isEqualTo(code);
-        assertThat(error.path("details").path("outcome").asString()).as(response.body()).isEqualTo(outcome);
+        assertThat(error.path("code").asString()).as("%s", body).isEqualTo(code);
+        assertThat(error.path("details").path("outcome").asString()).as("%s", body).isEqualTo(outcome);
         assertThat(error.path("details").path("fallback").asString()).isEqualTo("NONE");
         assertThat(body.has("artifact") || body.has("outputId") || body.has("renderId") || body.has("transcript"))
-                .as("an outage is never a success: " + response.body()).isFalse();
+                .as("an outage is never a success: " + body).isFalse();
         return error;
     }
 

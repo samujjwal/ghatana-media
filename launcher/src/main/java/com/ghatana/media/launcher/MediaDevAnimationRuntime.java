@@ -233,8 +233,13 @@ final class MediaDevAnimationRuntime {
                 .filter(artifact -> artifact.versionId().equals(videoVersion)
                         && KIND_VIDEO.equals(artifact.metadata().get("kind")));
         if (video.isEmpty()) return Optional.empty();
-        return Optional.of(new Render(video.get(), manifest.get(), readManifest(tenantId, principalId, manifest.get()),
-                lineageOf(video.get()), true));
+        Map<String, Object> document = readManifest(tenantId, principalId, manifest.get());
+        if (document == null || !MANIFEST_SCHEMA.equals(document.get("schema"))
+                || !MediaDevDubSupport.ref(video.get()).equals(document.get("video"))) {
+            throw new AnimationRefusedException(422, "ANIMATION_MANIFEST_INVALID",
+                    "the stored manifest does not bind the exact video version", Map.of());
+        }
+        return Optional.of(new Render(video.get(), manifest.get(), document, lineageOf(video.get()), true));
     }
 
     private Map<String, Object> readManifest(String tenantId, String principalId, MediaArtifact manifest) {

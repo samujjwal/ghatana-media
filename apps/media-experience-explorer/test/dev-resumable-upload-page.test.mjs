@@ -13,12 +13,18 @@ test("the resumable upload page reaches only the canonical upload routes and the
     ["POST", "/api/v1/artifacts/uploads"], ["GET", `/api/v1/artifacts/uploads/${UPLOAD}`],
     ["PUT", `/api/v1/artifacts/uploads/${UPLOAD}/chunks/12`], ["POST", `/api/v1/artifacts/uploads/${UPLOAD}/complete`],
   ]) assert.equal(isAllowedArtifactProxyRequest(method, path), true, `${method} ${path}`);
-  for (const [method, path] of [["POST", "/dev/v1/intakes"], ["GET", "/dev/v1/intakes/my-media"], ["GET", "/dev/v1/artifact-upload-policy"]]) {
+  for (const [method, path] of [["POST", `/dev/v1/artifacts/uploads/${UPLOAD}/completion`],
+    ["GET", `/dev/v1/artifacts/${UPLOAD}/metadata?versionId=av1_example`], ["POST", "/dev/v1/intakes"], ["GET", "/dev/v1/intakes/my-media"], ["GET", "/dev/v1/artifact-upload-policy"]]) {
     assert.equal(isAllowedDevProjectProxyRequest(method, path), true, `${method} ${path}`);
   }
   for (const [method, path] of [
     ["DELETE", "/dev/v1/intakes/my-media"], ["PUT", "/dev/v1/intakes/my-media"], ["GET", "/dev/v1/intakes"], ["POST", "/dev/v1/intakes/my-media"],
     ["GET", "/dev/v1/intakes/a/b"], ["GET", "/dev/v1/intakes/bad%2fid"], ["GET", "/dev/v1/intakes/../projects"], ["POST", "/dev/v1/intakes?x=1"],
+    ["GET", `/dev/v1/artifacts/uploads/${UPLOAD}/completion`],
+    ["GET", `/dev/v1/artifacts/${UPLOAD}/metadata`],
+    ["GET", `/dev/v1/artifacts/${UPLOAD}/metadata?versionId=av1_example&versionId=av1_other`],
+    ["POST", `/dev/v1/artifacts/${UPLOAD}/metadata?versionId=av1_example`],
+    ["POST", `/dev/v1/artifacts/uploads/${UPLOAD}/completion?versionId=other`],
     ["DELETE", `/api/v1/artifacts/uploads/${UPLOAD}`], ["PUT", `/api/v1/artifacts/uploads/${UPLOAD}/chunks/-1`],
   ]) {
     const allowed = isAllowedDevProjectProxyRequest(method, path) || isAllowedArtifactProxyRequest(method, path);
@@ -62,8 +68,14 @@ test("the page is DEV_ONLY, accessible, memory-token only, same-origin and sends
     "upload completion must return an artifact version ID separately from its digest");
   assert.ok(source.includes("const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;"),
     "both digest-prefixed and bare digest aliases are rejected as version IDs");
-  assert.match(source, /DIGEST_VERSION_ID[\s\S]*artifact\.artifactVersionId/u,
+  assert.match(source, /DIGEST_VERSION_ID\.test\(artifact\.versionId\)/u,
     "the completed artifact version must be validated as opaque");
+  assert.ok(source.includes("/dev/v1/artifacts/uploads/${session!.uploadId}/completion"));
+  assert.ok(!source.includes("/api/v1/artifacts/uploads/${session!.uploadId}/complete"));
+  assert.match(source, /summary\.payload\.versionId !== artifact\.artifactVersionId[\s\S]*summary\.payload\.declaredByteLength !== file!/u,
+    "inspect the exact version and byte length before intake registration");
+  assert.match(source, /registered\.artifactVersionId !== artifact\.artifactVersionId[\s\S]*registered\.sha256 !== fileSha[\s\S]*registered\.sizeBytes !== file!/u,
+    "the intake receipt must bind the confirmed version, digest and byte length");
   assert.match(source, /artifactVersionId: artifact\.artifactVersionId/u,
     "intake registration must use the upload host's artifact version ID");
   assert.ok(!source.includes("artifactVersionId: `sha256:${artifact.sha256}`"), "the page must not synthesize a version ID from the digest");

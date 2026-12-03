@@ -111,8 +111,8 @@ class MediaDevVideoEnhancementIT {
             assertThat(degradedProbe.pts()).hasSize(50);
             String referenceId = upload(port, tenant, principal, token, run + "-ref", "reference.mp4", "video/mp4", reference);
             String degradedId = upload(port, tenant, principal, token, run + "-deg", "degraded.mp4", "video/mp4", degraded);
-            String referenceVersion = "sha256:" + sha256(reference);
-            String degradedVersion = "sha256:" + sha256(degraded);
+            String referenceVersion = storedArtifact(POSTGRES, tenant, principal, referenceId).versionId();
+            String degradedVersion = storedArtifact(POSTGRES, tenant, principal, degradedId).versionId();
             // A valid MP4 signature (the canonical upload sniffs it) followed by random bytes: not a decodable video.
             byte[] garbage = new byte[20_000];
             new java.util.Random(7).nextBytes(garbage);
@@ -161,7 +161,7 @@ class MediaDevVideoEnhancementIT {
             // ---- rights granted for the exact degraded version; stale and foreign requests are refused ----
             String degradedAttestation = attest(port, tenant, token, degradedId, degradedVersion, "degraded");
             HttpResponse<String> stale = send(port, tenant, token, "POST", ENHANCEMENTS, JSON.writeValueAsString(
-                    enhancement("stale-" + run, degradedId, "sha256:" + "2".repeat(64), chain)));
+                    enhancement("stale-" + run, degradedId, "av1-missing-version", chain)));
             assertThat(stale.statusCode()).as(stale.body()).isEqualTo(404);
             assertThat(stale.body()).contains("SOURCE_VERSION_NOT_FOUND");
             String otherToken = issueDevToken(tenant, "someone-else-" + run);
@@ -171,8 +171,7 @@ class MediaDevVideoEnhancementIT {
 
             // ---- corrupt inputs: a typed refusal, never a partial output ----
             for (String corruptId : List.of(garbageId, truncatedId)) {
-                byte[] corruptBytes = corruptId.equals(garbageId) ? garbage : truncated;
-                String corruptVersion = "sha256:" + sha256(corruptBytes);
+                String corruptVersion = storedArtifact(POSTGRES, tenant, principal, corruptId).versionId();
                 attest(port, tenant, token, corruptId, corruptVersion, "corrupt");
                 HttpResponse<String> corrupt = send(port, tenant, token, "POST", ENHANCEMENTS, JSON.writeValueAsString(
                         enhancement("corrupt-" + corruptId, corruptId, corruptVersion, chain)));
@@ -297,7 +296,7 @@ class MediaDevVideoEnhancementIT {
             // A corrupt subject is a typed refusal.
             HttpResponse<String> corruptCompare = send(port, tenant, token, "POST", COMPARISONS, JSON.writeValueAsString(
                     Map.of("requestId", "cmp-corrupt-" + run, "reference", Map.of("artifactId", referenceId, "artifactVersionId", referenceVersion),
-                            "subjects", List.of(subject("garbage", garbageId, "sha256:" + sha256(garbage))))));
+                            "subjects", List.of(subject("garbage", garbageId, storedArtifact(POSTGRES, tenant, principal, garbageId).versionId())))));
             assertThat(corruptCompare.statusCode()).as(corruptCompare.body()).isEqualTo(422);
             assertThat(corruptCompare.body()).contains("SOURCE_VIDEO_CORRUPT");
             int mp4sBeforeBrowser = countArtifacts(tenant, principal, "video/mp4");
@@ -317,10 +316,13 @@ class MediaDevVideoEnhancementIT {
             Map<String, String> env = builder.environment();
             env.put("MEDIA_DEV_VIDEO_BROWSER_TOKEN", token);
             env.put("MEDIA_DEV_VIDEO_BROWSER_REFERENCE_ID", referenceId);
+            env.put("MEDIA_DEV_VIDEO_BROWSER_REFERENCE_VERSION", referenceVersion);
             env.put("MEDIA_DEV_VIDEO_BROWSER_REFERENCE_SHA256", sha256(reference));
             env.put("MEDIA_DEV_VIDEO_BROWSER_DEGRADED_ID", degradedId);
+            env.put("MEDIA_DEV_VIDEO_BROWSER_DEGRADED_VERSION", degradedVersion);
             env.put("MEDIA_DEV_VIDEO_BROWSER_DEGRADED_SHA256", sha256(degraded));
             env.put("MEDIA_DEV_VIDEO_BROWSER_ENHANCED_ID", enhancedId);
+            env.put("MEDIA_DEV_VIDEO_BROWSER_ENHANCED_VERSION", enhancedRow.versionId());
             env.put("MEDIA_DEV_VIDEO_BROWSER_ENHANCED_SHA256", sha256(enhancedBytes));
             env.put("MEDIA_DEV_VIDEO_BROWSER_VITE_PORT", Integer.toString(vitePort));
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));

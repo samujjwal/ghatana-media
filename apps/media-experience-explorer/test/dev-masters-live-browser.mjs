@@ -114,12 +114,21 @@ try {
   browser = await chromium.launch({ headless: true, args: ["--autoplay-policy=no-user-gesture-required"] });
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 } });
   const page = await context.newPage();
+  // Install the fault interceptor before navigation so request interception stays stable during media reads.
+  let tamperMasterReplay = false;
+  await page.route("**/dev/v1/masters", async (route) => {
+    if (!tamperMasterReplay || route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch();
+    const body = await response.json();
+    body.report.stems[0].artifactVersionId = "av1-unrelated-stem";
+    await route.fulfill({ response, json: body });
+  });
   const pageErrors = [];
   const consoleErrors = [];
   const apiRequests = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   const failedRequests = [];
-  page.on("requestfailed", (request) => failedRequests.push(`${request.method()} ${request.url()} ${request.failure()?.errorText}`));
+  page.on("requestfailed", (request) => failedRequests.push(request));
   // The deliberate typed 422/403 refusals are logged by Chromium as failed resource loads; nothing else is tolerated.
   page.on("console", (message) => {
     // net::ERR_NETWORK_CHANGED is a host-network event (another process bringing a network interface up on this shared
@@ -174,6 +183,21 @@ try {
   const step = await buildStem();
   assert.equal(await page.locator("[data-stem-table] tbody tr").count(), 3);
   assert.ok((await page.locator("[data-stem-status]").textContent()).includes("3 stems built"));
+  await page.getByRole("button", { name: `Preview FOLEY ${step.artifact.artifactId}`, exact: true }).click();
+  const stemPreview = page.getByRole("region", { name: "Stem playback" });
+  const stemPlayer = stemPreview.locator("audio");
+  assert.equal(await stemPlayer.count(), 0, "no stem audio before exact version verification");
+  await stemPreview.getByRole("button", { name: /^Load the stem/u }).click();
+  await stemPlayer.waitFor({ timeout: 15_000 });
+  assert.ok((await stemPreview.locator("[data-playback-status]").textContent()).includes(step.artifact.sha256));
+  await stemPlayer.evaluate((audio) => audio.play());
+  await page.waitForFunction(() => document.querySelector("[data-playback-kind=Stem] audio")?.currentTime > 0.08);
+  await stemPlayer.evaluate((audio) => audio.pause());
+  const stemDownload = page.waitForEvent("download", { timeout: 15_000 });
+  await stemPreview.getByRole("link", { name: "Download verified stem", exact: true }).click();
+  const stemBytes = await readFile(await (await stemDownload).path());
+  assert.equal(stemBytes.length, step.artifact.sizeBytes);
+  assert.equal(sha256Of(stemBytes), step.artifact.sha256);
 
   // 3. Mix by keyboard-reachable controls: add each stem, place it on an exact sample, gain, pan and fades.
   await page.getByRole("button", { name: `Add TONE ${tone.artifact.artifactId} to the mix` }).click();
@@ -293,6 +317,7 @@ try {
 
   // 9. Verified playback in a real <audio>: the bytes are hashed against the registered digest before the element exists.
   assert.equal(await result.locator("audio").count(), 0, "no audio before verification");
+  assert.equal(await result.getByRole("link", { name: /^Download verified/u }).count(), 0, "no downloads before verification");
   await result.getByRole("button", { name: /^Load the WAV master/u }).click();
   await result.locator("[data-playback-kind='WAV']").getByText(/Bytes verified against the registered version/u).waitFor({ timeout: 30_000 });
   const verifiedText = await result.locator("[data-playback-kind='WAV'] [data-playback-status]").textContent();
@@ -326,25 +351,37 @@ try {
   const flacAudio = result.locator("audio[data-verified-preview='master-flac']");
   await flacAudio.waitFor({ timeout: 30_000 });
   await waitMetadata(flacAudio);
-  const decoded = await page.evaluate(async ({ wav: wavRef, flac: flacRef, bearer }) => {
+  const downloadedMasters = {};
+  for (const [kind, ref, player] of [["WAV", created.wav, wavAudio], ["FLAC", created.flac, flacAudio]]) {
+    const link = result.getByRole("link", { name: `Download verified ${kind} master` });
+    assert.equal(await link.getAttribute("href"), await player.getAttribute("src"));
+    const downloadEvent = page.waitForEvent("download", { timeout: 10_000 });
+    await link.click();
+    const download = await downloadEvent;
+    assert.equal(download.suggestedFilename(), `master.${kind.toLowerCase()}`);
+    const bytes = await readFile(await download.path());
+    assert.equal(bytes.length, ref.sizeBytes);
+    assert.equal(sha256Of(bytes), ref.sha256);
+    downloadedMasters[kind] = bytes.toString("base64");
+  }
+  const decoded = await page.evaluate(async ({ WAV, FLAC }) => {
     const context = new AudioContext({ sampleRate: 48000 });
-    // the page CSP does not allow fetching blob: URLs, so the same exact versions are read through the content route
-    const read = async (ref) => {
-      const response = await fetch(`/dev/v1/artifacts/${ref.artifactId}/content`, { headers: { Authorization: `Bearer ${bearer}`, "If-Match": ref.artifactVersionId } });
-      const buffer = await context.decodeAudioData(await response.arrayBuffer());
+    const read = async (downloaded) => {
+      const bytes = Uint8Array.fromBase64(downloaded);
+      const buffer = await context.decodeAudioData(bytes.buffer);
       const left = buffer.getChannelData(0);
       const right = buffer.getChannelData(1);
       let peak = 0;
       for (let i = 0; i < left.length; i += 1) peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
       return { channels: buffer.numberOfChannels, rate: buffer.sampleRate, length: buffer.length, peak, left, right };
     };
-    const wav = await read(wavRef);
-    const flac = await read(flacRef);
+    const wav = await read(WAV);
+    const flac = await read(FLAC);
     let different = 0;
     for (let i = 0; i < wav.left.length; i += 1) if (wav.left[i] !== flac.left[i] || wav.right[i] !== flac.right[i]) different += 1;
     await context.close();
     return { wav: { channels: wav.channels, rate: wav.rate, length: wav.length, peak: wav.peak }, flac: { channels: flac.channels, length: flac.length, peak: flac.peak }, different };
-  }, { wav: created.wav, flac: created.flac, bearer: token });
+  }, downloadedMasters);
   assert.equal(decoded.wav.channels, 2);
   assert.equal(decoded.wav.rate, 48000);
   assert.equal(decoded.wav.length, created.report.format.frames);
@@ -401,15 +438,76 @@ try {
     .map((element) => element.id || element.textContent?.trim()));
   assert.deepEqual(smallTargets, [], "touch targets are at least 40px tall");
 
-  assert.deepEqual(failedRequests.filter((entry) => entry.includes("/dev/v1/")), [], "no API request failed at the network level");
+  tamperMasterReplay = true;
+  await page.getByRole("button", { name: "Mix and master", exact: true }).click();
+  await page.locator("[data-failure-code='MASTER_OUTCOME_UNKNOWN']").waitFor({ timeout: 30_000 });
+  assert.equal(await result.count(), 0, "a replay with an unbound stem version cannot expose the master");
+  tamperMasterReplay = false;
+
+  const reopenedPage = await context.newPage();
+  const reopenedWrites = [];
+  reopenedPage.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/dev/v1/masters") && request.method() === "POST") {
+      reopenedWrites.push(request.url());
+    }
+  });
+  await reopenedPage.goto(`${baseUrl}/dev-masters.html`, { waitUntil: "networkidle" });
+  await reopenedPage.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
+  await reopenedPage.getByRole("button", { name: "Connect", exact: true }).click();
+  await reopenedPage.getByLabel("Master report ID").fill(created.masterId);
+  const reopenedResponse = reopenedPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/masters/${created.masterId}`, { timeout: 30_000 });
+  await reopenedPage.getByRole("button", { name: "Reopen master", exact: true }).click();
+  const reopened = await (await reopenedResponse).json();
+  for (const field of ["masterId", "wav", "flac", "reportArtifact", "report"]) {
+    assert.deepEqual(reopened[field], created[field]);
+  }
+  const reopenedResult = reopenedPage.locator("[data-master-result]");
+  const reportDownload = reopenedPage.waitForEvent("download", { timeout: 15_000 });
+  await reopenedResult.getByRole("button", { name: "Download JSON", exact: true }).click();
+  const reportBytes = await readFile(await (await reportDownload).path());
+  assert.equal(reportBytes.length, created.reportArtifact.sizeBytes);
+  assert.equal(sha256Of(reportBytes), created.reportArtifact.sha256);
+  assert.deepEqual(JSON.parse(reportBytes.toString("utf8")), created.report);
+  await reopenedResult.getByRole("button", { name: /Load the WAV master/u }).click();
+  await reopenedResult.locator("[data-playback-kind='WAV']").getByText(/Bytes verified against the registered version/u)
+    .waitFor({ timeout: 20_000 });
+  const reopenedWav = reopenedResult.locator("[data-playback-kind='WAV'] audio");
+  await reopenedWav.evaluate((audio) => audio.play());
+  await reopenedPage.waitForFunction(() =>
+    document.querySelector("[data-playback-kind='WAV'] audio")?.currentTime > 0.1, undefined, { timeout: 10_000 });
+  await reopenedWav.evaluate((audio) => audio.pause());
+  await reopenedPage.getByLabel("Master report ID").fill("missing-master-report");
+  const missingResponse = reopenedPage.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/dev/v1/masters/missing-master-report", { timeout: 15_000 });
+  await reopenedPage.getByRole("button", { name: "Reopen master", exact: true }).click();
+  assert.equal((await missingResponse).status(), 404);
+  await reopenedPage.locator("[data-failure-code='MASTER_NOT_FOUND']").waitFor({ timeout: 15_000 });
+  assert.equal(await reopenedResult.count(), 0, "the previous output is withdrawn after refusal");
+  assert.deepEqual(reopenedWrites, [], "saved reports reopen without rendering another master");
+  await reopenedPage.close();
+
+  // Chromium can report an aborted content request after the application already consumed the full body.
+  // Allow only the exact authenticated reads whose browser bytes were independently checked above.
+  const verifiedAudio = [step.artifact, created.wav, created.flac];
+  const apiFailures = failedRequests.filter((request) => new URL(request.url()).pathname.startsWith("/dev/v1/"))
+    .filter((request) => {
+      const url = new URL(request.url());
+      return !(request.method() === "GET" && request.failure()?.errorText === "net::ERR_ABORTED"
+        && verifiedAudio.some((artifact) => url.pathname === `/dev/v1/artifacts/${artifact.artifactId}/content`
+          && url.searchParams.get("versionId") === artifact.artifactVersionId
+          && request.headers()["if-match"] === `sha256:${artifact.sha256}`));
+    }).map((request) => `${request.method()} ${request.url()} ${request.failure()?.errorText}`);
+  assert.deepEqual(apiFailures, [], "no unexplained API request failed at the network level");
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
-  assert.deepEqual(consoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}; failed requests: ${JSON.stringify(failedRequests)}`);
+  assert.deepEqual(consoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}`);
   assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");
-  const independent = await fetch(`${baseUrl}/dev/v1/artifacts/${created.wav.artifactId}/content`, {
-    headers: { Authorization: `Bearer ${token}`, "If-Match": created.wav.artifactVersionId } });
+  const independent = await fetch(`${baseUrl}/dev/v1/artifacts/${created.wav.artifactId}/content?versionId=${encodeURIComponent(created.wav.artifactVersionId)}`, {
+    headers: { Authorization: `Bearer ${token}`, "If-Match": `sha256:${created.wav.sha256}` },
+  });
   assert.equal(independent.status, 200);
   assert.equal(sha256Of(Buffer.from(await independent.arrayBuffer())), created.wav.sha256);
   process.stdout.write(`${JSON.stringify({

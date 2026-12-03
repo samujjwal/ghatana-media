@@ -167,7 +167,7 @@ try {
     await row.getByLabel("Clip id").fill(clipId);
     await row.getByLabel("Track id").fill(trackId);
     await row.getByLabel("Artifact id").fill(source.id);
-    await row.getByLabel("Exact version").fill(source.version);
+    await row.getByLabel("Opaque artifact version ID").fill(source.version);
     await row.getByLabel("Source in (ms)").fill(String(inMs));
     await row.getByLabel("Source out (ms)").fill(String(outMs));
     await row.getByLabel("Story start (ms)").fill(String(start));
@@ -175,12 +175,12 @@ try {
   }
   // A malformed version is refused client-side with a named clip and nothing is sent.
   const goodVersion = sources.a.version;
-  await page.getByRole("group", { name: "Clip 1", exact: true }).getByLabel("Exact version").fill("sha256:abc");
+  await page.getByRole("group", { name: "Clip 1", exact: true }).getByLabel("Opaque artifact version ID").fill("invalid version");
   const beforeEdits = apiRequests.filter((entry) => entry.path.endsWith("/edits")).length;
   await page.getByRole("button", { name: "Place clips on the timeline" }).click();
-  await page.locator("[data-form-errors]").getByText(/Clip 1: the exact version must be sha256/u).waitFor({ timeout: 5_000 });
+  await page.locator("[data-form-errors]").getByText(/Clip 1: enter a bounded opaque artifact version ID/u).waitFor({ timeout: 5_000 });
   assert.equal(apiRequests.filter((entry) => entry.path.endsWith("/edits")).length, beforeEdits, "nothing was sent");
-  await page.getByRole("group", { name: "Clip 1", exact: true }).getByLabel("Exact version").fill(goodVersion);
+  await page.getByRole("group", { name: "Clip 1", exact: true }).getByLabel("Opaque artifact version ID").fill(goodVersion);
   await page.getByLabel(/Create the scene and tracks first/u).check();
   const editsPost = page.waitForResponse(isPost(`/dev/v1/projects/${projectId}/timelines/timeline-main/edits`), { timeout: 30_000 });
   await page.getByRole("button", { name: "Place clips on the timeline" }).click();
@@ -316,12 +316,13 @@ try {
     assert.ok(near(actual, expected), `${label}: frame ${frame} pixel ${JSON.stringify(actual)} expected ${JSON.stringify(expected)}`);
   }
   // The independent check of the registered bytes: the downloaded-equivalent digest of what the page verified.
-  const registered = await page.evaluate(async ({ id, version, tokenValue }) => {
-    const response = await fetch(`/dev/v1/artifacts/${id}/content`, { headers: { Authorization: `Bearer ${tokenValue}`, "If-Match": version } });
+  const registered = await page.evaluate(async ({ id, version, sha, tokenValue }) => {
+    const response = await fetch(`/dev/v1/artifacts/${id}/content?versionId=${encodeURIComponent(version)}`,
+      { headers: { Authorization: `Bearer ${tokenValue}`, "If-Match": `sha256:${sha}` } });
     const bytes = new Uint8Array(await response.arrayBuffer());
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     return { status: response.status, digest: [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("") };
-  }, { id: created.artifact.artifactId, version: created.artifact.artifactVersionId, tokenValue: token });
+  }, { id: created.artifact.artifactId, version: created.artifact.artifactVersionId, sha: created.artifact.sha256, tokenValue: token });
   assert.equal(registered.status, 200);
   assert.equal(registered.digest, created.artifact.sha256);
 
@@ -332,6 +333,26 @@ try {
   assert.equal(replay.status(), 200, await replay.text());
   assert.equal((await replay.json()).renderId, created.renderId);
   assert.equal(JSON.parse(replay.request().postData()).requestId, renderBody.requestId, "an unchanged request reuses its requestId");
+
+  // An authenticated fresh page reopens the exact stored version without another render.
+  const renderPosts = apiRequests.filter(({ method, path }) => method === "POST" && path === "/dev/v1/composite-renders").length;
+  await page.goto(`${baseUrl}/dev-composite-render.html`, { waitUntil: "networkidle" });
+  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByLabel("Known master ID").fill(created.renderId);
+  const reopenResponse = page.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/composite-renders/${created.renderId}`);
+  await page.getByRole("button", { name: "Reopen master", exact: true }).click();
+  const reopened = await (await reopenResponse).json();
+  assert.deepEqual(reopened.artifact, created.artifact);
+  assert.deepEqual(reopened.lineage, created.lineage);
+  await page.getByText("Reopened registered master.").waitFor();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download MP4", exact: true }).click();
+  const downloaded = await readFile(await (await download).path());
+  assert.equal(downloaded.length, created.artifact.sizeBytes);
+  assert.equal(sha256Of(downloaded), created.artifact.sha256);
+  assert.equal(apiRequests.filter(({ method, path }) => method === "POST" && path === "/dev/v1/composite-renders").length, renderPosts);
 
   // 9. Accessibility and responsiveness.
   const audit = await page.evaluate(() => {

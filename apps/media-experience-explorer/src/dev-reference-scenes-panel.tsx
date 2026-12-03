@@ -1,4 +1,5 @@
 import React from "react";
+import { DevContentError, describeContentFailure, readVerifiedContent } from "@audio-video/ui/screens";
 import { ReferenceScenesHostError } from "./dev-reference-scenes-client";
 import type { ReferenceScenesPort } from "./dev-reference-scenes-client";
 
@@ -18,17 +19,16 @@ const MAX_SCENE_BYTES = 2 * 1024 * 1024;
 const requestId = (prefix: string): string => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 const describe = (error: unknown): Failure => {
+  if (error instanceof DevContentError) {
+    const failure = describeContentFailure(error);
+    return { code: failure.code, message: failure.text };
+  }
   if (error instanceof ReferenceScenesHostError) {
     const path = typeof error.details?.path === "string" ? error.details.path : undefined;
     return { code: error.code, message: error.message, ...(path ? { path } : {}), ...(error.details ? { details: error.details as Json } : {}) };
   }
   return { code: "UNEXPECTED", message: error instanceof Error ? error.message : "Unexpected failure." };
 };
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes as unknown as ArrayBuffer);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-}
 
 /** Moves focus to the input a host path names: the exact path, else its parents; a spotlight subject is slot 0. */
 function focusPath(root: HTMLElement | null, path: string | undefined): boolean {
@@ -63,7 +63,7 @@ export function ReferenceScenesPanel({ scenes, readContent }: { scenes: Referenc
   const [failure, setFailure] = React.useState<Failure | null>(null);
   const [announce, setAnnounce] = React.useState("");
   const [run, setRun] = React.useState<Json | null>(null);
-  const [images, setImages] = React.useState<{ url: string; verified: boolean; index: number }[]>([]);
+  const [images, setImages] = React.useState<{ url: string; index: number }[]>([]);
   const [proof, setProof] = React.useState<Json | null>(null);
   const lastSet = React.useRef<{ key: string; id: string } | null>(null);
   const lastRun = React.useRef<{ key: string; id: string } | null>(null);
@@ -72,6 +72,8 @@ export function ReferenceScenesPanel({ scenes, readContent }: { scenes: Referenc
 
   React.useEffect(() => { scenes.status().then((value) => setStatus(value as Json)).catch((error) => setFailure(describe(error))); }, [scenes]);
   React.useEffect(() => () => images.forEach((image) => URL.revokeObjectURL(image.url)), [images]);
+
+  React.useEffect(() => { if (run) resultHeading.current?.focus(); }, [run]);
 
   const reuse = (holder: React.MutableRefObject<{ key: string; id: string } | null>, key: string, prefix: string): string => {
     if (!holder.current || holder.current.key !== key) holder.current = { key, id: requestId(prefix) };
@@ -138,17 +140,37 @@ export function ReferenceScenesPanel({ scenes, readContent }: { scenes: Referenc
     setBusy(true);
     try {
       const view = await scenes.generate(body) as Json;
-      setRun(view);
-      setAnnounce(`${view.outcome}: ${view.scenes.length} scenes registered${view.replayed ? " (replay)" : ""}. Verifying each scene against its registered digest.`);
-      const verified: { url: string; verified: boolean; index: number }[] = [];
-      for (let index = 0; index < view.scenes.length; index += 1) {
-        const scene = view.scenes[index] as Json;
-        const content = await readContent({ artifactId: scene.artifactId, artifactVersionId: scene.artifactVersionId, sha256: scene.sha256, maxBytes: MAX_SCENE_BYTES });
-        const ok = (await sha256Hex(content.bytes)) === scene.sha256;
-        if (ok) verified.push({ url: URL.createObjectURL(new Blob([content.bytes as unknown as ArrayBuffer], { type: "image/png" })), verified: true, index });
+      if (view.scope !== "DEV_ONLY" || view.outcome !== "CONTINUITY_PASSED"
+        || view.manifest?.requestId !== body.requestId
+        || !Array.isArray(view.scenes) || view.scenes.length !== body.sceneCount
+        || !Array.isArray(view.manifest.scenes) || view.manifest.scenes.length !== view.scenes.length) {
+        throw new ReferenceScenesHostError("INVALID_RESPONSE", 200, "The host did not return the requested scene set.");
       }
-      setImages(verified);
-      window.setTimeout(() => resultHeading.current?.focus(), 0);
+      setAnnounce(`Verifying ${view.scenes.length} registered scenes.`);
+      const verified: Uint8Array[] = [];
+      for (const [index, scene] of (view.scenes as Json[]).entries()) {
+        const recorded = view.manifest.scenes[index]?.artifact;
+        if (typeof scene?.artifactId !== "string" || typeof scene.artifactVersionId !== "string"
+          || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(scene.artifactId)
+          || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(scene.artifactVersionId)
+          || /^(?:sha256:)?[0-9a-f]{64}$/u.test(scene.artifactVersionId)
+          || typeof scene.sha256 !== "string" || !/^[0-9a-f]{64}$/u.test(scene.sha256)
+          || scene.contentType !== "image/png" || !Number.isSafeInteger(scene.sizeBytes) || scene.sizeBytes < 1
+          || recorded?.artifactId !== scene.artifactId || recorded.artifactVersionId !== scene.artifactVersionId
+          || recorded.sha256 !== scene.sha256) {
+          throw new ReferenceScenesHostError("INVALID_RESPONSE", 200, "The registered scene identity or PNG metadata is invalid.");
+        }
+        const exact = await readVerifiedContent({ readArtifactContent: readContent }, {
+          artifactId: scene.artifactId, artifactVersionId: scene.artifactVersionId,
+          sha256: scene.sha256, contentType: scene.contentType, sizeBytes: scene.sizeBytes,
+        }, { maxBytes: MAX_SCENE_BYTES });
+        verified.push(exact.bytes);
+      }
+      setRun(view);
+      setImages(verified.map((bytes, index) => ({
+        index, url: URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/png" })),
+      })));
+      setAnnounce(`${view.outcome}: ${verified.length} registered scenes verified${view.replayed ? " (replay)" : ""}.`);
     } catch (error) { fail(error); } finally { setBusy(false); }
   };
 
@@ -264,6 +286,7 @@ export function ReferenceScenesPanel({ scenes, readContent }: { scenes: Referenc
               <figure key={image.index}>
                 <img src={image.url} alt={`Scene ${image.index + 1} composed from the reference set`} className="refscenes-image" data-scene={image.index} />
                 <figcaption>Scene {image.index + 1} · SHA-256 matches the registered digest</figcaption>
+                <a href={image.url} download={`scene-${image.index + 1}.png`}>Download scene {image.index + 1}</a>
               </figure>
             ))}
           </div>

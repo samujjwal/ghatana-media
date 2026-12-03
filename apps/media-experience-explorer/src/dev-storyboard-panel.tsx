@@ -112,6 +112,11 @@ export function StoryboardPanel({ port, readContent }: StoryboardPanelProps): Re
 
   const refresh = async (id: string, versionNumber?: number): Promise<void> => {
     const loaded = (versionNumber === undefined ? await port.head(id) : await port.version(id, versionNumber)) as Json;
+    if (loaded.scope !== "DEV_ONLY" || loaded.storyboardId !== id
+      || !Number.isSafeInteger(loaded.versionNumber) || loaded.versionNumber < 1
+      || (versionNumber !== undefined && loaded.versionNumber !== versionNumber)) {
+      throw new StoryboardHostError("INVALID_RESPONSE", 200, "The host did not return the requested storyboard version.");
+    }
     const [derived, rendered, reviewed] = await Promise.all([
       port.readiness(id) as Promise<Json>,
       port.renderOf(id, loaded.versionNumber).catch(() => null) as Promise<Json | null>,
@@ -222,6 +227,10 @@ export function StoryboardPanel({ port, readContent }: StoryboardPanelProps): Re
           <dt>Head version</dt><dd data-head-version>{view.headVersion}</dd>
           <dt>Version artifact</dt><dd data-version-artifact>{view.artifact.artifactId}</dd>
         </dl>
+        {view.artifact.contentType === "application/json" && <div aria-label="Saved storyboard version" role="group">
+          <DevVerifiedContent key={`${view.artifact.artifactId}:${view.artifact.artifactVersionId}:${view.artifact.sha256}`}
+            reader={{ readArtifactContent: readContent }} artifact={view.artifact} kind="json" locked={busy} />
+        </div>}
         {!isHead && <p role="alert" data-not-head>You are viewing an older version; it cannot be edited or rendered. Reload the head version to continue.</p>}
         <fieldset disabled={!isHead || busy}>
           <legend>Format and captions</legend>

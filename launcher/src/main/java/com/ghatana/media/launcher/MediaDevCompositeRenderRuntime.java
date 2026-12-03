@@ -8,6 +8,8 @@ import com.ghatana.media.launcher.MediaDevCompositePlan.Spec;
 import com.ghatana.media.launcher.MediaDevCompositePlan.Timed;
 import com.ghatana.media.launcher.MediaDevSpeechRuntime.SpeechRefusedException;
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
+import com.ghatana.media.production.rendering.ProtectedRecorderToolchain;
+import com.ghatana.media.production.rendering.RecorderToolchainMeasurement;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RenderPurposeBinding;
@@ -90,6 +92,8 @@ final class MediaDevCompositeRenderRuntime {
     static final String SCHEMA = "media.dev.composite-render.v1";
     static final String LANE = "composite-render";
     static final String ENGINE = "ffmpeg/filter_complex+libx264+aac";
+    static final String RECORDER_FFMPEG_PIN_ENV = "MEDIA_DEV_RECORDER_FFMPEG_SHA256";
+    static final String RECORDER_FFPROBE_PIN_ENV = "MEDIA_DEV_RECORDER_FFPROBE_SHA256";
     static final String TEMP_ROOT_ENV = "MEDIA_DEV_COMPOSITE_TEMP_ROOT";
     static final String PRESET_ENV = "MEDIA_DEV_COMPOSITE_X264_PRESET";
     static final String MAX_SECONDS_ENV = "MEDIA_DEV_COMPOSITE_MAX_SECONDS";
@@ -244,7 +248,7 @@ final class MediaDevCompositeRenderRuntime {
     }
 
     private record Probe(double durationSeconds, int width, int height, int channels, int sampleRate,
-                         boolean hasVideo, boolean hasAudio) { }
+                         boolean hasVideo, boolean hasAudio, RationalTime audioDuration, String videoCodec) { }
 
     private record CaptionSidecarCandidate(
             Path file,
@@ -368,12 +372,22 @@ final class MediaDevCompositeRenderRuntime {
     private final MediaDevRequestLedger ledger;
     private final Config config;
     private final LongSupplier freeSpace;
+    private final String recorderFfmpegPin;
+    private final String recorderFfprobePin;
     private final ConcurrentHashMap<String, BoundedProcessRunner.CancellationSource> inFlight = new ConcurrentHashMap<>();
     private volatile MediaDevCaptionRuntime.CaptionUseGate captionUseGate;
     private volatile String ffmpegVersion;
 
     MediaDevCompositeRenderRuntime(MediaRuntime runtime, MediaDevProjectTimelineRuntime projects, MediaDevDubSupport support,
                                    MediaDevRequestLedger ledger, Config config, LongSupplier freeSpace) {
+        this(runtime, projects, support, ledger, config, freeSpace, null, null);
+    }
+
+    private MediaDevCompositeRenderRuntime(MediaRuntime runtime,
+            MediaDevProjectTimelineRuntime projects, MediaDevDubSupport support, MediaDevRequestLedger ledger,
+            Config config, LongSupplier freeSpace, String recorderFfmpegPin, String recorderFfprobePin) {
+        this.recorderFfmpegPin = recorderFfmpegPin;
+        this.recorderFfprobePin = recorderFfprobePin;
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.projects = Objects.requireNonNull(projects, "projects");
         this.support = Objects.requireNonNull(support, "support");
@@ -396,6 +410,50 @@ final class MediaDevCompositeRenderRuntime {
             throw new IllegalStateException("configured FFmpeg provider version is unknown");
         }
         return version;
+    }
+
+    record RecorderToolchainBinding(String providerVersion, Map<String, Object> identity) { }
+
+    boolean protectedRecorderToolchainConfigured() {
+        return recorderFfmpegPin != null || recorderFfprobePin != null;
+    }
+
+    /** Host-derived evidence for the explicitly pinned development recorder toolchain. */
+    RecorderToolchainBinding measureRecorderToolchain(MediaCanonicalRecorderRenderPlanResolver.RendererRequest request) {
+        if (recorderFfmpegPin == null && recorderFfprobePin == null) {
+            return new RecorderToolchainBinding(rendererProviderVersion(), Map.of());
+        }
+        if (recorderFfmpegPin == null || recorderFfprobePin == null) {
+            throw new IllegalStateException("both recorder toolchain pins are required");
+        }
+        try {
+            var tools = ProtectedRecorderToolchain.prove(
+                    config.ffmpeg(), config.ffprobe(), recorderFfmpegPin, recorderFfprobePin);
+            String digest = request.profile().version().configurationDigest();
+            if (!digest.matches("sha256:[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("recorder profile configuration digest is malformed");
+            }
+            boolean audio = request.orderedSourceClips().stream()
+                    .anyMatch(source -> source.role().trackKind() == TrackKind.AUDIO);
+            var observation = new RecorderToolchainMeasurement(tools.ffmpeg(), tools.ffprobe(),
+                    config.tempRoot(), Map.of(), Duration.ofSeconds(5)).observe(
+                            digest.substring("sha256:".length()), audio, request.captionSidecarRequired());
+            if (!observation.ffmpeg().executableSha256().equals(recorderFfmpegPin)
+                    || !observation.ffprobe().executableSha256().equals(recorderFfprobePin)) {
+                throw new IOException("recorder executables do not match the host pins");
+            }
+            String banner = observation.ffmpeg().versionBanner();
+            String providerVersion = banner.substring(0, Math.min(120, banner.length()));
+            return new RecorderToolchainBinding(providerVersion, Map.of(
+                    "ffmpeg", toolEvidence(observation.ffmpeg()), "ffprobe", toolEvidence(observation.ffprobe())));
+        } catch (IOException unavailable) {
+            throw new IllegalStateException("protected recorder toolchain evidence unavailable", unavailable);
+        }
+    }
+
+    private static Map<String, String> toolEvidence(RecorderToolchainMeasurement.RecorderToolObservation tool) {
+        return Map.of("executableSha256", tool.executableSha256(), "buildIdentitySha256", tool.buildIdentitySha256(),
+                "capabilityEvidenceSha256", tool.capabilityEvidenceSha256());
     }
 
     // ---------------------------------------------------------------- composition
@@ -434,7 +492,8 @@ final class MediaDevCompositeRenderRuntime {
                 environment.getOrDefault(PRESET_ENV, "medium"));
         MediaDevCompositeRenderRuntime composite = new MediaDevCompositeRenderRuntime(runtime, projects,
                 new MediaDevDubSupport(runtime, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), resolver),
-                ledger, config, () -> root.toFile().getUsableSpace());
+                ledger, config, () -> root.toFile().getUsableSpace(),
+                environment.get(RECORDER_FFMPEG_PIN_ENV), environment.get(RECORDER_FFPROBE_PIN_ENV));
         composite.sweepOrphans();
         return composite;
     }
@@ -829,7 +888,7 @@ final class MediaDevCompositeRenderRuntime {
                             "CREDIT_SLATE_NOT_FULL_FRAME",
                             "the exact CREDIT source must match the accepted output frame dimensions");
                 }
-                requireOpaqueFullFrameCredit(files.get(ref(source)), source.clip());
+                requireOpaqueFullFrameCredit(files.get(ref(source)), source.clip(), credit);
             }
         }
     }
@@ -1158,9 +1217,7 @@ final class MediaDevCompositeRenderRuntime {
                 writer.write("\n\n");
             }
             for (MediaDevWebVtt.Cue cue : cues) {
-                writer.write(stamp(cue.startMillis(), '.'));
-                writer.write(" --> ");
-                writer.write(stamp(cue.endMillis(), '.'));
+                writer.write(MediaDevWebVtt.timingLine(cue));
                 writer.write('\n');
                 writer.write(cue.text());
                 writer.write("\n\n");
@@ -1333,16 +1390,10 @@ final class MediaDevCompositeRenderRuntime {
             TrackKind kind = tracks.get(clip.trackId()).kind();
             MediaArtifact artifact = support.exact(tenantId, principalId, clip.source().artifactId(),
                     clip.source().artifactVersionId());
-            String type = baseType(artifact.contentType());
-            boolean admitted = switch (kind) {
-                case VIDEO -> VIDEO_TYPES.contains(type);
-                case AUDIO -> AUDIO_TYPES.contains(type);
-                case OVERLAY -> type.equals("image/png");
-                case CAPTION -> type.equals("text/vtt");
-            };
-            if (!admitted) {
+            if (!supportsSourceType(kind, artifact.contentType())) {
                 throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"), "SOURCE_FORMAT_NOT_SUPPORTED",
-                        "the " + kind + " source type " + type + " is not supported by the composite render");
+                        "the " + kind + " source type " + baseType(artifact.contentType())
+                                + " is not supported by the composite render");
             }
             if (artifact.sizeBytes() > config.maxSourceBytes()) {
                 throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"), "RENDER_LIMIT_EXCEEDED",
@@ -1356,6 +1407,16 @@ final class MediaDevCompositeRenderRuntime {
                     "the sources exceed the aggregate " + config.maxTotalSourceBytes() + " byte budget");
         }
         return resolved;
+    }
+
+    static boolean supportsSourceType(TrackKind kind, String contentType) {
+        String type = baseType(contentType);
+        return switch (kind) {
+            case VIDEO -> VIDEO_TYPES.contains(type);
+            case AUDIO -> AUDIO_TYPES.contains(type);
+            case OVERLAY -> type.equals("image/png");
+            case CAPTION -> type.equals("text/vtt");
+        };
     }
 
     private static String baseType(String contentType) {
@@ -1647,7 +1708,7 @@ final class MediaDevCompositeRenderRuntime {
     private Probe probe(Path file, BoundedProcessRunner.CancellationToken cancellation) throws IOException {
         checkBeforeProcess(cancellation);
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(List.of(config.ffprobe().toString(), "-v", "error",
-                "-show_entries", "stream=codec_type,width,height,channels,sample_rate,duration:format=duration",
+                "-show_entries", "stream=codec_type,codec_name,width,height,channels,sample_rate,duration,duration_ts,time_base:format=duration",
                 "-of", "json", file.toString()), file.getParent(), Map.of(), Duration.ofSeconds(30), 1 << 20, 1 << 16,
                 cancellation, null, 0);
         cancelled(cancellation);
@@ -1666,10 +1727,13 @@ final class MediaDevCompositeRenderRuntime {
         double duration = number(root.path("format").path("duration"));
         int width = 0, height = 0, channels = 0, rate = 0;
         boolean video = false, audio = false;
+        String videoCodec = "";
+        RationalTime audioDuration = null;
         for (JsonNode stream : root.path("streams")) {
             String type = stream.path("codec_type").asString("");
             if (type.equals("video") && !video) {
                 video = true;
+                videoCodec = stream.path("codec_name").asString("");
                 width = stream.path("width").asInt(0);
                 height = stream.path("height").asInt(0);
                 double streamDuration = number(stream.path("duration"));
@@ -1680,9 +1744,24 @@ final class MediaDevCompositeRenderRuntime {
                 rate = (int) number(stream.path("sample_rate"));
                 double streamDuration = number(stream.path("duration"));
                 if (streamDuration > 0 && !video) duration = streamDuration;
+                audioDuration = exactAudioDuration(stream);
             }
         }
-        return new Probe(duration, width, height, channels, rate, video, audio);
+        return new Probe(duration, width, height, channels, rate, video, audio, audioDuration, videoCodec);
+    }
+
+    private static RationalTime exactAudioDuration(JsonNode stream) {
+        JsonNode durationTicks = stream.path("duration_ts");
+        String[] timebase = stream.path("time_base").asString("").split("/", -1);
+        if (!durationTicks.isIntegralNumber() || durationTicks.asLong() <= 0 || timebase.length != 2) {
+            return null;
+        }
+        try {
+            return new RationalTime(durationTicks.asLong(), Long.parseLong(timebase[1]),
+                    Long.parseLong(timebase[0]), Clock.SOURCE_PRESENTATION);
+        } catch (IllegalArgumentException unavailable) {
+            return null;
+        }
     }
 
     private static double number(JsonNode node) {
@@ -1723,7 +1802,7 @@ final class MediaDevCompositeRenderRuntime {
                                     "CREDIT_SLATE_NOT_FULL_FRAME",
                                     "the CREDIT source must exactly match the full output frame dimensions");
                         }
-                        requireOpaqueFullFrameCredit(files.get(ref(source)), clip);
+                        requireOpaqueFullFrameCredit(files.get(ref(source)), clip, probe);
                     } else {
                         int i = overlayIndex(spec, clip.clipId());
                         var placement = spec.overlays().get(i);
@@ -1743,7 +1822,11 @@ final class MediaDevCompositeRenderRuntime {
         }
     }
 
-    private static void requireOpaqueFullFrameCredit(Path file, Clip clip) {
+    private static void requireOpaqueFullFrameCredit(Path file, Clip clip, Probe probe) {
+        if (!"png".equals(probe.videoCodec())) {
+            throw MediaDevCompositePlan.bad(MediaDevCompositePlan.path(clip, "source"),
+                    "CREDIT_SLATE_NOT_DECODABLE", "the exact CREDIT image source must decode as a static PNG");
+        }
         final BufferedImage image;
         try {
             image = ImageIO.read(file.toFile());
@@ -2402,7 +2485,7 @@ final class MediaDevCompositeRenderRuntime {
     // ---------------------------------------------------------------- inspection
 
     /** What a stored source decodes to (immutable per exact version, so cached). */
-    record Facts(double durationSeconds, boolean hasVideo, boolean hasAudio, int channels) { }
+    record Facts(double durationSeconds, boolean hasVideo, boolean hasAudio, int channels, RationalTime audioDuration) { }
 
     private final ConcurrentHashMap<String, Facts> factsCache = new ConcurrentHashMap<>();
 
@@ -2424,7 +2507,7 @@ final class MediaDevCompositeRenderRuntime {
             Path file = work.resolve("source.bin");
             stage(tenantId, principalId, artifact, file);
             Probe probe = probe(file, new BoundedProcessRunner.CancellationSource());
-            Facts facts = new Facts(probe.durationSeconds(), probe.hasVideo(), probe.hasAudio(), probe.channels());
+            Facts facts = new Facts(probe.durationSeconds(), probe.hasVideo(), probe.hasAudio(), probe.channels(), probe.audioDuration());
             factsCache.put(key, facts);
             return facts;
         } catch (IOException failure) {

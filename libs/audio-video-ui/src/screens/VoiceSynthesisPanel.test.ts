@@ -24,7 +24,7 @@ const capabilitiesBody = (over: Record<string, unknown> = {}): unknown => ({
 const synthBody = (over: { replayed?: boolean; durationMillis?: number } = {}): unknown => ({
   schema: "media.dev.speech-output.v1", scope: "DEV_ONLY", outputId: "art-1", replayed: over.replayed ?? false,
   note: "DEV_ONLY synthesized speech",
-  artifact: { artifactId: "art-1", artifactVersionId: `sha256:${SHA}`, contentType: "audio/wav", sizeBytes: 100000, sha256: SHA },
+  artifact: { artifactId: "art-1", artifactVersionId: "av1_test_voice", contentType: "audio/wav", sizeBytes: 100000, sha256: SHA },
   lineage: { kind: "LOCAL_TTS_AUDIO", requestId: "voice-fixed", voice: "am_michael", locale: "en",
     audio: { sampleRate: 24000, channels: 1, bitsPerSample: 16, durationMillis: over.durationMillis ?? 2500, voiceCloning: "NOT_SUPPORTED" } },
 });
@@ -193,7 +193,7 @@ describe("VoiceSynthesisPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add to timeline" }));
     await waitFor(() => expect(document.querySelector('[data-timeline-status="placed"]')).toBeTruthy());
     expect(addToTimeline).toHaveBeenCalledWith({
-      clipId: "voice-voice-req-1", artifactId: "art-1", artifactVersionId: `sha256:${SHA}`, sha256: SHA,
+      clipId: "voice-voice-req-1", artifactId: "art-1", artifactVersionId: "av1_test_voice", sha256: SHA,
       durationMillis: 2500, sampleRate: 24000,
     });
     expect(document.querySelector("[data-timeline-status]")!.textContent).toContain("proj-1");

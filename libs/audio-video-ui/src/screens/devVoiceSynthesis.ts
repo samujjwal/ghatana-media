@@ -43,6 +43,7 @@ export interface DevVoiceTimelinePlacement {
 export interface DevVoiceSynthesisPort {
   getCapabilities(): Promise<DevVoiceHostResponse>;
   synthesize(request: DevVoiceSynthesisRequest): Promise<DevVoiceHostResponse>;
+  readOutput?(artifactId: string): Promise<DevVoiceHostResponse>;
   /** Optional exact-version content read; without it the result cannot be played or saved on this page. */
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];
   /** Optional host action; without it the panel states that this host has no timeline. */
@@ -140,7 +141,7 @@ export interface VoiceSynthesisView {
   readonly note: string | null;
 }
 
-export function parseVoiceSynthesisView(response: DevVoiceHostResponse): VoiceSynthesisView {
+export function parseVoiceSynthesisView(response: DevVoiceHostResponse, expectedOutputId?: string): VoiceSynthesisView {
   const bad = (): never => { throw new DevVoiceHostError("INVALID_RESPONSE", response.status, "The host returned an invalid synthesis view."); };
   const body = response.body;
   if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.artifact) || !isRecord(body.lineage)) return bad();
@@ -156,9 +157,11 @@ export function parseVoiceSynthesisView(response: DevVoiceHostResponse): VoiceSy
   const sampleRate = audio ? finite(audio.sampleRate) : null;
   if (!artifactId || !version || !sha || !contentType || !voice || durationMillis === null || durationMillis <= 0
     || sampleRate === null || sampleRate <= 0 || lineage.kind !== "LOCAL_TTS_AUDIO"
-    || !/^sha256:[0-9a-f]{64}$/u.test(version) || !/^[0-9a-f]{64}$/u.test(sha) || version !== `sha256:${sha}`) return bad();
+    || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(version) || /^(?:sha256:)?[0-9a-f]{64}$/u.test(version)
+    || !/^[0-9a-f]{64}$/u.test(sha) || contentType !== "audio/wav" || body.outputId !== artifactId
+    || (expectedOutputId !== undefined && expectedOutputId !== artifactId)) return bad();
   return {
-    outputId: str(body.outputId) ?? artifactId,
+    outputId: artifactId,
     replayed: body.replayed === true,
     artifact: { artifactId, artifactVersionId: version, contentType, sizeBytes: finite(artifact.sizeBytes), sha256: sha },
     voice,

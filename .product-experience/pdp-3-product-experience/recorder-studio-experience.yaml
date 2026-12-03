@@ -43,6 +43,17 @@ stepOperationBindingSemantics:
       requiredCompanionArtifactsRef: ".product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml#objects/@id=media.recorder.production-run/finalRenderPlanBinding/durableJobSnapshot/requiredCompanionArtifacts"
       companionResultRef: ".product-experience/pdp-1-domain-data/operations.yaml#ownerDefinedOperationContracts/records/@id=media.operation.action.submit-render/recorderOutputResultSpecialization/companionArtifacts"
       timelineRoleMapping: "VIDEO=capture-source-version; AUDIO=narration-source-version; CAPTION=caption-source-version; OVERLAY.semanticRole=CREDIT=one-required-final-full-frame-five-second-slate"
+      narrationSourceDispositionRef: ".product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml#pdp0AcceptanceCaseProjection/groups/@id=media.recorder.p2.group.pipe.v1/finalRenderInteraction/narrationSourceDisposition"
+      producerSourceReadiness:
+        decisionRef: ".product-experience/decision-log.md#pxd-289--bind-recorder-capture-and-caption-source-receipts"
+        producerReceiptConsumptionRef: ".product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml#pdp0AcceptanceCaseProjection/groups/@id=media.recorder.p2.group.pipe.v1/finalRenderInteraction/producerReceiptConsumption"
+        preparationRef: ".product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml#pdp0AcceptanceCaseProjection/groups/@id=media.recorder.p2.group.pipe.v1/finalRenderInteraction/hostPreparation"
+        confirmationRef: ".product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml#pdp0AcceptanceCaseProjection/groups/@id=media.recorder.p2.group.pipe.v1/finalRenderInteraction/hostConfirmation"
+        captionCandidateOutcome: "A private caption candidate from the existing scene compiler remains pending. Show the CAPTION source as ready only after exact authorized artifact registration and durable receipt readback."
+        preparationOutcome: "The existing recorder interaction presents the authorized exact revision, ordered source versions and render profile before the user confirms. Producer-backed VIDEO and CAPTION sources require the exact durable owner receipt associated with the timeline artifact version."
+        refusalOutcome: "Keep render submission unavailable for a missing, stale or mismatched producer receipt or unresolved current source authority. For uncertain registration, reconcile its original identity with the producer owner before enabling confirmation."
+        confirmationOutcome: "The existing submit-render interaction carries the user's explicit intent for the exact prepared inputs. A changed prepared target, source manifest or profile requires a fresh intent. The host persists its own effect-bound receipt with admission."
+        runtimeAdmission: "NOT_ADMITTED"
       sceneRunDisposition: "Empty for timeline-only plans; exact existing media.domain.media-run owner refs only when persisted and bound to the exact tenant and ProjectRevision; never synthesize"
       profileAndTimeDisposition: "Preserve immutable TimelineSnapshot order and exact rational STORY times; DEV_ONLY MP4/H.264/AAC/CFR-30 candidate is NOT_ADMITTED and denies any nonexact frame boundary without rounding"
       transportBinding:
@@ -1508,12 +1519,17 @@ manualEditExperience:
       expectedRevisionRequired: true
     -
       kind: "title"
+      producerBindingRef: ".product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml#manualOperationParity/operations/@kind=title/producerBindingRef"
+      producerOutcome: "Keep the draft or private candidate pending until an exact registered artifact and current rights are available. The current final recorder profile has no TITLE role."
       pdp2CanonicalIntentRef: "media.recorder.edit-operation.title"
       pdp2EditorArea: "layer-composition-editor"
       owningProjectMutation: "media.recorder.operation.edit.commit.v1"
       expectedRevisionRequired: true
     -
       kind: "credits"
+      producerBindingRef: ".product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml#manualOperationParity/operations/@kind=credits/producerBindingRef"
+      slatePreparationProfileRef: ".product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml#manualOperationParity/operations/@kind=credits/slatePreparationProfileRef"
+      producerOutcome: "Keep the draft or private candidate pending until an exact registered artifact and current rights are available. Only the exact final-slate profile is eligible for the recorder."
       pdp2CanonicalIntentRef: "media.recorder.edit-operation.credits"
       pdp2EditorArea: "layer-composition-editor"
       owningProjectMutation: "media.recorder.operation.edit.commit.v1"
@@ -1554,6 +1570,8 @@ manualEditExperience:
       pdp2EditorArea: "caption-and-narration-editor"
       owningProjectMutation: "media.recorder.operation.edit.commit.v1"
       expectedRevisionRequired: true
+      producerBindingRef: ".product-experience/pdp-2-design-interface-system/recorder-studio-interface.yaml#manualOperationParity/operations/@kind=narration/producerBindingRef"
+      producerOutcome: "FILE and TTS remain pending until an exact registered audio version, current rights and source-time mapping are verified for the committed clip. Reconcile an unknown registration against the original request. Explicit NONE adds no clip and never substitutes for a refused source."
     -
       kind: "audio-gain"
       pdp2CanonicalIntentRef: "media.recorder.edit-operation.audio-gain"

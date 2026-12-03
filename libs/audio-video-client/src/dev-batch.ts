@@ -364,12 +364,17 @@ function parseObject(text: string): Record<string, unknown> | undefined {
   }
 }
 
-function itemError(outcome: BatchItemOutcome): Record<string, unknown> | undefined {
+function itemError(outcome: BatchItemOutcome, item: BatchItem): Record<string, unknown> | undefined {
+  if (typeof outcome.exitCode !== 'number' || !Number.isInteger(outcome.exitCode) || outcome.exitCode <= 0
+    || outcome.stdout.trim() !== '') return undefined;
   const error = parseObject(outcome.stderr.trim());
   if (error?.schemaVersion !== 'media.cli-error.v1'
     || error.commandId !== 'media.cli.local-development.job.submit'
     || typeof error.code !== 'string' || !CLI_ERROR_CODE_PATTERN.test(error.code)
-    || typeof error.message !== 'string' || error.message.trim().length === 0) return undefined;
+    || typeof error.message !== 'string' || error.message.trim().length === 0
+    || (Object.hasOwn(error, 'requestId') && error.requestId !== item.options['request-id'])
+    || (Object.hasOwn(error, 'jobId') && (error.requestId !== item.options['request-id']
+      || safeJobId(error.jobId) === undefined))) return undefined;
   return error;
 }
 
@@ -525,7 +530,7 @@ export async function runBatch(
       continue;
     }
 
-    const error = itemError(outcome);
+    const error = itemError(outcome, item);
     const classification = classifyError(outcome, error);
     const errorJobId = safeJobId(error?.jobId);
     exitCode = classification.exitCode;

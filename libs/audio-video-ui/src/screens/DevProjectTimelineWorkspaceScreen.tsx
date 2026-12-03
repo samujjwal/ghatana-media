@@ -488,8 +488,8 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
           target = targetRead.revision;
           setReadback(target);
         } catch {
-          setReady(view.project, view.revision,
-            `The exact restore target ${targetRevisionId} could not be reverified; no restore was sent.`);
+          save({ kind: "unknown", project: view.project, revision: view.revision, pending: retry, retryConfirmed: false,
+            message: `OUTCOME_UNKNOWN: The exact restore target ${targetRevisionId} could not be reverified. No retry was sent. The original restore remains unresolved.` });
           return;
         }
       }

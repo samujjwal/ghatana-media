@@ -66,6 +66,63 @@ describe("MediaDevOnlyRenderExportClient", () => {
     ]);
   });
 
+  it("validates concurrent export responses against their own HTTP status", async () => {
+    let startBody!: () => void;
+    const bodyStarted = new Promise<void>((resolve) => { startBody = resolve; });
+    let releaseBody!: () => void;
+    const bodyReleased = new Promise<void>((resolve) => { releaseBody = resolve; });
+    const client = new MediaDevOnlyRenderExportClient(config(async (_input, init) => {
+      const { requestId } = JSON.parse(String(init?.body)) as { requestId: string };
+      if (requestId === "export-1") {
+        const response = new Response(null, { status: 201 });
+        response.json = async () => {
+          startBody();
+          await bodyReleased;
+          return exportResponse();
+        };
+        return response;
+      }
+      return new Response(JSON.stringify({ ...exportResponse(false, false), requestId }), { status: 202 });
+    }));
+    const exact = { artifactId: "artifact-1", artifactVersionId: "av1_export_version_1", destinationId: "destination-1" };
+    const confirmed = client.createExport({ ...exact, requestId: "export-1" });
+    await bodyStarted;
+    try {
+      await expect(client.createExport({ ...exact, requestId: "export-2" })).resolves.toMatchObject({
+        requestId: "export-2", httpStatus: 202, destinationConfirmed: false,
+      });
+    } finally {
+      releaseBody();
+    }
+    await expect(confirmed).resolves.toMatchObject({ requestId: "export-1", httpStatus: 201, destinationConfirmed: true });
+  });
+
+  it("rejects a non-200 export read rather than reporting a 200 confirmation", async () => {
+    const client = new MediaDevOnlyRenderExportClient(config(async () => new Response(
+      JSON.stringify(exportResponse(true)), { status: 202 },
+    )));
+    await expect(client.getExport("export-1")).rejects.toThrow(/confirmation contradicts/u);
+  });
+
+  it.each([
+    { ackState: "UNKNOWN" },
+    { destinationReceivedBytes: 11 },
+    { failure: "OBJECT_ABSENT" },
+  ])("refuses a confirmed receipt that contradicts its destination observation: %j", async (observation) => {
+    const client = new MediaDevOnlyRenderExportClient(config(async () => new Response(
+      JSON.stringify({ ...exportResponse(true), ...observation }), { status: 200 },
+    )));
+    await expect(client.getExport("export-1")).rejects.toThrow(/confirmation contradicts/u);
+  });
+
+  it("preserves the launcher's algorithm-qualified export digest", async () => {
+    const artifactDigest = `sha256:${digest}`;
+    const client = new MediaDevOnlyRenderExportClient(config(async () => new Response(
+      JSON.stringify({ ...exportResponse(true), artifactDigest }), { status: 200 },
+    )));
+    await expect(client.getExport("export-1")).resolves.toMatchObject({ artifactDigest, destinationConfirmed: true });
+  });
+
   it("keeps an unconfirmed export observation nonfinal", async () => {
     const client = new MediaDevOnlyRenderExportClient(config(async () => new Response(
       JSON.stringify(exportResponse(false, false)), {

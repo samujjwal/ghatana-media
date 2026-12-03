@@ -5,6 +5,7 @@ import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.Registratio
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.Removal;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.Version;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.VersionLedger;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -22,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Durable DEV_ONLY artifact version ledger (V040). Version numbers are allocated inside one transaction as
  * {@code MAX(version_number)+1} and protected by the primary key: two concurrent registrants cannot both take a
- * number, and the loser retries and then sees the winner's row (deduplicating when it holds the same content).
+ * number, and the loser retries and then sees the winner's row (deduplicating when it holds the same exact version).
  */
 public final class PostgresqlMediaArtifactVersionLedger implements VersionLedger {
     private static final int ATTEMPTS = 5;
@@ -48,6 +49,10 @@ public final class PostgresqlMediaArtifactVersionLedger implements VersionLedger
     public Registration register(String tenantId, String principalId, String lineageId, String artifactId,
                                  String artifactVersionId, String contentSha256, long sizeBytes, String probeJson) {
         ensureOpen();
+        var reference = new MediaArtifactVersionReference(artifactId, artifactVersionId);
+        if (!reference.versionId().equals(artifactVersionId)) {
+            throw new IllegalArgumentException("artifactVersionId must be exact");
+        }
         SQLException last = null;
         for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
             try (Connection connection = state.connection()) {
@@ -77,7 +82,13 @@ public final class PostgresqlMediaArtifactVersionLedger implements VersionLedger
         if (!existing.isEmpty()) {
             if (!existing.get(0).principalId().equals(principalId)) throw new LineageOwnershipException();
             for (Version version : existing) {
-                if (version.artifactVersionId().equals(artifactVersionId)) return new Registration(version, true);
+                if (version.artifactVersionId().equals(artifactVersionId)) {
+                    if (!version.artifactId().equals(artifactId) || !version.contentSha256().equals(contentSha256)
+                            || version.sizeBytes() != sizeBytes) {
+                        throw new IllegalArgumentException("registered artifact version has different immutable content identity");
+                    }
+                    return new Registration(version, true);
+                }
             }
         }
         int next = existing.isEmpty() ? 1 : existing.get(existing.size() - 1).versionNumber() + 1;

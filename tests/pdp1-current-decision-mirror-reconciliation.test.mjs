@@ -65,13 +65,13 @@ test("offline conflict decision mirrors owner-defined semantics while keeping ru
 });
 
 test("PDP-1 overview distinguishes owner-defined meaning from independent acceptance and runtime evidence", () => {
-  const overview = readFileSync(overviewPath, "utf8");
+  const overview = readFileSync(overviewPath, "utf8").replace(/\s+/gu, " ");
 
   assert.match(overview, /owner-defined logical dispositions are recorded alongside source proposals and observations/u);
-  assert.match(overview, /Current owner-defined meanings include the scoped artifact-version identity/u);
+  assert.match(overview, /Current owner-defined meanings include tenant-scoped Project and ProjectRevision identities, the scoped artifact-version identity and lineage rule/u);
   assert.match(overview, /offline revision-conflict behavior/u);
-  assert.match(overview, /runtime enforcement, offline capability admission, or\nindependent phase acceptance/u);
-  assert.match(overview, /Current owner-defined logical dispositions, including\nartifact-version identity\/lineage and offline revision-conflict behavior/u);
+  assert.match(overview, /These definitions do not establish persistence, runtime enforcement, offline capability admission, or independent phase acceptance/u);
+  assert.match(overview, /Current owner-defined logical dispositions, including project\/revision identity, artifact-version identity\/lineage and offline revision-conflict behavior/u);
   assert.doesNotMatch(overview, /ArtifactVersion` remains a proposed domain distinction/u);
   assert.doesNotMatch(overview, /canonical registries remain proposals[\s\S]{0,180}offline conflict behavior/u);
 });

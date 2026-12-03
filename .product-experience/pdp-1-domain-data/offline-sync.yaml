@@ -125,6 +125,21 @@ ownerDefinedOfflineSemantics:
     ambiguousOutcome: Reconcile the same request identity and digest with the authoritative operation/effect owner before retry; absent a current trusted owner observation, preserve UNKNOWN_OUTCOME and prohibit blind replay.
     unprotectedExternalEffect: Never automatically replay a consequential provider effect lacking authoritative replay protection.
   ambiguousSubmission: Lookup/reconcile the same requestId and canonical payload digest with the authoritative operation owner before any retry; if no authoritative observer exists, retain UNKNOWN_OUTCOME and require human resolution.
+  projectTimelineEditReceiptLookup:
+    scope: Bounded read-only observation of one exact DEV_ONLY timeline edit request.
+    effectOperationRef: media.operation.capability.media-project-update
+    effectOperationVersion: 1
+    trustedIdentity: [tenantId, principalId]
+    submittedIdentity: [projectId, timelineId, expectedHeadRevisionId, requestId, orderedEdits]
+    canonicalDigest: The operation owner parses the same bounded edit command and computes the same canonical edit fingerprint as the existing mutation, including the project, timeline, expected head, and exact ordered edits. No caller-provided digest selects or proves a receipt.
+    authorization: Authenticate current tenant and principal and require current project read and ownership before receipt storage access. A missing or foreign project has the same caller-scoped absence. A known receipt for a different project must not disclose that project or its stored material.
+    resultVariants:
+      APPLIED: Return only the submitted request identity and the persisted immutable successor revision ID when the exact trusted scope, operation, request ID, project and computed digest match and the successor is readable and bound to the original base.
+      IDEMPOTENCY_CONFLICT: Return a typed conflict without receipt, target identity or mutation when the same request identity in authorized project scope has a different canonical payload.
+      OUTCOME_UNKNOWN: Missing, unreadable, incomplete or unprovable receipt remains unknown without a successor identity. Lack of a record never proves no effect.
+    boundary: This observation uses the existing operation-owner receipt and cannot create a revision, take a mutation lock, replay an edit, grant source use or authorize retry.
+    negativeCases: [foreign-project-or-workspace, wrong-principal, reused-request-with-changed-payload, missing-receipt, unreadable-successor, graph-equivalence-without-exact-receipt]
+    runtimeAdmission: NOT_ADMITTED
   offlineDataProtection: No local persistence, encryption-at-rest, key management, eviction, cache retention or background execution is claimed by this product definition; a deployment must qualify those controls before enabling cached/offline work.
   nonClaims:
   - No durable offline command queue

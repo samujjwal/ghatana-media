@@ -66,7 +66,7 @@ class MediaDevExplorerCompositeLiveIT {
                     "title", "J-18 UI " + host.run, "requestId", "j18-ui-project-" + host.run), 201).path("project").path("projectId").asString();
             String head = host.ownerGet("/dev/v1/projects/" + projectId, 200).path("currentRevision").path("revisionId").asString();
             host.ownerPost("/dev/v1/projects/" + projectId + "/timelines", Map.of("expectedHeadRevisionId", head,
-                    "timelineId", "timeline-main"), 201);
+                    "timelineId", "timeline-main", "requestId", "j18-ui-timeline-" + host.run), 201);
             Map<String, String> versions = new LinkedHashMap<>();
             for (String artifactId : List.of(a, b, narration, music, graphic, vtt)) {
                 versions.put(artifactId, storedArtifact(POSTGRES, host.tenant, host.owner, artifactId).versionId());

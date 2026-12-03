@@ -232,8 +232,15 @@ final class MediaDevRigRuntime {
         Optional<MediaArtifact> video = sibling(tenantId, principalId, siblings.get("video"), KIND_VIDEO);
         Optional<MediaArtifact> glb = sibling(tenantId, principalId, siblings.get("glb"), KIND_GLB);
         if (video.isEmpty() || glb.isEmpty()) return Optional.empty();
-        return Optional.of(new Render(video.get(), glb.get(), manifest.get(),
-                readManifest(tenantId, principalId, manifest.get()), lineageOf(video.get()), lineageOf(glb.get()), true));
+        Map<String, Object> document = readManifest(tenantId, principalId, manifest.get());
+        if (document == null || !MANIFEST_SCHEMA.equals(document.get("schema"))
+                || !artifactRef(video.get()).equals(document.get("video"))
+                || !artifactRef(glb.get()).equals(document.get("glb"))) {
+            throw new RigRefusedException(422, "RIG_MANIFEST_INVALID",
+                    "the stored manifest does not bind the exact video and GLB versions", Map.of());
+        }
+        return Optional.of(new Render(video.get(), glb.get(), manifest.get(), document,
+                lineageOf(video.get()), lineageOf(glb.get()), true));
     }
 
     private Optional<MediaArtifact> sibling(String tenantId, String principalId, Object ref, String kind) {

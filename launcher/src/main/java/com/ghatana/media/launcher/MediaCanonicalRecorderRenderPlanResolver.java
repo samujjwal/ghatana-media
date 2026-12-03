@@ -49,7 +49,22 @@ final class MediaCanonicalRecorderRenderPlanResolver {
     static final long MAX_OUTPUT_BYTES = 2_147_483_648L;
     static final int MAX_CLIPS = 256;
 
-    enum SourceRole { CAPTURE, NARRATION, CAPTION, CREDIT }
+    enum SourceRole {
+        CAPTURE(TrackKind.VIDEO),
+        NARRATION(TrackKind.AUDIO),
+        CAPTION(TrackKind.CAPTION),
+        CREDIT(TrackKind.OVERLAY);
+
+        private final TrackKind trackKind;
+
+        SourceRole(TrackKind trackKind) {
+            this.trackKind = trackKind;
+        }
+
+        TrackKind trackKind() {
+            return trackKind;
+        }
+    }
 
     static final class ResolutionFailure extends RuntimeException {
         private final String errorCode;

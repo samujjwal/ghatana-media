@@ -47,7 +47,8 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
   const [error, setError] = useState<DevReviewHostError | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(0);
-  const shownCase = useRef<string | null>(null);
+  const shownCase = useRef<{ id: string; subject: string } | null>(null);
+  const observation = useRef(0);
   const [message, setMessage] = useState("");
   const [playback, setPlayback] = useState("");
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
@@ -65,6 +66,9 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
 
+  useEffect(() => () => { if (videoUrl) URL.revokeObjectURL(videoUrl); }, [videoUrl]);
+  useEffect(() => { if (kase) titleRef.current?.focus(); }, [kase]);
+
   const guard = useCallback(async (work: () => Promise<void>) => {
     setError(null);
     pending.current += 1;
@@ -74,16 +78,22 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
     } finally { pending.current -= 1; if (pending.current === 0) setBusy(false); }
   }, []);
 
-  const loadCase = useCallback(async (caseId: string) => {
+  const loadCase = useCallback(async (caseId: string, expectedSubject?: string) => {
+    const sequence = ++observation.current;
     await guard(async () => {
-      const found = (await client.getCase(caseId)).body;
-      setCase(found);
-      if (shownCase.current !== caseId) { setVideoUrl(null); setPlayback(""); } // the player survives comments and decisions on the same version
-      shownCase.current = caseId;
+      const { body: found, status } = await client.getCase(caseId);
+      const previous = shownCase.current;
+      const wanted = expectedSubject ?? (previous?.id === caseId ? previous.subject : undefined);
+      if (wanted !== undefined && found.subject.reference !== wanted) {
+        throw new DevReviewHostError("INVALID_RESPONSE", status, "The review case no longer identifies the requested exact artifact.");
+      }
       const versions = (await client.getVersions(caseId)).body;
+      if (sequence !== observation.current) return;
+      if (shownCase.current?.id !== caseId) { setVideoUrl(null); setPlayback(""); }
+      shownCase.current = { id: caseId, subject: found.subject.reference };
+      setCase(found);
       setLineage(versions.lineageId ? versions : null);
       setMessage(`Opened the review of version ${found.lineage?.versionNumber ?? 1}.`);
-      queueMicrotask(() => titleRef.current?.focus());
     });
   }, [client, guard]);
 
@@ -96,24 +106,32 @@ function Panel({ client }: { client: DevReviewClient }): React.ReactElement {
 
   const refresh = async (caseId: string): Promise<void> => { await loadCase(caseId); };
 
-  const showLineage = (): Promise<void> => guard(async () => {
-    const found = (await client.getLineage(lineageIdInput.trim())).body;
-    setLineage(found);
-    setCase(null);
-    setMessage(`Lineage ${found.lineageId}: ${found.versions.length} version(s).`);
-  });
+  const showLineage = (): Promise<void> => {
+    const sequence = ++observation.current;
+    return guard(async () => {
+      const found = (await client.getLineage(lineageIdInput.trim())).body;
+      if (sequence !== observation.current) return;
+      shownCase.current = null;
+      setVideoUrl(null); setPlayback("");
+      setLineage(found);
+      setCase(null);
+      setMessage(`Lineage ${found.lineageId}: ${found.versions.length} version(s).`);
+    });
+  };
 
   const startReview = (version: Json): Promise<void> => guard(async () => {
     const opened = (await client.openReview(version.artifactId, version.artifactVersionId)).body;
-    await loadCase(opened.reviewCaseId);
+    await loadCase(opened.reviewCaseId, `artifact_version:${version.artifactId}@${version.artifactVersionId}`);
     if (lineageIdInput.trim()) setLineage((await client.getLineage(lineageIdInput.trim())).body);
   });
 
   const loadVideo = (): Promise<void> => guard(async () => {
-    if (!kase) return;
+    const activeCase = shownCase.current;
+    if (!kase || !activeCase || activeCase.id !== kase.reviewCaseId) return;
     setPlayback("Loading the exact version…");
     const { bytes, contentType, sha256 } = await client.readContent(kase.reviewCaseId);
     const digest = await crypto.subtle.digest("SHA-256", bytes);
+    if (shownCase.current?.id !== activeCase.id || shownCase.current.subject !== activeCase.subject) return;
     const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
     if (hex !== sha256) { setPlayback(`Refused: the bytes do not match the content SHA-256 ETag (${hex}).`); return; }
     setVideoUrl(URL.createObjectURL(new Blob([bytes], { type: contentType })));

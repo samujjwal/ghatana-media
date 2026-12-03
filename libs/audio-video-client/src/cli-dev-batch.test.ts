@@ -284,6 +284,53 @@ globalThis.fetch = async (input, init = {}) => {
     expect(requests.map(request => request.method)).toEqual(['POST', 'GET']);
   });
 
+  it('retains the accepted owner job on SIGINT and leaves later items unsubmitted', async () => {
+    const plan = await writePlan('interrupted-batch.json', [
+      batchItem('request-interrupted', 5_000),
+      { ...batchItem('request-later', 5_000), id: 'item-b' },
+    ]);
+    const fixture = join(directory, 'interrupt-fetch.mjs');
+    const requestsPath = join(directory, 'interrupt-requests.jsonl');
+    await writeFile(fixture, `
+import { appendFileSync } from 'node:fs';
+globalThis.fetch = async (input, init = {}) => {
+  const method = init.method ?? 'GET';
+  const path = new URL(String(input)).pathname;
+  appendFileSync(process.env.INTERRUPT_LOG, JSON.stringify({ method, path }) + '\\n');
+  if (method === 'POST' && path === '/api/v1/jobs') {
+    const request = JSON.parse(String(init.body));
+    return new Response(JSON.stringify({
+      jobId: 'job-interrupted', requestId: request.requestId, tenantId: request.tenantId,
+      principalId: request.principalId, artifactId: request.artifactId, jobType: request.jobType,
+      providerId: null, status: 'ACCEPTED', createdAt: '2026-11-29T12:00:00.000Z', startedAt: null,
+      completedAt: null, result: {}, failureCode: null, version: 1, expectedArtifactVersion: '',
+      requestFingerprint: 'sha256:' + 'd'.repeat(64),
+    }), { status: 202, headers: { 'content-type': 'application/json' } });
+  }
+  process.kill(process.pid, 'SIGINT');
+  return new Promise((_, reject) => {
+    const abort = () => reject(init.signal.reason);
+    if (init.signal.aborted) abort();
+    else init.signal.addEventListener('abort', abort, { once: true });
+  });
+};
+`);
+    const interrupted = await invokePlan(plan.planPath, plan.fingerprint, fixture, { INTERRUPT_LOG: requestsPath });
+    expect(interrupted.status).toBe(130);
+    expect(interrupted.stderr).toBe('');
+    expect(JSON.parse(interrupted.stdout)).toMatchObject({
+      items: [
+        { id: 'item-a', requestId: 'request-interrupted', jobId: 'job-interrupted', status: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN' },
+        { id: 'item-b', requestId: 'request-later', status: 'NOT_RUN', finality: null },
+      ],
+    });
+    const requests = (await readFile(requestsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(requests).toEqual([
+      { method: 'POST', path: '/api/v1/jobs' },
+      { method: 'GET', path: '/api/v1/jobs/job-interrupted' },
+    ]);
+  });
+
   it('reconciles the same request after CLI restart without creating a second job', async () => {
     const plan = await writePlan('restart-reconcile.json', [batchItem('request-restart', 500)]);
     const fixture = join(directory, 'restart-fetch.mjs');
@@ -297,7 +344,8 @@ const job = (request, status) => ({ jobId: 'job-restart', requestId: request.req
   principalId: request.principalId, artifactId: request.artifactId, jobType: request.jobType, providerId: null,
   status, createdAt, startedAt: status === 'ACCEPTED' ? null : createdAt,
   completedAt: status === 'COMPLETED' ? createdAt : null, result: {}, failureCode: null,
-  version: status === 'COMPLETED' ? 2 : 1, expectedArtifactVersion: '', requestFingerprint: 'sha256:' + 'd'.repeat(64) });
+  version: { ACCEPTED: 1, RUNNING: 2, COMPLETED: 3 }[status], expectedArtifactVersion: '',
+  requestFingerprint: 'sha256:' + 'd'.repeat(64) });
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input));
   const method = init.method ?? 'GET';

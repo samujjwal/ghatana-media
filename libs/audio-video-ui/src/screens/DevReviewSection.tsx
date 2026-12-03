@@ -193,8 +193,16 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
         requestId: attempt.requestId, expectedCaseRevision: review.caseRevision, decision, scope: effectiveScope, reason, confirmed: true,
       });
       if (response.status !== 200 && response.status !== 201) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected status.");
-      const receipt = parseReviewReceipt(response.body, review.reviewCaseId);
+      const receipt = parseReviewReceipt(response.body, review.reviewCaseId, attempt.requestId);
       const view = await readCase(review.reviewCaseId);
+      const savedDecision = view.records.find((record) => record.appendRecordId === receipt.appendRecordId);
+      if (receipt.caseRevision !== review.caseRevision + 1 || view.caseRevision < receipt.caseRevision
+        || view.subjectReference !== review.subjectReference || view.subjectKind !== review.subjectKind
+        || savedDecision?.kind !== "DECISION" || savedDecision.requestId !== attempt.requestId
+        || savedDecision.caseRevision !== receipt.caseRevision || savedDecision.principalId !== principalId
+        || savedDecision.decision !== decision || savedDecision.scope !== effectiveScope || savedDecision.reason !== reason) {
+        throw new DevOutputsHostError("OUTCOME_UNKNOWN", response.status, "Exact review decision readback is unavailable.");
+      }
       setReview(view); decisionAttempt.current = null; setConfirmed(false); setReason("");
       setReviewMessage(`${receipt.replayed ? "Replayed (HTTP 200): decision already recorded" : "Recorded DEV_ONLY decision (HTTP 201)"} at case revision ${receipt.caseRevision}; subject is ${receipt.currentness}. This is not human approval (establishesApproval=false).`);
     } catch (error) {
@@ -215,6 +223,22 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
   const assignDisabled = busy || locked || !reviewerOk || assignScopes.length === 0 || !daysOk;
   const sortedScopes = [...assignScopes].sort();
 
+  const confirmAssignment = async (previous: ReviewView, assignment: ReviewAssignmentView): Promise<ReviewView> => {
+    const view = await readCase(previous.reviewCaseId);
+    const saved = view.assignments.find((entry) => entry.assignmentId === assignment.assignmentId);
+    // Assignment versions advance independently from the case record revision.
+    if (view.caseRevision < previous.caseRevision || view.subjectKind !== previous.subjectKind
+      || view.subjectReference !== previous.subjectReference || !saved
+      || saved.assignmentVersion !== assignment.assignmentVersion || saved.status !== assignment.status
+      || saved.reviewerPrincipalId !== assignment.reviewerPrincipalId
+      || saved.assignedByPrincipalId !== assignment.assignedByPrincipalId
+      || saved.expiresAt !== assignment.expiresAt
+      || JSON.stringify([...saved.scopes].sort()) !== JSON.stringify([...assignment.scopes].sort())) {
+      throw new DevOutputsHostError("OUTCOME_UNKNOWN", 200, "Exact reviewer assignment readback is unavailable.");
+    }
+    return view;
+  };
+
   const submitAssign = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     if (!review || assignDisabled) return;
@@ -223,13 +247,21 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
     setPending("assign"); setReviewOutcome(null);
     setReviewMessage(`Assigning ${reviewerId.trim()} as DEV_ONLY reviewer for ${sortedScopes.join(", ")}…`);
     try {
+      const expiresAt = attempt.expiresAt ?? new Date(Date.now() + daysN * DAY_MS - 60_000).toISOString();
+      const requestedReviewer = reviewerId.trim();
       const response = await outputs.assignReviewer(review.reviewCaseId, {
-        requestId: attempt.requestId, expectedCaseRevision: review.caseRevision, reviewerPrincipalId: reviewerId.trim(),
-        scopes: sortedScopes, expiresAt: attempt.expiresAt ?? new Date(Date.now() + daysN * DAY_MS - 60_000).toISOString(),
+        requestId: attempt.requestId, expectedCaseRevision: review.caseRevision, reviewerPrincipalId: requestedReviewer,
+        scopes: sortedScopes, expiresAt,
       });
       if (response.status !== 200 && response.status !== 201) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected status.");
       const change = parseAssignmentChange(response.body, review.reviewCaseId);
-      const view = await readCase(review.reviewCaseId);
+      if (change.assignment.reviewerPrincipalId !== requestedReviewer
+        || change.assignment.assignedByPrincipalId !== principalId || change.assignment.status !== "ACTIVE"
+        || Date.parse(change.assignment.expiresAt) !== Date.parse(expiresAt)
+        || JSON.stringify([...change.assignment.scopes].sort()) !== JSON.stringify(sortedScopes)) {
+        throw new DevOutputsHostError("OUTCOME_UNKNOWN", response.status, "The reviewer assignment response does not match the request.");
+      }
+      const view = await confirmAssignment(review, change.assignment);
       setReview(view); assignAttempt.current = null; setReviewerId(""); setAssignScopes([]);
       setReviewMessage(`${change.replayed ? "Replayed (HTTP 200): assignment already recorded" : "Assigned (HTTP 201)"} ${change.assignment.reviewerPrincipalId} for ${change.assignment.scopes.join(", ")} until ${change.assignment.expiresAt}. DEV_ONLY authority only; not human approval.`);
     } catch (error) {
@@ -249,7 +281,15 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
       });
       if (response.status !== 200 && response.status !== 201) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected status.");
       const change = parseAssignmentChange(response.body, review.reviewCaseId);
-      const view = await readCase(review.reviewCaseId);
+      if (change.assignment.assignmentId !== assignment.assignmentId
+        || change.assignment.reviewerPrincipalId !== assignment.reviewerPrincipalId
+        || change.assignment.assignedByPrincipalId !== assignment.assignedByPrincipalId
+        || change.assignment.expiresAt !== assignment.expiresAt
+        || JSON.stringify([...change.assignment.scopes].sort()) !== JSON.stringify([...assignment.scopes].sort())
+        || change.assignment.status !== "REVOKED" || change.assignment.assignmentVersion !== assignment.assignmentVersion + 1) {
+        throw new DevOutputsHostError("OUTCOME_UNKNOWN", response.status, "The reviewer revocation response does not match the request.");
+      }
+      const view = await confirmAssignment(review, change.assignment);
       setReview(view); revokeAttempt.current = null;
       setReviewMessage(`${change.replayed ? "Replayed: revocation already recorded" : "Revoked"} ${change.assignment.reviewerPrincipalId}'s assignment (${change.assignment.status}).`);
     } catch (error) {

@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 
 /**
  * PostgreSQL-backed leased and ordered Media stream-session store.
@@ -439,7 +440,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         if (expected.state() != StreamState.CONNECTED && expected.state() != StreamState.DEGRADED) {
             throw new IllegalStateException("Media stream must be connected before reserving a frame");
         }
-        if (expected.leaseExpiresAt() == null || !expected.leaseExpiresAt().isAfter(Instant.now())) {
+        if (expected.leaseExpiresAt() == null) {
             throw new IllegalStateException("Media stream lease is absent or expired");
         }
         if (expected.finality() != StreamFinality.NONE) {
@@ -453,16 +454,14 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             throw new IllegalArgumentException("Media stream frame sequence is not contiguous");
         }
         String boundedAttemptId = requireAttemptId(attemptId);
-        StreamSession updated = persistedPrecision(new StreamSession(
+        return updateWithLeaseFence(expected, now -> new StreamSession(
                 expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
                 expected.providerId(), expected.state(), expected.lastSequence(), expected.bufferedBytes(),
                 expected.maximumBufferedBytes(), expected.reconnectCount(), expected.leaseExpiresAt(),
-                expected.createdAt(), Instant.now(), expected.closedAt(), expected.metadata(),
+                expected.createdAt(), now, expected.closedAt(), expected.metadata(),
                 expected.version() + 1, expected.sequenceTokenHash(), expected.acknowledgementRevision(),
                 expected.finality(), sequence, boundedAttemptId, expected.sourceVersion(), expected.sourceCursor(),
                 expected.sourcePresentationTime(), expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart()));
-        updateWithLeaseFence(expected, updated);
-        return updated;
     }
 
     @Override
@@ -487,7 +486,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         if (expected.state() != StreamState.CONNECTED && expected.state() != StreamState.DEGRADED) {
             throw new IllegalStateException("Media stream must be connected before accepting frames");
         }
-        if (expected.leaseExpiresAt() == null || !expected.leaseExpiresAt().isAfter(Instant.now())) {
+        if (expected.leaseExpiresAt() == null) {
             throw new IllegalStateException("Media stream lease is absent or expired");
         }
         if (sequence != expected.lastSequence() + 1) {
@@ -553,16 +552,17 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             throw new IllegalStateException("Source-bound Media stream frame requires its next source position");
         }
         StreamState target = endOfStream ? StreamState.DRAINING : expected.state();
-        StreamSession updated = persistedPrecision(new StreamSession(
+        String nextSourceVersion = committedSourceVersion;
+        Long nextSourceCursor = committedSourceCursor;
+        SourcePresentationTime nextPresentationTime = committedPresentationTime;
+        return updateWithLeaseFence(expected, now -> new StreamSession(
                 expected.tenantId(), expected.sessionId(), expected.principalId(), expected.streamKind(),
                 expected.providerId(), target, sequence, bufferedBytes, expected.maximumBufferedBytes(),
-                expected.reconnectCount(), expected.leaseExpiresAt(), expected.createdAt(), Instant.now(),
+                expected.reconnectCount(), expected.leaseExpiresAt(), expected.createdAt(), now,
                 expected.closedAt(), expected.metadata(), expected.version() + 1,
                 expected.sequenceTokenHash(), expected.acknowledgementRevision() + 1, expected.finality(),
-                null, "", committedSourceVersion, committedSourceCursor, committedPresentationTime,
+                null, "", nextSourceVersion, nextSourceCursor, nextPresentationTime,
                 expected.clockDomainRef(), expected.sourceRef(), expected.sequenceStart()));
-        updateWithLeaseFence(expected, updated);
-        return updated;
     }
 
     @Override
@@ -739,7 +739,7 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
     }
 
     /** Locks and revalidates the session lease before reserving or acknowledging a frame. */
-    private void updateWithLeaseFence(StreamSession expected, StreamSession updated) {
+    private StreamSession updateWithLeaseFence(StreamSession expected, Function<Instant, StreamSession> mutation) {
         try (Connection connection = state.connection()) {
             boolean originalAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
@@ -752,8 +752,10 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 if (row.session().leaseExpiresAt() == null || !row.session().leaseExpiresAt().isAfter(now)) {
                     throw new IllegalStateException("Media stream connection lease is absent or expired");
                 }
+                StreamSession updated = mutation.apply(now);
                 update(connection, expected, updated, null, null, true, now);
                 connection.commit();
+                return updated;
             } catch (SQLException | RuntimeException failure) {
                 try {
                     connection.rollback();

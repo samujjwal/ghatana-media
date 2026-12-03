@@ -162,6 +162,19 @@ class MediaDevAnimationHttpTest {
             assertThat(first.statusCode()).as(first.body()).isEqualTo(201);
             Map<String, Object> view = read(first.body());
             Map<String, Object> manifest = object(view.get("manifest"));
+            Map<String, Object> mismatchedDocument = new LinkedHashMap<>(manifest);
+            Map<String, Object> mismatchedRef = new LinkedHashMap<>(object(manifest.get("video")));
+            mismatchedRef.put("sha256", "0".repeat(64));
+            mismatchedDocument.put("video", mismatchedRef);
+            MediaArtifact mismatchedManifest = upload(runtime, "mismatched-animation.json", "application/json",
+                    JSON.writeValueAsBytes(mismatchedDocument), Map.of(
+                            "animationSchema", MediaDevAnimationRuntime.SCHEMA,
+                            "kind", MediaDevAnimationRuntime.KIND_MANIFEST,
+                            "siblings", Map.of("video", manifest.get("video"))));
+            HttpResponse<String> rejected = send(base, "GET", RENDERS + "/" + mismatchedManifest.artifactId(),
+                    null, OWNER, PERMISSIONS);
+            assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(422);
+            assertThat(rejected.body()).contains("ANIMATION_MANIFEST_INVALID");
             List<?> frames = (List<?>) manifest.get("frames");
             assertThat(frames).hasSize(12);
             assertThat(object(manifest.get("verification"))).containsEntry("ptsExact", true).containsEntry("frameCount", 12)
@@ -384,9 +397,14 @@ class MediaDevAnimationHttpTest {
     }
 
     private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes) throws Exception {
+        return upload(runtime, name, contentType, bytes, Map.of());
+    }
+
+    private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
+                                        Map<String, Object> metadata) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
         var session = runtime.beginUpload(new UploadRequest(TENANT, OWNER, name, contentType, bytes.length, digest,
-                "INTERNAL", Duration.ofMinutes(30), Map.of()), "fixture-" + digest);
+                "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + digest);
         int chunk = runtime.config().maximumChunkBytes();
         int index = 0;
         for (int offset = 0; offset < bytes.length; offset += chunk, index++) {

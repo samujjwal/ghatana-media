@@ -1,8 +1,9 @@
 import React from "react";
 import {
-  describeRegionFailure, frameAt, parseRegionEditStatus, parseRegionLineage, parseRegionOutcome, registeredVideo,
+  describeRegionFailure, frameAt, isOpaqueVersionId, parseRegionEditStatus, parseRegionLineage, parseRegionOutcome, registeredVideo,
   type DevRegionEditPort, type RegionEditStatus, type RegionFailure, type RegionLineageView, type RegionManifest, type RegionOutcome, type RegionVersion,
 } from "./devRegionEdit";
+import { DevVerifiedContent } from "./DevVerifiedContent";
 import { describeContentFailure, readVerifiedContent } from "./devArtifactContent";
 
 export interface DevRegionEditPanelProps {
@@ -114,9 +115,6 @@ function MaskedPlayback({ reader, version, manifest, locked }: {
 }
 
 const hex = (value: string): string => `${value.slice(0, 12)}…`;
-const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-const DIGEST_VERSION_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
-const isOpaqueVersionId = (value: string): boolean => OPAQUE_ID.test(value) && !DIGEST_VERSION_ID.test(value);
 
 /**
  * DEV_ONLY tracked region edit: name a stored video as version 1 of a lineage, apply a blur, pixelate or fill inside a mask
@@ -175,6 +173,7 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
   const ready = !!status && status.ready;
   const busy = locked || pending;
   const head = lineage?.headVersion ?? null;
+  const headVideo = lineage?.versions.at(-1);
 
   const guard = async (work: () => Promise<void>): Promise<void> => {
     setPending(true); setFailure(null);
@@ -353,6 +352,13 @@ export function DevRegionEditPanel({ regionEdit, locked = false, newRequestId = 
       {failure.stale && <p data-stale>Sent against version {failure.stale.expected}; the head is version {failure.stale.head}.</p>}
       {(failure.stale || failure.code === "LINEAGE_NOT_FOUND") && lineage && <p><button type="button" onClick={() => void openLineage(true)} disabled={busy}>Reload lineage</button></p>}
     </div>}
+
+    {headVideo && (!manifest || result?.version.versionNumber !== headVideo.versionNumber) && lineage && <section aria-label="Current lineage video">
+      <h3>Current video for version {headVideo.versionNumber}</h3>
+      <DevVerifiedContent key={`${lineage.lineageId}:${headVideo.versionNumber}:${headVideo.artifactVersionId}`}
+        reader={regionEdit.readArtifactContent ? { readArtifactContent: regionEdit.readArtifactContent } : undefined}
+        artifact={registeredVideo(headVideo)} kind="mp4" locked={busy} />
+    </section>}
 
     {result && <section aria-labelledby="region-result-title" className="region-result" data-region-result data-result-version={result.version.versionNumber}>
       <h3 id="region-result-title" ref={resultHeading} tabIndex={-1}>

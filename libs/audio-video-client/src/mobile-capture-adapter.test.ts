@@ -55,6 +55,20 @@ describe("MobileCaptureAdapter", () => {
     expect(source.detachCalls).toBe(1);
   });
 
+  it("keeps each observed frame when the host reuses a buffer", async () => {
+    const buffer = new Uint8Array(1);
+    const source = fakeSource([]);
+    let next = 1;
+    source.nextFrame = async () => {
+      if (next === 3) return null;
+      buffer[0] = next;
+      next += 1;
+      return buffer;
+    };
+    const frame = await new MobileCaptureAdapter({ resolveSource: () => source }).capture(request);
+    expect([...frame.bytes]).toEqual([1, 2]);
+  });
+
   it("denied permission emits zero frames and never reads", async () => {
     const source = fakeSource([new Uint8Array([9])]);
     source.permission = "DENIED";

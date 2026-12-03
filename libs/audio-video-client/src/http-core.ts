@@ -7,6 +7,10 @@ export interface RuntimeParser<T> {
   parse(input: unknown): T;
 }
 
+interface StatusAwareRuntimeParser<T> {
+  parseWithStatus(input: unknown, status: number): T;
+}
+
 export interface MediaTransportConfig {
   readonly baseUrl: string;
   readonly tenantId: string;
@@ -397,7 +401,7 @@ export class MediaHttpTransport {
     method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
     path: string,
     body: unknown,
-    parser: RuntimeParser<T>,
+    parser: RuntimeParser<T> | StatusAwareRuntimeParser<T>,
     signal?: AbortSignal,
     additionalHeaders: Readonly<Record<string, string>> = {},
     onDispatch?: (requestId: string) => void,
@@ -458,8 +462,10 @@ export class MediaHttpTransport {
       // when their signal aborts, so race the whole response path explicitly.
       return await abortable((async () => {
         if (!response.ok) throw await this.errorFromResponse(response);
-        if (response.status === 204) return parser.parse(undefined);
-        return parser.parse(await response.json());
+        const payload = response.status === 204 ? undefined : await response.json();
+        return "parseWithStatus" in parser
+          ? parser.parseWithStatus(payload, response.status)
+          : parser.parse(payload);
       })(), controller.signal);
     } finally {
       clearTimeout(timeout);

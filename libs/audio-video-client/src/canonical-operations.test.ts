@@ -6,6 +6,7 @@ import {
 } from "./http-core";
 import {
   createFinalRenderJobSubmission,
+  readFinalRenderJobOutcome,
 } from "./recorder-orchestrator";
 import {
   createMediaCanonicalClient,
@@ -385,6 +386,22 @@ describe("MediaCanonicalClient PDP-1 final-render readback", () => {
     },
     ...overrides,
   });
+  const captionCompanion = () => {
+    const artifactVersionRef = { tenantId: "tenant-1", artifactId: "caption-output", versionId: "caption-v1" };
+    return {
+      kind: "CAPTION_WEBVTT_SIDECAR",
+      expectedOutputSlotRef: "recorder-output-slot:final-v1",
+      tenantId: "tenant-1",
+      artifactVersionRef,
+      contentDigest: "a".repeat(64),
+      exactCaptionSourceVersionRefs: [sourceRef],
+      captionCueTimingDigest: renderDigest("b"),
+      registrationReceiptRef: {
+        owner: "media_processing_attempt_outputs", tenantId: "tenant-1", jobId: "job-render-1",
+        attemptNumber: 2, artifactVersionRef,
+      },
+    };
+  };
   const observed = (options: {
     finality?: string;
     status?: string;
@@ -446,6 +463,88 @@ describe("MediaCanonicalClient PDP-1 final-render readback", () => {
     expect(readback.outcome === "OBSERVED" ? readback.job.artifactId : undefined).toBe("");
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe("https://media.example.test/api/v2/jobs/job-render-1");
+  });
+
+  it.each([
+    ["exact", { companionArtifacts: [captionCompanion()] }, true],
+    ["different source snapshot", { sourceSnapshotDigest: renderDigest("9") }, false],
+    ["different profile version", {
+      renderProfileVersionRef: {
+        ...recorderResult().renderProfileVersionRef, profileVersionRef: "render-profile-version:other",
+      },
+    }, false],
+  ])("reads the published recorder output against its durable admission: %s", async (_label, overrides, exact) => {
+    const input = finalRenderInput();
+    const submission = createFinalRenderJobSubmission(input);
+    const { fetchImpl, calls } = recordedFetch(async (_url, init) => {
+      if (init.method === "POST") return jsonResponse(acknowledgedRenderSubmission(submission), 202);
+      return jsonResponse(await withInspectResultDigest(observed({
+        result: {
+          outputVersionRefs: ["media-artifact-version:v1:b3V0LTE:b3V0di0x"],
+          recorderRenderResult: recorderResult(overrides),
+        },
+      })));
+    });
+    const client = clientWith(fetchImpl);
+    const admission = await client.submitFinalRenderJob(input);
+    if (admission.outcome !== "REQUEST_ACKNOWLEDGED") throw new Error("Expected durable recorder admission.");
+
+    const result = readFinalRenderJobOutcome(admission, client);
+    if (exact) {
+      await expect(result).resolves.toMatchObject({
+        outcome: "OBSERVED",
+        readObservation: { effectFinality: "PUBLISHED" },
+        recorderRenderResult: {
+          artifactVersionRef: { artifactId: "out-1", versionId: "outv-1" },
+          companionArtifacts: [captionCompanion()],
+        },
+      });
+    } else {
+      await expect(result).rejects.toThrow(/acknowledged source snapshot and profile/u);
+    }
+    expect(calls.map((call) => [call.init.method, call.url])).toEqual([
+      ["POST", "https://media.example.test/api/v2/jobs"],
+      ["GET", "https://media.example.test/api/v2/jobs/job-render-1"],
+    ]);
+  });
+
+  it("accepts a current published result with an empty companion list", async () => {
+    const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(observed({
+      result: {
+        outputVersionRefs: ["media-artifact-version:v1:b3V0LTE:b3V0di0x"],
+        recorderRenderResult: recorderResult({ companionArtifacts: [] }),
+      },
+    }))));
+    const readback = await clientWith(fetchImpl).getFinalRenderJobReadback("job-render-1", expectedRequestId, expectedFingerprint);
+    expect(readback).toMatchObject({ outcome: "OBSERVED", recorderRenderResult: { companionArtifacts: [] } });
+  });
+
+  it.each([
+    ["more than one sidecar", [captionCompanion(), captionCompanion()], /at most one/u],
+    ["wrong output slot", [{ ...captionCompanion(), expectedOutputSlotRef: "slot:other" }], /companion output slot/u],
+    ["wrong tenant", [{ ...captionCompanion(), tenantId: "tenant-other" }], /companion tenant/u],
+    ["wrong attempt", [{
+      ...captionCompanion(), registrationReceiptRef: { ...captionCompanion().registrationReceiptRef, attemptNumber: 3 },
+    }], /companion attempt/u],
+    ["wrong receipt version", [{
+      ...captionCompanion(), registrationReceiptRef: {
+        ...captionCompanion().registrationReceiptRef,
+        artifactVersionRef: { ...captionCompanion().artifactVersionRef, versionId: "wrong-version" },
+      },
+    }], /companion receipt version/u],
+    ["unbound exact source", [{
+      ...captionCompanion(), exactCaptionSourceVersionRefs: [{ ...sourceRef, versionId: "wrong-version" }],
+    }], /source manifest order/u],
+    ["invalid timing digest", [{ ...captionCompanion(), captionCueTimingDigest: "invalid" }], /digest fields|length bounds/u],
+  ])("rejects a published recorder companion with %s", async (_label, companionArtifacts, error) => {
+    const { fetchImpl } = recordedFetch(async () => jsonResponse(await withInspectResultDigest(observed({
+      result: {
+        outputVersionRefs: ["media-artifact-version:v1:b3V0LTE:b3V0di0x"],
+        recorderRenderResult: recorderResult({ companionArtifacts }),
+      },
+    }))));
+    await expect(clientWith(fetchImpl).getFinalRenderJobReadback("job-render-1", expectedRequestId, expectedFingerprint))
+      .rejects.toThrow(error);
   });
 
   it.each([
@@ -990,6 +1089,46 @@ describe("MediaCanonicalClient job operations", () => {
     expect(new Headers(calls[0]!.init.headers).get("X-API-Key")).toBe("configured-api-key");
   });
 
+  it("withholds the receipt from looping, duplicate, or mixed-tenant lifecycle pages", async () => {
+    const alias = `r1_${"a".repeat(64)}`;
+    const cursor = "requested-cursor";
+    const record = {
+      recordVersion: 1,
+      event: {
+        schemaVersion: "1.0.0", eventRef: `r1_${"b".repeat(64)}`, eventType: "media.upload.started",
+        tenantRef: `r1_${"c".repeat(64)}`, principalRef: `r1_${"d".repeat(64)}`,
+        correlationRef: `r1_${"e".repeat(64)}`, causationRef: "", aggregateType: "upload",
+        aggregateRef: alias, aggregateVersion: 1, classification: "INTERNAL", occurredAt: timestamp,
+        appendFinality: "NON_FINAL_APPEND", terminalReadbackRequired: false,
+      },
+      data: { uploadId: alias, expectedByteLength: 12 },
+    };
+    const fields = { authorityRef: "policy-decision-1", checkpointVersion: 0, deliveryReceipt: "signed-receipt" };
+    const distinct = { ...record, event: {
+      ...record.event, eventRef: `r1_${"f".repeat(64)}`, principalRef: `r1_${"1".repeat(64)}`,
+    } };
+    const { fetchImpl } = recordedFetch(() => jsonResponse({
+      ...fields, records: [record, distinct], nextCursor: cursor,
+    }));
+    await expect(clientWith(fetchImpl).listLifecycleEvents({ limit: 2, cursor }))
+      .rejects.toThrow(/forward continuation/u);
+    const duplicate = recordedFetch(() => jsonResponse({ ...fields, records: [record, record] }));
+    await expect(clientWith(duplicate.fetchImpl).listLifecycleEvents({ limit: 2, cursor }))
+      .rejects.toThrow(/duplicate event identities/u);
+    const foreign = { ...distinct, event: { ...distinct.event, tenantRef: `r1_${"0".repeat(64)}` } };
+    const mixedTenant = recordedFetch(() => jsonResponse({
+      ...fields, records: [record, foreign], nextCursor: "next-cursor",
+    }));
+    await expect(clientWith(mixedTenant.fetchImpl).listLifecycleEvents({ limit: 2, cursor }))
+      .rejects.toThrow(/different tenants/u);
+    const valid = recordedFetch(() => jsonResponse({
+      ...fields, records: [record, distinct], nextCursor: "next-cursor",
+    }));
+    await expect(clientWith(valid.fetchImpl).listLifecycleEvents({ limit: 2, cursor })).resolves.toMatchObject({
+      deliveryReceipt: "signed-receipt", nextCursor: "next-cursor",
+    });
+  });
+
   it("uses the native lifecycle pull, checkpoint, ACK, and alias readback routes", async () => {
     const alias = `r1_${"a".repeat(64)}`;
     const cursor = "opaque+/=";
@@ -1055,6 +1194,24 @@ describe("MediaCanonicalClient job operations", () => {
       expect(headers.get("X-Tenant-ID")).toBe("tenant-1");
       expect(headers.get("X-Principal-Id")).toBe("principal-1");
     }
+  });
+
+  it("requires checkpoint ACK readback to advance and permits an exact replay to observe later progress", async () => {
+    const { fetchImpl, calls } = recordedFetch(() => {
+      const version = [2, 3, 5][calls.length - 1]!;
+      return jsonResponse({ authorityRef: "policy-checkpoint-ack", consumerGroup: "media.lifecycle.v1",
+        version, nativePosition: version, cursor: "signed-cursor" });
+    });
+    const client = clientWith(fetchImpl);
+    const request = { expectedVersion: 3, deliveryReceipt: "signed-receipt" };
+
+    await expect(client.acknowledgeLifecycleEvents(request)).rejects.toThrow(/did not advance/u);
+    await expect(client.acknowledgeLifecycleEvents(request)).rejects.toThrow(/did not advance/u);
+    await expect(client.acknowledgeLifecycleEvents(request)).resolves.toMatchObject({ version: 5, nativePosition: 5 });
+    await expect(client.acknowledgeLifecycleEvents({ ...request, expectedVersion: Number.MAX_SAFE_INTEGER }))
+      .rejects.toThrow(/incrementable safe expectedVersion/u);
+    expect(calls).toHaveLength(3);
+    for (const { init } of calls) expect(JSON.parse(String(init.body))).toEqual(request);
   });
 
   it("surfaces lifecycle authorization errors without retrying or acknowledging the page", async () => {

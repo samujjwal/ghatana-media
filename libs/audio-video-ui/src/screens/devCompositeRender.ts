@@ -47,10 +47,11 @@ export interface CompositeRenderRequest {
 export interface DevCompositePort {
   getCapabilities(): Promise<DevCompositeHostResponse>;
   /** Applies timeline edits against an expected head revision and resolves with the new revision body. */
-  applyEdits(projectId: string, timelineId: string, expectedHeadRevisionId: string, edits: readonly Record<string, unknown>[]): Promise<DevCompositeHostResponse>;
+  applyEdits(projectId: string, timelineId: string, expectedHeadRevisionId: string, edits: readonly Record<string, unknown>[], requestId: string): Promise<DevCompositeHostResponse>;
   readHead(projectId: string): Promise<DevCompositeHostResponse>;
   render(request: CompositeRenderRequest): Promise<DevCompositeHostResponse>;
   cancel(requestId: string): Promise<DevCompositeHostResponse>;
+  reopenRender?(renderId: string): Promise<DevCompositeHostResponse>;
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];
 }
 
@@ -103,6 +104,9 @@ export interface CompositeSource {
 }
 export interface CompositeRenderView {
   readonly renderId: string;
+  readonly projectId: string;
+  readonly revisionId: string;
+  readonly timelineId: string;
   readonly artifact: RegisteredArtifact;
   readonly replayed: boolean;
   readonly frameCount: number;
@@ -122,8 +126,11 @@ export function parseCompositeRender(response: DevCompositeHostResponse): Compos
   if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.artifact) || !isRecord(body.lineage)) return bad();
   const artifactId = str(body.artifact.artifactId), version = str(body.artifact.artifactVersionId), sha = str(body.artifact.sha256);
   const contentType = str(body.artifact.contentType), renderId = str(body.renderId);
-  if (!artifactId || !version || !isOpaqueVersionId(version) || !sha || !SHA.test(sha) || !contentType || !renderId) return bad();
+  if (!artifactId || !OPAQUE_ID.test(artifactId) || renderId !== artifactId
+    || !version || !isOpaqueVersionId(version) || !sha || !SHA.test(sha) || contentType !== "video/mp4") return bad();
   const lineage = body.lineage;
+  const projectId = str(lineage.projectId), revisionId = str(lineage.revisionId), timelineId = str(lineage.timelineId);
+  if (!projectId || !revisionId || !timelineId) return bad();
   const encoding = isRecord(lineage.encoding) ? lineage.encoding : {};
   const composition = isRecord(lineage.composition) ? lineage.composition : {};
   const sources: CompositeSource[] = [];
@@ -138,7 +145,7 @@ export function parseCompositeRender(response: DevCompositeHostResponse): Compos
   const frames = finite(lineage.frameCount), width = finite(lineage.width), height = finite(lineage.height), fps = finite(lineage.framesPerSecond);
   if (frames === null || width === null || height === null || fps === null || sources.length === 0) return bad();
   return {
-    renderId, artifact: { artifactId, artifactVersionId: version, contentType, sizeBytes: finite(body.artifact.sizeBytes), sha256: sha },
+    renderId, projectId, revisionId, timelineId, artifact: { artifactId, artifactVersionId: version, contentType, sizeBytes: finite(body.artifact.sizeBytes), sha256: sha },
     replayed: body.replayed === true, frameCount: frames, durationSeconds: str(lineage.durationSeconds) ?? "", width, height, framesPerSecond: fps, sources,
     measured: { videoCodec: str(encoding.videoCodec) ?? "", audioCodec: str(encoding.audioCodec) ?? "", subtitleCodec: str(encoding.subtitleCodec) ?? "",
       formatDurationSeconds: finite(encoding.formatDurationSeconds) ?? 0 },

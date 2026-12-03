@@ -16,6 +16,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobListUnavailableEx
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobListSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.SttSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MultimodalOperationSnapshot;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingAttempt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.DataClassification;
@@ -173,7 +174,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     public ProcessingJob create(ProcessingJob job, String submissionDigest,
             SttSubmissionSnapshot sttSnapshot, MultimodalOperationSnapshot mmSnapshot,
             MediaLifecycleEvent acceptedEvent) {
-        return createInternal(job, submissionDigest, sttSnapshot, mmSnapshot, null, acceptedEvent);
+        return createInternal(job, submissionDigest, sttSnapshot, mmSnapshot, null, null, acceptedEvent);
     }
 
     @Override
@@ -188,7 +189,19 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             MediaLifecycleEvent acceptedEvent) {
         validateRenderSubmissionIdentity(job, renderSnapshot);
         validateAcceptedEventMatchesJob(job, acceptedEvent);
-        return createInternal(job, submissionDigest, null, null, renderSnapshot, acceptedEvent);
+        return createInternal(job, submissionDigest, null, null, renderSnapshot, null, acceptedEvent);
+    }
+
+    @Override
+    public ProcessingJob createTranscodeJob(
+            ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
+            MediaLifecycleEvent acceptedEvent) {
+        Objects.requireNonNull(snapshot, "snapshot").requireJobBinding(job);
+        Objects.requireNonNull(acceptedEvent, "acceptedEvent");
+        if (job.status() != JobStatus.ACCEPTED || job.version() != 1) {
+            throw new IllegalArgumentException("Typed transcode snapshot requires the initial accepted job");
+        }
+        return createInternal(job, submissionDigest, null, null, null, snapshot, acceptedEvent);
     }
 
     private static MediaLifecycleEvent acceptedRenderEvent(ProcessingJob job, String classification) {
@@ -203,7 +216,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     private ProcessingJob createInternal(
             ProcessingJob job, String submissionDigest, SttSubmissionSnapshot sttSnapshot,
             MultimodalOperationSnapshot mmSnapshot, RenderSubmissionSnapshot renderSnapshot,
-            MediaLifecycleEvent acceptedEvent) {
+            MediaTranscodeSubmissionSnapshot transcodeSnapshot, MediaLifecycleEvent acceptedEvent) {
         ensureOpen();
         java.util.Objects.requireNonNull(job, "job");
         if (acceptedEvent != null) validateAcceptedEventMatchesJob(job, acceptedEvent);
@@ -230,10 +243,15 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         if (persistable.jobType() != JobType.RENDER && renderSnapshot != null) {
             throw new IllegalArgumentException("Render submission snapshots are only valid for RENDER jobs");
         }
+        boolean typedTranscode = persistable.jobType() == JobType.TRANSCODE
+                && persistable.canonicalTargetOperationRef() != null;
+        if (typedTranscode != (transcodeSnapshot != null)) {
+            throw new IllegalArgumentException("Typed transcode jobs require a bound acceptance snapshot");
+        }
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
             try {
-                if (acceptedEvent != null) {
+                if (acceptedEvent != null && transcodeSnapshot == null) {
                     if (renderSnapshot == null) {
                         validateAcceptedEventClassification(connection, persistable, acceptedEvent);
                     } else {
@@ -248,16 +266,20 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     verifySttRequestSnapshot(connection, persistable, sttSnapshot);
                     verifyMmOperationSnapshot(connection, persistable, mmSnapshot);
                     verifyRenderSubmissionSnapshot(connection, persistable, renderSnapshot);
+                    verifyTranscodeSnapshot(connection, existing, transcodeSnapshot);
                     connection.commit();
                     return existing;
+                }
+                if (transcodeSnapshot != null) {
+                    validateAcceptedEventClassification(connection, persistable, acceptedEvent, transcodeSnapshot);
                 }
                 try (PreparedStatement statement = connection.prepareStatement(
                         "INSERT INTO media_processing_jobs "
                                 + "(tenant_id,job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,"
                                 + "started_at,completed_at,result_json,failure_code,version,expected_artifact_version,"
                                 + "submission_digest,request_fingerprint,stt_request_snapshot,mm_operation_snapshot,"
-                                + "canonical_target_operation_ref,canonical_target_operation_version,render_submission_snapshot) "
-                                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                                + "canonical_target_operation_ref,canonical_target_operation_version,render_submission_snapshot,transcode_submission_snapshot) "
+                                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
                     bind(statement, persistable);
                     statement.setString(16, submissionDigest.isBlank()
                             ? persistable.requestFingerprint() : submissionDigest);
@@ -271,6 +293,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         statement.setLong(21, persistable.canonicalTargetOperationVersion());
                     }
                     statement.setString(22, encodeRenderSubmissionSnapshot(renderSnapshot));
+                    statement.setString(23, transcodeSnapshot == null ? null : json(transcodeSnapshot));
                     statement.executeUpdate();
                 }
                 PostgresqlMediaOutboxPublicationSource.append(connection,
@@ -295,6 +318,13 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         verifySttRequestSnapshot(persistable, sttSnapshot);
                         verifyMmOperationSnapshot(persistable, mmSnapshot);
                         verifyRenderSubmissionSnapshot(persistable, renderSnapshot);
+                        if (transcodeSnapshot != null) {
+                            try (Connection readback = state.connection()) {
+                                verifyTranscodeSnapshot(readback, existing, transcodeSnapshot);
+                            } catch (SQLException unreadable) {
+                                throw databaseFailure("verify replayed Media transcode submission snapshot", unreadable);
+                            }
+                        }
                         return existing;
                     }
                 }
@@ -2962,7 +2992,11 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
         if (expected.status() != JobStatus.RUNNING || !terminal(terminal.status())
                 || terminal.status() == JobStatus.OUTCOME_UNKNOWN
                 || observation == null || attempt == null || lifecycleEvent == null
+                || !attempt.tenantId().equals(expected.tenantId())
+                || !attempt.jobId().equals(expected.jobId())
+                || !attempt.requestId().equals(expected.requestId())
                 || !observation.query().equals(attempt.query())
+                || !observation.providerReceiptId().equals(attempt.providerReceiptId())
                 || !lifecycleEvent.tenantId().equals(expected.tenantId())
                 || !lifecycleEvent.aggregateId().equals(expected.jobId())
                 || lifecycleEvent.aggregateVersion() != terminal.version()) {
@@ -3037,6 +3071,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         "UPDATE media_processing_attempts SET state=?,result_json=?,result_digest=?,provenance_json=?,"
                                 + "observation_json=?,observed_at=?,updated_at=? WHERE tenant_id=? AND job_id=? "
                                 + "AND attempt_number=? AND fencing_token=? AND provider_operation_id=? AND provider_receipt_id=? "
+                                + "AND request_id=? AND request_fingerprint=? "
                                 + "AND state IN ('DISPATCH_INTENDED','OUTCOME_UNKNOWN')")) {
                     updateAttempt.setString(1, stateName);
                     updateAttempt.setString(2, resultJsonFromObservation);
@@ -3052,7 +3087,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateAttempt.setInt(10, attempt.attemptNumber());
                     updateAttempt.setLong(11, attempt.fencingToken());
                     updateAttempt.setString(12, observation.query().providerOperationId());
-                    updateAttempt.setString(13, observation.query().providerReceiptId());
+                    updateAttempt.setString(13, observation.providerReceiptId());
+                    updateAttempt.setString(14, expected.requestId());
+                    updateAttempt.setString(15, attempt.requestFingerprint());
                     if (updateAttempt.executeUpdate() != 1) throw new IllegalStateException("Media attempt finality fence changed");
                 }
                 if (completedEvent && !suppressUnmappedCompletionEvent) {
@@ -3063,7 +3100,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                         "UPDATE media_processing_jobs SET provider_id=?,status=?,started_at=?,completed_at=?,result_json=?,"
                                 + "failure_code=?,version=? WHERE tenant_id=? AND job_id=? AND version=? AND status='RUNNING' "
                                 + "AND COALESCE(expected_artifact_version,'')=? "
-                                + "AND (lease_expires_at IS NULL OR lease_expires_at<=?)"
+                                + "AND (lease_expires_at IS NULL OR lease_expires_at<=?) AND request_id=? "
+                                + "AND COALESCE(NULLIF(request_fingerprint,''),submission_digest)=?"
                                 + (exactMappedMultimodalOutputBinding || exactMappedVisionArtifactOutputBinding
                                         ? " AND canonical_target_operation_ref=? AND canonical_target_operation_version=?"
                                         : ""))) {
@@ -3079,9 +3117,11 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     updateJob.setLong(10, expected.version());
                     updateJob.setString(11, expected.expectedArtifactVersion());
                     updateJob.setLong(12, now);
+                    updateJob.setString(13, expected.requestId());
+                    updateJob.setString(14, expected.requestFingerprint());
                     if (exactMappedMultimodalOutputBinding || exactMappedVisionArtifactOutputBinding) {
-                        updateJob.setString(13, persistable.canonicalTargetOperationRef());
-                        updateJob.setLong(14, persistable.canonicalTargetOperationVersion());
+                        updateJob.setString(15, persistable.canonicalTargetOperationRef());
+                        updateJob.setLong(16, persistable.canonicalTargetOperationVersion());
                     }
                     if (updateJob.executeUpdate() != 1) throw new IllegalStateException("Media recovery job fence changed");
                 }
@@ -3143,15 +3183,30 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
 
     private static void validateAcceptedEventClassification(
             Connection connection, ProcessingJob job, MediaLifecycleEvent event) throws SQLException {
+        validateAcceptedEventClassification(connection, job, event, null);
+    }
+
+    private static void validateAcceptedEventClassification(Connection connection, ProcessingJob job,
+            MediaLifecycleEvent event, MediaTranscodeSubmissionSnapshot transcode) throws SQLException {
+        if (transcode != null && !"accepted-media-artifact".equals(transcode.inputs().sourceKind())) {
+            throw new IllegalArgumentException("Typed transcode acceptance has no composition-to-artifact binding");
+        }
         String sourceClassification;
-        try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT classification FROM media_artifacts WHERE tenant_id=? AND artifact_id=? FOR UPDATE")) {
+        String sql = "SELECT classification,principal_id,version_id,sha256 FROM media_artifacts "
+                + "WHERE tenant_id=? AND artifact_id=? FOR UPDATE";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, job.tenantId());
             statement.setString(2, job.artifactId());
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) {
                     throw new IllegalStateException(
                             "Canonical accepted event requires its retained source artifact classification");
+                }
+                if (transcode != null && (!job.principalId().equals(result.getString("principal_id"))
+                        || !transcode.inputs().source().versionId().equals(result.getString("version_id"))
+                        || (!job.expectedArtifactVersion().isBlank()
+                            && !job.expectedArtifactVersion().equals("sha256:" + result.getString("sha256"))))) {
+                    throw new IllegalArgumentException("Typed transcode acceptance requires the exact owned source version");
                 }
                 sourceClassification = result.getString("classification");
             }
@@ -4496,6 +4551,55 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             }
         } catch (SQLException failure) {
             throw databaseFailure("read Media render submission snapshot", failure);
+        }
+    }
+
+    @Override
+    public Optional<MediaTranscodeSubmissionSnapshot> findTranscodeSubmissionSnapshot(String tenantId, String jobId) {
+        ensureOpen();
+        String sql = "SELECT *, request_fingerprint AS job_fingerprint FROM media_processing_jobs "
+                + "WHERE tenant_id=? AND job_id=? AND transcode_submission_snapshot IS NOT NULL";
+        try (Connection connection = state.connection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, tenantId);
+            statement.setString(2, jobId);
+            try (ResultSet row = statement.executeQuery()) {
+                if (!row.next()) return Optional.empty();
+                MediaTranscodeSubmissionSnapshot retained = decodeTranscodeSnapshot(row.getString("transcode_submission_snapshot"));
+                retained.requireJobBinding(read(tenantId, jobId, row));
+                return Optional.of(retained);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read Media transcode submission snapshot", failure);
+        }
+    }
+
+    private void verifyTranscodeSnapshot(Connection connection, ProcessingJob existing,
+            MediaTranscodeSubmissionSnapshot requested) throws SQLException {
+        // Generic and typed jobs with the same key already conflict on their exact target operation binding.
+        if (requested == null) return;
+        String sql = "SELECT transcode_submission_snapshot FROM media_processing_jobs WHERE tenant_id=? AND job_id=?";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, existing.tenantId());
+            statement.setString(2, existing.jobId());
+            try (ResultSet row = statement.executeQuery()) {
+                if (!row.next() || row.getString(1) == null) {
+                    throw new IllegalStateException("Accepted Media transcode snapshot is unavailable");
+                }
+                MediaTranscodeSubmissionSnapshot retained = decodeTranscodeSnapshot(row.getString(1));
+                retained.requireJobBinding(existing);
+                if (!retained.sameSubmission(requested)) {
+                    throw new IllegalStateException("Media request ID was reused with a different transcode submission snapshot");
+                }
+            }
+        }
+    }
+
+    private MediaTranscodeSubmissionSnapshot decodeTranscodeSnapshot(String value) {
+        try {
+            return state.mapper().readValue(value, MediaTranscodeSubmissionSnapshot.class);
+        } catch (Exception failure) {
+            throw new IllegalStateException("Stored Media transcode submission snapshot is malformed", failure);
         }
     }
 

@@ -11,7 +11,7 @@ import {
 afterEach(cleanup);
 
 const hex = (c: string): string => c.repeat(64);
-const TRANSCRIPT = `sha256:${hex("a")}`;
+const TRANSCRIPT = "av1_transcript_fixture";
 const capabilitiesBody = (over: { targets?: string[]; voices?: Record<string, string>; translationReady?: boolean } = {}): unknown => ({
   schema: "media.dev.translation-output.v1", scope: "DEV_ONLY",
   translation: { ready: over.translationReady ?? true, engine: { modelId: "Qwen/Qwen2.5-VL-7B-Instruct" }, pairs: ["en>es"],
@@ -21,7 +21,7 @@ const capabilitiesBody = (over: { targets?: string[]; voices?: Record<string, st
     lipTiming: { status: "SOURCE_WINDOWS_ONLY", note: "Only each segment's source speech window is recorded." } },
 });
 const artifact = (id: string, c: string, type: string): Record<string, unknown> => ({
-  artifactId: id, artifactVersionId: `sha256:${hex(c)}`, contentType: type, sizeBytes: 3, sha256: hex(c) });
+  artifactId: id, artifactVersionId: `av1_fixture_${c}`, contentType: type, sizeBytes: 3, sha256: hex(c) });
 const translationBody = (c: string, texts: string[], kind = "LOCAL_TRANSLATED_TRANSCRIPT", replayed = false): unknown => ({
   schema: "media.dev.translation-output.v1", scope: "DEV_ONLY", translationId: `tr-${c}`, replayed,
   translation: { outputId: `tr-${c}`, artifact: artifact(`tr-${c}`, c, "application/json"), lineage: { kind } },
@@ -59,7 +59,7 @@ async function mounted(port: FakePort, locked = false) {
 }
 const fill = (id: string, version = TRANSCRIPT) => {
   fireEvent.change(screen.getByLabelText("Transcript artifact id"), { target: { value: id } });
-  fireEvent.change(screen.getByLabelText(/Transcript version/u), { target: { value: version } });
+  fireEvent.change(screen.getByLabelText(/Transcript artifact version ID/u), { target: { value: version } });
 };
 async function translated(port: FakePort) {
   await mounted(port);
@@ -99,7 +99,7 @@ describe("DevDubbingPanel", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("Transcript artifact id"));
     fill("t", "latest");
     fireEvent.click(screen.getByRole("button", { name: "Translate" }));
-    expect(screen.getByRole("alert").textContent).toContain("sha256:");
+    expect(screen.getByRole("alert").textContent).toContain("exact opaque transcript version ID");
     expect(port.translate).not.toHaveBeenCalled();
   });
 
@@ -120,9 +120,9 @@ describe("DevDubbingPanel", () => {
     expect(document.body.textContent).toContain("only a saved version can be dubbed");
     fireEvent.click(screen.getByRole("button", { name: "Save revision" }));
     await waitFor(() => expect(port.revise).toHaveBeenCalledTimes(1));
-    expect(port.revise).toHaveBeenCalledWith({ requestId: "dub-req-2", baseArtifactId: "tr-1", baseArtifactVersionId: `sha256:${hex("1")}`,
+    expect(port.revise).toHaveBeenCalledWith({ requestId: "dub-req-2", baseArtifactId: "tr-1", baseArtifactVersionId: "av1_fixture_1",
       segments: [{ segmentId: "seg-0001", text: "Hola 1" }, { segmentId: "seg-0002", text: "Hola dos" }] });
-    await waitFor(() => expect(document.querySelector('[data-translation-version]')!.getAttribute("data-translation-version")).toBe(`sha256:${hex("2")}`));
+    await waitFor(() => expect(document.querySelector('[data-translation-version]')!.getAttribute("data-translation-version")).toBe("av1_fixture_2"));
     expect(document.body.textContent).toContain("Human-revised version");
     expect(screen.getByRole("button", { name: "Dub" }).hasAttribute("disabled")).toBe(false);
   });
@@ -135,7 +135,7 @@ describe("DevDubbingPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dub" }));
     await waitFor(() => expect(document.querySelector("[data-dub-result]")).toBeTruthy());
     expect(port.dub).toHaveBeenCalledWith({ requestId: "dub-req-2", translatedArtifactId: "tr-1",
-      translatedArtifactVersionId: `sha256:${hex("1")}`, voice: "em_alex", overflowPolicy: "ALLOW_SPILL" });
+      translatedArtifactVersionId: "av1_fixture_1", voice: "em_alex", overflowPolicy: "ALLOW_SPILL" });
     const rows = document.querySelectorAll("[data-dub-result] tbody tr");
     expect(rows.length).toBe(2);
     expect(rows[0]!.getAttribute("data-fit")).toBe("TEMPO_ADJUSTED");
@@ -195,9 +195,11 @@ describe("DevDubbingPanel", () => {
     expect(() => parseDubbingCapabilities({ scope: "OTHER" })).toThrow(DevDubbingHostError);
     expect(() => parseTranslationView({ status: 200, body: { scope: "DEV_ONLY" } })).toThrow(DevDubbingHostError);
     expect(() => parseDubView({ status: 200, body: { scope: "DEV_ONLY", outputs: {}, timing: { segments: [] } } })).toThrow(DevDubbingHostError);
-    const bad = translationBody("1", ["x"]) as { translation: { artifact: { sha256: string } } };
-    bad.translation.artifact.sha256 = hex("9");
+    const bad = translationBody("1", ["x"]) as { translation: { artifact: { artifactVersionId: string } } };
+    bad.translation.artifact.artifactVersionId = `sha256:${hex("1")}`;
     expect(() => parseTranslationView({ status: 201, body: bad })).toThrow(DevDubbingHostError);
+    const mismatched = { ...(dubBody() as object), dubId: "different-timing" };
+    expect(() => parseDubView({ status: 201, body: mismatched })).toThrow(DevDubbingHostError);
     expect(describeDubbingFailure(new Error("boom")).tone).toBe("unknown");
     expect(describeDubbingFailure(new DevDubbingHostError("LANGUAGE_NOT_ADMITTED", 422, "x", { admittedTargets: ["es"] })).text).toContain("admitted: es");
     expect(describeDubbingFailure(new DevDubbingHostError("RIGHTS_DECISION_REVOKED", 403, "x")).text).toContain("revoked");

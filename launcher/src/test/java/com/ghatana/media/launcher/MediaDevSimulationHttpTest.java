@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -147,6 +148,24 @@ class MediaDevSimulationHttpTest {
             assertThat(image.getWidth()).isEqualTo(800);
             assertThat(image.getHeight()).isEqualTo(400);
             assertThat(plotArtifact).containsEntry("contentType", "image/png");
+
+            // Seed an internally inconsistent stored result with a valid digest over its own JSON bytes.
+            Map<String, Object> mismatchedResult = new LinkedHashMap<>(result);
+            Map<String, Object> mismatchedPlot = new LinkedHashMap<>(object(result.get("plot")));
+            Map<String, Object> mismatchedRef = new LinkedHashMap<>(object(mismatchedPlot.get("plot")));
+            mismatchedRef.put("sha256", "0".repeat(64));
+            mismatchedPlot.put("plot", mismatchedRef);
+            mismatchedResult.put("plot", mismatchedPlot);
+            byte[] bytes = JSON.writeValueAsBytes(mismatchedResult);
+            String sha = MediaDevProjectRenderRuntime.sha256Hex(bytes);
+            UploadRequest upload = new UploadRequest(TENANT, OWNER, "mismatched-simulation.json", "application/json",
+                    bytes.length, sha, "INTERNAL", Duration.ofMinutes(30), object(view.get("lineage")));
+            MediaArtifact badResult = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime)
+                    .register(TENANT, OWNER, upload, "fixture-mismatched-simulation", bytes).artifact();
+            HttpResponse<String> rejected = send(base, "GET", SIMS + "/" + badResult.artifactId(),
+                    null, TENANT, OWNER, PERMISSIONS);
+            assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(422);
+            assertThat(rejected.body()).contains("SIMULATION_RESULT_INVALID");
             Map<String, Object> panel = object(((List<?>) object(result.get("plot")).get("panels")).get(0));
             Map<String, Object> rect = object(panel.get("pixelRect"));
             int hits = 0, checked = 0;

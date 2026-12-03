@@ -150,8 +150,17 @@ try {
   // ---- 1. Lost ACK: the receiver stored the bytes but the ACK was dropped. Unknown, never delivered. ----
   assert.equal(await page.getByRole("button", { name: "Export" }).isDisabled(), true, "export needs all fields");
   await fill(request(1));
+  const initialExport = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/dev/v1/exports" && response.request().method() === "POST");
   await page.getByLabel(/^Request id/u).press("Enter");
-  await waitAck("UNKNOWN");
+  const initialResponse = await initialExport;
+  const initialBody = await initialResponse.text();
+  assert.equal(initialResponse.status(), 202, initialBody);
+  try {
+    await page.locator("[data-ack-state='UNKNOWN']").waitFor({ timeout: 5_000 });
+  } catch (error) {
+    throw new Error(`The browser withheld the initial export status: ${await page.locator("#delivery-result").textContent()}. Host: ${initialBody}`, { cause: error });
+  }
   assert.equal(await ack(), "UNKNOWN");
   assert.equal(await failure(), "DESTINATION_UNREACHABLE");
   assert.match(await page.locator("#ack-explanation").textContent(), /Nothing is marked delivered/u);
@@ -221,8 +230,24 @@ try {
   await fill(request(1));
   await page.getByRole("button", { name: "Refresh status" }).click();
   await waitAck("DELIVERED");
+  assert.equal(await page.locator("#delivery-artifact-version").textContent(), versionId);
+  const persistedPath = `**/dev/v1/exports/${request(1)}`;
+  for (const alteration of [{ requestId: "different-request" }, { destinationConfirmed: false }]) {
+    await page.route(persistedPath, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), ...alteration } });
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Refresh status" }).click();
+    await page.locator("#delivery-error").filter({ hasText: /INVALID_RESPONSE/u }).waitFor({ timeout: 30_000 });
+    assert.equal(await page.locator("#receipt-ref").count(), 0, "inconsistent readback must withdraw the old receipt");
+  }
+  await page.getByRole("button", { name: "Refresh status" }).click();
+  await waitAck("DELIVERED");
   // A request id of another owner/tenant is simply absent.
   await page.getByLabel(/^Request id/u).fill(`not-mine-${runId}`);
+  assert.equal(await page.getByRole("button", { name: "Reconcile and resume" }).isEnabled(), true,
+    "a delivered request cannot disable reconciliation of a different request");
+  assert.equal(await page.locator("#receipt-ref").count(), 0);
   await page.getByRole("button", { name: "Refresh status" }).click();
   await page.locator("#delivery-error").filter({ hasText: /EXPORT_NOT_FOUND/u }).waitFor({ timeout: 30_000 });
   emit("denied", { requestId: request(5) });

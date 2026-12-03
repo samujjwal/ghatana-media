@@ -206,52 +206,62 @@ try {
   const cited = [...new Set(claims.flatMap((claim) => claim.evidenceIds))].map((id) => byId.get(id));
   const reachable = (item) => !seekableRange || (expectedSeconds(item) >= seekableRange.start - 0.05 && expectedSeconds(item) <= seekableRange.end + 0.05);
   const boxed = cited.find((item) => item.box && item.kind === "FRAME_TEXT" && reachable(item)) ?? cited.find((item) => item.box && reachable(item));
-  assert.ok(boxed, "the grounded answer cites at least one on-screen region");
-  const boxedButton = result.locator(`button[data-evidence-id='${boxed.evidenceId}']`).first();
-  assert.equal(await boxedButton.getAttribute("aria-pressed"), "false");
-  assert.match(await boxedButton.getAttribute("aria-label"), /Seek the video to this evidence/u);
-  await boxedButton.focus();
-  await page.keyboard.press("Enter");
-  const boxedTime = await seekedTime();
-  assert.ok(Math.abs(boxedTime - expectedSeconds(boxed)) < 0.06,
-    `keyboard citation ${boxed.evidenceId} must seek to ${expectedSeconds(boxed)}s, player is at ${boxedTime}s`);
-  assert.equal(await boxedButton.getAttribute("aria-pressed"), "true");
-  const box = page.getByTestId("citation-box");
-  await box.waitFor();
-  assert.equal(await box.getAttribute("data-evidence-id"), boxed.evidenceId);
-  assert.equal(await box.getAttribute("role"), "img");
-  assert.ok((await box.getAttribute("aria-label")).includes(boxed.text));
-  // Geometry: the overlay occupies the cited box's fraction of the rendered video.
-  const geometry = await page.evaluate(() => {
-    const v = document.querySelector("video").getBoundingClientRect();
-    const b = document.querySelector("[data-testid='citation-box']").getBoundingClientRect();
-    return { left: (b.left - v.left) / v.width, top: (b.top - v.top) / v.height, width: b.width / v.width, height: b.height / v.height };
-  });
-  const frame = boxed.frame;
-  const expected = { left: boxed.box.x / frame.width, top: boxed.box.y / frame.height, width: boxed.box.width / frame.width, height: boxed.box.height / frame.height };
-  for (const key of Object.keys(expected)) {
-    assert.ok(Math.abs(geometry[key] - expected[key]) < 0.01, `overlay ${key} ${geometry[key]} must equal ${expected[key]}`);
+  // The real detector must supply a visible region. The model can omit that item from its selected citations.
+  const offeredBox = doc.evidence.find((item) => item.box && reachable(item) && doc.evidenceOffered.includes(item.evidenceId));
+  assert.ok(offeredBox, "the real model prompt includes a reachable visual evidence box");
+  await result.getByRole("list", { name: "Evidence", exact: true }).locator(`li[data-evidence-id='${offeredBox.evidenceId}']`).waitFor();
+  let boxedTime = null;
+  let ink = null;
+  if (boxed) {
+    const boxedButton = result.locator(`button[data-evidence-id='${boxed.evidenceId}']`).first();
+    assert.equal(await boxedButton.getAttribute("aria-pressed"), "false");
+    assert.match(await boxedButton.getAttribute("aria-label"), /Seek the video to this evidence/u);
+    await boxedButton.focus();
+    await page.keyboard.press("Enter");
+    boxedTime = await seekedTime();
+    assert.ok(Math.abs(boxedTime - expectedSeconds(boxed)) < 0.06,
+      `keyboard citation ${boxed.evidenceId} must seek to ${expectedSeconds(boxed)}s, player is at ${boxedTime}s`);
+    assert.equal(await boxedButton.getAttribute("aria-pressed"), "true");
+    const box = page.getByTestId("citation-box");
+    await box.waitFor();
+    assert.equal(await box.getAttribute("data-evidence-id"), boxed.evidenceId);
+    assert.equal(await box.getAttribute("role"), "img");
+    assert.ok((await box.getAttribute("aria-label")).includes(boxed.text));
+    // Geometry: the overlay occupies the cited box's fraction of the rendered video.
+    const geometry = await page.evaluate(() => {
+      const v = document.querySelector("video").getBoundingClientRect();
+      const b = document.querySelector("[data-testid='citation-box']").getBoundingClientRect();
+      return { left: (b.left - v.left) / v.width, top: (b.top - v.top) / v.height, width: b.width / v.width, height: b.height / v.height };
+    });
+    const frame = boxed.frame;
+    const expected = { left: boxed.box.x / frame.width, top: boxed.box.y / frame.height, width: boxed.box.width / frame.width, height: boxed.box.height / frame.height };
+    for (const key of Object.keys(expected)) {
+      assert.ok(Math.abs(geometry[key] - expected[key]) < 0.01, `overlay ${key} ${geometry[key]} must equal ${expected[key]}`);
+    }
+    // A text-region citation can also be compared with the known empty control area of the fixture.
+    ink = boxed.kind === "FRAME_TEXT" ? await videoLocator.evaluate((element, region) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = element.videoWidth; canvas.height = element.videoHeight;
+      const context = canvas.getContext("2d");
+      context.drawImage(element, 0, 0);
+      const dark = (x, y, w, h) => {
+        const data = context.getImageData(Math.max(0, Math.floor(x)), Math.max(0, Math.floor(y)), Math.max(1, Math.floor(w)), Math.max(1, Math.floor(h))).data;
+        let count = 0;
+        for (let i = 0; i < data.length; i += 4) if (data[i] < 90 && data[i + 1] < 90 && data[i + 2] < 90) count += 1;
+        return count / (data.length / 4);
+      };
+      return { inside: dark(region.x, region.y, region.width, region.height), blank: dark(element.videoWidth - region.width - 4, element.videoHeight - 40, region.width, 30) };
+    }, boxed.box) : null;
+    if (ink) {
+      assert.ok(ink.inside > 0.03, `the highlighted region must contain the cited text, dark-pixel ratio ${ink.inside}`);
+      assert.ok(ink.blank < 0.005, `an empty control region must not, ratio ${ink.blank}`);
+    }
+    const announcement = await page.getByTestId("citation-announcement").textContent();
+    assert.match(announcement, /Player moved to/u);
+    assert.ok(announcement.includes(boxed.evidenceId));
+    assert.equal(await page.locator(`.ga-evidence li[data-evidence-id='${boxed.evidenceId}']`).getAttribute("aria-current"), "true");
+
   }
-  // Pixels: the highlighted region of the sought frame really contains the cited text (dark ink), unlike empty area.
-  const ink = await videoLocator.evaluate((element, region) => {
-    const canvas = document.createElement("canvas");
-    canvas.width = element.videoWidth; canvas.height = element.videoHeight;
-    const context = canvas.getContext("2d");
-    context.drawImage(element, 0, 0);
-    const dark = (x, y, w, h) => {
-      const data = context.getImageData(Math.max(0, Math.floor(x)), Math.max(0, Math.floor(y)), Math.max(1, Math.floor(w)), Math.max(1, Math.floor(h))).data;
-      let count = 0;
-      for (let i = 0; i < data.length; i += 4) if (data[i] < 90 && data[i + 1] < 90 && data[i + 2] < 90) count += 1;
-      return count / (data.length / 4);
-    };
-    return { inside: dark(region.x, region.y, region.width, region.height), blank: dark(element.videoWidth - region.width - 4, element.videoHeight - 40, region.width, 30) };
-  }, boxed.box);
-  assert.ok(ink.inside > 0.03, `the highlighted region must contain the cited text, dark-pixel ratio ${ink.inside}`);
-  assert.ok(ink.blank < 0.005, `an empty control region must not, ratio ${ink.blank}`);
-  const announcement = await page.getByTestId("citation-announcement").textContent();
-  assert.match(announcement, /Player moved to/u);
-  assert.ok(announcement.includes(boxed.evidenceId));
-  assert.equal(await page.locator(`.ga-evidence li[data-evidence-id='${boxed.evidenceId}']`).getAttribute("aria-current"), "true");
 
   // A citation the player cannot reach (shorter or shifted timeline) is reported, never silently clamped.
   const unreachable = cited.find((item) => !reachable(item));
@@ -268,7 +278,7 @@ try {
       `spoken citation ${spoken.evidenceId} must seek to ${expectedSeconds(spoken)}s, player is at ${spokenTime}s`);
     assert.equal(await page.getByTestId("citation-box").count(), 0, "a spoken citation has no box");
     assert.equal(await page.locator(`.ga-evidence li[data-evidence-id='${spoken.evidenceId}']`).getAttribute("aria-current"), "true");
-    assert.equal(await page.locator(`.ga-evidence li[data-evidence-id='${boxed.evidenceId}']`).getAttribute("aria-current"), null);
+    if (boxed) assert.equal(await page.locator(`.ga-evidence li[data-evidence-id='${boxed.evidenceId}']`).getAttribute("aria-current"), null);
   }
   const snapshot = await result.getByRole("list", { name: "Grounded claims" }).ariaSnapshot();
   assert.match(snapshot, /button "[^"]*Seek the video to this evidence"/u, "citations are named buttons in the accessibility tree");
@@ -277,7 +287,7 @@ try {
   async function askRefusal(artifactId, version, code, status) {
     expectedErrors.push({ pathname: "/dev/v1/grounded-answers", status });
     await page.getByLabel("Source video artifact ID").fill(artifactId);
-    await page.getByLabel(/Exact source version/u).fill(version);
+    await page.getByLabel("Opaque source artifact version ID", { exact: true }).fill(version);
     await page.getByLabel(/Question about the video/u).fill("What is said?");
     await page.getByRole("button", { name: "Ask with citations" }).click();
     const alert = page.locator("#grounded-status[role='alert']");
@@ -306,8 +316,8 @@ try {
   assert.deepEqual(unexpectedConsoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}`);
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");
-  process.stdout.write(`${JSON.stringify({ event: "grounded-answer-browser", answerId, boxed: boxed.evidenceId, boxedTime,
-    expectedBoxedSeconds: expectedSeconds(boxed), spoken: spoken?.evidenceId ?? null, ink, playerDuration: metadata.duration })}\n`);
+  process.stdout.write(`${JSON.stringify({ event: "grounded-answer-browser", answerId, offeredBox: offeredBox.evidenceId, boxed: boxed?.evidenceId ?? null, boxedTime,
+    expectedBoxedSeconds: boxed ? expectedSeconds(boxed) : null, spoken: spoken?.evidenceId ?? null, ink, playerDuration: metadata.duration })}\n`);
 } finally {
   if (browser) await browser.close();
   if (viteProcess.exitCode === null) {

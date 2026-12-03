@@ -10119,7 +10119,7 @@ journeys:
       runtimeAdmission: NOT_ADMITTED
       decisionRef: .product-experience/decision-log.md#PXD-285
       bindingId: media.step-definition-binding.j-20-step-08.v1
-      semanticDefinitionId: J-20.step-08
+      semanticDefinitionId: media.step-semantic-definition.j-20-step-08.v1
     sourceFacts:
       sourceRef: .product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml#/steps/7
       journeyRef: J-20

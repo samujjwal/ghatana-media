@@ -132,11 +132,17 @@ export function DevErasurePanel({ erasure, locked = false, newRequestId = defaul
     if (!attempt.current || attempt.current.rootArtifactId !== plan.rootArtifactId) attempt.current = { rootArtifactId: plan.rootArtifactId, erasureId: newRequestId() };
     setPending(true); setFailure(null);
     setMessage("Erasing. This removes every metadata row, every stored object and every local copy…");
+    const requested = attempt.current;
     try {
-      const response = await erasure.erase({ erasureId: attempt.current.erasureId, artifactId: plan.rootArtifactId, confirm: true,
+      const response = await erasure.erase({ erasureId: requested.erasureId, artifactId: requested.rootArtifactId, confirm: true,
         expectedArtifactCount: plan.artifacts.length });
-      if (response.status !== 200 && response.status !== 201) throw new DevErasureHostError("INVALID_RESPONSE", response.status, "Unexpected success status.");
-      const parsed = parseErasureReceiptView(response.body);
+      let parsed: ErasureReceiptView;
+      try {
+        if (response.status !== 200 && response.status !== 201) throw new Error("Unexpected success status.");
+        parsed = parseErasureReceiptView(response.body, requested);
+      } catch {
+        throw new DevErasureHostError("OUTCOME_UNKNOWN", response.status, "The response did not confirm the requested erasure.");
+      }
       setReceipt(parsed); setPlan(null); setConfirming(false); setUnderstood(false); setTypedId("");
       attempt.current = null;
       setMessage(parsed.complete ? `Erased: ${parsed.totalRemoved} items removed. Receipt ${parsed.erasureId}.`

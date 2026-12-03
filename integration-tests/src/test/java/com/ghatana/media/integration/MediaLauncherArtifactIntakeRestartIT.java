@@ -27,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.DriverManager;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
@@ -546,8 +547,9 @@ class MediaLauncherArtifactIntakeRestartIT {
             // or turn an unknown recorded disposition into availability.
             String readOnlyToken = devOnlyJwt(devPrincipal, TENANT, DEV_JWT_SECRET,
                     Set.of("media:artifact:read", "media:project:dev:read"));
-            String exactMetadataPath = "/dev/v1/artifacts/" + artifactId + "/metadata?versionId="
-                    + java.net.URLEncoder.encode(artifactVersionId, StandardCharsets.UTF_8);
+            String encodedVersion = java.net.URLEncoder.encode(artifactVersionId, StandardCharsets.UTF_8);
+            String artifactPath = "/dev/v1/artifacts/" + artifactId;
+            String exactMetadataPath = artifactPath + "/metadata?versionId=" + encodedVersion;
             HttpResponse<String> exactMetadata = send(port, TENANT, readOnlyToken, "GET",
                     exactMetadataPath, "", "application/json", null);
             assertThat(exactMetadata.statusCode()).as(exactMetadata.body()).isEqualTo(200);
@@ -600,6 +602,20 @@ class MediaLauncherArtifactIntakeRestartIT {
             JsonNode replayedDisposition = replayedInspection.path("outputs").get(1).path("payload").path("value");
             assertThat(replayedDisposition.path("integrityDisposition").asText()).isEqualTo("UNKNOWN");
             assertThat(replayedDisposition.path("lifecycleDisposition").asText()).isEqualTo("UNKNOWN");
+
+            String contentPath = artifactPath + "/content?versionId=" + encodedVersion;
+            HttpRequest contentRequest = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + contentPath))
+                    .header("Authorization", "Bearer " + readOnlyToken)
+                    .header("X-Tenant-Id", TENANT)
+                    .header("If-Match", "sha256:" + expectedDigest)
+                    .timeout(Duration.ofSeconds(30))
+                    .GET().build();
+            HttpResponse<byte[]> downloaded = HttpClient.newHttpClient().send(
+                    contentRequest, HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(downloaded.statusCode()).isEqualTo(200);
+            assertThat(downloaded.headers().firstValue("Content-Type")).contains("audio/wav");
+            assertThat(downloaded.headers().firstValue("ETag")).contains("\"sha256:" + expectedDigest + "\"");
+            assertThat(downloaded.body()).isEqualTo(completeBytes);
         } finally {
             try {
                 if (launcher != null && launcher.isAlive()) stopLauncher(launcher);

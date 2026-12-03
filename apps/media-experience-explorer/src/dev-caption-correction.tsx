@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { CaptionCorrectionEditor, DevReviewSection, type DevCaptionVersion, type DevReviewSubjectChoice } from "@audio-video/ui/screens";
+import { CaptionCorrectionEditor, DevReviewSection, DevVerifiedContent, type DevCaptionVersion, type DevReviewSubjectChoice } from "@audio-video/ui/screens";
+import { createDevArtifactContentClient } from "./dev-artifact-content-client";
 import { createDevCaptionClient } from "./dev-caption-client";
 import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
 
@@ -16,6 +17,7 @@ const disconnectButton = byId<HTMLButtonElement>("disconnect");
 const status = byId<HTMLParagraphElement>("connection-status");
 const root: Root = createRoot(byId<HTMLDivElement>("caption-root"));
 let bearerToken: string | null = null;
+const contentReader = { readArtifactContent: createDevArtifactContentClient({ origin, bearerToken: () => bearerToken ?? "" }) };
 
 /** Editor plus the existing DEV_ONLY review section bound to the exact caption version being edited. */
 function CaptionWorkspace(props: { readonly principalId: string }): React.ReactElement {
@@ -31,6 +33,8 @@ function CaptionWorkspace(props: { readonly principalId: string }): React.ReactE
   const newRequestId = React.useCallback(() => `ui-${crypto.randomUUID()}`, []);
   return <>
     <CaptionCorrectionEditor captions={captions} onCaptionChange={setCaption} />
+    {caption && <DevVerifiedContent key={`${caption.captionId}@${caption.artifactVersionId}:${caption.sha256}`}
+      reader={contentReader} artifact={{ ...caption, artifactId: caption.captionId }} kind="vtt" maxBytes={1024 * 1024} />}
     <section aria-labelledby="caption-review-title" className="caption-review">
       <h2 id="caption-review-title">Review a caption version</h2>
       <p>Owners open a case on the exact version above and assign a different DEV_ONLY principal as reviewer; an assigned reviewer opens the case by id and decides. No decision is an approval.</p>

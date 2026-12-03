@@ -486,6 +486,72 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
     }
 
     @Test
+    void pullRefusesCorruptTenantBindingsAndMissingSnapshotPositions() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-native-feed-gap-" + suffix;
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        String tenant = "native-gap-tenant-" + suffix;
+        String principal = "native-gap-principal-" + suffix;
+        var scope = new MediaNativeLifecycleFeedContracts.Scope(
+                new AuthenticatedPrincipal(tenant, principal, Instant.parse("2026-11-27T00:00:00Z")));
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try {
+                try (var connection = state.connection()) {
+                    connection.setAutoCommit(false);
+                    for (int index = 1; index <= 3; index++) {
+                        var event = acceptedEvent("event-native-gap-" + index + "-" + suffix,
+                                tenant, principal, "job-native-gap-" + index + "-" + suffix);
+                        PostgresqlMediaLifecycleOutboxWriter.insert(
+                                connection, state.mapper(), event, state.lifecycleIdentifierRedactor());
+                    }
+                    connection.commit();
+                }
+
+                try (var store = new PostgresqlMediaNativeLifecycleStoreFactory().create(environment);
+                     var connection = state.connection();
+                     var delete = connection.prepareStatement(
+                             "DELETE FROM media_processing_lifecycle_outbox WHERE tenant_id=? AND native_position=?")) {
+                    var firstPage = store.pull(scope, 1, "");
+                    assertThat(firstPage.nextCursor()).isNotBlank();
+
+                    connection.setAutoCommit(true);
+                    try (var update = connection.prepareStatement(
+                            "UPDATE media_processing_lifecycle_outbox "
+                                    + "SET payload_json=jsonb_set(payload_json::jsonb, '{tenantId}', "
+                                    + "to_jsonb(CAST(? AS text)))::text WHERE tenant_id=? AND native_position=1")) {
+                        update.setString(1, "foreign-" + tenant);
+                        update.setString(2, tenant);
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                        assertThatThrownBy(() -> store.pull(scope, 1, ""))
+                                .isInstanceOfSatisfying(FeedException.class, failure ->
+                                        assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
+                        update.setString(1, tenant);
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                        assertThat(store.pull(scope, 1, "").deliveryReceipt()).isNotBlank();
+                    }
+                    delete.setString(1, tenant);
+                    for (long position : List.of(2L, 3L, 1L)) {
+                        delete.setLong(2, position);
+                        assertThat(delete.executeUpdate()).isEqualTo(1);
+                        assertThatThrownBy(() -> store.pull(scope, 1, ""))
+                                .isInstanceOfSatisfying(FeedException.class, failure ->
+                                        assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
+                        assertThatThrownBy(() -> store.pull(scope, 1, firstPage.nextCursor()))
+                                .isInstanceOfSatisfying(FeedException.class, failure ->
+                                        assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
+                    }
+                    assertThat(store.readCheckpoint(scope).version()).isZero();
+                }
+            } finally {
+                state.release();
+            }
+        }
+    }
+
+    @Test
     void nativeFeedConsumerEffectCommitsBeforeAckAndReplaysAfterProjectionStoreRestart() throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String bucket = "media-native-consumer-" + suffix;

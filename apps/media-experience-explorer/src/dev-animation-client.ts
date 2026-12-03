@@ -42,6 +42,12 @@ export function createDevAnimationClient(options: {
   return {
     getStatus: () => call("GET", "/dev/v1/animations/status", undefined, false),
     render: (request) => call("POST", "/dev/v1/animations/renders", request, true),
+    reopen: (renderId) => {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(renderId)) {
+        throw new DevAnimationHostError("INVALID_RENDER_ID", 0, "Enter the exact render ID.");
+      }
+      return call("GET", `/dev/v1/animations/renders/${renderId}`, undefined, false);
+    },
     readArtifactContent: createDevArtifactContentClient(options),
   };
 }

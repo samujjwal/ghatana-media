@@ -42,9 +42,52 @@ class MediaDevStoryboardFaultIT {
 
     private static final String BASE = "/dev/v1/storyboards";
 
-    private static Map<String, Object> assets(String a, Media media, String b, long ms) throws Exception {
-        return board(List.of(scene("one", "One", null, shot("x1", ms, asset(a, media.videoA(), 0)),
-                shot("x2", ms, asset(b, media.videoB(), 0)))), null);
+    private static Map<String, Object> assets(Host host, String a, String b, long ms) throws Exception {
+        return board(List.of(scene("one", "One", null, shot("x1", ms, asset(host, a, 0)),
+                shot("x2", ms, asset(host, b, 0)))), null);
+    }
+
+    @Test
+    void refusesNarrationSubstitutionInTheGeneratedTimelineAndPreservesTheOriginalReceipt() throws Exception {
+        try (Host host = Host.start(POSTGRES, LOCALSTACK, MediaDevStoryboardJourneyIT.withEnv(Map.of()))) {
+            Media media = generate(host.work.resolve("gen"));
+            String video = host.upload("storyboard.mp4", "video/mp4", media.videoA());
+            byte[] narrationBytes = narration(host.work.resolve("gen"), 0.75);
+            String original = host.upload("original.wav", "audio/wav", narrationBytes);
+            byte[] alternateBytes = narration(host.work.resolve("gen"), 0.8);
+            String alternate = host.upload("alternate.wav", "audio/wav", alternateBytes);
+            host.attest(video, media.videoA());
+            host.attest(original, narrationBytes);
+            host.attest(alternate, alternateBytes);
+            Map<String, Object> spec = board(List.of(scene("scene-main", "Scene", ref(host, original),
+                    shot("scene-video", 1000, asset(host, video, 0)))), null);
+            host.ownerPost(BASE, create("narration-binding", spec), 201);
+            String path = BASE + "/narration-binding/renders";
+            JsonNode rendered = host.ownerPost(path, render("original-render", 1), 201);
+            JsonNode lineage = rendered.path("lineage");
+            assertThat(lineage.path("annotations").path("narration").get(0).path("artifactId").asString())
+                    .isEqualTo(original);
+
+            edit(host, lineage.path("projectId").asString(), lineage.path("revisionId").asString(), List.of(
+                    Map.of("type", "putClip", "clip", Map.of(
+                            "clipId", "nar-scene-main", "sceneId", "scene-main", "trackId", "n-scene-main",
+                            "source", ref(host, alternate),
+                            "sourceIn", Map.of("ticks", "0", "rateNumerator", "48000",
+                                    "rateDenominator", "1", "clock", "SOURCE_PRESENTATION"),
+                            "sourceOut", Map.of("ticks", "36000", "rateNumerator", "48000",
+                                    "rateDenominator", "1", "clock", "SOURCE_PRESENTATION"),
+                            "storyStart", time(0, "STORY"),
+                            "storyDuration", Map.of("ticks", "36000", "rateNumerator", "48000",
+                                    "rateDenominator", "1", "clock", "STORY")))));
+
+            HttpResponse<String> refused = host.owner("POST", path, render("fresh-render", 1));
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(409);
+            assertThat(code(refused)).isEqualTo("STORYBOARD_PLACEMENT_CONFLICT");
+            JsonNode replay = host.ownerPost(path, render("original-render", 1), 200);
+            assertThat(replay.path("renderId").asString()).isEqualTo(rendered.path("renderId").asString());
+            assertThat(storyboardRenderRows(host, "narration-binding", 1)).isEqualTo(1);
+            host.passed = true;
+        }
     }
 
     @Test
@@ -63,7 +106,7 @@ class MediaDevStoryboardFaultIT {
                     "foreign.mp4", "video/mp4", mutated(media.videoA(), 2));
 
             // ---- invalid storyboards: typed 422 with the JSON path ----
-            Map<String, Object> good = assets(a, media, b, 1000);
+            Map<String, Object> good = assets(host, a, b, 1000);
             HttpResponse<String> created = host.owner("POST", BASE, create("f1", good));
             assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
             String[][] invalids = {
@@ -72,7 +115,7 @@ class MediaDevStoryboardFaultIT {
                     {"short brief title", "$.brief.title"}, {"not frame aligned", "$.scenes[0].shots[0].durationMs"},
                     {"bad version", "$.scenes[0].shots[0].source.artifactVersionId"}, {"bad animation colour", null}};
             for (String[] invalid : invalids) {
-                Map<String, Object> board = assets(a, media, b, 1000);
+                Map<String, Object> board = assets(host, a, b, 1000);
                 @SuppressWarnings("unchecked") List<Map<String, Object>> scenes = (List<Map<String, Object>>) board.get("scenes");
                 @SuppressWarnings("unchecked") List<Map<String, Object>> shots = (List<Map<String, Object>>) scenes.get(0).get("shots");
                 switch (invalid[0]) {
@@ -82,7 +125,7 @@ class MediaDevStoryboardFaultIT {
                     case "unknown field" -> scenes.get(0).put("extra", true);
                     case "short brief title" -> board.put("brief", Map.of("title", "", "text", "x"));
                     case "not frame aligned" -> shots.get(0).put("durationMs", 1001);
-                    case "bad version" -> ((Map<String, Object>) shots.get(0).get("source")).put("artifactVersionId", "v1");
+                    case "bad version" -> ((Map<String, Object>) shots.get(0).get("source")).put("artifactVersionId", "sha256:" + "a".repeat(64));
                     default -> shots.set(0, shot("bad", 1000, animation("red", false)));
                 }
                 HttpResponse<String> refused = host.owner("POST", BASE + "/f1/versions", edit("bad-" + invalid[0].replace(' ', '-'), 1, board));
@@ -95,7 +138,7 @@ class MediaDevStoryboardFaultIT {
             assertThat(host.ownerGet(BASE + "/f1/versions", 200).path("versions")).as("no refusal wrote a version").hasSize(1);
 
             // ---- ledger: same requestId different body is 409, same id under a new request is 409 STORYBOARD_EXISTS ----
-            HttpResponse<String> reuse = host.owner("POST", BASE, create("f1", assets(a, media, b, 1040)));
+            HttpResponse<String> reuse = host.owner("POST", BASE, create("f1", assets(host, a, b, 1040)));
             assertThat(reuse.statusCode()).as(reuse.body()).isEqualTo(409);
             assertThat(code(reuse)).isEqualTo("REQUEST_ID_REUSED");
             Map<String, Object> again = create("f1-other-request", good);
@@ -110,7 +153,7 @@ class MediaDevStoryboardFaultIT {
             for (int i = 0; i < 2; i++) {
                 int n = i;
                 race.add(CompletableFuture.supplyAsync(() -> {
-                    try { return host.owner("POST", BASE + "/f1/versions", edit("race-" + n, 1, assets(a, media, b, n == 0 ? 1000 : 1040))); }
+                    try { return host.owner("POST", BASE + "/f1/versions", edit("race-" + n, 1, assets(host, a, b, n == 0 ? 1000 : 1040))); }
                     catch (Exception failure) { throw new IllegalStateException(failure); }
                 }));
             }
@@ -122,11 +165,11 @@ class MediaDevStoryboardFaultIT {
 
             // ---- readiness is typed per shot ----
             Map<String, Object> mixed = board(List.of(
-                    scene("one", "One", null, shot("png", 1000, asset(png, media.graphic(), 0)),
-                            shot("short", 1000, asset(a, media.videoA(), 3480)), shot("none", 1000, asset(unattested, mutated(media.videoB()), 0)),
-                            shot("gone", 1000, asset("no-such-artifact", media.videoA(), 0)),
-                            shot("theirs", 1000, asset(foreign, mutated(media.videoA(), 2), 0)), shot("ph", 1000, placeholder("later"))),
-                    scene("two", "Two", ref(a, media.videoA()), shot("fine", 1000, asset(b, media.videoB(), 0)))), ref(a, media.videoA()));
+                    scene("one", "One", null, shot("png", 1000, asset(host, png, 0)),
+                            shot("short", 1000, asset(host, a, 3480)), shot("none", 1000, asset(host, unattested, 0)),
+                            shot("gone", 1000, asset("no-such-artifact", "av1_missing_fixture", 0)),
+                            shot("theirs", 1000, asset(foreign, version(host, host.other, foreign), 0)), shot("ph", 1000, placeholder("later"))),
+                    scene("two", "Two", ref(host, a), shot("fine", 1000, asset(host, b, 0)))), ref(host, a));
             JsonNode v3 = host.ownerPost(BASE + "/f1/versions", edit("mixed", 2, mixed), 201);
             assertThat(v3.path("versionNumber").asInt()).isEqualTo(3);
             JsonNode readiness = host.ownerGet(BASE + "/f1/readiness", 200);
@@ -147,7 +190,7 @@ class MediaDevStoryboardFaultIT {
             assertThat(storyboardRenderRows(host, "f1", 3)).isZero();
 
             // ---- a stored-asset storyboard needs no authored-content statement and renders exactly ----
-            JsonNode v4 = host.ownerPost(BASE + "/f1/versions", edit("assets-only", 3, assets(a, media, b, 1000)), 201);
+            JsonNode v4 = host.ownerPost(BASE + "/f1/versions", edit("assets-only", 3, assets(host, a, b, 1000)), 201);
             assertThat(host.ownerGet(BASE + "/f1/readiness", 200).path("renderable").asBoolean()).isTrue();
             HttpResponse<String> rendered = host.owner("POST", BASE + "/f1/renders", render("rr-4", 4));
             assertThat(rendered.statusCode()).as(rendered.body()).isEqualTo(201);
@@ -200,7 +243,7 @@ class MediaDevStoryboardFaultIT {
             String b = host.upload("b.mp4", "video/mp4", media.videoB());
             host.attest(a, media.videoA());
             host.attest(b, media.videoB());
-            assertThat(host.owner("POST", BASE, create("n1", assets(a, media, b, 1000))).statusCode()).isEqualTo(201);
+            assertThat(host.owner("POST", BASE, create("n1", assets(host, a, b, 1000))).statusCode()).isEqualTo(201);
             JsonNode capabilities = host.ownerGet(BASE + "/capabilities", 200);
             assertThat(capabilities.path("renderer").path("compositeAvailable").asBoolean()).isFalse();
             assertThat(capabilities.path("renderer").path("animationAvailable").asBoolean()).isFalse();
@@ -222,15 +265,27 @@ class MediaDevStoryboardFaultIT {
             Media media = generate(host.work.resolve("gen"));
             String a = host.upload("a.mp4", "video/mp4", media.videoA());
             host.attest(a, media.videoA());
-            String longNarration = host.upload("long.wav", "audio/wav", media.narration());
-            host.attest(longNarration, media.narration());
-            Map<String, Object> board = board(List.of(scene("one", "One", ref(longNarration, media.narration()),
-                    shot("x1", 2000, asset(a, media.videoA(), 0)))), null);
+            byte[] overlong = narration(host.work.resolve("gen"), 2.0005);
+            String longNarration = host.upload("long.wav", "audio/wav", overlong);
+            host.attest(longNarration, overlong);
+            Map<String, Object> board = board(List.of(scene("one", "One", ref(host, longNarration),
+                    shot("x1", 2000, asset(host, a, 0)))), null);
             assertThat(host.owner("POST", BASE, create("m1", board)).statusCode()).isEqualTo(201);
             JsonNode readiness = host.ownerGet(BASE + "/m1/readiness", 200);
             assertThat(blockerCodes(readiness.path("blockers"))).containsExactly("NARRATION_LONGER_THAN_SCENE@one");
-            assertThat(readiness.path("blockers").get(0).path("details").path("narrationMs").asLong()).isGreaterThanOrEqualTo(3999);
+            assertThat(readiness.path("blockers").get(0).path("details").path("narrationMs").asDouble()).isEqualTo(2000.5);
             assertThat(readiness.path("blockers").get(0).path("details").path("sceneMs").asLong()).isEqualTo(2000);
+
+            byte[] withinScene = narration(host.work.resolve("gen"), 1.9995);
+            String exactNarration = host.upload("sample-aligned.wav", "audio/wav", withinScene);
+            host.attest(exactNarration, withinScene);
+            Map<String, Object> exact = board(List.of(scene("one", "One", ref(host, exactNarration),
+                    shot("x1", 2000, asset(host, a, 0)))), null);
+            assertThat(host.owner("POST", BASE, create("m2", exact)).statusCode()).isEqualTo(201);
+            assertThat(host.ownerGet(BASE + "/m2/readiness", 200).path("renderable").asBoolean()).isTrue();
+            JsonNode rendered = host.ownerPost(BASE + "/m2/renders", render("m2-r", 1), 201);
+            assertThat(rendered.path("lineage").path("annotations").path("narration").path(0).path("durationSamples").asLong())
+                    .isEqualTo(95_976);
 
             host.environment.put("MEDIA_DEV_COMPOSITE_MAX_SECONDS", "1");
             host.restart();

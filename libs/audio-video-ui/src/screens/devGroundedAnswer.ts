@@ -124,7 +124,7 @@ function parseEvidence(raw: unknown): GroundedEvidence {
  * Parses the host's grounded-answer view (POST 200/201 and GET 200 share it). Claims whose cited ids are not all in
  * the response's evidence set are moved to {@link GroundedAnswerView.notGrounded} (by "client").
  */
-export function parseGroundedAnswerView(body: unknown, expected: { readonly outputId?: string } = {}): GroundedAnswerView {
+export function parseGroundedAnswerView(body: unknown, expected: { readonly outputId?: string; readonly request?: DevGroundedAskRequest } = {}): GroundedAnswerView {
   const root = record(body, "response");
   if (root.scope !== "DEV_ONLY") bad("response is not DEV_ONLY.");
   if (root.schema !== "media.dev.grounded-answer.v1") bad("response schema is not recognised.");
@@ -135,15 +135,29 @@ export function parseGroundedAnswerView(body: unknown, expected: { readonly outp
   if (doc.schema !== "media.dev.grounded-answer.v1") bad("document schema is not recognised.");
   const source = record(doc.source, "source");
   const artifactId = text(art.artifactId, "artifact id", 128);
+  if (artifactId !== outputId || art.contentType !== "application/json") bad("the registered answer artifact does not match its output.");
   const artifactVersionId = versionId(art.artifactVersionId, "artifact version ID");
   const artifactSha256 = sha256(art.sha256, "artifact SHA-256");
   const sourceArtifactId = text(source.artifactId, "source id", 128);
   const sourceVersionId = versionId(source.artifactVersionId, "source artifact version ID");
   const sourceSha256 = sha256(source.sha256, "source SHA-256");
+  const requestId = text(doc.requestId, "request id", 128);
+  const question = text(doc.question, "question", 400);
+  const request = expected.request;
+  if (request && (request.requestId !== requestId || request.question !== question
+    || request.artifactId !== sourceArtifactId || request.artifactVersionId !== sourceVersionId)) {
+    bad("the answer does not match the requested source, question, and request ID.");
+  }
   const clock = record(doc.sourceClock, "source clock");
   const evidence = list(doc.evidence, "evidence").map(parseEvidence);
   const ids = new Set<string>();
   for (const item of evidence) { if (ids.has(item.evidenceId)) bad("duplicate evidence id."); ids.add(item.evidenceId); }
+  const offered = new Set<string>();
+  for (const raw of list(doc.evidenceOffered, "offered evidence")) {
+    const id = text(raw, "offered evidence id", 80);
+    if (!ids.has(id) || offered.has(id)) bad("offered evidence must name each included item once.");
+    offered.add(id);
+  }
   const answer = record(doc.answer, "answer");
   const status = text(answer.status, "answer status", 40) as GroundedAnswerStatus;
   if (!STATUSES.includes(status)) bad("answer status is not recognised.");
@@ -152,10 +166,13 @@ export function parseGroundedAnswerView(body: unknown, expected: { readonly outp
   for (const raw of list(answer.claims, "claims", 32)) {
     const c = record(raw, "claim");
     const evidenceIds = list(c.evidenceIds, "claim citations", 64).map((id) => text(id, "citation", 80));
-    const missing = evidenceIds.filter((id) => !ids.has(id));
-    if (evidenceIds.length === 0 || missing.length > 0) {
-      notGrounded.push({ text: text(c.text, "claim text"), evidenceIds, by: "client",
-        flags: evidenceIds.length === 0 ? ["UNCITED"] : missing.map((id) => `CITED_ID_NOT_IN_EVIDENCE:${id.slice(0, 40)}`) });
+    const flags = evidenceIds.length === 0 ? ["UNCITED"] : evidenceIds.flatMap((id) => {
+      if (!ids.has(id)) return [`CITED_ID_NOT_IN_EVIDENCE:${id.slice(0, 40)}`];
+      if (!offered.has(id)) return [`CITED_ID_NOT_OFFERED:${id.slice(0, 40)}`];
+      return [];
+    });
+    if (flags.length > 0) {
+      notGrounded.push({ text: text(c.text, "claim text"), evidenceIds, by: "client", flags });
     } else {
       claims.push({ claimId: text(c.claimId, "claim id", 40), text: text(c.text, "claim text"), evidenceIds });
     }
@@ -179,10 +196,12 @@ export function parseGroundedAnswerView(body: unknown, expected: { readonly outp
     outputId, replayed: root.replayed === true,
     artifact: { artifactId, artifactVersionId, sha256: artifactSha256,
       contentType: text(art.contentType, "artifact type", 100), sizeBytes: typeof art.sizeBytes === "number" ? art.sizeBytes : null },
-    requestId: text(doc.requestId, "request id", 128), question: text(doc.question, "question", 400),
+    requestId, question,
     source: { artifactId: sourceArtifactId, artifactVersionId: sourceVersionId, sha256: sourceSha256, contentType: text(source.contentType, "source type", 100) },
     clock: { clockId: text(clock.clockId, "clock id", 200), containerStartMicros: startMicros, containerDurationMicros: durationMicros },
-    children, evidenceCompleteness: completeness as "COMPLETE" | "PARTIAL", evidence, status, claims, notGrounded,
+    children, evidenceCompleteness: completeness as "COMPLETE" | "PARTIAL", evidence,
+    status: notGrounded.some(claim => claim.by === "client") ? (claims.length === 0 ? "UNGROUNDED" : "PARTIALLY_GROUNDED") : status,
+    claims, notGrounded,
   };
 }
 

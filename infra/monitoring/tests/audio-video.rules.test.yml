@@ -541,9 +541,9 @@ tests:
         service: stt
       exp_annotations:
         summary: Media lifecycle outbox claim leases remain expired
-        description: 2 durable Media outbox claim lease(s) on stt have remained expired
-          for 10 minutes. Inspect the publisher and reconcile broker acknowledgement
-          before replaying any event; do not infer publication from a local claim.
+        description: 2 durable Media outbox claim lease(s) on stt have remained expired for 10 minutes.
+          Inspect the publisher and exact-readback state before any authorized retry;
+          do not infer publication from a local claim or blindly replay an unknown outcome.
   - eval_time: 20m
     alertname: MediaWorkflowOutboxMetricsUnavailable
     exp_alerts: []
@@ -742,10 +742,9 @@ tests:
         service: stt
       exp_annotations:
         summary: Media lifecycle publication outcomes are ambiguous
-        description: The lifecycle outbox on stt is recording ambiguous broker-acknowledgement
-          outcomes. Events may be safely claimed and fenced but publication finality
-          is unconfirmed — verify the event-plane broker and follow the outbox replay/DLQ
-          procedure in docs/OPERATIONS.md.
+        description: The lifecycle outbox on stt is recording ambiguous broker-acknowledgement outcomes.
+          Verify exact receipt readback and follow the quarantined unknown-outcome procedure in docs/OPERATIONS.md;
+          never blindly replay an ambiguous append.
 - name: policy-denial-service-label
   interval: 1m
   input_series:
@@ -811,9 +810,9 @@ tests:
         service: launcher
       exp_annotations:
         summary: Media lifecycle outbox claim leases remain expired
-        description: 1 durable Media outbox claim lease(s) on launcher have remained
-          expired for 10 minutes. Inspect the publisher and reconcile broker acknowledgement
-          before replaying any event; do not infer publication from a local claim.
+        description: 1 durable Media outbox claim lease(s) on launcher have remained expired for 10 minutes.
+          Inspect the publisher and exact-readback state before any authorized retry;
+          do not infer publication from a local claim or blindly replay an unknown outcome.
   - eval_time: 15m
     alertname: MediaUnknownFinalityBacklog
     exp_alerts: []
@@ -1185,4 +1184,42 @@ tests:
   alert_rule_test:
   - eval_time: 7m
     alertname: MediaCaptureFrameOutcomeUnknown
+    exp_alerts: []
+
+- name: one-workflow-target-cannot-supply-query-support-for-another
+  interval: 30s
+  input_series:
+  - series: media_workflow_aggregate_store_queries_supported{service="launcher",contract_version="v1",job="media",instance="ready"}
+    values: '1x31'
+  - series: media_workflow_outbox_aggregate_store_queries_supported{service="launcher",contract_version="v1",job="media",instance="ready"}
+    values: '1x31'
+  - series: media_workflow_outbox_unknown_store_queries_supported{service="launcher",contract_version="v1",job="media",instance="ready"}
+    values: '1x31'
+  - series: media_workflow_aggregate_store_queries_supported{service="launcher",contract_version="v1",job="media",instance="unsupported"}
+    values: '0x31'
+  - series: media_workflow_lease_overdue{service="launcher",contract_version="v1",job="media",instance="unsupported"}
+    values: '9x31'
+  - series: media_workflow_unknown_backlog{service="launcher",contract_version="v1",job="media",instance="unsupported"}
+    values: '99x31'
+  - series: media_workflow_queue_depth{service="launcher",contract_version="v1",job="media",instance="unsupported"}
+    values: '900x31'
+  - series: media_workflow_outbox_lease_overdue{service="launcher",contract_version="v1",job="media",instance="unknown"}
+    values: '19x31'
+  - series: media_workflow_outbox_unknown{service="launcher",contract_version="v1",job="unqualified",instance="ready"}
+    values: '19x31'
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: MediaJobLeaseStuck
+    exp_alerts: []
+  - eval_time: 15m
+    alertname: MediaOutboxClaimLeaseStuck
+    exp_alerts: []
+  - eval_time: 15m
+    alertname: MediaOutboxUnknownOutcomeBacklog
+    exp_alerts: []
+  - eval_time: 15m
+    alertname: MediaUnknownFinalityBacklog
+    exp_alerts: []
+  - eval_time: 15m
+    alertname: MediaQueueCapacityHigh
     exp_alerts: []

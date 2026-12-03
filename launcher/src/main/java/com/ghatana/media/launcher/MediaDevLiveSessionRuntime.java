@@ -606,7 +606,7 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
             if (!"ADMITTED".equals(session.lastVerdict)) {
                 if ("UNAVAILABLE".equals(session.lastVerdict)) {
                     throw new LiveException(503, "RIGHTS_AUTHORITY_UNAVAILABLE",
-                            "the consent authority could not be reached; the stream was not finalized and stays open", Map.of());
+                            "the consent authority could not be reached; no output was newly registered", stateDetail(session));
                 }
                 throw terminalError(session);
             }
@@ -731,8 +731,9 @@ final class MediaDevLiveSessionRuntime implements AutoCloseable {
         observeRights(session, last);
         if (!"ADMITTED".equals(session.lastVerdict)) {
             if ("UNAVAILABLE".equals(session.lastVerdict)) {
-                session.state = State.OPEN; // nothing was registered; the stream stays open and can end again
-                throw new LiveException(503, "RIGHTS_AUTHORITY_UNAVAILABLE", "consent could not be re-confirmed; nothing was registered", Map.of());
+                // The persisted EOS still owns the frame prefix, including across partial registration retries.
+                throw new LiveException(503, "RIGHTS_AUTHORITY_UNAVAILABLE",
+                        "consent could not be re-confirmed; repeat the same end-of-stream request", stateDetail(session));
             }
             throw terminalError(session);
         }

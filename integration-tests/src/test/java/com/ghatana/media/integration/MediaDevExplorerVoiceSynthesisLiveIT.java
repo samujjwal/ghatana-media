@@ -150,6 +150,7 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
             String secondClipId = "voice-" + clips.get(1).path("requestId").asString();
             byte[] png = solidPng(0xff2060c0);
             String pngId = upload(port, tenant, principal, token, "j04-ui-still", "still.png", "image/png", png);
+            String pngVersion = storedArtifact(POSTGRES, tenant, principal, pngId).versionId();
             long ticks = ticksFor(clips.get(0).path("durationMillis").asLong());
             String revisionId = post(port, tenant, token, "/dev/v1/projects/" + projectId + "/timelines/timeline-main/edits", Map.of(
                     "requestId", "j04-ui-timeline-edit-" + run,
@@ -157,7 +158,7 @@ class MediaDevExplorerVoiceSynthesisLiveIT {
                             Map.of("type", "removeClip", "clipId", secondClipId),
                             Map.of("type", "addTrack", "trackId", "video-main", "sceneId", "scene-voice", "trackKind", "VIDEO", "order", 1),
                             Map.of("type", "putClip", "clip", Map.of("clipId", "clip-still", "sceneId", "scene-voice", "trackId", "video-main",
-                                    "source", Map.of("artifactId", pngId, "artifactVersionId", "sha256:" + sha256(png)),
+                                    "source", Map.of("artifactId", pngId, "artifactVersionId", pngVersion),
                                     "sourceIn", time(0, "SOURCE_PRESENTATION"), "sourceOut", time(1, "SOURCE_PRESENTATION"),
                                     "storyStart", time(0, "STORY"), "storyDuration", time(ticks, "STORY"))))), 201)
                     .path("revision").path("revisionId").asString();

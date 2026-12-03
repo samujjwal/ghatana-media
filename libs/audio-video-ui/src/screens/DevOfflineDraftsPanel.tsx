@@ -245,8 +245,7 @@ export function DevOfflineDraftsPanel(props: DevOfflineDraftsPanelProps): React.
                   : reviewed.theirs && reviewed.theirs.changes.length === 0 ? <p>The head moved without visible timeline changes.</p>
                     : <ul>{reviewed.theirs?.changes.map((change) => <li key={change}>{change}</li>)}</ul>}
               </div>
-              {(reviewed.draft.state === "PENDING" || reviewed.draft.state === "CONFLICT"
-                || (reviewed.draft.state === "OUTCOME_UNKNOWN" && reviewed.reconciliation === "NOT_APPLIED_STALE")) && <div>
+              {(reviewed.draft.state === "PENDING" || reviewed.draft.state === "CONFLICT") && <div>
                 <button type="button" disabled={busy}
                   onClick={() => void act(async () => { await controller!.rebase(reviewed); }, "Kept mine: the edit was rebased onto the current head with a new requestId and a new compare-and-set base. It was not sent; review and replay it to send.")
                     .then(() => setReviews((c) => { const { [draft.editId]: _g, ...r } = c; return r; }))}>Keep mine (rebase onto current head)</button>
@@ -258,14 +257,13 @@ export function DevOfflineDraftsPanel(props: DevOfflineDraftsPanelProps): React.
             {!reviewed.stale && reviewed.draft.state === "PENDING" && <button type="button" onClick={() => void confirm(draft)} disabled={busy}>Confirm replay</button>}
             {reviewed.draft.state === "OUTCOME_UNKNOWN" && <p data-testid="offline-reconciliation">{
               reviewed.reconciliation === "NOT_APPLIED_CONFIRMED" ? "The head still equals the base, so the earlier request did not commit."
-                : reviewed.reconciliation === "APPLIED_CONFIRMED" ? `The head history shows revision ${reviewed.appliedRevisionId}, a child of the base, already holds this draft's edits. It will not be sent again.`
-                : reviewed.reconciliation === "NOT_APPLIED_STALE" ? "The base revision's only child does not contain this draft's edits, so it was not applied."
-                : "The head moved and the history cannot prove whether the earlier request committed. It cannot be re-sent safely."}</p>}
+                : reviewed.reconciliation === "APPLIED_CONFIRMED" ? `The host receipt confirms the original request in revision ${reviewed.appliedRevisionId}.`
+                : reviewed.reconciliation === "IDEMPOTENCY_CONFLICT" ? "The host has bound this request ID to a different edit. Your original draft is still on this device."
+                : "The head moved. Keep this draft until the host can confirm the original request outcome."}</p>}
             {reviewed.reconciliation === "NOT_APPLIED_CONFIRMED" && <button type="button" disabled={busy}
               onClick={() => void act(() => controller!.rearmUnknown(reviewed), "Draft re-armed with the same requestId. Review again to replay.").then(() => setReviews((c) => { const { [draft.editId]: _g, ...r } = c; return r; }))}>Retry same requestId</button>}
             {reviewed.reconciliation === "APPLIED_CONFIRMED" && <button type="button" disabled={busy}
-              onClick={() => void act(async () => { await controller!.acknowledgeApplied(reviewed); }, `Confirmed already applied in revision ${reviewed.appliedRevisionId}; the local draft was removed and nothing was sent again.`)
-                .then(() => setReviews((c) => { const { [draft.editId]: _g, ...r } = c; return r; }))}>Confirm already applied and remove local draft</button>}
+              onClick={() => void act(() => controller!.acknowledgeApplied(reviewed), "Removed the local draft after verifying the host receipt.").then(() => setReviews((c) => { const { [draft.editId]: _g, ...r } = c; return r; }))}>Confirm receipt and remove local draft</button>}
             <button type="button" onClick={() => setReviews((c) => { const { [draft.editId]: _g, ...r } = c; return r; })} disabled={busy}>Close review</button>
           </div>}
           <button type="button" disabled={busy} onClick={() => void act(async () => { await controller!.discard(draft.editId); }, "Draft discarded from this browser.")}>Discard draft</button>

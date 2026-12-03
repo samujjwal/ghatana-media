@@ -49,13 +49,17 @@ class MediaDevCaptionCorrectionHttpTest {
             + "2\n00:02.000 --> 00:04.500\nask not what your country can do for you\n\n";
 
     private final AtomicReference<Verdict> verdict = new AtomicReference<>(Verdict.ADMITTED);
+    private final AtomicReference<MediaArtifact> sourceAudio = new AtomicReference<>();
     private final java.util.concurrent.atomic.AtomicInteger resolutions = new java.util.concurrent.atomic.AtomicInteger();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
         @Override public String resolverId() { return "test-resolver"; }
         @Override public boolean ready() { return true; }
         @Override public Resolution resolve(ResolutionRequest request) {
             resolutions.incrementAndGet();
-            assertThat(request.artifactId()).isEqualTo("source-audio-1");
+            MediaArtifact source = sourceAudio.get();
+            assertThat(request.artifactId()).isEqualTo(source.artifactId());
+            assertThat(request.artifactVersion()).isEqualTo(source.versionId());
+            assertThat(request.contentSha256()).isEqualTo(source.sha256());
             return switch (verdict.get()) {
                 case ADMITTED -> new Resolution(Verdict.ADMITTED, Set.of(), List.of("att-1"), resolverId());
                 case REVOKED -> new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), resolverId());
@@ -74,7 +78,7 @@ class MediaDevCaptionCorrectionHttpTest {
             MediaArtifact machine = machineCaption(runtime, MACHINE_VTT);
 
             HttpResponse<String> created = correct(base, OWNER, "corr-1", machine.artifactId(),
-                    machine.version().value(), cues(0, 2000, "And so, my fellow Americans,", 2000, 4500,
+                    machine.versionId(), cues(0, 2000, "And so, my fellow Americans,", 2000, 4500,
                             "ask not what your country can do for you."));
             assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
             Map<String, Object> body = read(created.body());
@@ -84,17 +88,23 @@ class MediaDevCaptionCorrectionHttpTest {
                     .containsEntry("replayed", false).containsEntry("scope", "DEV_ONLY");
             Map<String, Object> lineage = object(body.get("lineage"));
             assertThat(object(lineage.get("parent"))).containsEntry("artifactId", machine.artifactId())
-                    .containsEntry("artifactVersionId", machine.version().value())
+                    .containsEntry("artifactVersionId", machine.versionId())
                     .containsEntry("sha256", machine.sha256());
             assertThat(object(lineage.get("machineVersion"))).containsEntry("artifactId", machine.artifactId());
             assertThat(lineage).containsEntry("correctedByPrincipalId", OWNER).containsEntry("correctionNumber", 1);
-            assertThat(object(lineage.get("source"))).containsEntry("artifactId", "source-audio-1");
+            assertThat(object(lineage.get("source")))
+                    .containsEntry("artifactId", sourceAudio.get().artifactId())
+                    .containsEntry("artifactVersionId", sourceAudio.get().versionId());
             assertThat(object(lineage.get("edit"))).containsEntry("textChanged", 2).containsEntry("timingChanged", 0);
             assertThat(object(body.get("review"))).containsEntry("acceptedByAssignedReviewer", false)
                     .containsEntry("establishesApproval", false);
 
             // The base machine version is untouched, byte for byte.
             assertThat(new String(content(runtime, machine.artifactId()), StandardCharsets.UTF_8)).isEqualTo(MACHINE_VTT);
+            // The registered artifact contains the exact accepted cue text and timings.
+            assertThat(MediaDevWebVtt.parse(content(runtime, correctedId))).containsExactly(
+                    new MediaDevWebVtt.Cue(0, 2000, "And so, my fellow Americans,"),
+                    new MediaDevWebVtt.Cue(2000, 4500, "ask not what your country can do for you."));
             // Reopen returns the corrected cues and lineage.
             Map<String, Object> reopened = read(send(base, "GET", "/dev/v1/captions/" + correctedId, null, OWNER,
                     PERMISSIONS).body());
@@ -103,18 +113,18 @@ class MediaDevCaptionCorrectionHttpTest {
 
             // Same requestId and cues replays the same artifact.
             HttpResponse<String> replay = correct(base, OWNER, "corr-1", machine.artifactId(),
-                    machine.version().value(), cues(0, 2000, "And so, my fellow Americans,", 2000, 4500,
+                    machine.versionId(), cues(0, 2000, "And so, my fellow Americans,", 2000, 4500,
                             "ask not what your country can do for you."));
             assertThat(replay.statusCode()).as(replay.body()).isEqualTo(200);
             assertThat(read(replay.body())).containsEntry("captionId", correctedId).containsEntry("replayed", true);
 
             // A second corrector of the same parent version cannot fork or overwrite: conflict.
-            HttpResponse<String> fork = correct(base, OWNER, "corr-2", machine.artifactId(), machine.version().value(),
+            HttpResponse<String> fork = correct(base, OWNER, "corr-2", machine.artifactId(), machine.versionId(),
                     cues(0, 2000, "Different text", 2000, 4500, "ask not."));
             assertThat(fork.statusCode()).as(fork.body()).isEqualTo(409);
             assertThat(fork.body()).contains("CAPTION_VERSION_CONFLICT");
             // The same requestId with different cues is also refused, never a second version.
-            HttpResponse<String> reuse = correct(base, OWNER, "corr-1", machine.artifactId(), machine.version().value(),
+            HttpResponse<String> reuse = correct(base, OWNER, "corr-1", machine.artifactId(), machine.versionId(),
                     cues(0, 2000, "Other", 2000, 4500, "words."));
             assertThat(reuse.statusCode()).as(reuse.body()).isEqualTo(409);
 
@@ -122,11 +132,11 @@ class MediaDevCaptionCorrectionHttpTest {
             HttpResponse<String> stale = correct(base, OWNER, "corr-3", machine.artifactId(),
                     "sha256:" + "0".repeat(64), cues(0, 2000, "x", 2000, 4500, "y"));
             assertThat(stale.statusCode()).as(stale.body()).isEqualTo(409);
-            assertThat(stale.body()).contains("CAPTION_VERSION_CONFLICT").contains(machine.version().value());
+            assertThat(stale.body()).contains("CAPTION_VERSION_CONFLICT").contains(machine.versionId());
 
             // The chain continues from the corrected version (correction number 2, same machine root).
             MediaArtifact corrected = runtime.artifact(TENANT, OWNER, correctedId).orElseThrow();
-            HttpResponse<String> second = correct(base, OWNER, "corr-4", correctedId, corrected.version().value(),
+            HttpResponse<String> second = correct(base, OWNER, "corr-4", correctedId, corrected.versionId(),
                     cues(0, 2000, "And so, my fellow Americans,", 2000, 4800, "ask not what your country can do for you."));
             assertThat(second.statusCode()).as(second.body()).isEqualTo(201);
             Map<String, Object> secondLineage = object(read(second.body()).get("lineage"));
@@ -148,7 +158,7 @@ class MediaDevCaptionCorrectionHttpTest {
         try {
             String base = base(server);
             MediaArtifact machine = machineCaption(runtime, MACHINE_VTT);
-            String v = machine.version().value();
+            String v = machine.versionId();
 
             // Not the owner: refused as if absent; the machine text is not disclosed.
             HttpResponse<String> foreign = correct(base, OTHER, "f-1", machine.artifactId(), v,
@@ -192,7 +202,7 @@ class MediaDevCaptionCorrectionHttpTest {
                     List.of()), OWNER, PERMISSIONS), 422, "CAPTION_DRAFT_EMPTY");
             // A non-caption artifact is not a correction base.
             MediaArtifact png = upload(runtime, "x.txt", "text/plain", "hello".getBytes(StandardCharsets.UTF_8), Map.of());
-            assertCode(correct(base, OWNER, "c-6", png.artifactId(), png.version().value(),
+            assertCode(correct(base, OWNER, "c-6", png.artifactId(), png.versionId(),
                     cues(0, 2000, "a", 2000, 4500, "b")), 422, "CAPTION_BASE_NOT_SUPPORTED");
 
             // After all refusals the machine version still has no child: a valid correction now succeeds once.
@@ -239,15 +249,20 @@ class MediaDevCaptionCorrectionHttpTest {
         return server;
     }
 
-    private static MediaArtifact machineCaption(MediaRuntime runtime, String vtt) throws Exception {
+    private MediaArtifact machineCaption(MediaRuntime runtime, String vtt) throws Exception {
+        // One silent 16-bit PCM sample at 8 kHz is sufficient for this exact source-identity fixture.
+        byte[] pcm = HexFormat.of().parseHex(
+                "524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000");
+        MediaArtifact source = upload(runtime, "captions-source.wav", "audio/wav", pcm, Map.of());
+        sourceAudio.set(source);
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("speechSchema", MediaDevSpeechRuntime.SCHEMA);
         metadata.put("scope", "DEV_ONLY");
         metadata.put("kind", MediaDevSpeechRuntime.KIND_CAPTIONS);
         metadata.put("requestId", "stt-fixture");
         metadata.put("language", "en");
-        metadata.put("source", Map.of("artifactId", "source-audio-1", "artifactVersionId", "sha256:" + "a".repeat(64),
-                "sha256", "a".repeat(64), "contentType", "audio/wav"));
+        metadata.put("source", Map.of("artifactId", source.artifactId(), "artifactVersionId", source.versionId(),
+                "sha256", source.sha256(), "contentType", source.contentType()));
         metadata.put("rightsDecision", "rights-attestation:att-1");
         metadata.put("cueCount", 2);
         return upload(runtime, "captions.vtt", "text/vtt", vtt.getBytes(StandardCharsets.UTF_8), metadata);

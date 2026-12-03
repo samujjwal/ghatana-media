@@ -103,6 +103,7 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 const timestamp = '2026-10-08T12:00:00.000Z';
 const mode = process.env.CLI_ROUTE_FIXTURE_MODE;
 let session;
+let jobReadIndex = 0;
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input));
   const headers = new Headers(init.headers);
@@ -180,7 +181,17 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (url.pathname === '/api/v1/jobs/job-a' && request.method === 'GET') {
     record();
-    return json(JSON.parse(process.env.CLI_ROUTE_FIXTURE_JOB));
+    const value = JSON.parse(process.env.CLI_ROUTE_FIXTURE_JOB);
+    const current = Array.isArray(value) ? value[Math.min(jobReadIndex++, value.length - 1)] : value;
+    if (mode === 'job-finality-slow' && jobReadIndex > 1) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(json(current)), 3000);
+        const abort = () => { clearTimeout(timer); reject(init.signal.reason); };
+        if (init.signal.aborted) abort();
+        else init.signal.addEventListener('abort', abort, { once: true });
+      });
+    }
+    return json(current);
   }
   if (url.pathname === '/dev/v1/jobs/job-a/cancel' && request.method === 'POST') {
     const body = JSON.parse(String(init.body));
@@ -1512,6 +1523,69 @@ describe('ghatanamedia-api-dev local-development executable', () => {
       const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
       expect(requests.map((request: { method: string; path: string }) => `${request.method} ${request.path}`)).toEqual(expectedRequests);
       expect(requests.some((request: { method: string; path: string }) => request.path.endsWith('/complete'))).toBe(false);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['exact terminal progress', {}],
+    ['exact repeat before terminal progress', {}],
+    ['different request', { requestId: 'different-request' }],
+    ['different fingerprint', { requestFingerprint: `sha256:${'a'.repeat(64)}` }],
+    ['different artifact', { artifactId: 'different-artifact' }],
+    ['regressed version', { version: 1 }],
+    ['status change at the same version', { version: 2 }],
+    ['outcome change at the same version', { version: 2, status: 'RUNNING', completedAt: null, result: { altered: true } }],
+  ])('validates DEV_ONLY finality polling for %s', async (scenario, overrides) => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-job-finality-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const preload = await writeRouteFetchPreload(directory);
+    const running = {
+      ...canonicalJob(), status: 'RUNNING', completedAt: null, version: 2,
+    };
+    const completed = {
+      ...running, status: 'COMPLETED', completedAt: timestamp, version: 3, ...overrides,
+    };
+    const repeats = scenario === 'exact repeat before terminal progress';
+    try {
+      const observed = await invokeDev([...jobCommand(localDevEndpoint), '--await-finality-ms', '1000'], devOnlyToken,
+        routeFixtureEnvironment('job-get', requestLogPath, { job: repeats ? [running, running, completed] : [running, completed] }),
+        preload);
+      if (scenario === 'exact terminal progress' || repeats) {
+        expect(observed.status).toBe(0);
+        expect(observed.stderr).toBe('');
+        expect(JSON.parse(observed.stdout).job).toEqual(completed);
+      } else {
+        expect(observed.status).toBe(6);
+        expect(observed.stdout).toBe('');
+        expect(JSON.parse(observed.stderr)).toMatchObject({ code: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN' });
+      }
+      const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests.map((request: { method: string; path: string }) => `${request.method} ${request.path}`))
+        .toEqual(Array.from({ length: repeats ? 3 : 2 }, () => 'GET /api/v1/jobs/job-a'));
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds an in-progress finality GET and returns the last verified job identity', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-finality-deadline-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const preload = await writeRouteFetchPreload(directory);
+    const running = { ...canonicalJob(), status: 'RUNNING', completedAt: null, version: 2 };
+    const completed = { ...canonicalJob(), version: 3 };
+    try {
+      const observed = await invokeDev([...jobCommand(localDevEndpoint), '--await-finality-ms', '600'], devOnlyToken,
+        routeFixtureEnvironment('job-finality-slow', requestLogPath, { job: [running, completed] }), preload);
+      expect(observed.status).toBe(6);
+      expect(observed.stdout).toBe('');
+      expect(JSON.parse(observed.stderr)).toMatchObject({
+        code: 'JOB_NOT_FINAL', jobId: 'job-a', requestId: running.requestId, observedStatus: 'RUNNING', finality: 'UNKNOWN',
+      });
+      const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests.map(({ method, path }) => `${method} ${path}`))
+        .toEqual(['GET /api/v1/jobs/job-a', 'GET /api/v1/jobs/job-a']);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

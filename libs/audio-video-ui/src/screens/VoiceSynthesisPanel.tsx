@@ -1,6 +1,6 @@
 import React from "react";
 import {
-  describeVoiceFailure, languageLabel, parseVoiceCapabilities, parseVoiceSynthesisView, voicesForLocale,
+  describeVoiceFailure, DevVoiceHostError, languageLabel, parseVoiceCapabilities, parseVoiceSynthesisView, voicesForLocale,
   type DevVoiceSynthesisPort, type DevVoiceTimelinePlacement, type VoiceCapabilities, type VoiceFailure, type VoiceSynthesisView,
 } from "./devVoiceSynthesis";
 import { DevVerifiedContent } from "./DevVerifiedContent";
@@ -17,7 +17,7 @@ type CapabilitiesState =
   | { readonly phase: "failed"; readonly failure: VoiceFailure }
   | { readonly phase: "loaded"; readonly capabilities: VoiceCapabilities };
 type Attempt = { readonly fingerprint: string; readonly requestId: string };
-type Synthesis = { readonly view: VoiceSynthesisView; readonly via: "created" | "replayed"; readonly requestId: string };
+type Synthesis = { readonly view: VoiceSynthesisView; readonly via: "created" | "replayed" | "reopened"; readonly requestId: string };
 type Placement = { readonly phase: "idle" } | { readonly phase: "pending" }
   | { readonly phase: "placed"; readonly placement: DevVoiceTimelinePlacement } | { readonly phase: "failed"; readonly text: string };
 
@@ -42,7 +42,8 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
   const [selectedLocale, setSelectedLocale] = React.useState("");
   const [text, setText] = React.useState("");
   const [rate, setRate] = React.useState("1");
-  const [pending, setPending] = React.useState(false);
+  const [pending, setPending] = React.useState<"synthesize" | "read" | null>(null);
+  const [outputId, setOutputId] = React.useState("");
   const [failure, setFailure] = React.useState<VoiceFailure | null>(null);
   const [formErrors, setFormErrors] = React.useState<readonly string[]>([]);
   const [shown, setShown] = React.useState<Synthesis | null>(null);
@@ -88,7 +89,8 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     setSelectedVoice((current) => offered.includes(current) ? current
       : capabilities.defaultVoice && offered.includes(capabilities.defaultVoice) ? capabilities.defaultVoice : offered[0] ?? "");
   };
-  const disabled = locked || pending || !usable;
+  const disabled = locked || pending !== null || !usable;
+  const validOutputId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(outputId.trim());
 
   const synthesize = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
@@ -108,7 +110,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     const fingerprint = JSON.stringify([selectedVoice, selectedLocale, speakingRate, text]);
     if (!attempt.current || attempt.current.fingerprint !== fingerprint) attempt.current = { fingerprint, requestId: newRequestId() };
     const requestId = attempt.current.requestId;
-    setPending(true); setFailure(null); setPlacement({ phase: "idle" });
+    setPending("synthesize"); setFailure(null); setPlacement({ phase: "idle" });
     try {
       const response = await voice.synthesize({ requestId, text, voice: selectedVoice, locale: selectedLocale, speakingRate });
       const view = parseVoiceSynthesisView(response);
@@ -117,7 +119,26 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
     } catch (error) {
       if (alive.current) { setShown(null); setFailure(describeVoiceFailure(error)); }
     } finally {
-      if (alive.current) setPending(false);
+      if (alive.current) setPending(null);
+    }
+  };
+
+  const reopen = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (locked || pending || placement.phase === "pending" || !validOutputId || !voice.readOutput) return;
+    setPending("read"); setFailure(null); setShown(null); setPlacement({ phase: "idle" });
+    try {
+      const id = outputId.trim();
+      const view = parseVoiceSynthesisView(await voice.readOutput(id), id);
+      if (alive.current) setShown({ view, via: "reopened", requestId: view.requestId ?? id });
+    } catch (error) {
+      if (alive.current) setFailure({
+        code: error instanceof DevVoiceHostError ? error.code : "INVALID_RESPONSE",
+        tone: error instanceof DevVoiceHostError && error.status === 403 ? "denied" : "unavailable",
+        text: error instanceof DevVoiceHostError ? error.message : "The saved synthesis could not be read.",
+      });
+    } finally {
+      if (alive.current) setPending(null);
     }
   };
 
@@ -188,11 +209,18 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
           onChange={(event) => { setRate(event.currentTarget.value); setFormErrors([]); }} />
       </div>
       {formErrors.length > 0 && <ul role="alert" className="voice-errors">{formErrors.map((message) => <li key={message}>{message}</li>)}</ul>}
-      <p><button type="submit" disabled={disabled} aria-busy={pending}>{pending ? "Synthesizing…" : "Synthesize"}</button></p>
+      <p><button type="submit" disabled={disabled} aria-busy={pending === "synthesize"}>{pending === "synthesize" ? "Synthesizing…" : "Synthesize"}</button></p>
     </form>
 
+    {voice.readOutput && <form aria-label="Reopen a saved synthesis" onSubmit={(event) => void reopen(event)}>
+      <div className="voice-field"><label htmlFor="voice-output-id">Synthesis artifact ID</label>
+        <input id="voice-output-id" value={outputId} onChange={(event) => setOutputId(event.currentTarget.value)}
+          maxLength={128} autoComplete="off" disabled={locked || pending !== null} /></div>
+      <p><button type="submit" disabled={locked || pending !== null || placement.phase === "pending" || !validOutputId}>Reopen synthesis</button></p>
+    </form>}
+
     <p role="status" aria-live="polite" aria-atomic="true" data-synthesis-status>
-      {pending ? "Synthesizing with the local model. The result is shown only after the host registers it." : shown ? "Synthesis registered." : "Nothing synthesized yet."}
+      {pending === "read" ? "Reading the saved synthesis." : pending === "synthesize" ? "Synthesizing with the local model. The result is shown only after the host registers it." : shown?.via === "reopened" ? "Saved synthesis reopened." : shown ? "Synthesis registered." : "Nothing synthesized yet."}
     </p>
 
     {failure && <div role="alert" className="voice-failure" data-failure-code={failure.code} data-failure-tone={failure.tone}>
@@ -209,7 +237,7 @@ export function VoiceSynthesisPanel({ voice, locked = false, newRequestId = defa
         <dt>Sample rate</dt><dd>{shown.view.sampleRate} Hz, mono</dd>
         <dt>Artifact</dt><dd><code>{shown.view.artifact.artifactId}</code></dd>
         <dt>Version</dt><dd><code>{shown.view.artifact.artifactVersionId}</code></dd>
-        <dt>Outcome</dt><dd>{shown.via === "replayed" ? "Replayed: the same request identifier returned the existing clip." : "Created."}</dd>
+        <dt>Outcome</dt><dd>{shown.via === "reopened" ? "Reopened the stored clip." : shown.via === "replayed" ? "Replayed: the same request identifier returned the existing clip." : "Created."}</dd>
       </dl>
       {shown.view.note && <p>{shown.view.note}</p>}
       <DevVerifiedContent key={shown.view.artifact.artifactVersionId} reader={voice.readArtifactContent ? { readArtifactContent: voice.readArtifactContent } : undefined}

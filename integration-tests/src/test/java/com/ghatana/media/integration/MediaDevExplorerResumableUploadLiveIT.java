@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -127,6 +128,8 @@ class MediaDevExplorerResumableUploadLiveIT {
                 }
             }
             assertThat(killedAtBytes).as("the host was killed mid-upload; log=" + log).isPositive();
+            var retained = readRetainedPrefix(tenant, owner, v1);
+            assertThat(retained.bytes()).isGreaterThanOrEqualTo(killedAtBytes).isLessThan(v1.length);
             Thread.sleep(4_000);                           // a real outage the page must ride out
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
@@ -138,6 +141,7 @@ class MediaDevExplorerResumableUploadLiveIT {
             assertThat(browser.exitValue()).as("live browser script must pass; see " + log).isZero();
             System.out.println("J02_UI_BROWSER_EVENT killedAtBytes=" + killedAtBytes + " " + event);
             assertThat(event.path("event").asString()).isEqualTo("uploaded");
+            assertThat(event.path("uploadId").asString()).isEqualTo(retained.uploadId());
             assertThat(event.path("lostAtBytes").asLong()).isGreaterThanOrEqualTo(2 * CHUNK).isLessThan(v1.length);
 
             // ---- independent readback of what the browser produced ----
@@ -148,11 +152,16 @@ class MediaDevExplorerResumableUploadLiveIT {
             JsonNode second = lineage.path("versions").get(1);
             assertThat(first.path("sha256").asString()).isEqualTo(sha256(v1)).isEqualTo(event.path("sha1").asString());
             assertThat(second.path("sha256").asString()).isEqualTo(sha256(v2)).isEqualTo(event.path("sha2").asString());
-            assertThat(second.path("parentArtifactVersionId").asString()).isEqualTo("sha256:" + sha256(v1));
+            assertThat(second.path("parentArtifactVersionId").asString())
+                    .isEqualTo(first.path("artifactVersionId").asString());
             assertThat(first.path("processingAdmission").path("usableForProcessing").asBoolean()).isTrue();
             assertThat(second.path("processingAdmission").path("usableForProcessing").asBoolean()).isFalse();
             StoredArtifact stored1 = storedArtifact(POSTGRES, tenant, owner, first.path("artifactId").asString());
             StoredArtifact stored2 = storedArtifact(POSTGRES, tenant, owner, second.path("artifactId").asString());
+            assertThat(first.path("artifactVersionId").asString())
+                    .isEqualTo(stored1.versionId()).doesNotContain(stored1.sha256());
+            assertThat(second.path("artifactVersionId").asString())
+                    .isEqualTo(stored2.versionId()).isNotEqualTo(stored1.versionId());
             assertThat(s3Bytes(LOCALSTACK, bucket, stored1)).isEqualTo(v1);
             assertThat(s3Bytes(LOCALSTACK, bucket, stored2)).isEqualTo(v2);
             JsonNode independent = probe(v1, "mp4");
@@ -160,9 +169,16 @@ class MediaDevExplorerResumableUploadLiveIT {
                     .isCloseTo(independent.path("format").path("duration").asDouble(), org.assertj.core.data.Offset.offset(0.001));
             try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
                  var statement = connection.prepareStatement(
-                         "SELECT COUNT(*) FROM media_upload_sessions WHERE tenant_id=? AND status='COMPLETED'")) {
+                         "SELECT upload_id, artifact_id FROM media_upload_sessions WHERE tenant_id=? "
+                                 + "AND principal_id=? AND status='COMPLETED'")) {
                 statement.setString(1, tenant);
-                try (var rows = statement.executeQuery()) { rows.next(); assertThat(rows.getInt(1)).isEqualTo(2); }
+                statement.setString(2, owner);
+                var finished = new HashMap<String, String>();
+                try (var rows = statement.executeQuery()) {
+                    while (rows.next()) finished.put(rows.getString(1), rows.getString(2));
+                }
+                assertThat(finished).hasSize(2)
+                        .containsEntry(retained.uploadId(), first.path("artifactId").asString());
             }
             passed = true;
         } finally {
@@ -174,6 +190,45 @@ class MediaDevExplorerResumableUploadLiveIT {
             deleteTree(work);
             if (passed) Files.deleteIfExists(log);
             else System.out.println("J02_UI_PROCESS_LOG " + log);
+        }
+    }
+
+    private record RetainedPrefix(String uploadId, long bytes) { }
+
+    private static RetainedPrefix readRetainedPrefix(String tenant, String owner, byte[] expected) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                     POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("""
+                     SELECT s.upload_id, s.bytes_received, c.chunk_index, c.size_bytes, c.sha256
+                     FROM media_upload_sessions s
+                     JOIN media_upload_chunks c ON c.tenant_id=s.tenant_id AND c.upload_id=s.upload_id
+                     WHERE s.tenant_id=? AND s.principal_id=? AND s.status='OPEN'
+                     ORDER BY c.chunk_index
+                     """)) {
+            statement.setString(1, tenant);
+            statement.setString(2, owner);
+            String uploadId = null;
+            long bytesReceived = -1;
+            int index = 0;
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    if (uploadId == null) {
+                        uploadId = rows.getString("upload_id");
+                        bytesReceived = rows.getLong("bytes_received");
+                    }
+                    assertThat(rows.getString("upload_id")).isEqualTo(uploadId);
+                    assertThat(rows.getInt("chunk_index")).isEqualTo(index);
+                    assertThat(rows.getLong("size_bytes")).isEqualTo(CHUNK);
+                    int start = Math.toIntExact(index * CHUNK);
+                    assertThat(rows.getString("sha256")).isEqualTo(
+                            sha256(Arrays.copyOfRange(expected, start, start + Math.toIntExact(CHUNK))));
+                    index++;
+                }
+            }
+            assertThat(uploadId).isNotBlank();
+            assertThat(index).isGreaterThanOrEqualTo(3);
+            assertThat(bytesReceived).isEqualTo(index * CHUNK);
+            return new RetainedPrefix(uploadId, bytesReceived);
         }
     }
 

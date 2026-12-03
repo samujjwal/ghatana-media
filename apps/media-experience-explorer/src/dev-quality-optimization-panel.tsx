@@ -8,6 +8,14 @@ const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/u;
 const asRecord = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? value as Json : {});
 const asList = (value: unknown): Json[] => (Array.isArray(value) ? value.map(asRecord) : []);
 const text = (value: unknown): string => (value === null || value === undefined ? "—" : String(value));
+function readLineage(value: unknown, expectedId: string): Json {
+  const lineage = asRecord(value);
+  if (lineage.lineageId !== expectedId) {
+    throw new DevQualityHostError("INVALID_RESPONSE", 0, "The host returned a different lineage.");
+  }
+  return lineage;
+}
+
 const newRequestId = (): string => `opt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 /**
@@ -28,6 +36,7 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
   const [maxAttempts, setMaxAttempts] = React.useState("6");
   const [phase, setPhase] = React.useState<Phase>("idle");
   const [announce, setAnnounce] = React.useState("");
+  const [lineageBusy, setLineageBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<{ code: string; message: string } | null>(null);
   const [result, setResult] = React.useState<Json | null>(null);
   const [lineage, setLineage] = React.useState<Json | null>(null);
@@ -64,6 +73,7 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
 
   const run = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
+    if (busy || lineageBusy) return;
     setFailure(null);
     setResult(null);
     if (!OPAQUE_ID.test(requestId) || !OPAQUE_ID.test(lineageId)) {
@@ -82,9 +92,9 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
         search: { crfMin: numeric(crfMin), crfMax: numeric(crfMax), maxAttempts: numeric(maxAttempts) },
       });
       const body = asRecord(response.body);
+      const lin = body.lineage === undefined ? null : readLineage(body.lineage, lineageId);
       setResult(body);
-      const lin = asRecord(body.lineage);
-      setLineage(Object.keys(lin).length > 0 ? lin : null);
+      setLineage(lin);
       setPhase("idle");
       setUndoNote("");
       setAnnounce(body.outcome === "SELECTED"
@@ -108,32 +118,41 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
 
   const openLineage = async (): Promise<void> => {
     setFailure(null);
+    setLineageBusy(true);
     try {
       const response = await quality.getLineage(lineageId);
-      setLineage(asRecord(response.body));
+      setLineage(readLineage(response.body, lineageId));
+      setUndoNote("");
       setAnnounce("Lineage loaded.");
       focusLineage.current = true;
     } catch (error) {
       fail(error);
+    } finally {
+      setLineageBusy(false);
     }
   };
 
   const undo = async (): Promise<void> => {
     setFailure(null);
+    const loadedId = lineage?.lineageId;
     const head = asRecord(lineage?.head);
+    if (typeof loadedId !== "string" || typeof head.artifactVersionId !== "string" || lineage?.undoable !== true) return;
+    setLineageBusy(true);
     try {
-      const response = await quality.undo(lineageId, {
+      const response = await quality.undo(loadedId, {
         requestId: `undo-${newRequestId()}`,
         expectedHeadArtifactVersionId: head.artifactVersionId,
       });
       const body = asRecord(response.body);
-      const reread = await quality.getLineage(lineageId);
-      setLineage(asRecord(reread.body));
+      const reread = await quality.getLineage(loadedId);
+      setLineage(readLineage(reread.body, loadedId));
       setUndoNote(`Undone: the head is again ${text(asRecord(body.head).artifactVersionId)}.`);
       setAnnounce(`Undone. The head is again version ${text(asRecord(body.head).artifactVersionId)}.`);
       focusLineage.current = true;
     } catch (error) {
       fail(error);
+    } finally {
+      setLineageBusy(false);
     }
   };
 
@@ -181,9 +200,9 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
           <div className="quality-field"><label htmlFor="quality-attempts">Maximum attempts</label><input id="quality-attempts" value={maxAttempts} onChange={(e) => setMaxAttempts(e.target.value)} required inputMode="numeric" autoComplete="off" /></div>
         </fieldset>
         <div>
-          <button type="submit" disabled={busy}>Run search</button>{" "}
+          <button type="submit" disabled={busy || lineageBusy}>Run search</button>{" "}
           <button type="button" onClick={() => { void cancel(); }} disabled={!busy}>Cancel search</button>{" "}
-          <button type="button" onClick={() => { void openLineage(); }} disabled={busy || lineageId.length === 0}>Open lineage</button>
+          <button type="button" onClick={() => { void openLineage(); }} disabled={busy || lineageBusy || lineageId.length === 0}>Open lineage</button>
         </div>
       </form>
       {failure ? <div className="quality-failure" role="alert" data-quality-failure><p><strong>{failure.code}</strong></p><p>{failure.message}</p></div> : null}
@@ -225,13 +244,14 @@ export function DevQualityPanel({ quality }: { readonly quality: DevQualityPort 
         <div className="quality-lineage" data-quality-lineage>
           <h3 id="quality-lineage-title" tabIndex={-1} ref={lineageTitle}>Lineage head</h3>
           <dl>
+            <dt>Lineage id</dt><dd data-loaded-lineage>{text(lineage.lineageId)}</dd>
             <dt>Head version</dt><dd data-head-version>{text(head.artifactVersionId)}</dd>
             <dt>Head artifact</dt><dd data-head-artifact>{text(head.artifactId)}</dd>
             <dt>Head kind</dt><dd data-head-kind>{text(head.kind)}</dd>
             <dt>Undo available</dt><dd data-undoable>{lineage.undoable === true ? "Yes" : "No"}</dd>
           </dl>
           <p data-undo-note role="status" aria-live="polite">{undoNote}</p>
-          <button type="button" onClick={() => { void undo(); }} disabled={lineage.undoable !== true}>Undo to the previous version</button>
+          <button type="button" onClick={() => { void undo(); }} disabled={busy || lineageBusy || lineage.undoable !== true}>Undo to the previous version</button>
           <div className="quality-scroll" role="region" aria-label="Head history, scrollable" tabIndex={0}>
             <table data-event-table>
               <caption>Head history (append-only)</caption>

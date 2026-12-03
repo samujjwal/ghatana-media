@@ -58,7 +58,30 @@ class MediaDevWebVttTest {
     }
 
     @Test
+    void correctionSerializationPreservesUnicodeAndRefusesLossyOrOversizedBytes() {
+        var cues = List.of(new MediaDevWebVtt.Cue(123, 1_456, "नमस्ते 📷"));
+        byte[] bytes = MediaDevCaptionRuntime.serialize(cues);
+        assertThat(new String(bytes, StandardCharsets.UTF_8))
+                .isEqualTo("WEBVTT\n\n1\n00:00:00.123 --> 00:00:01.456\nनमस्ते 📷\n\n");
+
+        String malformed = "broken " + Character.MIN_HIGH_SURROGATE;
+        assertThatThrownBy(() -> MediaDevCaptionRuntime.serialize(
+                List.of(new MediaDevWebVtt.Cue(0, 1, malformed))))
+                .isInstanceOfSatisfying(MediaDevCaptionRuntime.CaptionRefusedException.class,
+                        failure -> assertThat(failure.code()).isEqualTo("CAPTION_TEXT_INVALID"));
+
+        String cueText = "é".repeat(MediaDevWebVtt.MAX_CUE_TEXT_CHARS);
+        var oversized = java.util.stream.IntStream.range(0, 130)
+                .mapToObj(index -> new MediaDevWebVtt.Cue(index, index + 1L, cueText)).toList();
+        assertThatThrownBy(() -> MediaDevCaptionRuntime.serialize(oversized))
+                .isInstanceOfSatisfying(MediaDevCaptionRuntime.CaptionRefusedException.class,
+                        failure -> assertThat(failure.code()).isEqualTo("RENDER_LIMIT_EXCEEDED"));
+    }
+
+    @Test
     void enforcesExplicitCaps() {
+        refused("WEBVTT\n\n00:00.000 --> 10001:00:00.000\nx\n", "RENDER_LIMIT_EXCEEDED");
+        refused("WEBVTT\n\n00:00.000 --> 999999999999999999999:00:00.000\nx\n", "RENDER_LIMIT_EXCEEDED");
         StringBuilder monotonic = new StringBuilder("WEBVTT\n\n");
         for (int i = 0; i <= MediaDevWebVtt.MAX_CUES; i++) {
             long start = i * 10L;

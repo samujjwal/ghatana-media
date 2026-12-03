@@ -1,5 +1,5 @@
 import React from "react";
-import { describeContentFailure, readVerifiedContent, type RegisteredArtifact } from "@audio-video/ui/screens";
+import { DevVerifiedContent, describeContentFailure, readVerifiedContent, type RegisteredArtifact } from "@audio-video/ui/screens";
 import { DevSimulationHostError, type DevSimulationPort } from "./dev-simulation-client";
 
 type Json = Record<string, unknown>;
@@ -40,11 +40,16 @@ const baseSolver = {
   velocityTolerance: qty("0.000000001", "m/s"), maxAcceptedSteps: "5000", maxIterations: "100000", mode: "ADAPTIVE" as const, terminate: false,
 };
 const defaults = (model: ModelType): Form => ({
-  model, mass: qty(model === "NEWTON_CONSTANT_FORCE" ? "2" : model === "DAMPED_SPRING" ? "0.5" : "0.145", "kg"), force: qty("6", "N"),
+  model, mass: qty(model === "DAMPED_SPRING" ? "0.5" : "0.145", "kg"), force: qty("6000", "mN"),
   springConstant: qty("200", "N/m"), damping: qty("1.2", "kg/s"), dragLaw: "QUADRATIC", dragCoefficient: qty("0.0012", "kg/m"),
   position: qty(model === "DAMPED_SPRING" ? "0.1" : "0", "m"), velocity: qty(model === "DAMPED_SPRING" ? "0.3" : "0", "m/s"),
   x: qty("0", "m"), y: qty("1", "m"), speed: qty("40", "m/s"), angle: qty("40", "deg"),
   ...baseSolver,
+  // PXD-252 development seed and exact adaptive envelope.
+  ...(model === "NEWTON_CONSTANT_FORCE" ? {
+    mass: qty("2000", "g"), duration: qty("2000", "ms"), maxStep: qty("0.5", "s"),
+    minStep: qty("0.0001", "s"), maxAcceptedSteps: "1000",
+  } : {}),
   ...(model === "PROJECTILE" ? { duration: qty("30", "s"), terminate: true } : {}),
   constrain: false, constraintId: "limit-1", observable: "POSITION_X", aggregate: "FINAL", op: "LE", limit: qty("1", "m"), video: false,
 });
@@ -71,14 +76,43 @@ const parseArtifact = (value: unknown): Artifact | null => {
 
 interface View {
   readonly simulationId: string; readonly outcome: "COMPLETED" | "ABSTAINED"; readonly replayed: boolean; readonly result: Json;
-  readonly plot: Artifact | null; readonly video: Artifact | null;
+  readonly resultArtifact: Artifact; readonly plot: Artifact | null; readonly video: Artifact | null;
 }
-function parseView(body: unknown): View {
+function parseView(body: unknown, expected: { requestId: string } | { simulationId: string }): View {
   const bad = (): never => { throw new DevSimulationHostError("INVALID_RESPONSE", 0, "The host returned an invalid simulation view."); };
   if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.result) || typeof body.simulationId !== "string") return bad();
-  if (body.outcome !== "COMPLETED" && body.outcome !== "ABSTAINED") return bad();
-  return { simulationId: body.simulationId, outcome: body.outcome, replayed: body.replayed === true, result: body.result,
-    plot: parseArtifact(body.plotArtifact), video: parseArtifact(body.videoArtifact) };
+  const { result, outcome, simulationId } = body;
+  if ((outcome !== "COMPLETED" && outcome !== "ABSTAINED") || result.outcome !== outcome
+    || ("requestId" in expected && result.requestId !== expected.requestId)
+    || ("simulationId" in expected && simulationId !== expected.simulationId)) return bad();
+  const resultArtifact = parseArtifact(body.resultArtifact);
+  if (!resultArtifact || resultArtifact.artifactId !== simulationId || resultArtifact.contentType !== "application/json") return bad();
+
+  if (outcome === "ABSTAINED" && (
+    !Array.isArray(result.reasons) || result.reasons.length === 0
+    || !result.reasons.every((reason) => isRecord(reason) && typeof reason.code === "string" && reason.code.length > 0
+      && typeof reason.message === "string" && reason.message.length > 0 && typeof reason.path === "string")
+    || ["trace", "observables", "verification", "impact", "plot"].some((field) => Object.hasOwn(result, field))
+    || Object.hasOwn(body, "plotArtifact") || Object.hasOwn(body, "videoArtifact")
+  )) return bad();
+
+  const lineage = body.lineage;
+  if (!isRecord(lineage) || lineage.kind !== "SIMULATION_RESULT" || lineage.scope !== "DEV_ONLY"
+    || lineage.requestId !== result.requestId || lineage.scenarioSha256 !== result.scenarioSha256 || lineage.outcome !== outcome
+    || typeof result.scenarioSha256 !== "string" || !SHA256.test(result.scenarioSha256)) return bad();
+  const siblings = lineage.siblings === undefined ? {} : lineage.siblings;
+  if (!isRecord(siblings)) return bad();
+  const exactSibling = (output: unknown, reference: unknown, contentType: string): Artifact | null => {
+    if (output === undefined && reference === undefined) return null;
+    const artifact = parseArtifact(output);
+    if (!artifact || artifact.contentType !== contentType || !isRecord(reference)
+      || artifact.artifactId !== reference.artifactId || artifact.artifactVersionId !== reference.artifactVersionId
+      || artifact.sha256 !== reference.sha256) return bad();
+    return artifact;
+  };
+  return { simulationId, outcome, replayed: body.replayed === true, result, resultArtifact,
+    plot: exactSibling(body.plotArtifact, siblings.plot, "image/png"),
+    video: exactSibling(body.videoArtifact, siblings.video, "video/mp4") };
 }
 
 interface Failure { readonly code: string; readonly message: string; readonly path: string | null; readonly tone: string; readonly details: Json }
@@ -201,6 +235,12 @@ function Result({ port, view }: { port: DevSimulationPort; view: View }): React.
     {constraints.length > 0 && <div className="sim-scroll" role="region" aria-label="Declared constraints" tabIndex={0}><table data-constraints><caption>Declared constraints (all satisfied; evaluated at accepted solver samples)</caption>
       <thead><tr><th scope="col">Id</th><th scope="col">Observable</th><th scope="col">Rule</th><th scope="col">Observed (SI)</th></tr></thead>
       <tbody>{constraints.map((c) => <tr key={String(c.id)}><td>{String(c.id)}</td><td>{String(c.aggregate)} {String(c.observable)}</td><td>{String(c.op) === "LE" ? "at most" : "at least"} {fmt(c.limitSi)}</td><td>{fmt(c.observedSi)}</td></tr>)}</tbody></table></div>}
+    <DevVerifiedContent
+      key={`${view.resultArtifact.artifactId}:${view.resultArtifact.artifactVersionId}:${view.resultArtifact.sha256}`}
+      reader={port}
+      artifact={view.resultArtifact}
+      kind="json"
+    />
     {view.plot && <VerifiedImage port={port} artifact={view.plot} alt={plotAlt(result)} />}
     {view.video && <VideoPlayback port={port} video={view.video} />}
     <details><summary>Trace ({rows.length} samples{rows.length > shown.length ? `, first and last ${shown.length / 2} shown` : ""})</summary>
@@ -307,8 +347,9 @@ export function DevSimulationPanel({ simulation }: { simulation: DevSimulationPo
     if (!request.current || request.current.key !== key) request.current = { key, id: newRequestId() };
     setBusy(true);
     try {
-      const response = await simulation.run({ requestId: request.current.id, scenario: built.scenario });
-      show(parseView(response.body));
+      const requestId = request.current.id;
+      const response = await simulation.run({ requestId, scenario: built.scenario });
+      show(parseView(response.body, { requestId }));
     } catch (error) { fail(error); } finally { setBusy(false); }
   };
 
@@ -316,7 +357,8 @@ export function DevSimulationPanel({ simulation }: { simulation: DevSimulationPo
     event.preventDefault();
     if (busy || !reopenId.trim()) return;
     setBusy(true);
-    try { show(parseView((await simulation.reopen(reopenId.trim())).body)); } catch (error) { fail(error); } finally { setBusy(false); }
+    const simulationId = reopenId.trim();
+    try { show(parseView((await simulation.reopen(simulationId)).body, { simulationId })); } catch (error) { fail(error); } finally { setBusy(false); }
   };
 
   const errorText = (id: string): string | undefined => fieldErrors[id];

@@ -77,11 +77,11 @@ function resolveSourceRef(reference) {
   return node;
 }
 
-test("all 132 step version-binding definitions join exact journey and P1 identity sources", () => {
-  assert.equal(versionSource.recordCount, 132);
-  assert.equal(versionSource.records.length, 132);
-  assert.equal(new Set(versionSource.records.map(({ id }) => id)).size, 132);
-  assert.equal(new Set(versionSource.records.map(({ stepRef }) => stepRef)).size, 132);
+test("all 133 step version-binding definitions join exact journey and P1 identity sources", () => {
+  assert.equal(versionSource.recordCount, 133);
+  assert.equal(versionSource.records.length, 133);
+  assert.equal(new Set(versionSource.records.map(({ id }) => id)).size, 133);
+  assert.equal(new Set(versionSource.records.map(({ stepRef }) => stepRef)).size, 133);
   const versionBindingIds = versionSource.records.flatMap(({ versionFieldBindings }) => versionFieldBindings.map(({ id }) => id));
   assert.equal(new Set(versionBindingIds).size, versionBindingIds.length);
   for (const binding of versionSource.records) {
@@ -94,8 +94,28 @@ test("all 132 step version-binding definitions join exact journey and P1 identit
     assert.equal(binding.stepSemanticDefinitionId, semantic.id);
     assert.equal(binding.runtimeAdmission, "NOT_ADMITTED");
     assert.equal(binding.acceptanceEffect, "none");
-    assert.match(binding.versionBindingRule, /Missing, stale, foreign-tenant/u);
-    assert.deepEqual(binding.objectBindings.map(({ objectRef }) => objectRef), source.step.objectRefs ?? []);
+    if (binding.id === "media.step-version-binding.j-20-08.v1") {
+      const [operation] = binding.operationBindings;
+      const [version] = binding.versionFieldBindings;
+      assert.match(binding.versionBindingRule, /compare-and-set precondition; stale or mismatched values deny without effect/u);
+      assert.deepEqual(operation.affectedObjectRefs, source.step.objectRefs);
+      assert.equal(operation.operationRef, source.step.canonicalOperationRef);
+      assert.deepEqual(binding.objectBindings.map(({ objectRef }) => objectRef), ["media.domain.processing-job"]);
+      assert.deepEqual(version.exactVersionTupleRequirement, []);
+      assert.equal(version.canonicalVersionIdentityRequirement, null);
+      assert.deepEqual(version.fields.map(({ direction, fieldSelector }) => [direction, fieldSelector]),
+        [["REQUEST", "/properties/expectedJobVersion"]]);
+    } else if (binding.id === "media.step-version-binding.j-15-run-dev-only-simulation.v1") {
+      const [operation] = binding.operationBindings;
+      assert.deepEqual(operation.requestReferenceFields, []);
+      assert.equal(operation.operationRef, source.step.supportingOperationRef);
+      assert.deepEqual(binding.objectBindings.map(({ objectRef }) => objectRef), ["media.domain.artifact-version"]);
+      assert.ok(source.step.objectRefs.includes("media.domain.artifact-version"));
+      assert.match(binding.versionBindingRule, /SHA-256 is separate immutable provenance, and latest aliases are not accepted/u);
+    } else {
+      assert.match(binding.versionBindingRule, /Missing, stale, foreign-tenant/u);
+      assert.deepEqual(binding.objectBindings.map(({ objectRef }) => objectRef), source.step.objectRefs ?? []);
+    }
     for (const object of binding.objectBindings) {
       const identity = identityByObject.get(object.objectRef);
       if (!identity) {

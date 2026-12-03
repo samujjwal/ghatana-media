@@ -91,7 +91,7 @@ class MediaWorkflowAlertRulesTest {
     void durableBacklogAlertsRequireACompleteStoreSnapshotAndUnavailableIsExplicit() throws IOException {
         Path rulesPath = Path.of("..", "infra", "monitoring", "alerts", "audio-video.yml");
         String rules = Files.readString(rulesPath);
-        String knownAvailable = "and on (service, contract_version)\n"
+        String knownAvailable = "and on (job, instance, service, contract_version)\n"
                 + "            (media_workflow_aggregate_store_queries_supported{contract_version=\"v1\"} == 1)";
 
         assertThat(rules).contains(
@@ -102,11 +102,11 @@ class MediaWorkflowAlertRulesTest {
                 "Initial NaN/unknown state does not trigger this alert");
         assertThat(rules).contains(
                 "media_workflow_outbox_lease_overdue{contract_version=\"v1\"}\n            "
-                        + "and on (service, contract_version)\n"
+                        + "and on (job, instance, service, contract_version)\n"
                         + "            (media_workflow_outbox_aggregate_store_queries_supported{contract_version=\"v1\"} == 1)",
                 "media_workflow_outbox_aggregate_store_queries_supported{contract_version=\"v1\"} == 0",
                 "media_workflow_outbox_unknown{contract_version=\"v1\"}\n            "
-                        + "and on (service, contract_version)\n"
+                        + "and on (job, instance, service, contract_version)\n"
                         + "            (media_workflow_outbox_unknown_store_queries_supported{contract_version=\"v1\"} == 1)",
                 "media_workflow_outbox_unknown_store_queries_supported{contract_version=\"v1\"} == 0");
         assertThat(rules).doesNotContain(

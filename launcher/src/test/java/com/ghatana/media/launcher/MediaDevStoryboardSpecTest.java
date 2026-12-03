@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** J-09 storyboard contract: derived story time, frame alignment, typed paths, placeholders and the brief scaffold. */
 class MediaDevStoryboardSpecTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    private static final String V1 = "sha256:" + "a".repeat(64);
+    private static final String V1 = "av1_fixture";
 
     private static Map<String, Object> doc(String json) {
         return JSON.readValue(json, new TypeReference<LinkedHashMap<String, Object>>() { });
@@ -98,7 +98,7 @@ class MediaDevStoryboardSpecTest {
         SpeechRefusedException unknownKind = refused(TWO_SCENES.replace("PLACEHOLDER", "STOCK"));
         assertThat(unknownKind.details()).containsEntry("path", "$.scenes[1].shots[0].source.kind");
 
-        SpeechRefusedException badVersion = refused(TWO_SCENES.replaceFirst("sha256:a{64}", "v1"));
+        SpeechRefusedException badVersion = refused(TWO_SCENES.replaceFirst(V1, "sha256:" + "a".repeat(64)));
         assertThat(badVersion.details()).containsEntry("path", "$.scenes[0].shots[1].source.artifactVersionId");
 
         SpeechRefusedException extra = refused(TWO_SCENES.replace("\"title\":\"Intro\"", "\"title\":\"Intro\",\"startMs\":5"));
@@ -106,6 +106,15 @@ class MediaDevStoryboardSpecTest {
 
         SpeechRefusedException empty = refused("{\"brief\":{\"title\":\"t\",\"text\":\"x\"},\"scenes\":[]}");
         assertThat(empty.details()).containsEntry("path", "$.scenes");
+    }
+
+    @Test
+    void historicalReferencesRemainReadableWithoutAdmittingDigestAliasesInNewRequests() {
+        String digestAlias = "sha256:" + "a".repeat(64);
+        var legacy = MediaDevStoryboardSpec.parseStored(doc(TWO_SCENES.replace(V1, digestAlias)));
+        assertThat(legacy.scenes().get(0).shots().get(1).asset().artifactVersionId()).isEqualTo(digestAlias);
+        assertThat(refused(TWO_SCENES.replaceFirst(V1, "latest")).details())
+                .containsEntry("path", "$.scenes[0].shots[1].source.artifactVersionId");
     }
 
     @Test

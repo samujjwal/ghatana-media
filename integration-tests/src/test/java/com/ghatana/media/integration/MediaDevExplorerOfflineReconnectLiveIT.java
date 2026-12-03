@@ -73,6 +73,7 @@ class MediaDevExplorerOfflineReconnectLiveIT {
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
             // A 30 s token must really expire at the host within the test, not 30 s later.
             environment.put("MEDIA_DEV_JWT_CLOCK_SKEW_SECONDS", "0");
+            environment.put("MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED", "true");
             launcher = startLauncher(services + java.io.File.pathSeparator + childClasspath, environment, log);
             awaitReady(launcher, port);
 

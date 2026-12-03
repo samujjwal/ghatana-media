@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it, vi } from "vitest";
-import { MediaDevProjectTimelineError, type DevProjectRead, type DevRevisionRead } from "@audio-video/client/dev-project-timeline";
+import { MediaDevProjectTimelineError, type DevProjectRead, type DevProjectRevision, type DevRevisionRead } from "@audio-video/client/dev-project-timeline";
 import { OfflineDraftKeyCustody, OfflineDraftKeyCustodyError } from "./offlineDraftKeyCustody";
 import { OfflineTimelineDrafts, isConnectivityFailure, type OfflineDraftsPort } from "./offlineTimelineDrafts";
 
@@ -278,11 +278,37 @@ describe("offline timeline drafts", () => {
     await expect(drafts.rearmUnknown(review)).rejects.toThrow();
   });
 
+  it.each(["rev-1", "rev-2"])("retains the original draft when the receipt reports an identity conflict at %s", async (head) => {
+    const f = fixture();
+    const readEditReceipt = vi.fn(async (_projectId, _timelineId, request) => ({
+      scope: "DEV_ONLY" as const, outcome: "IDEMPOTENCY_CONFLICT" as const, requestId: request.requestId,
+    }));
+    f.port.editTimeline.mockRejectedValueOnce(new MediaDevProjectTimelineError("OUTCOME_UNKNOWN", 0, "lost response"));
+    const drafts = await open(new IDBFactory(), Object.assign(f.port, { readEditReceipt }), f.newId);
+    const draft = await drafts.capture({ timelineId: "timeline-main", edits: [...EDITS], baseRevisionId: "rev-1" });
+    await drafts.replay(await drafts.review(draft.editId));
+    f.setHead(head);
+
+    const review = await drafts.review(draft.editId);
+
+    expect(readEditReceipt).toHaveBeenLastCalledWith("project-a", "timeline-main", {
+      requestId: draft.requestId, expectedHeadRevisionId: draft.baseRevisionId, edits: draft.edits,
+    });
+    expect(review.reconciliation).toBe("IDEMPOTENCY_CONFLICT");
+    expect(review.appliedRevisionId).toBeUndefined();
+    await expect(drafts.rearmUnknown(review)).rejects.toThrow();
+    await expect(drafts.acknowledgeApplied(review)).rejects.toThrow();
+    await expect(drafts.rebase(review)).rejects.toThrow();
+    expect(await drafts.replay(review)).toMatchObject({ kind: "REVIEW_REQUIRED" });
+    expect(await drafts.list()).toEqual([{ ...draft, state: "OUTCOME_UNKNOWN" }]);
+    expect(f.port.editTimeline).toHaveBeenCalledTimes(1);
+  });
+
   const sceneGraph = (ids: string[]) => ({ timelineId: "timeline-main", scenes: ids.map((sceneId, order) => ({ sceneId, order })), tracks: [], clips: [] });
   const revision = (id: string, parent: string | null, scenes: string[]) => ({ tenantId: "tenant-a", projectId: "project-a", revisionId: id,
     parentRevisionId: parent, timelines: [{ semanticVersionId: `v-${id}`, graph: sceneGraph(scenes) }] });
 
-  it("reconciles a lost response from the head history: the child of the base holds the effects, so nothing is re-sent", async () => {
+  it("keeps a lost response unknown even when the child of the base contains identical edits", async () => {
     const idb = new IDBFactory(); const f = fixture();
     const history: Record<string, ReturnType<typeof revision>> = { "rev-1": revision("rev-1", null, []), "rev-2": revision("rev-2", "rev-1", [SECRET]) };
     f.port.getProject.mockImplementation(async () => ({ ...read("rev-1"), project: { ...read("rev-1").project, headRevisionId: "rev-2" }, currentRevision: history["rev-2"] }) as never);
@@ -294,15 +320,35 @@ describe("offline timeline drafts", () => {
     const draft = await drafts.capture({ timelineId: "timeline-main", edits: [...EDITS], baseRevisionId: "rev-1" });
     expect(await drafts.replay(await drafts.review(draft.editId))).toMatchObject({ kind: "OUTCOME_UNKNOWN" });
     const review = await drafts.review(draft.editId);
-    expect(review).toMatchObject({ reconciliation: "APPLIED_CONFIRMED", appliedRevisionId: "rev-2", stale: true });
+    expect(review).toMatchObject({ reconciliation: "POSSIBLY_APPLIED", stale: true });
     await expect(drafts.rearmUnknown(review)).rejects.toThrow();
     expect(await drafts.replay(review)).toMatchObject({ kind: "REVIEW_REQUIRED" });
-    expect(await drafts.acknowledgeApplied(review)).toBe("rev-2");
-    expect(await drafts.list()).toEqual([]);
+    await expect(drafts.rebase(review)).rejects.toThrow();
+    expect(await drafts.list()).toMatchObject([{ editId: draft.editId, requestId: draft.requestId, state: "OUTCOME_UNKNOWN" }]);
     expect(f.port.editTimeline).toHaveBeenCalledTimes(1); // exactly one send ever
   });
 
-  it("proves an unknown draft LOST when the only child of its base lacks the effects, then only allows keep-mine or take-theirs", async () => {
+  it("keeps a lost credit-track edit unconfirmed when the host child has the same track id without its role", async () => {
+    const f = fixture();
+    const authored = revision("rev-2", "rev-1", ["scene"]);
+    const child: DevProjectRevision = { ...authored, timelines: [{ semanticVersionId: "v-rev-2",
+      graph: { ...sceneGraph(["scene"]), tracks: [{ trackId: "slate", sceneId: "scene", kind: "OVERLAY", order: 0 }] },
+    }] };
+    Object.assign(f.port, { getRevision: vi.fn(async (): Promise<DevRevisionRead> => ({
+      scope: "DEV_ONLY", revision: revision("rev-1", null, ["scene"]),
+    })) });
+    f.port.editTimeline.mockRejectedValueOnce(new MediaDevProjectTimelineError("OUTCOME_UNKNOWN", 0, "lost response"));
+    const drafts = await open(new IDBFactory(), f.port, f.newId);
+    const draft = await drafts.capture({ timelineId: "timeline-main", baseRevisionId: "rev-1",
+      edits: [{ type: "addTrack", trackId: "slate", sceneId: "scene", trackKind: "OVERLAY", order: 0, semanticRole: "CREDIT" }],
+    });
+    expect(await drafts.replay(await drafts.review(draft.editId))).toMatchObject({ kind: "OUTCOME_UNKNOWN" });
+    f.port.getProject.mockResolvedValue({ ...read("rev-2"), currentRevision: child });
+    expect(await drafts.review(draft.editId)).toMatchObject({ reconciliation: "POSSIBLY_APPLIED" });
+    expect(f.port.editTimeline).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows other edits without rebasing an unknown request whose base is stale", async () => {
     const idb = new IDBFactory(); const f = fixture();
     const history: Record<string, ReturnType<typeof revision>> = { "rev-1": revision("rev-1", null, []), "rev-2": revision("rev-2", "rev-1", ["theirs-scene"]) };
     (f.port as unknown as { getRevision: unknown }).getRevision = vi.fn(async (_p: string, id: string) => ({ scope: "DEV_ONLY", revision: history[id] }));
@@ -312,12 +358,10 @@ describe("offline timeline drafts", () => {
     await drafts.replay(await drafts.review(draft.editId));
     f.port.getProject.mockImplementation(async () => ({ ...read("rev-2"), currentRevision: history["rev-2"] }) as never);
     const review = await drafts.review(draft.editId);
-    expect(review).toMatchObject({ reconciliation: "NOT_APPLIED_STALE", theirs: { changes: ["Added scene theirs-scene in timeline-main"] } });
-    const rebased = await drafts.rebase(review);
-    expect(rebased).toMatchObject({ state: "PENDING", baseRevisionId: "rev-2" });
-    expect(rebased.requestId).not.toBe(draft.requestId);
-    expect((await drafts.list()).map((d) => d.editId)).toEqual([rebased.editId]);
-    expect(f.port.editTimeline).toHaveBeenCalledTimes(1); // the rebase itself sends nothing
+    expect(review).toMatchObject({ reconciliation: "POSSIBLY_APPLIED", theirs: { changes: ["Added scene theirs-scene in timeline-main"] } });
+    await expect(drafts.rebase(review)).rejects.toThrow();
+    expect(await drafts.list()).toMatchObject([{ editId: draft.editId, requestId: draft.requestId, state: "OUTCOME_UNKNOWN" }]);
+    expect(f.port.editTimeline).toHaveBeenCalledTimes(1);
   });
 
   it("shows both versions on a stale PENDING draft; keep-mine rebases without sending and the new CAS replays once", async () => {

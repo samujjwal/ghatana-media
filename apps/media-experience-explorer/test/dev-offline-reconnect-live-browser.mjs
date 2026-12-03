@@ -171,7 +171,7 @@ try {
     await draftItem(scene).getByRole("button", { name: "Review and replay" }).click();
     await draftItem(scene).getByLabel("Draft review").waitFor();
   }
-  const requestIdOf = async (scene) => (await draftItem(scene).locator("code").last().textContent());
+  const requestIdOf = async (scene) => (await draftItem(scene).locator("p").first().locator("code").last().textContent());
   async function headOf(projectId, token) {
     const read = await host("GET", `/dev/v1/projects/${projectId}`, token);
     assert.equal(read.status, 200, JSON.stringify(read));
@@ -207,7 +207,14 @@ try {
   await page.getByRole("button", { name: "Add scene", exact: true }).click();
   await page.getByText(/Committed and reopened addScene in revision .*\./u).waitFor();
   const editRoute = editPath(projectId); // one RegExp instance: Playwright unroute compares by identity
-  const baseRevisionId = (await host("GET", `/dev/v1/projects/${projectId}`, ownerToken)).json.project.headRevisionId;
+  const baseState = await headOf(projectId, ownerToken);
+  const baseRevisionId = baseState.head;
+  async function assertRefusedReplayPreservedBase(reason) {
+    assert.deepEqual(await headOf(projectId, ownerToken), baseState,
+      `${reason} must preserve the exact host head and immutable revision`);
+    assert.equal(await requestIdOf("offline-a"), requestIdBefore,
+      `${reason} must preserve the original local request ID`);
+  }
   const pointerRaw = await page.evaluate(() => localStorage.getItem("ghatana-media-dev-offline-workspace-v1"));
   assert.ok(pointerRaw, "opening a project must leave the non-secret offline pointer");
   assert.ok(!pointerRaw.includes(ownerToken) && !/eyJ/u.test(pointerRaw), "the pointer must never contain a token");
@@ -292,6 +299,7 @@ try {
   await draftItem("offline-a").getByText(/REFUSED \(401 AUTH_EXPIRED\)/u).first().waitFor();
   assert.equal(editPosts(projectId).length, postsBefore, "an expired token must not send the edit");
   assert.equal(await draftItem("offline-a").getAttribute("data-draft-state"), "PENDING", "the refused draft is kept");
+  await assertRefusedReplayPreservedBase("Expired credentials");
   await forget();
 
   // 1b. the project write right was revoked (a token without it): the edit is refused at the host, the draft is kept.
@@ -310,7 +318,7 @@ try {
   assert.equal(editPosts(projectId).length, postsBefore + 1, "the host, not the browser, refused the edit");
   assert.equal(apiResponses.filter((r) => r.status === 403 && r.method === "POST" && editPath(projectId).test(r.path)).length, 1);
   assert.equal(await draftItem("offline-a").getAttribute("data-draft-state"), "PENDING");
-  assert.equal(await requestIdOf("offline-a"), requestIdBefore, "the refused draft keeps its requestId");
+  await assertRefusedReplayPreservedBase("Missing write permission");
   await forget();
 
   // 1c. project access removed (another principal's token): refused at the fresh read, draft kept, nothing sent.
@@ -321,6 +329,7 @@ try {
   await status(/REFUSED \(403 ACCESS_DENIED\)/u);
   assert.equal(editPosts(projectId).length, postsAfterRevocation);
   assert.equal(await draftItem("offline-a").getAttribute("data-draft-state"), "PENDING");
+  await assertRefusedReplayPreservedBase("Wrong principal");
   await forget();
 
   // 1d. fresh full rights, lost REQUEST (never reached the host): outcome unknown, reconciled as not applied, retried once.
@@ -334,12 +343,30 @@ try {
   await draftItem("offline-a").getByText(/The head still equals the base, so the earlier request did not commit\./u).waitFor();
   await page.unroute(editRoute, dropRequest);
   assert.equal((await headOf(projectId, freshOwner)).head, baseRevisionId, "a lost request leaves the head unchanged");
+  await page.evaluate(() => {
+    const prototype = IDBObjectStore.prototype;
+    const original = { add: prototype.add, delete: prototype.delete, put: prototype.put };
+    const counts = { add: 0, delete: 0, put: 0 };
+    for (const operation of Object.keys(original)) {
+      prototype[operation] = function (...args) {
+        if (this.transaction.db.name.startsWith("ghatana-media-offline-drafts-v1:")) counts[operation]++;
+        return original[operation].apply(this, args);
+      };
+    }
+    window.finishDraftStoreTrace = () => {
+      Object.assign(prototype, original);
+      delete window.finishDraftStoreTrace;
+      return counts;
+    };
+  });
   await draftItem("offline-a").getByRole("button", { name: "Retry same requestId" }).click();
   await status(/re-armed with the same requestId/u);
+  assert.deepEqual(await page.evaluate(() => window.finishDraftStoreTrace()), { add: 0, delete: 0, put: 1 },
+    "re-arm updates the existing ciphertext atomically without deleting or recreating the draft");
   assert.equal(await requestIdOf("offline-a"), requestIdBefore, "retry reuses the draft's requestId");
   await reviewDraft("offline-a");
   await draftItem("offline-a").getByRole("button", { name: "Confirm replay" }).click();
-  await status(/REPLAYED: the same requestId .* was accepted again; revision /);
+  await status(/APPLIED \(201\): revision .* committed with requestId /u);
   const afterEpisode1 = await headOf(projectId, freshOwner);
   assert.deepEqual(sceneIds(afterEpisode1.graph), ["base-scene", "offline-a"]);
   assert.equal(await chainLength(projectId, freshOwner, afterEpisode1.head, baseRevisionId), 1, "exactly one revision for the replayed draft");
@@ -355,7 +382,7 @@ try {
   const secondSessionToken = await mint(principal);
   assert.notEqual(secondSessionToken, freshOwner);
   const second = await host("POST", `/dev/v1/projects/${projectId}/timelines/${timelineId}/edits`, secondSessionToken,
-    { expectedHeadRevisionId: episode1Head, edits: [{ type: "addScene", sceneId: "second-session-scene", order: 5 }] });
+    { requestId: crypto.randomUUID(), expectedHeadRevisionId: episode1Head, edits: [{ type: "addScene", sceneId: "second-session-scene", order: 5 }] });
   assert.equal(second.status, 201, JSON.stringify(second));
   const secondHead = second.json.revision.revisionId;
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -380,29 +407,56 @@ try {
   assert.equal(editPosts(projectId).length, episode2PostsBefore, "rebasing sends nothing");
   await reviewDraft("ep2-a");
   assert.ok(await draftItem("ep2-a").getByLabel("Draft review").getByText(/unchanged/u).count() > 0);
+  const rebasedRequestId = await requestIdOf("ep2-a");
   const loseResponse = async (route) => { await route.fetch(); await route.abort("failed"); };
+  const receiptRoute = `**/dev/v1/projects/${projectId}/timelines/${timelineId}/edits/receipt`;
+  // Simulate an identity bound to different material with the real owner conflict response.
+  const observeConflictingReceipt = async (route) => {
+    const original = route.request().postDataJSON();
+    assert.equal(original.requestId, rebasedRequestId);
+    assert.equal(original.expectedHeadRevisionId, secondHead);
+    assert.equal(original.edits[0].sceneId, "ep2-a");
+    const response = await route.fetch({ postData: JSON.stringify({
+      ...original, edits: [{ ...original.edits[0], sceneId: "different-material" }],
+    }) });
+    assert.equal(response.status(), 200);
+    assert.deepEqual(await response.json(), { scope: "DEV_ONLY", outcome: "IDEMPOTENCY_CONFLICT", requestId: original.requestId });
+    await route.fulfill({ response });
+  };
+  await page.route(receiptRoute, observeConflictingReceipt);
   await page.route(editRoute, loseResponse);
   await draftItem("ep2-a").getByRole("button", { name: "Confirm replay" }).click();
   await draftItem("ep2-a").getByText(/OUTCOME_UNKNOWN: The host did not confirm/u).first().waitFor();
   await page.unroute(editRoute, loseResponse);
   const committed = await headOf(projectId, freshOwner);
   assert.notEqual(committed.head, secondHead, "the host committed although the browser saw no response");
-  await draftItem("ep2-a").getByText(/already holds this draft's edits\. It will not be sent again\./u).waitFor();
-  assert.equal(await draftItem("ep2-a").getByRole("button", { name: "Retry same requestId" }).count(), 0, "a committed draft cannot be re-sent");
-  const sentForEp2A = editPosts(projectId).filter((r) => r.body?.includes("ep2-a")).length;
-  assert.equal(sentForEp2A, 1, "the rebased draft was sent exactly once");
-  await draftItem("ep2-a").getByRole("button", { name: "Confirm already applied and remove local draft" }).click();
-  await status(/Confirmed already applied in revision .*; the local draft was removed and nothing was sent again\./u);
+  await draftItem("ep2-a").getByText(/The host has bound this request ID to a different edit/u).waitFor();
+  assert.equal(await draftItem("ep2-a").getAttribute("data-draft-state"), "OUTCOME_UNKNOWN");
+  assert.equal(await requestIdOf("ep2-a"), rebasedRequestId);
+  assert.equal(await draftItem("ep2-a").getByRole("button", { name: /Retry|Confirm receipt|Keep mine/u }).count(), 0);
+  assert.equal(editPosts(projectId).filter((r) => r.body?.includes("ep2-a")).length, 1);
+  assert.deepEqual(await headOf(projectId, freshOwner), committed);
+  await page.unroute(receiptRoute, observeConflictingReceipt);
+  await draftItem("ep2-a").getByRole("button", { name: "Close review" }).click();
+  await reviewDraft("ep2-a");
+  await draftItem("ep2-a").getByText(/The host receipt confirms the original request in revision/u).waitFor();
+  assert.equal(await draftItem("ep2-a").getByRole("button", { name: "Retry same requestId" }).count(), 0);
+  await draftItem("ep2-a").getByRole("button", { name: "Confirm receipt and remove local draft" }).click();
+  await status(/Removed the local draft after verifying the host receipt/u);
   assert.equal(await draftItem("ep2-a").count(), 0);
-  assert.equal(editPosts(projectId).filter((r) => r.body?.includes("ep2-a")).length, 1, "no second send after reconciliation");
+  assert.equal(editPosts(projectId).filter((r) => r.body?.includes("ep2-a")).length, 1, "receipt lookup sent no edit");
   assert.deepEqual(sceneIds(committed.graph), ["base-scene", "ep2-a", "offline-a", "second-session-scene"], "nothing overwritten: both sessions' scenes survive");
   assert.equal(await chainLength(projectId, freshOwner, committed.head, secondHead), 1, "exactly one revision for ep2-a");
-  // A duplicate of the very same CAS is refused by the host: the effect cannot be applied twice.
-  const duplicate = await host("POST", `/dev/v1/projects/${projectId}/timelines/${timelineId}/edits`, freshOwner,
-    { expectedHeadRevisionId: secondHead, edits: [{ type: "addScene", sceneId: "ep2-a", order: 0 }] });
-  assert.equal(duplicate.status, 409);
-  assert.equal(duplicate.json.error.code, "REVISION_CONFLICT");
-  assert.equal((await headOf(projectId, freshOwner)).head, committed.head, "the duplicate changed nothing");
+  // The exact same request returns the original revision. A different request with the stale CAS is refused.
+  const originalEdit = JSON.parse(editPosts(projectId).find((r) => r.body?.includes("ep2-a")).body);
+  const replay = await host("POST", `/dev/v1/projects/${projectId}/timelines/${timelineId}/edits`, freshOwner, originalEdit);
+  assert.equal(replay.status, 201, JSON.stringify(replay));
+  assert.equal(replay.json.revision.revisionId, committed.head);
+  const stale = await host("POST", `/dev/v1/projects/${projectId}/timelines/${timelineId}/edits`, freshOwner,
+    { ...originalEdit, requestId: crypto.randomUUID() });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.json.error.code, "REVISION_CONFLICT");
+  assert.deepEqual(await headOf(projectId, freshOwner), committed, "replay and stale CAS added no revision");
 
   // take theirs: the other draft is discarded and never sent.
   await reviewDraft("ep2-b");
@@ -422,7 +476,7 @@ try {
   assert.ok(await draftItem("race-mine").getByLabel("Draft review").getByText(/unchanged/u).count() > 0);
   const racer = async (route) => {
     const theirs = await host("POST", `/dev/v1/projects/${projectId}/timelines/${timelineId}/edits`, secondSessionToken,
-      { expectedHeadRevisionId: episode3Base, edits: [{ type: "addScene", sceneId: "race-theirs", order: 9 }] });
+      { requestId: crypto.randomUUID(), expectedHeadRevisionId: episode3Base, edits: [{ type: "addScene", sceneId: "race-theirs", order: 9 }] });
     assert.equal(theirs.status, 201, JSON.stringify(theirs));
     await route.continue();
   };

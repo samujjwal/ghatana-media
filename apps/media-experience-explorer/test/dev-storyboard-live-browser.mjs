@@ -213,6 +213,17 @@ try {
   assert.equal(savedBody.expectedVersion, 1);
   await page.getByText(/Saved version 2\./u).waitFor({ timeout: 15_000 });
   assert.equal(await page.locator("[data-version]").textContent(), "2");
+  const savedVersion = await saved.json();
+  const versionDownload = page.waitForEvent("download", { timeout: 30_000 });
+  await page.getByRole("group", { name: "Saved storyboard version" }).getByRole("button", { name: "Download JSON" }).click();
+  const savedBytes = await readFile(await (await versionDownload).path());
+  assert.equal(savedBytes.byteLength, savedVersion.artifact.sizeBytes);
+  assert.equal(createHash("sha256").update(savedBytes).digest("hex"), savedVersion.artifact.sha256);
+  const savedDocument = JSON.parse(savedBytes.toString("utf8"));
+  assert.equal(savedDocument.storyboardId, storyboardId);
+  assert.equal(savedDocument.versionNumber, 2);
+  assert.deepEqual(savedDocument.scenes, savedVersion.scenes);
+
   // derived story time of the saved version
   const timeline = await page.locator("[data-timeline] tbody tr").evaluateAll((rows) => rows.map((row) => [...row.children].map((cell) => cell.textContent)));
   assert.deepEqual(timeline, [
@@ -302,12 +313,13 @@ try {
     sampled.push({ label, actual });
     assert.ok(near(actual, expected), `${label}: frame ${frame} pixel ${JSON.stringify(actual)} expected ${JSON.stringify(expected)}`);
   }
-  const registered = await page.evaluate(async ({ id, version, tokenValue }) => {
-    const response = await fetch(`/dev/v1/artifacts/${id}/content`, { headers: { Authorization: `Bearer ${tokenValue}`, "If-Match": version } });
+  const registered = await page.evaluate(async ({ id, version, sha, tokenValue }) => {
+    const response = await fetch(`/dev/v1/artifacts/${encodeURIComponent(id)}/content?versionId=${encodeURIComponent(version)}`,
+      { headers: { Authorization: `Bearer ${tokenValue}`, "If-Match": `sha256:${sha}` } });
     const bytes = new Uint8Array(await response.arrayBuffer());
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     return { status: response.status, digest: [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("") };
-  }, { id: created.artifact.artifactId, version: created.artifact.artifactVersionId, tokenValue: token });
+  }, { id: created.artifact.artifactId, version: created.artifact.artifactVersionId, sha: created.artifact.sha256, tokenValue: token });
   assert.equal(registered.status, 200);
   assert.equal(registered.digest, created.artifact.sha256);
 

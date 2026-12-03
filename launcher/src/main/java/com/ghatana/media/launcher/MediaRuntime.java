@@ -1411,12 +1411,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         final List<MediaArtifact> sourceArtifacts;
         final List<SourceRightsDecisionRef> rightsReferences;
         final Map<String, Object> executionBounds;
+        final MediaDevCompositeRenderRuntime.RecorderToolchainBinding toolchain;
         try {
             sourceArtifacts = resolveExactRenderSourceArtifacts(resolved, authenticated);
             executionBounds = bindCanonicalRenderHostBounds(
                     resolved, sourceArtifacts, requestedExecutionBounds, compositeRenderOwner);
+            toolchain = compositeRenderOwner.measureRecorderToolchain(resolved.rendererRequest());
             rightsReferences = resolveInitialRenderRights(
-                    resolved, sourceArtifacts, authenticated, compositeRenderOwner.rendererProviderVersion());
+                    resolved, sourceArtifacts, authenticated, toolchain.providerVersion());
         } catch (CanonicalRenderBoundsException unsupported) {
             return canonicalRenderRejection(request, transportFingerprint, "UNSUPPORTED", unsupported.getMessage());
         } catch (SourceRightsCheckUnavailableException unavailable) {
@@ -1430,14 +1432,28 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     "SOURCE_UNAVAILABLE", "an exact source artifact or current rights decision is unavailable");
         }
 
+        // Bind each planned role to supported exact artifact metadata before accepting the job.
+        // Decoder validation remains part of the render attempt after its source-use checks.
+        var roleSources = resolved.plan().orderedRoleSources();
+        for (int index = 0; index < roleSources.size(); index++) {
+            var role = roleSources.get(index).role();
+            if (!MediaDevCompositeRenderRuntime.supportsSourceType(
+                    role.trackKind(), sourceArtifacts.get(index).contentType())) {
+                return canonicalRenderRejection(request, transportFingerprint, "UNSUPPORTED",
+                        "an exact source artifact format is not supported for recorder role " + role);
+            }
+        }
+
         Map<String, Object> purposeAndRights = new LinkedHashMap<>(resolved.resolvedPurposeFields());
         purposeAndRights.put("renderExecutionBounds", executionBounds);
-        purposeAndRights.put("renderProcessingBinding", Map.of(
+        Map<String, Object> processingBinding = new LinkedHashMap<>(Map.of(
                 "providerId", MediaDevCompositeRenderRuntime.ENGINE,
-                "providerVersion", compositeRenderOwner.rendererProviderVersion(),
+                "providerVersion", toolchain.providerVersion(),
                 "processingBoundary", ProcessingBoundary.LOCAL.name(),
                 "processingRegion", "local",
                 "providerRetention", ProviderDataRetention.NONE.name()));
+        if (!toolchain.identity().isEmpty()) processingBinding.put("toolchainIdentity", toolchain.identity());
+        purposeAndRights.put("renderProcessingBinding", processingBinding);
         purposeAndRights.put("sourceRightsDecisionRefs", rightsReferences.stream()
                 .map(MediaRuntime::sourceRightsDecisionValue).toList());
         RenderSubmissionSnapshot snapshot;
@@ -1612,9 +1628,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     resolved, sourceArtifacts, requestedBounds, compositeRenderOwner);
             requireRenderReplayMatches(existing, storedSnapshot, resolved, rawFingerprint,
                     authenticated, currentExecutionBounds);
-            requireRenderProcessingBinding(storedSnapshot, compositeRenderOwner.rendererProviderVersion());
-            requireCurrentRenderReplayRights(storedSnapshot, sourceArtifacts, authenticated,
-                    compositeRenderOwner.rendererProviderVersion());
+            String providerVersion = renderReplayProviderVersion(existing.status(), storedSnapshot, () -> {
+                if (compositeRenderOwner.protectedRecorderToolchainConfigured()) {
+                    throw new IllegalArgumentException("legacy snapshot has no accepted recorder toolchain evidence");
+                }
+                return compositeRenderOwner.rendererProviderVersion();
+            });
+            requireCurrentRenderReplayRights(storedSnapshot, sourceArtifacts, authenticated, providerVersion);
             if (existing.status() == JobStatus.ACCEPTED) {
                 scheduleAcceptedCanonicalRender(existing, resolved.rendererRequest(), authenticated,
                         compositeRenderOwner);
@@ -2170,19 +2190,79 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return List.copyOf(references);
     }
 
-    private static void requireRenderProcessingBinding(
+    static String renderReplayProviderVersion(
+            JobStatus status, RenderSubmissionSnapshot snapshot,
+            java.util.function.Supplier<String> currentProviderVersion) {
+        // OUTCOME_UNKNOWN can still enter verifier reconciliation, even though its job status is terminal.
+        if ((terminal(status) && status != JobStatus.OUTCOME_UNKNOWN)
+                || hasAcceptedToolchainIdentity(snapshot)) {
+            // For protected jobs the worker remeasures before its local attempt or reconciliation lease.
+            return acceptedRenderProviderVersion(snapshot);
+        }
+        return requireRenderProcessingBinding(snapshot, currentProviderVersion.get());
+    }
+
+    private static String requireRenderProcessingBinding(
             RenderSubmissionSnapshot snapshot, String currentProviderVersion) {
+        String acceptedProviderVersion = acceptedRenderProviderVersion(snapshot);
+        if (!currentProviderVersion.equals(acceptedProviderVersion)) {
+            throw new IllegalArgumentException(
+                    "accepted render provider binding does not match the configured local renderer");
+        }
+        return acceptedProviderVersion;
+    }
+
+    private static String acceptedRenderProviderVersion(RenderSubmissionSnapshot snapshot) {
         Object raw = snapshot.resolvedPurposeAndRightsDecisionRefs().get("renderProcessingBinding");
+        Set<String> providerFields = Set.of(
+                "providerId", "providerVersion", "processingBoundary", "processingRegion", "providerRetention");
         if (!(raw instanceof Map<?, ?> binding)
-                || !binding.keySet().equals(Set.of(
-                        "providerId", "providerVersion", "processingBoundary", "processingRegion", "providerRetention"))
+                || !binding.keySet().containsAll(providerFields)
+                || (binding.size() != providerFields.size()
+                    && (binding.size() != providerFields.size() + 1
+                        || !validRenderToolchainIdentity(binding.get("toolchainIdentity"))))
                 || !MediaDevCompositeRenderRuntime.ENGINE.equals(binding.get("providerId"))
-                || !currentProviderVersion.equals(binding.get("providerVersion"))
                 || !ProcessingBoundary.LOCAL.name().equals(binding.get("processingBoundary"))
                 || !"local".equals(binding.get("processingRegion"))
                 || !ProviderDataRetention.NONE.name().equals(binding.get("providerRetention"))) {
-            throw new IllegalArgumentException(
-                    "accepted render provider binding does not match the configured local renderer");
+            throw new IllegalArgumentException("accepted render provider binding is invalid");
+        }
+        String version = requiredText(binding.get("providerVersion"), "accepted render provider version");
+        if (!version.startsWith("ffmpeg version ") || version.length() <= "ffmpeg version ".length()) {
+            throw new IllegalArgumentException("accepted render provider version is invalid");
+        }
+        return version;
+    }
+
+    private static boolean hasAcceptedToolchainIdentity(RenderSubmissionSnapshot snapshot) {
+        Object raw = snapshot.resolvedPurposeAndRightsDecisionRefs().get("renderProcessingBinding");
+        return raw instanceof Map<?, ?> binding && binding.containsKey("toolchainIdentity");
+    }
+
+    private static boolean validRenderToolchainIdentity(Object identity) {
+        return identity instanceof Map<?, ?> tools
+                && tools.keySet().equals(Set.of("ffmpeg", "ffprobe"))
+                && tools.values().stream().allMatch(tool -> tool instanceof Map<?, ?> evidence
+                    && evidence.keySet().equals(Set.of(
+                            "executableSha256", "buildIdentitySha256", "capabilityEvidenceSha256"))
+                    && evidence.values().stream().allMatch(digest -> digest instanceof String text
+                        && text.matches("[0-9a-f]{64}")));
+    }
+
+    private static void requireCurrentRecorderToolchain(
+            RenderSubmissionSnapshot snapshot,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest rendererRequest,
+            MediaDevCompositeRenderRuntime renderer) {
+        String acceptedVersion = acceptedRenderProviderVersion(snapshot);
+        Map<?, ?> binding = (Map<?, ?>) snapshot.resolvedPurposeAndRightsDecisionRefs().get("renderProcessingBinding");
+        boolean isBound = binding.containsKey("toolchainIdentity");
+        if (isBound != renderer.protectedRecorderToolchainConfigured()) {
+            throw new IllegalArgumentException("accepted recorder toolchain mode does not match host configuration");
+        }
+        Object accepted = isBound ? binding.get("toolchainIdentity") : Map.of();
+        var current = renderer.measureRecorderToolchain(rendererRequest);
+        if (!accepted.equals(current.identity()) || !acceptedVersion.equals(current.providerVersion())) {
+            throw new IllegalArgumentException("accepted recorder toolchain does not match current host evidence");
         }
     }
 
@@ -2440,6 +2520,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || !accepted.requestFingerprint().equals(snapshot.requestFingerprint())) {
             return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
         }
+        try {
+            requireCurrentRecorderToolchain(snapshot, rendererRequest, compositeRenderOwner);
+        } catch (RuntimeException unavailable) {
+            audit.warn("MEDIA_CANONICAL_RENDER_TOOLCHAIN_UNAVAILABLE tenantId={} jobId={} failureType={}",
+                    accepted.tenantId(), accepted.jobId(), unavailable.getClass().getSimpleName());
+            return jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+        }
         Instant renderDeadline = canonicalRenderDeadline(accepted, snapshot);
         Instant leaseExpiry = clock.instant().plus(Duration.ofMinutes(10)).plusSeconds(30);
         Instant deadlineLeaseExpiry = renderDeadline.plusSeconds(30);
@@ -2514,7 +2601,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     snapshot.sourceSnapshot().artifactVersionRefs(), registrationAt);
 
             Map<String, Object> lineage = canonicalRenderOutputMetadata(
-                    running, attempt, snapshot, rendererRequest, compositeRenderOwner.rendererProviderVersion(),
+                    running, attempt, snapshot, rendererRequest, acceptedRenderProviderVersion(snapshot),
                     output.verification(), output.sha256(), output.sizeBytes());
             RegisteredRenderArtifact playable = registerRenderFile(
                     running, snapshot, null,
@@ -2660,7 +2747,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     || !snapshot.renderProfile().equals(resolved.profile().version())) {
                 return current;
             }
-            requireRenderProcessingBinding(snapshot, compositeRenderOwner.rendererProviderVersion());
+            requireCurrentRecorderToolchain(snapshot, resolved.rendererRequest(), compositeRenderOwner);
         } catch (RuntimeException unavailable) {
             audit.warn("MEDIA_CANONICAL_RENDER_RECONCILIATION_INPUT_UNAVAILABLE tenantId={} jobId={} failureType={}",
                     current.tenantId(), current.jobId(), unavailable.getClass().getSimpleName());
@@ -2730,7 +2817,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             reconciliationStage = "primary-upload-policy";
             Map<?, ?> storedVerification = requireObject(
                     primary.receipt().session().metadata().get("verification"), "stored output verification");
-            String providerVersion = compositeRenderOwner.rendererProviderVersion();
+            String providerVersion = acceptedRenderProviderVersion(snapshot);
             long effectiveOutputBudget = MediaDevCompositeRenderRuntime.effectiveCanonicalOutputBudget(
                     snapshot, resolved.rendererRequest().maxOutputBytes(), compositeRenderOwner.config().maxOutputBytes());
             String outputName = "recording-" + safeArtifactName(current.jobId()) + ".mp4";
@@ -5434,8 +5521,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 ignored -> streamControlFor(current));
         ConsentDecision consent = refreshConsent(current, control);
         requireStreamSourceAdmission(control.provider());
-        StreamSession reserved = streamStore.beginFrame(
-                current, frame.sequence(), UUID.randomUUID().toString());
+        String attemptId = UUID.randomUUID().toString();
+        StreamSession reserved = streamStore.beginFrame(current, frame.sequence(), attemptId);
+        requireReservedStreamFrame(current, reserved, frame.sequence(), attemptId);
         CompletableFuture<StreamAck> future;
         try {
             future = control.provider().accept(
@@ -5466,8 +5554,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (ack.bufferedBytes() > current.maximumBufferedBytes()) {
                 throw new IllegalStateException("Media streaming provider exceeded the session buffer limit");
             }
-            streamStore.recordFrame(reserved, frame.sequence(), ack.bufferedBytes(), frame.endOfStream(),
+            StreamSession recorded = streamStore.recordFrame(
+                    reserved, frame.sequence(), ack.bufferedBytes(), frame.endOfStream(),
                     frame.sourceVersion(), frame.sourceCursor(), frame.sourcePresentationTime());
+            requireCommittedStreamFrame(reserved, recorded, frame, ack);
             frameAcknowledgementPersisted = true;
             workflowMetrics.recordCaptureFrame(captureMetricKind(current.streamKind()),
                     MediaWorkflowMetrics.Outcome.SUCCESS);
@@ -5507,6 +5597,71 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 markStreamOutcomeUnknown(reserved, failure);
             }
             throw failure;
+        }
+    }
+
+    private static void requireReservedStreamFrame(
+            StreamSession current, StreamSession reserved, long sequence, String attemptId) {
+        if (reserved == null
+                || !current.tenantId().equals(reserved.tenantId())
+                || !current.sessionId().equals(reserved.sessionId())
+                || !current.principalId().equals(reserved.principalId())
+                || current.streamKind() != reserved.streamKind()
+                || !current.providerId().equals(reserved.providerId())
+                || current.reconnectCount() != reserved.reconnectCount()
+                || !Objects.equals(current.sequenceTokenHash(), reserved.sequenceTokenHash())
+                || !Objects.equals(current.leaseExpiresAt(), reserved.leaseExpiresAt())
+                || current.state() != reserved.state()
+                || current.finality() != reserved.finality()
+                || current.version() + 1 != reserved.version()
+                || current.lastSequence() != reserved.lastSequence()
+                || current.bufferedBytes() != reserved.bufferedBytes()
+                || current.maximumBufferedBytes() != reserved.maximumBufferedBytes()
+                || !current.metadata().equals(reserved.metadata())
+                || current.acknowledgementRevision() != reserved.acknowledgementRevision()
+                || !Objects.equals(sequence, reserved.inFlightSequence())
+                || !attemptId.equals(reserved.inFlightAttemptId())
+                || current.sequenceStart() != reserved.sequenceStart()
+                || !Objects.equals(current.sourceRef(), reserved.sourceRef())
+                || !Objects.equals(current.clockDomainRef(), reserved.clockDomainRef())
+                || !Objects.equals(current.sourceVersion(), reserved.sourceVersion())
+                || !Objects.equals(current.sourceCursor(), reserved.sourceCursor())
+                || !Objects.equals(current.sourcePresentationTime(), reserved.sourcePresentationTime())) {
+            throw new IllegalStateException("Media stream store did not confirm the exact frame reservation");
+        }
+    }
+
+    private static void requireCommittedStreamFrame(
+            StreamSession reserved, StreamSession recorded, StreamFrame frame, StreamAck ack) {
+        boolean endOfStream = frame.endOfStream();
+        if (recorded == null
+                || !reserved.tenantId().equals(recorded.tenantId())
+                || !reserved.sessionId().equals(recorded.sessionId())
+                || !reserved.principalId().equals(recorded.principalId())
+                || reserved.streamKind() != recorded.streamKind()
+                || !reserved.providerId().equals(recorded.providerId())
+                || reserved.reconnectCount() != recorded.reconnectCount()
+                || !Objects.equals(reserved.sequenceTokenHash(), recorded.sequenceTokenHash())
+                || !Objects.equals(reserved.leaseExpiresAt(), recorded.leaseExpiresAt())
+                || reserved.maximumBufferedBytes() != recorded.maximumBufferedBytes()
+                || reserved.version() + 1 != recorded.version()
+                || reserved.acknowledgementRevision() + 1 != recorded.acknowledgementRevision()
+                || frame.sequence() != recorded.lastSequence()
+                || ack.bufferedBytes() != recorded.bufferedBytes()
+                || recorded.inFlightSequence() != null
+                || !recorded.inFlightAttemptId().isEmpty()
+                || recorded.state() != (endOfStream ? StreamState.DRAINING : reserved.state())
+                || recorded.finality() != reserved.finality()
+                || !Objects.equals(reserved.clockDomainRef(), recorded.clockDomainRef())
+                || !Objects.equals(reserved.sourceRef(), recorded.sourceRef())
+                || reserved.sequenceStart() != recorded.sequenceStart()
+                || !Objects.equals(endOfStream ? reserved.sourceVersion() : frame.sourceVersion(),
+                        recorded.sourceVersion())
+                || !Objects.equals(endOfStream ? reserved.sourceCursor() : frame.sourceCursor(),
+                        recorded.sourceCursor())
+                || !Objects.equals(endOfStream ? reserved.sourcePresentationTime() : frame.sourcePresentationTime(),
+                        recorded.sourcePresentationTime())) {
+            throw new IllegalStateException("Media stream store did not confirm the exact frame acknowledgement");
         }
     }
 
@@ -7898,7 +8053,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             if (snapshot == null) return false;
             Map<String, Object> authority = snapshot.resolvedPurposeAndRightsDecisionRefs();
             Object rawBounds = authority.get("renderExecutionBounds");
-            Object rawProcessingBinding = authority.get("renderProcessingBinding");
+            acceptedRenderProviderVersion(snapshot);
             Object rawRights = authority.get("sourceRightsDecisionRefs");
             return snapshot.requestId().equals(job.requestId())
                     && snapshot.requestFingerprint().equals(job.requestFingerprint())
@@ -7913,9 +8068,6 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             "maximumAttempts", "maximumCostUnits", "effectiveMaximumInputBytes",
                             "effectiveMaximumOutputBytes", "effectiveMaximumDurationFrames",
                             "effectiveMaximumSourceBytes", "effectiveMaximumClips"))
-                    && rawProcessingBinding instanceof Map<?, ?> binding
-                    && binding.keySet().equals(Set.of(
-                            "providerId", "providerVersion", "processingBoundary", "processingRegion", "providerRetention"))
                     && rawRights instanceof List<?> rights
                     && rights.size() == snapshot.sourceSnapshot().artifactVersionRefs().size();
         } catch (RuntimeException unreadable) {

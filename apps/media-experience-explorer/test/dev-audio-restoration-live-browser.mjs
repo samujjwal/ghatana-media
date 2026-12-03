@@ -135,7 +135,7 @@ try {
   assert.ok((await page.locator("[data-audio-engine-status]").textContent()).includes(status.engine.version), "the engine version shown is the host's");
 
   // 2. Accessible names and live regions.
-  for (const label of ["Source artifact id", "Source exact version", "Reference artifact id", "Reference exact version",
+  for (const label of ["Source artifact id", "Source opaque version ID", "Reference artifact id", "Reference opaque version ID",
     "Remove mains hum", /^Declip threshold/u, /^Noise reduction in dB/u, /^Target loudness/u]) {
     await page.getByLabel(label).first().waitFor({ timeout: 5_000 });
   }
@@ -149,7 +149,7 @@ try {
   await formAlert.waitFor({ timeout: 5_000 });
   assert.match(await formAlert.textContent(), /source artifact id/u);
   await page.getByLabel("Source artifact id").fill(sourceId);
-  await page.getByLabel("Source exact version").fill(sourceVersion);
+  await page.getByLabel("Source opaque version ID").fill(sourceVersion);
   await page.getByLabel(/^Noise reduction in dB/u).fill("99");
   await page.getByRole("button", { name: "Restore and measure", exact: true }).click();
   assert.match(await formAlert.textContent(), /Noise reduction must be a number from 1 to 40/u);
@@ -159,7 +159,7 @@ try {
 
   // 4. Restore and measure with the mouse: declip + 50 Hz dehum + denoise against the clean reference, with Whisper diff.
   await page.getByLabel("Reference artifact id").fill(referenceId);
-  await page.getByLabel("Reference exact version").fill(referenceVersion);
+  await page.getByLabel("Reference opaque version ID").fill(referenceVersion);
   await page.getByLabel("Remove mains hum").selectOption("50");
   await page.getByLabel(/Also diff the Whisper transcript/u).check();
   await page.getByLabel(/^Known clean text/u).fill(referenceText);
@@ -176,6 +176,13 @@ try {
   await result.waitFor({ timeout: 300_000 });
   await page.locator("[data-audio-measurement]").waitFor({ timeout: 30_000 });
   await page.waitForFunction(() => document.activeElement?.id === "audio-result-title", null, { timeout: 5_000 });
+
+  const comparisonDownload = page.waitForEvent("download", { timeout: 10_000 });
+  await result.getByRole("button", { name: "Download JSON", exact: true }).click();
+  const comparisonBytes = await readFile(await (await comparisonDownload).path());
+  assert.equal(comparisonBytes.length, compared.artifact.sizeBytes);
+  assert.equal(sha256Of(comparisonBytes), compared.artifact.sha256);
+  assert.deepEqual(JSON.parse(comparisonBytes.toString("utf8")), compared.report);
 
   // 5. The page shows the HOST's numbers and the HOST's verdict, never its own.
   const metrics = compared.report.metrics;
@@ -201,10 +208,14 @@ try {
   // 6. A/B playback: both clips are verified before the player exists; one player switches at the same position.
   const ab = page.locator("[data-audio-ab]");
   assert.equal(await ab.locator("audio").count(), 0, "no player before the bytes are verified");
+  const downloadRestored = ab.getByRole("link", { name: "Download verified restored WAV" });
+  assert.equal(await downloadRestored.count(), 0, "no download before the bytes are verified");
   await ab.getByRole("button", { name: /^Load both clips/u }).click();
   await ab.getByText(/Both clips verified against their registered versions/u).waitFor({ timeout: 60_000 });
   const abStatus = await ab.locator("[data-ab-status]").textContent();
-  assert.ok(abStatus.includes(sourceVersion.slice("sha256:".length)), "the source SHA-256 is shown");
+  assert.equal(restored.lineage.source.artifactVersionId, sourceVersion);
+  assert.match(restored.lineage.source.sha256, /^[a-f0-9]{64}$/u);
+  assert.ok(abStatus.includes(restored.lineage.source.sha256), "the source content digest is shown separately from its version ID");
   assert.ok(abStatus.includes(restored.artifact.sha256), "the restored SHA-256 is shown");
   const audio = ab.locator("audio");
   await audio.waitFor({ timeout: 10_000 });
@@ -241,10 +252,26 @@ try {
   const playback = await audio.evaluate(async (element) => { await new Promise((r) => setTimeout(r, 500)); return { time: element.currentTime, duration: element.duration }; });
   assert.ok(playback.time > 1.4, `playback advanced, got ${playback.time}`);
   await audio.evaluate((element) => element.pause());
+  assert.equal(await downloadRestored.getAttribute("href"), urlB, "download uses the verified restored revision");
+  const downloadEvent = page.waitForEvent("download", { timeout: 10_000 });
+  await downloadRestored.click();
+  const downloaded = await downloadEvent;
+  assert.equal(downloaded.suggestedFilename(), "restored.wav");
+  const wavBytes = await readFile(await downloaded.path());
+  assert.equal(wavBytes.toString("ascii", 0, 4), "RIFF");
+  assert.equal(wavBytes.toString("ascii", 8, 12), "WAVE");
+  assert.equal(sha256Of(wavBytes), restored.artifact.sha256);
 
-  // 7. Focus indicator and responsive layout.
-  await page.getByRole("button", { name: "Restore and measure", exact: true }).focus();
-  const focusRing = await page.evaluate(() => { const style = getComputedStyle(document.activeElement); return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) }; });
+  // 7. Keyboard focus indicator and responsive layout.
+  const restoreButton = page.getByRole("button", { name: "Restore and measure", exact: true });
+  await restoreButton.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  assert.ok(await restoreButton.evaluate((button) => document.activeElement === button));
+  const focusRing = await restoreButton.evaluate((button) => {
+    const style = getComputedStyle(button);
+    return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) };
+  });
   assert.ok(focusRing.style !== "none" && focusRing.width >= 2, `visible focus indicator: ${JSON.stringify(focusRing)}`);
   await page.setViewportSize({ width: 375, height: 812 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -269,6 +296,34 @@ try {
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");
   const stored = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage }, c: document.cookie }));
   assert.ok(!stored.includes(token), "token must never be persisted");
+  const reopenedPage = await context.newPage();
+  const reopenedWrites = [];
+  reopenedPage.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/dev/v1/audio/") && request.method() !== "GET") {
+      reopenedWrites.push(request.url());
+    }
+  });
+  await reopenedPage.goto(`${baseUrl}/dev-audio-restoration.html`, { waitUntil: "networkidle" });
+  await reopenedPage.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
+  await reopenedPage.getByRole("button", { name: "Connect", exact: true }).click();
+  await reopenedPage.getByLabel("Comparison artifact ID").fill(compared.outputId);
+  await reopenedPage.getByRole("button", { name: "Reopen comparison", exact: true }).click();
+  await reopenedPage.getByText("Saved comparison reopened.", { exact: true }).waitFor({ timeout: 20_000 });
+  assert.equal(await reopenedPage.locator("[data-restored-version]").textContent(), restored.artifact.artifactVersionId);
+  const reopenedAb = reopenedPage.locator("[data-audio-ab]");
+  await reopenedAb.getByRole("button", { name: /^Load both clips/u }).click();
+  await reopenedAb.getByText(/Both clips verified against their registered versions/u).waitFor({ timeout: 30_000 });
+  await reopenedAb.getByRole("button", { name: /^Switch to restored/u }).click();
+  const savedPlayer = reopenedAb.locator("audio[data-ab-current=B]");
+  await savedPlayer.evaluate(async (element) => { element.muted = true; await element.play(); });
+  await reopenedPage.waitForFunction(() => document.querySelector("audio[data-ab-current=B]")?.currentTime > 0.1);
+  await reopenedPage.getByLabel("Comparison artifact ID").fill("missing-audio-comparison");
+  await reopenedPage.getByRole("button", { name: "Reopen comparison", exact: true }).click();
+  await reopenedPage.locator("[data-failure-code=AUDIO_OUTPUT_NOT_FOUND]").waitFor({ timeout: 15_000 });
+  assert.equal(await reopenedPage.locator("[data-audio-result]").count(), 0, "a refused read withdraws the previous result");
+  assert.deepEqual(reopenedWrites, [], "reopening playback does not restore or compare again");
+  await reopenedPage.close();
+
   process.stdout.write(`${JSON.stringify({
     event: "restored",
     restored: { artifactId: restored.artifact.artifactId, artifactVersionId: restored.artifact.artifactVersionId, sha256: restored.artifact.sha256 },

@@ -223,16 +223,14 @@ export class CaptureUnavailableError extends CaptureNotAdmittedError {
 }
 
 /**
- * An admitted capture was dispatched, but the adapter rejected or returned a
- * frame that failed validation. The outcome is deliberately not called
- * FAILED: callers must reconcile before deciding whether to recapture. Only
- * a safe enum kind and fixed reason are retained; caller refs and provider
- * error text are omitted.
+ * An admitted capture was dispatched, but its result could not be validated
+ * or its persistence could not be confirmed. Reconcile the original attempt
+ * before recapturing. The error exposes only the adapter kind and reason.
  */
 export class CaptureOutcomeUnknownError extends TypeError {
   public constructor(
     kind: CaptureSourceKind,
-    reason: "ADAPTER_REJECTED" | "INVALID_FRAME",
+    reason: "ADAPTER_REJECTED" | "INVALID_FRAME" | "PERSISTENCE_UNCONFIRMED",
   ) {
     super("capture outcome is unknown after an admitted capture attempt");
     this.name = "CaptureOutcomeUnknownError";
@@ -241,7 +239,7 @@ export class CaptureOutcomeUnknownError extends TypeError {
   }
 
   public readonly kind: CaptureSourceKind;
-  public readonly reason: "ADAPTER_REJECTED" | "INVALID_FRAME";
+  public readonly reason: "ADAPTER_REJECTED" | "INVALID_FRAME" | "PERSISTENCE_UNCONFIRMED";
 }
 
 function requireRequestField(value: string | undefined, field: string): string {

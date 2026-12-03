@@ -219,6 +219,7 @@ export function parseRenderView(raw: unknown, expected: { projectId: string; rev
 export type Currentness = "CURRENT" | "STALE" | "UNKNOWN";
 export interface ReviewRecord {
   readonly appendRecordId: string;
+  readonly requestId: string | null;
   readonly caseRevision: number;
   readonly kind: "COMMENT" | "DECISION";
   readonly text: string | null;
@@ -343,7 +344,7 @@ export function parseReviewView(raw: unknown): ReviewView {
     const appendRecordId = str(entry.appendRecordId); const revision = nonNegInt(entry.caseRevision);
     if (!appendRecordId || revision === null || (entry.kind !== "COMMENT" && entry.kind !== "DECISION")) throw new Error("Review record is malformed.");
     const scope = DEV_REVIEW_SCOPES.find((candidate) => candidate === entry.scope) ?? null;
-    return { appendRecordId, caseRevision: revision, kind: entry.kind, text: str(entry.text), disposition: str(entry.disposition),
+    return { appendRecordId, requestId: str(entry.requestId), caseRevision: revision, kind: entry.kind, text: str(entry.text), disposition: str(entry.disposition),
       decision: str(entry.decision), reason: str(entry.reason), currentness: currentnessOf(entry.currentness),
       recordedAs: str(entry.recordedAs), scope, principalId: str(entry.principalId) };
   });
@@ -357,12 +358,13 @@ export function parseReviewView(raw: unknown): ReviewView {
     note: str(raw.note) ?? "" };
 }
 
-export function parseReviewReceipt(raw: unknown, reviewCaseId: string): ReviewReceipt {
+export function parseReviewReceipt(raw: unknown, reviewCaseId: string, requestId?: string): ReviewReceipt {
   if (!isRecord(raw) || raw.scope !== "DEV_ONLY" || raw.establishesApproval !== false) {
     throw new Error("Review receipt is not a DEV_ONLY non-approval receipt.");
   }
   const caseRevision = nonNegInt(raw.caseRevision); const appendRecordId = str(raw.appendRecordId);
-  if (raw.reviewCaseId !== reviewCaseId || caseRevision === null || !appendRecordId || typeof raw.replayed !== "boolean") {
+  if (raw.reviewCaseId !== reviewCaseId || (requestId !== undefined && raw.requestId !== requestId)
+    || caseRevision === null || !appendRecordId || typeof raw.replayed !== "boolean") {
     throw new Error("Review receipt does not match the review case.");
   }
   return { reviewCaseId, caseRevision, currentness: currentnessOf(raw.currentness), replayed: raw.replayed,

@@ -1,9 +1,10 @@
 import React from "react";
 import {
-  STEM_KINDS, blankPlacement, blankStem, describeMasterFailure, parseMasterStatus, parseMasterView, parseStemView, toMasterRequest,
+  STEM_KINDS, blankPlacement, blankStem, DevMasterHostError, describeMasterFailure, parseMasterStatus, parseMasterView, parseStemView, toMasterRequest,
   toStemRequestSpec, type AuthoredMaster, type AuthoredPlacement, type AuthoredStem, type DevMasterPort, type MasterFailure, type MasterStatus,
   type MasterView, type Problem, type StemView,
 } from "./devMaster";
+import { DevVerifiedContent } from "./DevVerifiedContent";
 import { describeContentFailure, readVerifiedContent, type RegisteredArtifact } from "./devArtifactContent";
 
 export interface DevMasterPanelProps {
@@ -32,9 +33,9 @@ const TONE_HEADING: Readonly<Record<MasterFailure["tone"], string>> = {
 type Playback = { readonly phase: "idle" } | { readonly phase: "loading" }
   | { readonly phase: "verified"; readonly url: string; readonly text: string } | { readonly phase: "failed"; readonly text: string };
 
-/** Loads one master artifact through the verified-content reader: playback starts only after the registered SHA-256 matches. */
+/** Loads one audio artifact through the verified-content reader: playback starts only after the registered SHA-256 matches. */
 function AudioPlayback({ reader, artifact, locked, label, kind }: {
-  readonly reader: DevMasterPort["readArtifactContent"]; readonly artifact: RegisteredArtifact; readonly locked: boolean; readonly label: string; readonly kind: string;
+  readonly reader: DevMasterPort["readArtifactContent"]; readonly artifact: RegisteredArtifact; readonly locked: boolean; readonly label: string; readonly kind: "WAV" | "FLAC" | "Stem";
 }): React.ReactElement {
   const [state, setState] = React.useState<Playback>({ phase: "idle" });
   const urls = React.useRef<string[]>([]);
@@ -48,6 +49,7 @@ function AudioPlayback({ reader, artifact, locked, label, kind }: {
     setState({ phase: "loading" });
     try {
       const verified = await readVerifiedContent({ readArtifactContent: reader }, artifact);
+      if (!alive.current) return;
       const url = URL.createObjectURL(new Blob([verified.bytes as BlobPart], { type: verified.contentType }));
       urls.current.push(url);
       if (alive.current) setState({ phase: "verified", url, text: `Bytes verified against the registered version: SHA-256 ${verified.sha256} (${verified.bytes.byteLength} bytes).` });
@@ -56,16 +58,20 @@ function AudioPlayback({ reader, artifact, locked, label, kind }: {
       if (alive.current) setState({ phase: "failed", text: `${shown.code}: ${shown.text}` });
     }
   };
+  const name = kind === "Stem" ? "stem" : `${kind} master`;
   return <section aria-label={`${kind} playback`} data-playback-state={state.phase} data-playback-kind={kind}>
     {!reader && <p role="note">This host exposes no DEV_ONLY content route to this page, so the audio cannot be played here.</p>}
     {reader && <p><button type="button" onClick={() => void load()} disabled={locked || state.phase === "loading" || state.phase === "verified"}>
-      Load the {kind} master (verify bytes first)</button></p>}
+      Load the {name} (verify bytes first)</button></p>}
     <p role={state.phase === "failed" ? "alert" : "status"} aria-live="polite" aria-atomic="true" aria-busy={state.phase === "loading"} data-playback-status>
-      {state.phase === "idle" && `${kind} master not loaded.`}
+      {state.phase === "idle" && `${name} not loaded.`}
       {state.phase === "loading" && "Reading the audio and verifying its SHA-256…"}
       {(state.phase === "verified" || state.phase === "failed") && state.text}
     </p>
-    {state.phase === "verified" && <audio controls preload="metadata" src={state.url} data-verified-preview={`master-${kind.toLowerCase()}`} aria-label={label} />}
+    {state.phase === "verified" && <>
+      <audio controls preload="metadata" src={state.url} data-verified-preview={`master-${kind.toLowerCase()}`} aria-label={label} />
+      {!locked && <p><a href={state.url} download={(kind === "Stem" ? "stem.wav" : `master.${kind.toLowerCase()}`)}>Download verified {name}</a></p>}
+    </>}
   </section>;
 }
 
@@ -82,11 +88,13 @@ export function DevMasterPanel({ masters, locked = false, newRequestId = default
   const [state, setState] = React.useState<StatusState>({ phase: "loading" });
   const [stem, setStem] = React.useState<AuthoredStem>(blankStem);
   const [built, setBuilt] = React.useState<readonly StemView[]>([]);
+  const [previewStemId, setPreviewStemId] = React.useState<string | null>(null);
   const [master, setMaster] = React.useState<AuthoredMaster>({ placements: [], durationFrames: "", targetLufs: "-16", truePeakDbtp: "-1" });
-  const [pending, setPending] = React.useState<"stem" | "master" | null>(null);
+  const [pending, setPending] = React.useState<"stem" | "master" | "read" | null>(null);
   const [failure, setFailure] = React.useState<MasterFailure | null>(null);
   const [problems, setProblems] = React.useState<readonly Problem[]>([]);
-  const [result, setResult] = React.useState<MasterView | null>(null);
+  const [result, setResult] = React.useState<(MasterView & { readonly reopened?: boolean }) | null>(null);
+  const [reportId, setReportId] = React.useState("");
   const stemAttempt = React.useRef<{ readonly fingerprint: string; readonly requestId: string } | null>(null);
   const masterAttempt = React.useRef<{ readonly fingerprint: string; readonly requestId: string } | null>(null);
   const resultHeading = React.useRef<HTMLHeadingElement | null>(null);
@@ -150,10 +158,25 @@ export function DevMasterPanel({ masters, locked = false, newRequestId = default
     if (!masterAttempt.current || masterAttempt.current.fingerprint !== fingerprint) masterAttempt.current = { fingerprint, requestId: newRequestId() };
     setPending("master"); setFailure(null);
     try {
-      const view = parseMasterView(await masters.master({ requestId: masterAttempt.current.requestId, ...request }));
+      const view = parseMasterView(await masters.master({ requestId: masterAttempt.current.requestId, ...request }), request);
       if (alive.current) setResult(view);
     } catch (error) {
       if (alive.current) { setFailure(describeMasterFailure(error)); setResult(null); }
+    } finally { if (alive.current) setPending(null); }
+  };
+
+  const readMaster = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (busy || !masters.readMaster || !reportId.trim()) return;
+    const requested = reportId.trim();
+    setPending("read"); setFailure(null); setResult(null);
+    try {
+      const response = await masters.readMaster(requested);
+      const view = parseMasterView(response);
+      if (view.masterId !== requested) throw new DevMasterHostError("INVALID_RESPONSE", response.status, "The host returned a different master.");
+      if (alive.current) setResult({ ...view, reopened: true });
+    } catch (error) {
+      if (alive.current) setFailure(describeMasterFailure(error));
     } finally { if (alive.current) setPending(null); }
   };
 
@@ -177,6 +200,7 @@ export function DevMasterPanel({ masters, locked = false, newRequestId = default
       </select>
     </div>;
 
+  const previewStem = built.find((entry) => entry.artifact.artifactId === previewStemId);
   const m = result?.measurement;
   return <section ref={root} aria-labelledby="master-title" className="master" data-master-state={state.phase}>
     <h2 id="master-title">Stems, foley and master</h2>
@@ -216,9 +240,13 @@ export function DevMasterPanel({ masters, locked = false, newRequestId = default
           <th scope="row"><code>{view.artifact.artifactId}</code></th><td>{view.kind}, {view.channels === 1 ? "mono" : "stereo"}</td><td>{view.durationMs} ms</td>
           <td>{view.samplePeakDbfs === null ? "?" : `${fmt(view.samplePeakDbfs)} dBFS`}</td>
           <td><button type="button" disabled={busy} onClick={() => patchMaster({ placements: [...master.placements, blankPlacement(view.artifact.artifactId, view.artifact.artifactVersionId, `${view.kind} ${view.artifact.artifactId}`)] })}>
-            Add {view.kind} {view.artifact.artifactId} to the mix</button></td>
+            Add {view.kind} {view.artifact.artifactId} to the mix</button>
+            {masters.readArtifactContent && <button type="button" disabled={busy} onClick={() => setPreviewStemId(view.artifact.artifactId)}>
+              Preview {view.kind} {view.artifact.artifactId}</button>}</td>
         </tr>)}</tbody>
       </table></div>}
+      {previewStem && <AudioPlayback key={previewStem.artifact.artifactVersionId} reader={masters.readArtifactContent}
+        artifact={previewStem.artifact} locked={locked} kind="Stem" label={`Preview ${previewStem.kind} ${previewStem.artifact.artifactId}`} />}
     </section>
 
     <section aria-labelledby="master-mix-title" data-step="mix">
@@ -254,7 +282,8 @@ export function DevMasterPanel({ masters, locked = false, newRequestId = default
     </section>
 
     <p role="status" aria-live="polite" aria-atomic="true" data-master-status>
-      {pending === "master" ? "Mixing, mastering and encoding. The result is shown only after the host verifies and registers it." : result ? "Master registered." : "Nothing mastered yet."}
+      {pending === "master" ? "Mixing, mastering and encoding. The result is shown only after the host verifies and registers it."
+        : pending === "read" ? "Reading the stored master." : result ? "Master registered." : "No master loaded."}
     </p>
 
     {failure && <div role="alert" className="master-failure" data-failure-code={failure.code} data-failure-tone={failure.tone}
@@ -263,11 +292,15 @@ export function DevMasterPanel({ masters, locked = false, newRequestId = default
       <p><code>{failure.code}</code> {failure.text}</p>
     </div>}
 
+    {masters.readMaster && <form onSubmit={(event) => void readMaster(event)} aria-label="Reopen a master">
+      {field("master-report-id", "Master report ID", reportId, setReportId, "masterReportId")}
+      <button type="submit" disabled={busy || !reportId.trim()} aria-busy={pending === "read"}>Reopen master</button>
+    </form>}
     {result && m && <section aria-labelledby="master-result-title" className="master-result" data-master-result data-master-id={result.masterId}>
       <h3 id="master-result-title" ref={resultHeading} tabIndex={-1}>Master result</h3>
       <p data-master-summary>
         {result.frames} samples ({fmt(result.durationSeconds, 3)} seconds), stereo 16-bit 48 kHz, {result.originalStems} original and {result.uploadedStems} uploaded stem{result.originalStems + result.uploadedStems === 1 ? "" : "s"}.
-        {result.replayed ? " Replayed: the same request identifier returned the stored master." : " Created."}
+        {result.reopened ? " Reopened from its stored report." : result.replayed ? " Replayed: the same request identifier returned the stored master." : " Created."}
       </p>
       <div className="master-scroll" role="region" aria-label="Loudness report" tabIndex={0}><table data-loudness-table>
         <caption>Loudness report, measured on the exact output samples</caption>
@@ -289,10 +322,13 @@ export function DevMasterPanel({ masters, locked = false, newRequestId = default
         <dt>WAV content SHA-256</dt><dd><code>{result.wav.sha256}</code> ({result.wav.sizeBytes ?? "?"} bytes)</dd>
         <dt>FLAC artifact and version ID</dt><dd><code>{result.flac.artifactId}</code> · <code>{result.flac.artifactVersionId}</code></dd>
         <dt>FLAC content SHA-256</dt><dd><code>{result.flac.sha256}</code> ({result.flac.sizeBytes ?? "?"} bytes)</dd>
-        <dt>Report</dt><dd><code>{result.reportArtifact.artifactId}</code></dd>
+        <dt>Report artifact and version ID</dt><dd><code>{result.reportArtifact.artifactId}</code> · <code>{result.reportArtifact.artifactVersionId}</code></dd>
       </dl>
       <AudioPlayback key={`wav-${result.wav.artifactVersionId}`} reader={masters.readArtifactContent} artifact={result.wav} locked={locked} kind="WAV" label={`Mastered mix ${result.wav.artifactId}`} />
       <AudioPlayback key={`flac-${result.flac.artifactVersionId}`} reader={masters.readArtifactContent} artifact={result.flac} locked={locked} kind="FLAC" label={`Mastered mix, lossless ${result.flac.artifactId}`} />
+      {masters.readArtifactContent && <DevVerifiedContent
+        key={result.reportArtifact.artifactVersionId} reader={{ readArtifactContent: masters.readArtifactContent }}
+        artifact={result.reportArtifact} kind="json" locked={locked} />}
       <details><summary>Lineage: every stem ({result.stems.length})</summary>
         <div className="master-scroll" role="region" aria-label="Stem lineage" tabIndex={0}><table data-lineage-table>
           <caption>Where every stem came from and where it sits in the mix</caption>

@@ -507,6 +507,28 @@ describe("OfflineEditQueue", () => {
     expect(await queue.hasDirtyEdits(scope)).toBe(false);
   });
 
+  it("re-arms the exact unknown edit atomically and retains it if the CAS fails", async () => {
+    const { queue, store, key } = await createQueue();
+    await queue.enqueue(edit);
+    await replayAfterExplicitReview(queue, scope, {
+      reauthorize: async () => ({ authorized: true }),
+      readCurrentVersion: async () => "v7",
+      apply: async () => ({ outcome: "OUTCOME_UNKNOWN" }),
+    });
+    const before = store.records.get(edit.editId)!;
+    expect(before.state).toBe("OUTCOME_UNKNOWN");
+    await expect(queue.rearmUnknown({ ...edit, expectedVersion: "wrong-base" }, true))
+      .rejects.toMatchObject({ code: "REVIEW_REQUIRED" });
+    store.failNextCas = true;
+    await expect(queue.rearmUnknown(edit, true)).rejects.toThrow("local CAS unavailable");
+    expect(store.records.get(edit.editId)).toEqual(before);
+    const recreated = new OfflineEditQueue({ store, encryptionKey: key });
+    expect(await recreated.readEdits(scope)).toEqual([{ edit, state: "OUTCOME_UNKNOWN" }]);
+    await recreated.rearmUnknown(edit, true);
+    expect(await recreated.readEdits(scope)).toEqual([{ edit, state: "PENDING" }]);
+    expect(store.records.get(edit.editId)?.nonce).not.toEqual(before.nonce);
+  });
+
   it("changedPayloadAfterUnknownDispatchPreservesTheOriginalFenceAcrossRecreation", async () => {
     const { queue, store, key } = await createQueue();
     await queue.enqueue(edit);

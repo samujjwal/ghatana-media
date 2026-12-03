@@ -313,6 +313,48 @@ try {
   assert.equal(JSON.parse(replayResponse.request().postData()).requestId, sent.requestId);
   await result.getByText(/Replayed: the same request identifier/u).waitFor({ timeout: 15_000 });
 
+  // Reconnect a new page session and read the registered render without another POST.
+  await page.reload({ waitUntil: "networkidle" });
+  await page.getByLabel("Short-lived DEV_ONLY bearer token").fill(token);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  const renderPath = `/dev/v1/animations/renders/${created.renderId}`;
+  const reopenResponse = page.waitForResponse((response) => new URL(response.url()).pathname === renderPath
+    && response.request().method() === "GET", { timeout: 30_000 });
+  await page.getByLabel("Render ID", { exact: true }).fill(created.renderId);
+  await page.getByRole("button", { name: "Reopen render", exact: true }).click();
+  const reopened = await reopenResponse;
+  assert.equal(reopened.status(), 200, await reopened.text());
+  const reopenedBody = await reopened.json();
+  assert.equal(reopenedBody.renderId, created.renderId);
+  assert.deepEqual(reopenedBody.video, created.video);
+  assert.deepEqual(reopenedBody.manifestArtifact, created.manifestArtifact);
+  assert.equal(reopenedBody.manifest.frameSetSha256, created.manifest.frameSetSha256);
+  await result.getByText(/Reopened\./u).waitFor({ timeout: 15_000 });
+  await result.getByRole("button", { name: /^Load the video/u }).click();
+  await result.getByText(/Bytes verified against the registered version/u).waitFor({ timeout: 30_000 });
+
+  // A browser decoder fault after verification removes the broken player but preserves the verified file.
+  await video.dispatchEvent("error");
+  await result.getByRole("alert").filter({ hasText: "MEDIA_PLAYBACK_FAILED" }).waitFor();
+  assert.equal(await video.count(), 0);
+
+  for (const [kind, fileName, artifact] of [
+    ["video", "animation.mp4", reopenedBody.video],
+    ["frame manifest", "frame-manifest.json", reopenedBody.manifestArtifact],
+  ]) {
+    if (kind === "frame manifest") await result.getByRole("button", { name: /^Load the frame manifest/u }).click();
+    const link = result.getByRole("link", { name: `Download verified ${kind}`, exact: true });
+    await link.waitFor({ timeout: 30_000 });
+    const downloadEvent = page.waitForEvent("download");
+    await link.click();
+    const download = await downloadEvent;
+    assert.equal(download.suggestedFilename(), fileName);
+    const bytes = await readFile(await download.path());
+    assert.equal(bytes.length, artifact.sizeBytes);
+    assert.equal(sha256Of(bytes), artifact.sha256);
+    if (kind === "frame manifest") assert.deepEqual(JSON.parse(bytes.toString("utf8")), reopenedBody.manifest);
+  }
+
   // 9. Accessibility structure.
   const audit = await page.evaluate(() => {
     const unlabelled = [...document.querySelectorAll("input:not([type=hidden]), select, textarea")].filter((element) => {

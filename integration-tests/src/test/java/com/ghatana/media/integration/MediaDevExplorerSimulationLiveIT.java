@@ -125,14 +125,24 @@ class MediaDevExplorerSimulationLiveIT {
                     spring.path("resultArtifact").path("artifactId").asString()));
             assertThat(sha256(resultBytes)).isEqualTo(spring.path("resultArtifact").path("sha256").asString());
             assertThat(JSON.readTree(resultBytes).path("trace").path("rows")).isNotEmpty();
+            String newtonPath = "/dev/v1/simulations/" + event.path("newtonSimulationId").asString();
+            JsonNode newton = get(port, tenant, token, newtonPath, 200);
+            JsonNode newtonResult = newton.path("result");
+            assertThat(newtonResult.path("requestId").asString()).isEqualTo(event.path("newtonRequestId").asString());
+            assertThat(newtonResult.path("scenarioSha256").asString())
+                    .isEqualTo(event.path("newtonScenarioSha256").asString());
+            JsonNode newtonPlot = newton.path("plotArtifact");
+            assertThat(newtonPlot.path("sha256").asString()).isEqualTo(event.path("newtonPlotSha256").asString());
+            byte[] newtonPlotBytes = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal,
+                    newtonPlot.path("artifactId").asString()));
+            assertThat(sha256(newtonPlotBytes)).isEqualTo(newtonPlot.path("sha256").asString());
             byte[] mp4 = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, event.path("shotVideoId").asString()));
             assertThat(sha256(mp4)).isEqualTo(event.path("shotVideoSha256").asString());
             JsonNode videoProbe = probe(mp4, "mp4");
             assertThat(stream(videoProbe, "video").path("codec_name").asString()).isEqualTo("h264");
             assertThat(stream(videoProbe, "video").path("width").asInt()).isEqualTo(800);
             int resultRows = countArtifacts(tenant, principal, "application/json");
-            assertThat(resultRows).as("results of: spring, constraint-satisfied spring, step-budget abstention, constraint abstention, projectile")
-                    .isEqualTo(5);
+            assertThat(resultRows).as("distinct results including the Newton reference run").isEqualTo(6);
 
             stopLauncher(launcher);
             launcher = startLauncher(classpath, environment, log);
@@ -140,6 +150,9 @@ class MediaDevExplorerSimulationLiveIT {
             String afterToken = issueDevToken(tenant, principal);
             JsonNode afterRestart = get(port, tenant, afterToken, "/dev/v1/simulations/" + event.path("springSimulationId").asString(), 200);
             assertThat(afterRestart.path("result").path("trace").toString()).isEqualTo(spring.path("result").path("trace").toString());
+            JsonNode newtonAfterRestart = get(port, tenant, afterToken, newtonPath, 200);
+            assertThat(newtonAfterRestart.path("result")).isEqualTo(newtonResult);
+            assertThat(newtonAfterRestart.path("plotArtifact")).isEqualTo(newtonPlot);
             assertThat(get(port, tenant, afterToken, "/dev/v1/simulations/" + event.path("abstainedSimulationId").asString(), 200)
                     .path("outcome").asString()).isEqualTo("ABSTAINED");
             passed = true;

@@ -163,7 +163,7 @@ export class MobileCaptureAdapter implements CaptureSourceAdapter {
         if (total > this.maxBytes) {
           throw failure("mobile capture exceeds the capture byte bound");
         }
-        chunks.push(frame);
+        chunks.push(new Uint8Array(frame));
       }
     } finally {
       this.activeSource = null;

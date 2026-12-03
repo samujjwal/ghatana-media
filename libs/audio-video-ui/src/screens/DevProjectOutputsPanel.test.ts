@@ -46,6 +46,11 @@ const reviewBody = (over: Record<string, unknown> = {}): unknown => ({
   authority: "DEV_ONLY synthetic owner of the exact subject; not an issued human reviewer authority",
   note: "DEV_ONLY synthetic-owner statement; not an issued human reviewer authority", ...over,
 });
+const decisionRecord = (requestId: string, reason: string, caseRevision = 1): Record<string, unknown> => ({
+  appendRecordId: `rec-${caseRevision}`, requestId, caseRevision, kind: "DECISION",
+  decision: "ACCEPT", reason, currentness: "CURRENT", recordedAs: "DEV_ASSIGNED_REVIEWER_ACCEPT",
+  scope: "APPROVAL", principalId: "reviewer-1",
+});
 const assignmentReceipt = (over: Record<string, unknown> = {}): unknown => ({
   schema: "x", reviewCaseId: "devreview.1", assignment: assignment(), replayed: false, establishesApproval: false, humanReviewApproval: false, scope: "DEV_ONLY", ...over,
 });
@@ -143,7 +148,8 @@ describe("DevProjectOutputsPanel render", () => {
       requestId: "req-" + ids, revisionId: "rev-5", timelineId: "main", width: 32, height: 24, framesPerSecond: 10, format: "gif",
     });
     const result = screen.getByRole("article", { name: /Registered render/u });
-    expect(result.textContent).toContain(`sha256:${SHA}`);
+    expect(result.textContent).toContain(SHA);
+    expect(result.textContent).toContain(RENDER_VERSION);
     expect(result.textContent).toContain("art-render-1");
     expect(result.textContent).toContain(`src-1@${SRC_VERSION}`);
     expect(result.textContent).not.toContain("Verified encoding");
@@ -292,8 +298,13 @@ describe("DevProjectOutputsPanel review", () => {
     expect(submit.disabled).toBe(true); // no explicit confirmation yet
     fireEvent.click(screen.getByLabelText(/I confirm this records a DEV_ONLY ACCEPT decision/u));
     expect(submit.disabled).toBe(false);
-    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 2, reviewState: { status: "DEV_ONLY_ACCEPT_CURRENT", latestDecision: { decision: "ACCEPT" }, establishesApproval: false, humanReviewApproval: false } })));
-    port.recordReviewDecision.mockImplementation(() => ok(201, receipt({ caseRevision: 2 })));
+    port.recordReviewDecision.mockImplementation((_case, request) => {
+      port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 2,
+        records: [decisionRecord(request.requestId, "Looks right", 2)],
+        reviewState: { status: "DEV_ONLY_ACCEPT_CURRENT", latestDecision: { decision: "ACCEPT" }, establishesApproval: false, humanReviewApproval: false },
+      })));
+      return ok(201, receipt({ requestId: request.requestId, caseRevision: 2, appendRecordId: "rec-2" }));
+    });
     fireEvent.click(submit);
     await waitFor(() => expect(status("review-status")).toContain("not human approval"));
     expect(port.recordReviewDecision).toHaveBeenCalledWith("devreview.1", expect.objectContaining({ expectedCaseRevision: 1, decision: "ACCEPT", scope: "APPROVAL", reason: "Looks right", confirmed: true }));
@@ -303,12 +314,43 @@ describe("DevProjectOutputsPanel review", () => {
   });
 
   it("shows replayed decisions as replays, not a new decision", async () => {
-    const port = fakePort({ recordReviewDecision: vi.fn(() => ok(200, receipt({ replayed: true }))) }); await openCase(port);
+    const port = fakePort(); await openCase(port);
+    port.recordReviewDecision.mockImplementation((_case, request) => {
+      port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 1,
+        records: [decisionRecord(request.requestId, "ok")],
+      })));
+      return ok(200, receipt({ requestId: request.requestId, replayed: true }));
+    });
     fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "ok" } });
     fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "APPROVAL" } });
     fireEvent.click(screen.getByLabelText(/I confirm/u));
     click("Record DEV_ONLY decision");
     await waitFor(() => expect(status("review-status")).toContain("Replayed (HTTP 200): decision already recorded"));
+  });
+
+  it("keeps a decision UNKNOWN if readback attributes it to another reviewer and reuses the request", async () => {
+    const port = fakePort(); await openCase(port);
+    port.recordReviewDecision.mockImplementationOnce((_case, request) => {
+      port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 1,
+        records: [{ ...decisionRecord(request.requestId, "ok"), principalId: "another-reviewer" }],
+      })));
+      return ok(201, receipt({ requestId: request.requestId }));
+    }).mockImplementationOnce((_case, request) => {
+      port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 1,
+        records: [decisionRecord(request.requestId, "ok")],
+      })));
+      return ok(200, receipt({ requestId: request.requestId, replayed: true }));
+    });
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "ok" } });
+    fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "APPROVAL" } });
+    fireEvent.click(screen.getByLabelText(/I confirm/u));
+    click("Record DEV_ONLY decision");
+    await waitFor(() => expect(status("review-status")).toContain("OUTCOME_UNKNOWN"));
+    expect(status("review-status")).not.toContain("Recorded DEV_ONLY decision");
+    click("Record DEV_ONLY decision");
+    await waitFor(() => expect(status("review-status")).toContain("Replayed (HTTP 200)"));
+    expect(port.recordReviewDecision).toHaveBeenCalledTimes(2);
+    expect(port.recordReviewDecision.mock.calls[1][1]).toEqual(port.recordReviewDecision.mock.calls[0][1]);
   });
 
   it("surfaces STALE after a later edit, disables decisions, and refuses a stale decision with a typed 409", async () => {
@@ -695,17 +737,20 @@ describe("DevProjectOutputsPanel reviewer assignment", () => {
   });
 
   it("lets an assigned reviewer pick only an assigned scope and records DEV_ASSIGNED_REVIEWER_ACCEPT without approval", async () => {
-    const port = await openAs("reviewer-1");
+    const port = await openAs("reviewer-1", { caseRevision: 1 });
     const options = Array.from((screen.getByLabelText("Scope") as HTMLSelectElement).options).map((o) => o.value);
     expect(options).toEqual(["", "QUALITY", "APPROVAL"]);
     expect(submitDisabled()).toBe(true);
     fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "APPROVAL" } });
     fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Reviewed" } });
     fireEvent.click(screen.getByLabelText(/I confirm/u));
-    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 2,
-      records: [{ appendRecordId: "rec-2", caseRevision: 2, kind: "DECISION", decision: "ACCEPT", reason: "Reviewed", currentness: "CURRENT", recordedAs: "DEV_ASSIGNED_REVIEWER_ACCEPT", scope: "APPROVAL", principalId: "reviewer-1" }],
-      reviewState: { status: "DEV_ASSIGNED_REVIEWER_ACCEPT_CURRENT", latestDecision: { decision: "ACCEPT" }, establishesApproval: false, humanReviewApproval: false } })));
-    port.recordReviewDecision.mockImplementation(() => ok(201, receipt({ caseRevision: 2 })));
+    port.recordReviewDecision.mockImplementation((_case, request) => {
+      port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 2,
+        records: [decisionRecord(request.requestId, "Reviewed", 2)],
+        reviewState: { status: "DEV_ASSIGNED_REVIEWER_ACCEPT_CURRENT", latestDecision: { decision: "ACCEPT" }, establishesApproval: false, humanReviewApproval: false },
+      })));
+      return ok(201, receipt({ requestId: request.requestId, caseRevision: 2, appendRecordId: "rec-2" }));
+    });
     click("Record DEV_ONLY decision");
     await waitFor(() => expect(status("review-status")).toContain("not human approval"));
     expect(port.recordReviewDecision).toHaveBeenCalledWith("devreview.1", expect.objectContaining({ decision: "ACCEPT", scope: "APPROVAL" }));
@@ -728,7 +773,12 @@ describe("DevProjectOutputsPanel reviewer assignment", () => {
     expect(assign.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText(/Expires in days/u), { target: { value: "30" } });
     expect(assign.disabled).toBe(false);
-    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 1 })));
+    let saved = assignment();
+    port.assignReviewer.mockImplementation((_case, request) => {
+      saved = assignment({ expiresAt: request.expiresAt });
+      return ok(201, assignmentReceipt({ assignment: saved }));
+    });
+    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 0, assignments: [saved] })));
     const before = Date.now();
     fireEvent.click(assign);
     await waitFor(() => expect(status("review-status")).toContain("Assigned (HTTP 201)"));
@@ -737,11 +787,29 @@ describe("DevProjectOutputsPanel reviewer assignment", () => {
     expect(Date.parse(request.expiresAt) - before).toBeLessThanOrEqual(30 * 86_400_000);
     expect(Date.parse(request.expiresAt)).toBeGreaterThan(before);
     expect(screen.getByLabelText("Reviewer assignments", { selector: "ul" }).textContent).toContain("reviewer-1");
-    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 2, assignments: [assignment({ status: "REVOKED", assignmentVersion: 2 })] })));
+    const revoked = { ...saved, status: "REVOKED", assignmentVersion: 2 };
+    port.revokeReviewAssignment.mockImplementation(() => ok(200, assignmentReceipt({ assignment: revoked })));
+    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 0, assignments: [revoked] })));
     fireEvent.click(screen.getByRole("button", { name: "Revoke reviewer-1 assignment" }));
     await waitFor(() => expect(status("review-status")).toContain("Revoked reviewer-1"));
-    expect(port.revokeReviewAssignment).toHaveBeenCalledWith("devreview.1", "asg-1", expect.objectContaining({ expectedCaseRevision: 1 }));
+    expect(port.revokeReviewAssignment).toHaveBeenCalledWith("devreview.1", "asg-1", expect.objectContaining({ expectedCaseRevision: 0 }));
     expect(screen.queryByRole("button", { name: /Revoke/u })).toBeNull();
+  });
+
+  it("keeps an unconfirmed assignment unresolved and retries the same request", async () => {
+    const port = await openAs("owner-1", { assignments: [] });
+    fireEvent.change(screen.getByLabelText("Reviewer principal ID"), { target: { value: "reviewer-1" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "APPROVAL" }));
+    port.assignReviewer.mockImplementation((_case, request) => ok(201, assignmentReceipt({
+      assignment: assignment({ expiresAt: request.expiresAt, scopes: request.scopes }),
+    })));
+    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 1, assignments: [] })));
+    click("Assign reviewer");
+    await waitFor(() => expect(status("review-status")).toContain("OUTCOME_UNKNOWN"));
+    click("Assign reviewer");
+    await waitFor(() => expect(port.assignReviewer).toHaveBeenCalledTimes(2));
+    expect(port.assignReviewer.mock.calls[1]).toEqual(port.assignReviewer.mock.calls[0]);
+    await waitFor(() => expect(status("review-status")).toContain("OUTCOME_UNKNOWN"));
   });
 
   it.each([

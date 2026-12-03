@@ -14,6 +14,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -145,9 +146,46 @@ class MediaHttpStreamInspectionV2Test {
             assertThat(legacy.status()).isEqualTo(404);
             assertThat(JSON.readTree(legacy.body()).path("error").path("code").asString())
                     .isEqualTo("STREAM_NOT_FOUND");
+            verifyBuiltSdkWhenConfigured(base, observed.body(), unknownState.body());
         } finally {
             if (server != null) server.stop(0);
             runtime.close();
+        }
+    }
+
+    private static void verifyBuiltSdkWhenConfigured(String base, String observed, String unknown) throws Exception {
+        String sdk = System.getenv("MEDIA_DEV_STREAM_INSPECTION_SDK");
+        if (sdk == null || sdk.isBlank()) return;
+        Path module = Path.of(sdk).toAbsolutePath();
+        assertThat(Files.isRegularFile(module)).as("build the stream inspection SDK before running its HTTP check").isTrue();
+        Path output = Files.createTempFile("media-stream-inspection-sdk-", ".log");
+        ProcessBuilder script = new ProcessBuilder("node", "--input-type=module", "-e", """
+                import assert from 'node:assert/strict';
+                import { pathToFileURL } from 'node:url';
+                const { MediaDevOnlyStreamInspectionClient } = await import(pathToFileURL(process.argv[1]));
+                const [baseUrl, tenantId, principalId, observed, unknown] = process.argv.slice(2);
+                const readAs = (principal, token) => new MediaDevOnlyStreamInspectionClient({
+                  baseUrl, tenantId, getAccessToken: () => token,
+                  defaultHeaders: { 'X-Principal-Id': principal }, requestTimeoutMs: 5000,
+                });
+                const owner = readAs(principalId, process.env.MEDIA_INSPECTION_OWNER_TOKEN);
+                assert.deepEqual(await owner.inspectStream('session-known'), JSON.parse(observed));
+                assert.deepEqual(await owner.inspectStream('session-unknown'), JSON.parse(unknown));
+                const foreign = readAs('foreign-principal', process.env.MEDIA_INSPECTION_FOREIGN_TOKEN);
+                await assert.rejects(() => foreign.inspectStream('session-known'),
+                  error => error.statusCode === 404 && error.detail?.code === 'NOT_FOUND_IN_CALLER_SCOPE');
+                """, module.toString(), base, TENANT, OWNER, observed, unknown)
+                .redirectErrorStream(true).redirectOutput(output.toFile());
+        script.environment().put("MEDIA_INSPECTION_OWNER_TOKEN", signedDevJwt(OWNER));
+        script.environment().put("MEDIA_INSPECTION_FOREIGN_TOKEN", signedDevJwt("foreign-principal"));
+        Process child = null;
+        try {
+            child = script.start();
+            assertThat(child.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)).as("SDK HTTP check timed out").isTrue();
+            assertThat(child.exitValue()).as("SDK HTTP check: %s", Files.readString(output)).isZero();
+        } finally {
+            if (child != null && child.isAlive()) child.destroyForcibly();
+            Files.deleteIfExists(output);
         }
     }
 

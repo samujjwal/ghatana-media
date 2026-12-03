@@ -1,5 +1,6 @@
 package com.ghatana.media.launcher;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
@@ -69,6 +70,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -1176,6 +1178,39 @@ public final class MediaHttpHandler implements HttpHandler {
                         "sha256", artifact.sha256(),
                         "observedAt", Instant.now().toString(),
                         "scope", "DEV_ONLY"));
+                return;
+            }
+            Matcher editReceipt = Pattern.compile("^/dev/v1/projects/([^/]+)/timelines/([^/]+)/edits/receipt$")
+                    .matcher(path);
+            if (editReceipt.matches()) {
+                if (!devProjectTimeline.editReceiptEnabled()) {
+                    error(exchange, 404, "NOT_FOUND", "Local timeline edit receipt observation is not enabled");
+                    return;
+                }
+                if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
+                rejectQuery(exchange);
+                Map<String, Object> body = mapper.readValue(
+                        boundedBody(exchange, runtime.config().maximumBodyBytes()), new TypeReference<>() { });
+                if (body == null) throw new IllegalArgumentException("timeline edit request is required");
+                requireExactKeys(body, Set.of("expectedHeadRevisionId", "edits", "requestId"), "timeline edit receipt request");
+                String requestId = requiredString(body.get("requestId"), "requestId");
+                Map<String, Object> observation = new LinkedHashMap<>(Map.of("scope", "DEV_ONLY", "requestId", requestId));
+                try {
+                    Revision revision = devProjectTimeline.readEditReceipt(tenantId, principalId,
+                            decodePathSegment(editReceipt.group(1)), decodePathSegment(editReceipt.group(2)),
+                            requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"),
+                            toTimelineEdits(body.get("edits")), requestId);
+                    observation.put("outcome", revision == null ? "OUTCOME_UNKNOWN" : "APPLIED");
+                    if (revision != null) observation.put("revisionId", revision.revisionId());
+                } catch (IdempotencyConflictException conflict) {
+                    observation.put("outcome", "IDEMPOTENCY_CONFLICT");
+                } catch (ProjectAccessDeniedException denied) {
+                    throw new ProjectNotFoundException();
+                } catch (IllegalStateException unavailable) {
+                    observation.put("outcome", "OUTCOME_UNKNOWN");
+                }
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                json(exchange, 200, observation);
                 return;
             }
             Matcher timelineEdits = Pattern.compile("^/dev/v1/projects/([^/]+)/timelines/([^/]+)/edits$")
@@ -3036,7 +3071,9 @@ public final class MediaHttpHandler implements HttpHandler {
         return new DevRevisionView(revision.tenantId(), revision.projectId(), revision.revisionId(),
                 revision.parentRevisionId(), revision.timelines().stream().map(snapshot -> new DevTimelineView(
                         snapshot.semanticVersionId(), new DevTimelineGraphView(snapshot.graph().timelineId(),
-                        snapshot.graph().scenes(), snapshot.graph().tracks(), snapshot.graph().clips().stream()
+                        snapshot.graph().scenes(), snapshot.graph().tracks().stream()
+                        .map(track -> new DevTrackView(track.trackId(), track.sceneId(), track.kind(),
+                                track.order(), track.semanticRole())).toList(), snapshot.graph().clips().stream()
                         .map(clip -> new DevClipView(clip.clipId(), clip.sceneId(), clip.trackId(), clip.source(),
                                 devTimeView(clip.sourceIn()), devTimeView(clip.sourceOut()),
                                 devTimeView(clip.storyStart()), devTimeView(clip.storyDuration()))).toList()))).toList());
@@ -3050,8 +3087,10 @@ public final class MediaHttpHandler implements HttpHandler {
     private record DevRevisionView(String tenantId, String projectId, String revisionId, String parentRevisionId,
                                    List<DevTimelineView> timelines) { }
     private record DevTimelineView(String semanticVersionId, DevTimelineGraphView graph) { }
-    private record DevTimelineGraphView(String timelineId, List<Scene> scenes, List<Track> tracks,
+    private record DevTimelineGraphView(String timelineId, List<Scene> scenes, List<DevTrackView> tracks,
                                         List<DevClipView> clips) { }
+    private record DevTrackView(String trackId, String sceneId, TrackKind kind, int order,
+                                @JsonInclude(JsonInclude.Include.NON_NULL) TrackSemanticRole semanticRole) { }
     private record DevClipView(String clipId, String sceneId, String trackId, SourceVersion source,
                                DevRationalTimeView sourceIn, DevRationalTimeView sourceOut,
                                DevRationalTimeView storyStart, DevRationalTimeView storyDuration) { }

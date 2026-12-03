@@ -188,6 +188,32 @@ describe("MediaDevOnlySimulationClient", () => {
     expect(first.resultArtifact.artifactVersionId).not.toBe(second.resultArtifact.artifactVersionId);
   });
 
+  it("returns a constraint abstention and rejects withheld simulation values", async () => {
+    const completed = simulationResponse();
+    const result = {
+      ...completed.result,
+      outcome: "ABSTAINED",
+      reasons: [{ code: "CONSTRAINT_VIOLATED", path: "constraints.maxAmplitude" }],
+    };
+    const abstention = {
+      ...completed,
+      outcome: "ABSTAINED",
+      result,
+      plotArtifact: undefined,
+      lineage: { ...completed.lineage, outcome: "ABSTAINED", siblings: undefined },
+    };
+    const clientFor = (body: unknown) => new MediaDevOnlySimulationClient(config(async () => json(body)));
+    await expect(clientFor(abstention).getSimulation("simulation-1")).resolves.toMatchObject({
+      outcome: "ABSTAINED",
+      result,
+    });
+    for (const extraResult of [{ trace: [] }, { observables: {} }, { verification: {} }, { impact: {} },
+      { plot: {} }, { reasons: [] }]) {
+      await expect(clientFor({ ...abstention, result: { ...result, ...extraResult } })
+        .getSimulation("simulation-1")).rejects.toThrow(/withhold simulation outputs/u);
+    }
+  });
+
   it.each(digestVersionAliases)("rejects %s as a result or plot artifact version even when its content SHA differs",
     async (_label, versionId) => {
       const baseline = simulationResponse();

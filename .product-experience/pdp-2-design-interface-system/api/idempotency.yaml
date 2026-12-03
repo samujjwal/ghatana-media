@@ -59,6 +59,23 @@ ownerDefinedOfflineReconnectResult:
   - UI-REPLAYED-label-derived-from-local-rearm-or-retry-history
   - malformed-or-mismatched-identity-echo
   runtimeAdmission: NOT_ADMITTED
+ownerDefinedDevTimelineEditReceiptRead:
+  id: media.dev.http-support.j23-timeline-edit-receipt-read.v1
+  sourceAuthority: .product-experience/pdp-1-domain-data/offline-sync.yaml#ownerDefinedOfflineSemantics/projectTimelineEditReceiptLookup
+  method: POST
+  path: /dev/v1/projects/{projectId}/timelines/{timelineId}/edits/receipt
+  methodSemantics: Read-only lookup. POST carries the bounded original ordered edit payload in the request body and does not invoke the mutation.
+  requestFields: [requestId, expectedHeadRevisionId, edits]
+  trustedScope: Authenticate current DEV_ONLY tenant and principal and require project read and current owner scope before receipt lookup. Request identity is server validated.
+  response:
+    APPLIED: {httpStatus: 200, fields: [scope, outcome, requestId, revisionId]}
+    OUTCOME_UNKNOWN: {httpStatus: 200, fields: [scope, outcome, requestId]}
+    IDEMPOTENCY_CONFLICT: {httpStatus: 200, fields: [scope, outcome, requestId]}
+    scope: DEV_ONLY
+    foreignOrMissingProject: caller-scoped 404 without receipt identity or payload
+  hostCondition: Explicit DEV_ONLY host enablement through MEDIA_DEV_TIMELINE_EDIT_RECEIPT_ENABLED, disabled by default.
+  exposure: No canonical API route, history listing, raw receipt material, source content, effect admission, or resend instruction.
+  runtimeAdmission: NOT_ADMITTED
 normativeRuleRecords:
   - id: media.p2.rule.api-idempotency-identity.v1
     ruleRef: .product-experience/pdp-2-design-interface-system/api/idempotency.yaml#ownerDefinedIdempotencySemantics

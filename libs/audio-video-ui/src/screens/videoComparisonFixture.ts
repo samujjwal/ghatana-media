@@ -17,7 +17,7 @@ export function sampleComparison(options: { reference?: boolean; sha?: { baselin
     minPsnrY: Math.min(...psnr), maxPsnrY: Math.max(...psnr), meanSsimY: mean(ssim), minSsimY: Math.min(...ssim), identicalFrames: 0,
   }) : undefined;
   const subject = (label: string, id: string, sha: string, psnr: number[], ssim: number[], noise: number, lap: number) => ({
-    label, source: { artifactId: id, artifactVersionId: `sha256:${sha}`, sha256: sha, contentType: "video/mp4" },
+    label, source: { artifactId: id, artifactVersionId: `av1-source-${label === "baseline" ? "b" : "c"}`, sha256: sha, contentType: "video/mp4" },
     video: { width: 640, height: 360, frameCount: 6, timeBase: "1/12800" },
     noReference: { meanNoiseSigmaY: noise, meanLaplacianVarianceY: lap },
     ...(withReference ? { againstReference: against(psnr, ssim) } : {}),
@@ -27,7 +27,7 @@ export function sampleComparison(options: { reference?: boolean; sha?: { baselin
   const cSha = options.sha?.candidate ?? "c".repeat(64);
   return {
     schema: "media.dev.video-comparison.v1", scope: "DEV_ONLY", kind: "VIDEO_QUALITY_COMPARISON", requestId: "req-1",
-    ...(withReference ? { reference: { artifactId: "ref-1", artifactVersionId: `sha256:${"a".repeat(64)}`, sha256: "a".repeat(64), contentType: "video/mp4" } } : {}),
+    ...(withReference ? { reference: { artifactId: "ref-1", artifactVersionId: "av1-source-a", sha256: "a".repeat(64), contentType: "video/mp4" } } : {}),
     subjects: [subject("degraded", "src-b", bSha, basePsnr, baseSsim, 9.5, 120), subject("enhanced", "src-c", cSha, candPsnr, candSsim, 3.2, 150)],
     comparisons: [{
       subject: "enhanced", baseline: "degraded", verdict: withReference ? "IMPROVED" : "NO_REFERENCE",

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createServer } from "node:net";
 import { execFile as execFileCallback, spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -60,8 +62,14 @@ function positivePort(value) {
   return port;
 }
 
-// Distinct from the other live pages (4179-4181 are taken by sibling journeys); strictPort fails instead of drifting.
-const vitePort = 4187;
+const vitePort = await new Promise((resolvePort, rejectPort) => {
+  const probe = createServer();
+  probe.once("error", rejectPort);
+  probe.listen(0, "127.0.0.1", () => {
+    const { port } = probe.address();
+    probe.close((error) => error ? rejectPort(error) : resolvePort(port));
+  });
+});
 const viteEnvironment = { ...process.env, MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort) };
 delete viteEnvironment.MEDIA_DEV_CAPTION_BROWSER_TOKEN;
 delete viteEnvironment.MEDIA_DEV_CAPTION_BROWSER_REVIEWER_TOKEN;
@@ -104,6 +112,11 @@ try {
     await target.goto(`${baseUrl}/dev-caption-correction.html`);
     await target.getByLabel("Short-lived DEV_ONLY bearer token").fill(bearer);
     await target.getByRole("button", { name: "Connect", exact: true }).click();
+    await target.waitForFunction(() => {
+      const status = document.querySelector("#connection-status")?.textContent ?? "";
+      return status !== "Not connected." && !status.startsWith("Validating");
+    }, null, { timeout: 15_000 });
+    assert.match(await target.locator("#connection-status").textContent(), /Connected to local DEV_ONLY host/u);
     await target.getByRole("heading", { name: "Correct captions" }).waitFor({ timeout: 15_000 });
   }
   const status = (target) => target.locator("#caption-status");
@@ -205,8 +218,13 @@ try {
   await page.getByLabel("Reviewer principal ID").fill(reviewerPrincipal);
   await page.getByRole("checkbox", { name: "QUALITY", exact: true }).check();
   await page.getByLabel(/Expires in days/u).fill("1");
+  const assignmentPost = page.waitForResponse((response) =>
+    response.request().method() === "POST" && new URL(response.url()).pathname === `/dev/v1/reviews/${reviewCaseId}/assignments`);
   await page.getByRole("button", { name: "Assign reviewer" }).click();
-  await page.locator("#review-status").filter({ hasText: /Assigned \(HTTP 201\).*not human approval/u }).waitFor();
+  const assignmentResponse = await assignmentPost;
+  assert.equal(assignmentResponse.status(), 201, await assignmentResponse.text());
+  await page.waitForFunction(() => !document.querySelector("#review-status")?.textContent?.startsWith("Assigning "));
+  assert.match((await page.locator("#review-status").textContent()).trim(), /Assigned \(HTTP 201\).*not human approval/u);
   assert.equal(await page.getByRole("button", { name: "Record DEV_ONLY decision" }).isDisabled(), true, "the owner cannot decide");
 
   const reviewerContext = await browser.newContext();
@@ -246,6 +264,19 @@ try {
   // ---- 7. Readback after the host restart (same pages, no mutation) ----
   const postsBefore = apiRequests.filter(({ method }) => method === "POST").length;
   await openCaption(page, v2);
+  const versionResponse = await page.request.get(`${baseUrl}/dev/v1/captions/${encodeURIComponent(v2)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(versionResponse.status(), 200, await versionResponse.text());
+  const registered = (await versionResponse.json()).artifact;
+  const download = page.waitForEvent("download", { timeout: 15_000 });
+  await page.getByRole("button", { name: "Download WebVTT", exact: true }).click();
+  const saved = await download;
+  assert.equal(saved.suggestedFilename(), `${v2}.vtt`);
+  const bytes = await readFile(await saved.path());
+  assert.equal(bytes.length, registered.sizeBytes);
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), registered.sha256);
+  assert.ok(bytes.toString("utf8").includes(humanText2));
   await page.locator("#caption-review").filter({ hasText: /Accepted by an assigned reviewer/u }).waitFor();
   assert.equal((await page.locator("#caption-parent").textContent()).trim(), v1);
   assert.equal(await page.getByLabel("Cue 1 text").inputValue(), humanText2);

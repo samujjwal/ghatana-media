@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
  */
 public final class MediaHeadLedgerContracts {
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
-    private static final Pattern VERSION = Pattern.compile("sha256:[0-9a-f]{64}");
+    private static final Pattern LEGACY_VERSION = Pattern.compile("sha256:[0-9a-f]{64}");
 
     private MediaHeadLedgerContracts() { }
 
@@ -39,8 +39,10 @@ public final class MediaHeadLedgerContracts {
                 throw new IllegalArgumentException("requestId is not a valid opaque id");
             }
             Objects.requireNonNull(artifactId, "artifactId");
-            if (artifactVersionId == null || !VERSION.matcher(artifactVersionId).matches()) {
-                throw new IllegalArgumentException("artifactVersionId is invalid");
+            // Preserve historical events with digest-shaped versions without rewriting their identities.
+            if ((artifactVersionId == null || !LEGACY_VERSION.matcher(artifactVersionId).matches())
+                    && !MediaRuntimeContracts.requireOpaqueArtifactVersionId(artifactVersionId).equals(artifactVersionId)) {
+                throw new IllegalArgumentException("stored artifactVersionId must be exact");
             }
             if ((kind == Kind.UNDO) != (undoesSeq != null)) {
                 throw new IllegalArgumentException("undoesSeq is required for UNDO and forbidden otherwise");

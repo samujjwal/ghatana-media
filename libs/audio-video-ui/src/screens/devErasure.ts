@@ -131,12 +131,14 @@ export function parseErasurePlanView(body: unknown, expected: { readonly rootArt
   return { rootArtifactId, artifacts, dependentRecords, blockingHolds, erasable };
 }
 
-export function parseErasureReceiptView(body: unknown, expected: { readonly erasureId?: string } = {}): ErasureReceiptView {
+export function parseErasureReceiptView(body: unknown, expected: { readonly erasureId?: string; readonly rootArtifactId?: string } = {}): ErasureReceiptView {
   const root = record(body, "receipt");
   if (root.scope !== "DEV_ONLY") bad("receipt is not DEV_ONLY.");
   if (root.contentDisclosed !== "none") bad("a receipt must state that no content was disclosed.");
   const erasureId = text(root.erasureId, "erasure id", 128);
   if (expected.erasureId !== undefined && expected.erasureId !== erasureId) bad("the receipt is for another erasure.");
+  const rootArtifactId = text(root.rootArtifactId, "root artifact", 255);
+  if (expected.rootArtifactId !== undefined && expected.rootArtifactId !== rootArtifactId) bad("the receipt is for another artifact.");
   const phase = text(root.phase, "phase", 16);
   if (phase !== "DB_ERASED" && phase !== "OBJECTS_ERASED" && phase !== "COMPLETED") bad("phase is not recognised.");
   const items = list(root.items, "items", 200).map((raw): ErasureReceiptItemView => {
@@ -146,7 +148,7 @@ export function parseErasureReceiptView(body: unknown, expected: { readonly eras
   const totalRemoved = count(root.totalRemoved, "total removed");
   if (items.reduce((sum, item) => sum + item.count, 0) !== totalRemoved) bad("the total disagrees with the items.");
   return {
-    erasureId, rootArtifactId: text(root.rootArtifactId, "root artifact", 255), phase: phase as ErasureReceiptView["phase"],
+    erasureId, rootArtifactId, phase: phase as ErasureReceiptView["phase"],
     complete: root.complete === true && phase === "COMPLETED", requestedBy: text(root.requestedBy, "requesting principal", 255),
     requestedAt: text(root.requestedAt, "requested at", 64), completedAt: optionalText(root.completedAt, "completed at"), items, totalRemoved,
   };

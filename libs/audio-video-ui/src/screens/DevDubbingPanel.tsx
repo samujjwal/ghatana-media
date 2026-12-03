@@ -1,4 +1,5 @@
 import React from "react";
+import { isOpaqueArtifactVersionId } from "./devCaptions";
 import {
   describeDubbingFailure, parseDubbingCapabilities, parseDubView, parseTranslationView,
   type DevDubbingPort, type DubbingCapabilities, type DubbingFailure, type DubbingTimingSegment, type DubView, type TranslationView,
@@ -179,7 +180,7 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
     if (!capabilities || busy || !translateReady) return;
     const errors: string[] = [];
     if (!transcriptId.trim()) errors.push("Enter the transcript artifact id.");
-    if (!/^sha256:[0-9a-f]{64}$/u.test(transcriptVersion.trim())) errors.push("Enter the exact transcript version as sha256: followed by 64 hexadecimal characters.");
+    if (!isOpaqueArtifactVersionId(transcriptVersion.trim()) || /^(latest|current)$/iu.test(transcriptVersion.trim())) errors.push("Enter the exact opaque transcript version ID.");
     if (!target) errors.push("Choose a target language.");
     setFormErrors(errors);
     if (errors.length > 0) { transcriptField.current?.focus(); return; }
@@ -258,7 +259,7 @@ export function DevDubbingPanel({ dubbing, locked = false, newRequestId = defaul
           aria-invalid={formErrors.length > 0 ? true : undefined} onChange={(event) => { setTranscriptId(event.currentTarget.value); setFormErrors([]); }} />
       </div>
       <div className="dubbing-field">
-        <label htmlFor="dubbing-transcript-version">Transcript version (sha256:…)</label>
+        <label htmlFor="dubbing-transcript-version">Transcript artifact version ID</label>
         <input id="dubbing-transcript-version" type="text" autoComplete="off" value={transcriptVersion} disabled={busy || !translateReady}
           onChange={(event) => { setTranscriptVersion(event.currentTarget.value); setFormErrors([]); }} />
       </div>

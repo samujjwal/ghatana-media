@@ -3,7 +3,7 @@ import {
   DevCreativeHostError, OBSERVABLE_GROUP, SIMULATED_LABEL, SIM_COMMON_FIELDS, SIM_MODEL_FIELDS, SIM_UNITS, SPATIAL_RIG_TEMPLATE,
   buildAudioRepairRequest, buildSimulationRequest, buildSpatialGlbRequest, describeCreativeFailure, emptySimulationForm,
   exampleSimulationForm, parseCreativeView, parseSimulationDocument,
-  type Built, type CreativeKind, type CreativeOutcome, type CreativeView, type DevCreativeHostResponse, type DevCreativeOutputsPort,
+  type Built, type CreativeKind, type CreativeOutcome, type CreativeView, type DevCreativeHostResponse, type DevCreativeOutputsPort, type BuiltSpatialGlbRequest,
   type SimFieldSpec, type SimFieldState, type SimModelType, type SimObservable, type SimulationDocument, type SimulationForm,
 } from "./devCreativeOutputs";
 import { DevVerifiedContent, type DevContentKind } from "./DevVerifiedContent";
@@ -139,7 +139,11 @@ export function DevCreativeOutputsPanel({ outputs, locked = false, newRequestId 
     setLane(lane, { outcome: null, message: "Submitting DEV_ONLY request…" });
     try {
       const response = await call(built.request as never);
-      await accept(lane, response, "post", { ...expected, ...(lane === "audio" ? { audioSource: (built.request as { source: { artifactId: string; artifactVersionId: string } }).source } : {}) });
+      await accept(lane, response, "post", {
+        ...expected,
+        ...(lane === "audio" ? { audioSource: (built.request as { source: { artifactId: string; artifactVersionId: string } }).source } : {}),
+        ...(lane === "spatial" ? { spatialRequest: built.request as BuiltSpatialGlbRequest } : {}),
+      });
     } catch (error) {
       const outcome = fail(lane, error);
       if (outcome.discardRequest) attempts.current[lane] = null;
@@ -284,7 +288,7 @@ export function DevCreativeOutputsPanel({ outputs, locked = false, newRequestId 
       </dl>
       {(view.kind === "AUDIO_REPAIR_CANDIDATE" || view.kind === "SPATIAL_GLB_EXPORT") && <>
         <h4>{view.kind === "AUDIO_REPAIR_CANDIDATE" ? "Repaired audio" : "GLB file"}</h4>
-        <DevVerifiedContent key={`content:${view.artifact.artifactVersionId}`} reader={contentReader} artifact={view.artifact}
+        <DevVerifiedContent key={JSON.stringify([view.artifact.artifactId, view.artifact.artifactVersionId, view.artifact.sha256])} reader={contentReader} artifact={view.artifact}
           kind={(view.kind === "AUDIO_REPAIR_CANDIDATE" ? "wav" : "glb") as DevContentKind} previewable={view.kind === "AUDIO_REPAIR_CANDIDATE"} locked={locked} />
       </>}
       {view.audio && <>

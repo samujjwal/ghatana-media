@@ -6,7 +6,7 @@ import { DevContentError, sha256Hex } from "./devArtifactContent";
 import { DevCreativeOutputsPanel } from "./DevCreativeOutputsPanel";
 import {
   DevCreativeHostError, buildAudioRepairRequest, buildSimulationRequest, buildSpatialGlbRequest, emptySimulationForm,
-  exampleSimulationForm, parseCreativeView, SPATIAL_RIG_TEMPLATE, type DevCreativeHostResponse, type DevCreativeOutputsPort,
+  exampleSimulationForm, parseCreativeView, SPATIAL_RIG_TEMPLATE, type DevCreativeHostResponse, type DevCreativeOutputsPort, type DevSpatialGlbRequest,
 } from "./devCreativeOutputs";
 
 afterEach(cleanup);
@@ -38,10 +38,10 @@ const simDocument = (): unknown => ({
     { time: 2, position: 6, velocity: 6, acceleration: 3, totalEnergy: 36 },
   ],
 });
-const spatialBody = (over: { productionGrant?: unknown } = {}): unknown => ({
+const spatialBody = (over: { productionGrant?: unknown; requestId?: string; sourceVersion?: string; revision?: string } = {}): unknown => ({
   schema: "x", outputId: "out-glb-1", replayed: false, scope: "DEV_ONLY", artifact: artifact("out-glb-1", "model/gltf-binary"),
-  lineage: { kind: "SPATIAL_GLB_EXPORT", engine: "spatial-1", requestId: "req-1", rigId: "rig-1", sourceProjectRevisionRef: "project:edit:revision-8",
-    sources: [{ artifactId: "src-1", artifactVersionId: SRC_VERSION, sha256: "a".repeat(64) }],
+  lineage: { kind: "SPATIAL_GLB_EXPORT", engine: "spatial-1", requestId: over.requestId ?? "req-1", rigId: "rig-1", sourceProjectRevisionRef: over.revision ?? "project:edit:revision-1",
+    sources: [{ artifactId: "src-1", artifactVersionId: over.sourceVersion ?? SRC_VERSION, sha256: "a".repeat(64) }],
     coordinateFrame: { frameRef: "urn:media:frame:glb", frameVersionRef: "v1", handedness: "RIGHT_HANDED", axisDirections: ["POS_X", "POS_Y", "POS_Z"] },
     timeEncoding: "FLOAT32_SECONDS", lossDisposition: "FLOAT32_APPROXIMATION",
     float32LossFields: ["animation.inputTimeSeconds", "animation.outputTranslation", "animation.outputRotation"],
@@ -56,7 +56,7 @@ function fakePort(over: Partial<DevCreativeOutputsPort> = {}, withDocument = fal
   return {
     repairAudio: vi.fn(() => ok(201, audioBody())),
     simulate: vi.fn(() => ok(201, simBody())),
-    exportSpatialGlb: vi.fn(() => ok(201, spatialBody())),
+    exportSpatialGlb: vi.fn((request: DevSpatialGlbRequest) => ok(201, spatialBody({ requestId: request.requestId }))),
     getOutput: vi.fn(() => ok(200, audioBody({ replayed: true }))),
     readSimulationDocument: withDocument ? vi.fn(() => ok(200, simDocument())) : undefined,
     ...over,
@@ -81,7 +81,7 @@ describe("audio repair", () => {
     expect(port.repairAudio).toHaveBeenCalledWith({ requestId: "req-" + ids, source: { artifactId: "src-1", artifactVersionId: SRC_VERSION }, profile: { threshold: 0.94, maxRunFrames: 64 } });
     const result = document.getElementById("creative-result")!;
     expect(result.textContent).toContain("out-audio-1");
-    expect(result.textContent).toContain(`sha256:${SHA}`);
+    expect(result.textContent).toContain(CREATIVE_VERSION);
     expect(result.textContent).toContain(SHA);
     expect(result.textContent).toContain(SRC_VERSION);
     expect(screen.getByLabelText("Engine sample statistics").textContent).toContain("changedSampleCount17");
@@ -252,6 +252,20 @@ describe("spatial GLB", () => {
     expect(screen.getByLabelText("Rights decision").getAttribute("data-production-grant")).toBe("false");
   });
 
+  it.each([
+    { requestId: "different-request" },
+    { revision: "project:edit:revision-99" },
+    { sourceVersion: "av1_different_source" },
+  ])("withholds a spatial export whose successful response changes the submitted lineage", async (mismatch) => {
+    const port = fakePort({
+      exportSpatialGlb: vi.fn((request: DevSpatialGlbRequest) =>
+        ok(201, spatialBody({ requestId: request.requestId, ...mismatch }))),
+    });
+    mount(port); type("Rig JSON", goodRig()); click("Export GLB");
+    await waitFor(() => expect(text("spatial-status")).toContain("INVALID_RESPONSE"));
+    expect(screen.queryByRole("button", { name: /Download GLB/u })).toBeNull();
+  });
+
   it("rejects a host body that claims a production grant", () => {
     expect(() => parseCreativeView(spatialBody({ productionGrant: true }))).toThrow(/productionGrant=false/u);
   });
@@ -357,7 +371,7 @@ describe("verified content (readArtifactContent)", () => {
 
   it("previews and downloads the repaired WAV, and offers GLB as download only", async () => {
     const wavBody = await withArtifact(audioBody(), WAV);
-    const port = fakePort({ repairAudio: vi.fn(() => ok(201, wavBody)), exportSpatialGlb: vi.fn(async () => ok(201, await withArtifact(spatialBody(), GLB))),
+    const port = fakePort({ repairAudio: vi.fn(() => ok(201, wavBody)), exportSpatialGlb: vi.fn(async (request: DevSpatialGlbRequest) => ok(201, await withArtifact(spatialBody({ requestId: request.requestId }), GLB))),
       readArtifactContent: vi.fn(async (request: { artifactId: string }) => request.artifactId === "out-glb-1"
         ? { status: 200, contentType: "model/gltf-binary", bytes: GLB } : { status: 200, contentType: "audio/wav", bytes: WAV }) } as never);
     mount(port); fillAudio(); click("Repair exact source version");
@@ -375,5 +389,15 @@ describe("verified content (readArtifactContent)", () => {
     await waitFor(() => screen.getByRole("button", { name: /Download GLB/u }));
     expect(screen.queryByRole("button", { name: /Preview GLB/u })).toBeNull();
     expect(document.querySelector("model-viewer, canvas")).toBeNull();
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      click(/Download GLB/u);
+      const glbSha = await sha256Hex(GLB);
+      await waitFor(() => expect(download).toHaveBeenCalledOnce());
+      expect(port.readArtifactContent).toHaveBeenLastCalledWith({
+        artifactId: "out-glb-1", artifactVersionId: CREATIVE_VERSION, sha256: glbSha, maxBytes: expect.any(Number),
+      });
+      expect(document.getElementById("creative-result")!.textContent).toContain(`Saved out-glb-1.glb`);
+    } finally { download.mockRestore(); }
   });
 });

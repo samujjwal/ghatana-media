@@ -17,7 +17,7 @@ interface OutputView {
   readonly outputId: string;
   readonly replayed: boolean;
   readonly artifact: { readonly artifactVersionId: string; readonly sha256: string; readonly sizeBytes: number; readonly contentType: string };
-  readonly sourceSha256: string;
+  readonly source: VisionTracksDocument["source"];
 }
 type Phase = { readonly kind: "idle" } | { readonly kind: "busy"; readonly text: string }
   | { readonly kind: "done"; readonly text: string } | { readonly kind: "failed"; readonly tone: string; readonly code: string; readonly text: string };
@@ -45,22 +45,27 @@ function parseOutputView(body: unknown): OutputView {
   const artifact = view.artifact as Record<string, unknown> | undefined;
   const lineage = view.lineage as Record<string, unknown> | undefined;
   const source = lineage?.source as Record<string, unknown> | undefined;
-  if (view.scope !== "DEV_ONLY" || typeof view.outputId !== "string" || !artifact || !source
+  if (view.scope !== "DEV_ONLY" || typeof view.outputId !== "string" || !OPAQUE_ID.test(view.outputId) || !artifact || artifact.artifactId !== view.outputId || !source
     || typeof artifact.artifactVersionId !== "string" || !isOpaqueVersionId(artifact.artifactVersionId)
     || typeof artifact.sha256 !== "string" || !SHA256.test(artifact.sha256) || typeof artifact.sizeBytes !== "number"
     || artifact.contentType !== "application/json" || typeof source.sha256 !== "string" || !SHA256.test(source.sha256)
-    || lineage?.kind !== "LOCAL_VISION_TRACKS") return fail();
+    || typeof source.artifactId !== "string" || !OPAQUE_ID.test(source.artifactId)
+    || typeof source.artifactVersionId !== "string" || !isOpaqueVersionId(source.artifactVersionId)
+    || typeof source.contentType !== "string" || lineage?.kind !== "LOCAL_VISION_TRACKS") return fail();
   return {
     outputId: view.outputId, replayed: view.replayed === true,
     artifact: { artifactVersionId: artifact.artifactVersionId, sha256: artifact.sha256, sizeBytes: artifact.sizeBytes, contentType: artifact.contentType },
-    sourceSha256: source.sha256,
+    source: {
+      artifactId: source.artifactId, artifactVersionId: source.artifactVersionId,
+      sha256: source.sha256, contentType: source.contentType,
+    },
   };
 }
 
 /**
  * DEV_ONLY video tracking page section: track an exact source video version, or reopen a registered tracks output by id.
  * The tracks document and the source video are shown only after their bytes verify against the registered SHA-256, and
- * the document's own source digest must equal the lineage's. Nothing here claims accuracy, rights or approval.
+ * the source named in the document must match the registered lineage. Nothing here claims accuracy, rights or approval.
  */
 export function DevVisionTracksPanel({ vision, locked = false, newRequestId = defaultRequestId }: DevVisionTracksPanelProps): React.ReactElement {
   const [form, setForm] = React.useState({ artifactId: "", artifactVersionId: "", maxFrames: "16" });
@@ -77,8 +82,16 @@ export function DevVisionTracksPanel({ vision, locked = false, newRequestId = de
 
   const setLane = (lane: "track" | "reopen", next: Phase): void => setPhase((current) => ({ ...current, [lane]: next }));
 
-  async function load(response: DevVisionHostResponse, via: Loaded["via"], lane: "track" | "reopen"): Promise<void> {
+  async function load(
+    response: DevVisionHostResponse, via: Loaded["via"], lane: "track" | "reopen",
+    expected: { readonly outputId: string } | Pick<VisionTracksDocument["source"], "artifactId" | "artifactVersionId">,
+  ): Promise<void> {
     const view = parseOutputView(response.body);
+    const source = view.source;
+    if ("outputId" in expected ? view.outputId !== expected.outputId
+      : source.artifactId !== expected.artifactId || source.artifactVersionId !== expected.artifactVersionId) {
+      throw new DevVisionHostError("INVALID_RESPONSE", response.status, "The host returned a different tracking output or source version.");
+    }
     if (!reader) throw new DevContentError("CONTENT_UNAVAILABLE", 0, "This host exposes no DEV_ONLY content route to this page, so the tracks and the video cannot be verified or shown.");
     setLane(lane, { kind: "busy", text: "Verifying the registered tracks bytes…" });
     const output = await readVerifiedContent(reader, { artifactId: view.outputId, artifactVersionId: view.artifact.artifactVersionId, contentType: view.artifact.contentType, sizeBytes: view.artifact.sizeBytes, sha256: view.artifact.sha256 });
@@ -88,8 +101,9 @@ export function DevVisionTracksPanel({ vision, locked = false, newRequestId = de
     } catch (error) {
       throw new DevVisionHostError("TRACKS_DOCUMENT_INVALID", 200, error instanceof Error ? error.message : "The tracks document is invalid.");
     }
-    if (document.source.sha256 !== view.sourceSha256) {
-      throw new DevVisionHostError("TRACKS_LINEAGE_MISMATCH", 200, "The tracks document names a different source digest than its registered lineage.");
+    if (document.source.artifactId !== source.artifactId || document.source.artifactVersionId !== source.artifactVersionId
+      || document.source.sha256 !== source.sha256 || document.source.contentType !== source.contentType) {
+      throw new DevVisionHostError("TRACKS_LINEAGE_MISMATCH", 200, "The tracks document names a different source than its registered lineage.");
     }
     setLane(lane, { kind: "busy", text: "Verifying the exact source video bytes…" });
     const video = await readVerifiedContent(reader, { artifactId: document.source.artifactId, artifactVersionId: document.source.artifactVersionId, contentType: document.source.contentType, sizeBytes: null, sha256: document.source.sha256 });
@@ -120,8 +134,9 @@ export function DevVisionTracksPanel({ vision, locked = false, newRequestId = de
     setPending(true);
     setLane("track", { kind: "busy", text: "Tracking the exact source version with the local model…" });
     try {
-      const response = await vision.track({ requestId: attempt.current.requestId, artifactId: form.artifactId.trim(), artifactVersionId: form.artifactVersionId.trim(), maxFrames });
-      await load(response, response.status === 200 ? "replayed" : "created", "track");
+      const source = { artifactId: form.artifactId.trim(), artifactVersionId: form.artifactVersionId.trim() };
+      const response = await vision.track({ requestId: attempt.current.requestId, ...source, maxFrames });
+      await load(response, response.status === 200 ? "replayed" : "created", "track", source);
     } catch (error) {
       fail("track", error);
     } finally {
@@ -138,7 +153,7 @@ export function DevVisionTracksPanel({ vision, locked = false, newRequestId = de
     setPending(true);
     setLane("reopen", { kind: "busy", text: "Reopening the registered output from the host…" });
     try {
-      await load(await vision.getOutput(id), "reopened", "reopen");
+      await load(await vision.getOutput(id), "reopened", "reopen", { outputId: id });
     } catch (error) {
       fail("reopen", error);
     } finally {

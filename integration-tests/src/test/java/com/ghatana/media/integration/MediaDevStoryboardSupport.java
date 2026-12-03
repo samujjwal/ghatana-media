@@ -16,7 +16,7 @@ import java.util.Map;
 
 import static com.ghatana.media.integration.MediaDevCompositeSupport.*;
 import static com.ghatana.media.integration.MediaDevLiveFixtures.JSON;
-import static com.ghatana.media.integration.MediaDevLiveFixtures.sha256;
+import static com.ghatana.media.integration.MediaDevLiveFixtures.storedArtifact;
 import static com.ghatana.media.integration.MediaDevVoiceJourneySupport.ffmpeg;
 
 /**
@@ -38,8 +38,8 @@ final class MediaDevStoryboardSupport {
         return Files.readAllBytes(out);
     }
 
-    static String version(byte[] bytes) throws Exception {
-        return "sha256:" + sha256(bytes);
+    static String version(Host host, String principal, String artifactId) throws Exception {
+        return storedArtifact(host.postgres, host.tenant, principal, artifactId).versionId();
     }
 
     static Map<String, Object> animation(String background, boolean movingRectangle) {
@@ -74,11 +74,15 @@ final class MediaDevStoryboardSupport {
         return key;
     }
 
-    static Map<String, Object> asset(String artifactId, byte[] bytes, long sourceInMs) throws Exception {
+    static Map<String, Object> asset(Host host, String artifactId, long sourceInMs) throws Exception {
+        return asset(artifactId, version(host, host.owner, artifactId), sourceInMs);
+    }
+
+    static Map<String, Object> asset(String artifactId, String versionId, long sourceInMs) {
         Map<String, Object> source = new LinkedHashMap<>();
         source.put("kind", "ASSET");
         source.put("artifactId", artifactId);
-        source.put("artifactVersionId", version(bytes));
+        source.put("artifactVersionId", versionId);
         source.put("sourceInMs", sourceInMs);
         return source;
     }
@@ -95,10 +99,10 @@ final class MediaDevStoryboardSupport {
         return shot;
     }
 
-    static Map<String, Object> ref(String artifactId, byte[] bytes) throws Exception {
+    static Map<String, Object> ref(Host host, String artifactId) throws Exception {
         Map<String, Object> ref = new LinkedHashMap<>();
         ref.put("artifactId", artifactId);
-        ref.put("artifactVersionId", version(bytes));
+        ref.put("artifactVersionId", version(host, host.owner, artifactId));
         return ref;
     }
 

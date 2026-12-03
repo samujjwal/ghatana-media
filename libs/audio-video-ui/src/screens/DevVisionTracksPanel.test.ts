@@ -19,16 +19,16 @@ beforeEach(() => {
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, writable: true, value: vi.fn((url: string) => { revoked.push(url); }) });
 });
 
-async function fixture(overrides: { sourceSha?: string; lineageSha?: string; outputSha?: string } = {}) {
+async function fixture(overrides: { sourceSha?: string; lineageSha?: string; documentVersion?: string; outputSha?: string } = {}) {
   const videoSha = await sha256Hex(videoBytes);
   const document = sampleDocument() as Record<string, any>;
-  document.source = { ...document.source, sha256: overrides.sourceSha ?? videoSha, artifactVersionId: "av1-vision-source-1" };
+  document.source = { ...document.source, sha256: overrides.sourceSha ?? videoSha, artifactVersionId: overrides.documentVersion ?? VERSION };
   const documentBytes = encode(document);
   const outputSha = await sha256Hex(documentBytes);
   const view = {
     schema: "media.dev.vision-output.v1", outputId: "out-1", scope: "DEV_ONLY", replayed: false,
     artifact: { artifactId: "out-1", artifactVersionId: "av1-vision-output-1", contentType: "application/json", sizeBytes: documentBytes.byteLength, sha256: overrides.outputSha ?? outputSha },
-    lineage: { kind: "LOCAL_VISION_TRACKS", source: { sha256: overrides.lineageSha ?? videoSha, artifactId: "src-1" } },
+    lineage: { kind: "LOCAL_VISION_TRACKS", source: { sha256: overrides.lineageSha ?? videoSha, artifactId: "src-1", artifactVersionId: VERSION, contentType: "video/mp4" } },
   };
   return { videoSha, view, documentBytes };
 }
@@ -112,7 +112,7 @@ describe("DevVisionTracksPanel", () => {
     const vision = port(f);
     render(React.createElement(DevVisionTracksPanel, { vision }));
     fillTrackForm();
-    fireEvent.change(screen.getByLabelText("Opaque source artifact version ID"), { target: { value: "nope" } });
+    fireEvent.change(screen.getByLabelText("Opaque source artifact version ID"), { target: { value: "invalid version" } });
     submit();
     expect(document.getElementById("vision-track-status")!.textContent).toContain("INVALID_REQUEST");
     fireEvent.change(screen.getByLabelText("Opaque source artifact version ID"), { target: { value: VERSION } });
@@ -151,13 +151,25 @@ describe("DevVisionTracksPanel", () => {
     expect(created).toHaveLength(0);
   });
 
-  it("refuses a document whose source digest differs from its registered lineage", async () => {
-    const f = await fixture({ lineageSha: "d".repeat(64) });
-    render(React.createElement(DevVisionTracksPanel, { vision: port(f) }));
+  it.each([{ lineageSha: "d".repeat(64) }, { documentVersion: "av1-other-version" }])(
+    "refuses a document with mismatched registered source lineage (%j)", async (override) => {
+    const f = await fixture(override);
+    const vision = port(f);
+    render(React.createElement(DevVisionTracksPanel, { vision }));
     fillTrackForm();
     submit();
     await waitFor(() => expect(document.getElementById("vision-track-status")!.getAttribute("data-failure")).toBe("TRACKS_LINEAGE_MISMATCH"));
     expect(document.getElementById("vision-result")).toBeNull();
+    expect(vision.readArtifactContent).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a different reopened output before requesting content", async () => {
+    const vision = port(await fixture());
+    render(React.createElement(DevVisionTracksPanel, { vision }));
+    fireEvent.change(screen.getByLabelText("Output ID"), { target: { value: "out-different" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reopen tracks from the host" }));
+    await waitFor(() => expect(document.getElementById("vision-reopen-status")!.getAttribute("data-failure")).toBe("INVALID_RESPONSE"));
+    expect(vision.readArtifactContent).not.toHaveBeenCalled();
   });
 
   it("refuses a document with an out-of-frame box", async () => {

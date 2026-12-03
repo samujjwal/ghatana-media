@@ -43,6 +43,7 @@ export function createDevMasterClient(options: {
     getStatus: () => call("GET", "/dev/v1/masters/status", undefined, false),
     generateStem: (request) => call("POST", "/dev/v1/masters/stems", request, true),
     master: (request) => call("POST", "/dev/v1/masters", request, true),
+    readMaster: (reportId) => call("GET", `/dev/v1/masters/${encodeURIComponent(reportId)}`, undefined, false),
     readArtifactContent: createDevArtifactContentClient(options),
   };
 }

@@ -93,10 +93,11 @@ export function DevGroundedAnswerPanel({ answers, locked = false, newRequestId =
     setPending(true); setFailure(null); setView(null); setActive(null); setAnnounce(""); setSource({ state: "none" });
     setMessage("Asking the local models. This can take a minute…");
     try {
-      const response = await answers.ask({ requestId: attempt.current.requestId, artifactId: form.artifactId.trim(),
-        artifactVersionId: form.artifactVersionId.trim(), question: form.question.trim() });
+      const request = { requestId: attempt.current.requestId, artifactId: form.artifactId.trim(),
+        artifactVersionId: form.artifactVersionId.trim(), question: form.question.trim() };
+      const response = await answers.ask(request);
       if (response.status !== 200 && response.status !== 201) throw new DevGroundedHostError("INVALID_RESPONSE", response.status, "Unexpected success status.");
-      const parsed = parseGroundedAnswerView(response.body);
+      const parsed = parseGroundedAnswerView(response.body, { request });
       if ((response.status === 200) !== parsed.replayed) throw new DevGroundedHostError("INVALID_RESPONSE", response.status, "Status and replay flag disagree.");
       await show(parsed, parsed.replayed ? "replayed" : "created");
     } catch (error) {

@@ -176,6 +176,9 @@ public final class ProjectTimelineEngine {
         Project project = project(actor, projectId);
         Revision head = revision(actor, projectId, project.headRevisionId());
         if (!head.revisionId().equals(expectedHeadRevisionId)) {
+            // The same command may have committed between the first receipt read and the head read.
+            replay = store.replayCommand(actor, projectId, PROJECT_UPDATE_OPERATION, requestId, fingerprint);
+            if (replay != null) return requireCommittedSuccessor(actor, projectId, expectedHeadRevisionId, replay);
             throw new RevisionConflictException(expectedHeadRevisionId, head.revisionId());
         }
         if (head.timelines().stream().anyMatch(t -> t.timelineId().equals(timelineId))) {
@@ -208,6 +211,8 @@ public final class ProjectTimelineEngine {
         Project project = project(actor, projectId);
         Revision head = revision(actor, projectId, project.headRevisionId());
         if (!head.revisionId().equals(expectedHeadRevisionId)) {
+            replay = store.replayCommand(actor, projectId, PROJECT_UPDATE_OPERATION, requestId, fingerprint);
+            if (replay != null) return requireCommittedSuccessor(actor, projectId, expectedHeadRevisionId, replay);
             throw new RevisionConflictException(expectedHeadRevisionId, head.revisionId());
         }
         List<TimelineSnapshot> next = new ArrayList<>(head.timelines());
@@ -219,6 +224,21 @@ public final class ProjectTimelineEngine {
         return requireCommittedSuccessor(actor, projectId, expectedHeadRevisionId,
                 store.commitCommand(actor, projectId, expectedHeadRevisionId, PROJECT_UPDATE_OPERATION,
                         requestId, fingerprint, revisionId, next));
+    }
+
+    /** Observes the original edit command's durable successor without calling the commit path. */
+    public Revision readEditReceipt(Actor actor, String projectId, String timelineId, String expectedHeadRevisionId,
+                                    List<Edit> edits, String requestId) {
+        requireExpectedHead(expectedHeadRevisionId);
+        requiredOpaqueId(timelineId, "timelineId");
+        requireRequestId(requestId);
+        List<Edit> commandEdits = copyBoundedEdits(Objects.requireNonNull(edits, "edits"));
+        // Verify owner scope before querying request identity: a conflict must not expose a foreign request key.
+        if (!actor.principalId().equals(project(actor, projectId).ownerPrincipalId())) throw new ProjectNotFoundException();
+        String fingerprint = editFingerprint(projectId, timelineId, expectedHeadRevisionId, commandEdits);
+        Revision recorded = store.replayCommand(actor, projectId, PROJECT_UPDATE_OPERATION, requestId, fingerprint);
+        return recorded == null ? null
+                : requireSuccessor(actor, projectId, expectedHeadRevisionId, recorded.revisionId(), recorded);
     }
 
     /** Restore copies the target project's complete timeline set into a new successor revision. */
@@ -236,10 +256,16 @@ public final class ProjectTimelineEngine {
         String fingerprint = requestFingerprint(PROJECT_RESTORE_OPERATION, projectId, expectedHeadRevisionId,
                 targetRevisionId);
         Revision replay = store.replayCommand(actor, projectId, PROJECT_RESTORE_OPERATION, requestId, fingerprint);
-        if (replay != null) return requireSuccessor(actor, projectId, expectedHeadRevisionId, replay.revisionId(), replay);
+        if (replay != null) {
+            return requireRestoreSuccessor(actor, projectId, expectedHeadRevisionId, targetRevisionId, replay);
+        }
         Project project = project(actor, projectId);
         Revision head = revision(actor, projectId, project.headRevisionId());
         if (!head.revisionId().equals(expectedHeadRevisionId)) {
+            replay = store.replayCommand(actor, projectId, PROJECT_RESTORE_OPERATION, requestId, fingerprint);
+            if (replay != null) {
+                return requireRestoreSuccessor(actor, projectId, expectedHeadRevisionId, targetRevisionId, replay);
+            }
             throw new RevisionConflictException(expectedHeadRevisionId, head.revisionId());
         }
         Revision target = revision(actor, projectId, targetRevisionId);
@@ -251,7 +277,7 @@ public final class ProjectTimelineEngine {
                     : new TimelineSnapshot(nextVersionId(), snapshot.graph()));
         }
         String revisionId = nextId();
-        return requireCommittedSuccessor(actor, projectId, expectedHeadRevisionId,
+        return requireRestoreSuccessor(actor, projectId, expectedHeadRevisionId, targetRevisionId,
                 store.commitCommand(actor, projectId, expectedHeadRevisionId, PROJECT_RESTORE_OPERATION,
                         requestId, fingerprint, revisionId, restored));
     }
@@ -357,7 +383,8 @@ public final class ProjectTimelineEngine {
     private static Revision requireSuccessor(Actor actor, String projectId, String expectedParentRevisionId,
                                              String revisionId, Revision revision) {
         Revision scoped = requireRevisionIdentity(actor, projectId, revisionId, revision);
-        if (!Objects.equals(expectedParentRevisionId, scoped.parentRevisionId())) {
+        if (!Objects.equals(expectedParentRevisionId, scoped.parentRevisionId())
+                || Objects.equals(expectedParentRevisionId, scoped.revisionId())) {
             throw new IllegalStateException(REVISION_SCOPE_MISMATCH);
         }
         return scoped;
@@ -367,6 +394,15 @@ public final class ProjectTimelineEngine {
                                                       String expectedParentRevisionId, Revision revision) {
         if (revision == null) throw new IllegalStateException(REVISION_SCOPE_MISMATCH);
         return requireSuccessor(actor, projectId, expectedParentRevisionId, revision.revisionId(), revision);
+    }
+
+    private static Revision requireRestoreSuccessor(Actor actor, String projectId, String expectedParentRevisionId,
+                                                    String targetRevisionId, Revision revision) {
+        Revision successor = requireCommittedSuccessor(actor, projectId, expectedParentRevisionId, revision);
+        if (targetRevisionId.equals(successor.revisionId())) {
+            throw new IllegalStateException(REVISION_SCOPE_MISMATCH);
+        }
+        return successor;
     }
 
     /** Check live authority for every exact source before an external effect such as rendering. */

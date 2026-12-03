@@ -14,6 +14,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.localstack.LocalStackContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -27,6 +28,7 @@ import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -89,7 +91,11 @@ class MediaDevJobRestartRecoveryIT {
     private record Fixture(String run, String tenant, String principal, String bucket, int port, Path spool,
                            Path gate, Path log, String classpath, Map<String, String> environment) { }
 
-    private record Source(String artifactId, String sha256, byte[] bytes) { }
+    private record Source(String artifactId, String versionId, String sha256, byte[] bytes) {
+        private String legacyJobVersion() {
+            return "sha256:" + sha256;
+        }
+    }
 
     private record ConsumedTerminalLifecycle(long checkpointVersion, long nativePosition) { }
 
@@ -116,6 +122,22 @@ class MediaDevJobRestartRecoveryIT {
                     "{\"container\":\"mp3\"}");
             assertThat(refusedResponse.statusCode()).as(refusedResponse.body()).isEqualTo(400);
             assertThat(refusedResponse.body()).contains("INVALID_REQUEST");
+            String staleRequest = "stale-source-" + f.run;
+            var staleInput = jobSubmission(f, refused, staleRequest, "{}", PROVIDER);
+            staleInput.put("expectedArtifactVersion", a.legacyJobVersion());
+            HttpResponse<String> staleResponse = http(f, f.tenant, owner, "POST", "/api/v1/jobs", staleInput.toString());
+            assertThat(staleResponse.statusCode()).as(staleResponse.body()).isEqualTo(409);
+            assertThat(staleResponse.body()).contains("MEDIA_SOURCE_VERSION_STALE");
+            assertThat(jobCountByRequest(f, staleRequest)).isZero();
+
+            String unadmittedRequest = "typed-transcode-" + f.run;
+            var unadmitted = jobSubmission(f, refused, unadmittedRequest, "{}", PROVIDER);
+            unadmitted.put("canonicalTargetOperationRef", "media.operation.capability.media-deliver-transcode");
+            unadmitted.put("canonicalTargetOperationVersion", 1);
+            HttpResponse<String> unadmittedResponse = http(f, f.tenant, owner, "POST", "/api/v1/jobs", unadmitted.toString());
+            assertThat(unadmittedResponse.statusCode()).as(unadmittedResponse.body()).isEqualTo(400);
+            assertThat(jobCountByRequest(f, unadmittedRequest)).isZero();
+
             try (Stream<Path> spooled = Files.list(f.spool)) {
                 assertThat(spooled.count()).as("a refused transcode has no spool effect").isZero();
             }
@@ -134,6 +156,7 @@ class MediaDevJobRestartRecoveryIT {
             for (JsonNode submitted : List.of(jobA, jobB, jobC, jobD, jobE)) {
                 assertThat(submitted.path("status").asString()).isIn("ACCEPTED", "RUNNING");
             }
+            assertThat(jobC.path("expectedArtifactVersion").asString()).isEqualTo(c.legacyJobVersion());
             String idA = jobA.path("jobId").asString(), idB = jobB.path("jobId").asString(),
                     idC = jobC.path("jobId").asString(), idD = jobD.path("jobId").asString(),
                     idE = jobE.path("jobId").asString();
@@ -230,6 +253,8 @@ class MediaDevJobRestartRecoveryIT {
             // Provider success alone cannot authorize package registration after restart. Preserve the
             // receipt and bytes, but keep finality UNKNOWN until current source authority is available.
             assertThat(finalC.path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(finalC.path("expectedArtifactVersion").asString()).isEqualTo(c.legacyJobVersion());
+            assertExactSourceVersion(f, owner, c);
             assertThat(finalC.path("failureCode").asString()).isEqualTo("PROCESSING_OUTCOME_UNKNOWN");
             assertThat(finalC.path("result").path("providerOutcome").asString()).isEqualTo("UNKNOWN");
             assertThat(finalC.path("result").path("reconciliation").asString())
@@ -265,8 +290,10 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(replay.path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
             assertThat(attemptStates(f, idC)).containsExactly("OUTCOME_UNKNOWN");
 
-            // The browser followed the whole story and reports the reconciled terminal state.
+            // The browser followed the outage and can continue reading the unresolved job without dispatch.
             browserCommand(browser, Map.of("cmd", "expectObservation", "text", "OUTCOME_UNKNOWN", "timeoutMs", 30000));
+            browserCommand(browser, Map.of("cmd", "expectWatchState", "state", "unknown"));
+            browserCommand(browser, Map.of("cmd", "rewatch"));
             JsonNode snapshot = browserCommand(browser, Map.of("cmd", "snapshot"));
             List<String> observed = new ArrayList<>();
             snapshot.path("observed").forEach(node -> observed.add(node.asString()));
@@ -283,6 +310,8 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(snapshot.path("overflow").asBoolean()).isFalse();
             assertThat(snapshot.path("mutations").asInt()).isZero();
             assertThat(snapshot.path("errors").size()).isZero();
+
+            browserCommand(browser, Map.of("cmd", "expectInconsistentReadbackRejected", "jobId", idC));
 
             // A different tenant sees nothing: the page reports an unknown status and shows no job detail.
             browserCommand(browser, Map.of("cmd", "disconnect"));
@@ -416,7 +445,7 @@ class MediaDevJobRestartRecoveryIT {
             Source source = upload(f, owner, 19);
             String requestId = "failed-event-restart-" + f.run;
             hold(f, "before-effect", source);
-            String jobId = submitWithProvider(f, owner, source, requestId, "local-diagnostic")
+            String jobId = submitWithProvider(f, owner, source, requestId, PROVIDER)
                     .path("jobId").asString();
             awaitReached(f, "before-effect", source);
 
@@ -812,19 +841,69 @@ class MediaDevJobRestartRecoveryIT {
             JsonNode checkpointAfter = JSON.readTree(checkpointAfterResponse.body());
             assertThat(checkpointAfter.path("version").asLong()).isZero();
             assertThat(checkpointAfter.path("nativePosition").asLong()).isZero();
+
+            assertLifecycleSdkConsumesPages(f, lifecycleOwner, uploadEvent.eventRef(), artifactEvent.eventRef());
         } finally {
             if (launcher != null) launcher.destroyForcibly();
             cleanup(f);
         }
     }
 
+    private static void assertLifecycleSdkConsumesPages(Fixture f, String token, String uploadRef, String artifactRef)
+            throws Exception {
+        Path clientPackage = repoRoot().resolve("libs/audio-video-client");
+        assertThat(clientPackage.resolve("dist/canonical-operations.js"))
+                .as("built public SDK; run pnpm --filter @audio-video/client build").isRegularFile();
+        ProcessBuilder builder = new ProcessBuilder("node", "--input-type=module", "--eval", """
+                import assert from 'node:assert/strict';
+                import { createMediaCanonicalClient } from '@audio-video/client/canonical-operations';
+
+                const [baseUrl, tenantId, principal, uploadRef, artifactRef] = process.argv.slice(1);
+                const client = createMediaCanonicalClient({
+                  baseUrl, tenantId, defaultHeaders: { 'X-Principal-ID': principal },
+                  getAccessToken: () => process.env.MEDIA_LIVE_LIFECYCLE_TOKEN,
+                });
+                const first = await client.listLifecycleEvents({ limit: 1 });
+                assert.deepEqual(first.records.map(record => record.event.eventRef), [uploadRef]);
+                assert.ok(first.nextCursor);
+                assert.equal((await client.getLifecycleCheckpoint()).nativePosition, 0);
+                const acknowledge = page => client.acknowledgeLifecycleEvents({
+                  expectedVersion: page.checkpointVersion, deliveryReceipt: page.deliveryReceipt,
+                });
+                assert.equal((await acknowledge(first)).nativePosition, 1);
+                const second = await client.listLifecycleEvents({ limit: 1, cursor: first.nextCursor });
+                assert.deepEqual(second.records.map(record => record.event.eventRef), [artifactRef]);
+                assert.equal(second.nextCursor, undefined);
+                assert.equal((await acknowledge(second)).nativePosition, 2);
+                assert.equal((await acknowledge(first)).nativePosition, 2);
+                const empty = await client.listLifecycleEvents({ limit: 1 });
+                assert.deepEqual(empty.records, []);
+                assert.equal(empty.deliveryReceipt, undefined);
+                """, "http://127.0.0.1:" + f.port, f.tenant, f.principal, uploadRef, artifactRef);
+        Path output = Files.createTempFile("media-lifecycle-sdk-", ".log");
+        Process process = null;
+        try {
+            builder.directory(clientPackage.toFile()).redirectErrorStream(true).redirectOutput(output.toFile());
+            builder.environment().put("MEDIA_LIVE_LIFECYCLE_TOKEN", token);
+            process = builder.start();
+            assertThat(process.waitFor(25, TimeUnit.SECONDS)).as("live lifecycle SDK consumer completes").isTrue();
+            String diagnostics = Files.readString(output);
+            assertThat(diagnostics).doesNotContain(token);
+            assertThat(process.exitValue()).as(diagnostics).isZero();
+        } finally {
+            if (process != null && process.isAlive()) process.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+            Files.deleteIfExists(output);
+        }
+    }
+
     @Test
-    void installedCliReconcilesLostSubmitAcknowledgementAfterRestartWithoutSecondEffect() throws Exception {
+    void installedCliReconcilesLostSubmitAcknowledgementAfterRestartWithoutSecondEffect(@TempDir Path cliWork) throws Exception {
         Fixture f = fixture(true, true);
         Process launcher = null;
         Path droppedAcknowledgement = Files.createTempFile("media-cli-job-ack-", ".json");
         Files.deleteIfExists(droppedAcknowledgement);
         try {
+            MediaDevLiveFixtures.installPackedCli(repoRoot(), cliWork);
             launcher = start(f, true);
             String owner = token(f.tenant, f.principal);
             Source source = upload(f, owner, 8);
@@ -833,7 +912,7 @@ class MediaDevJobRestartRecoveryIT {
                     "--request-id", requestId, "--job-type", "TRANSCODE", "--provider-hint", PROVIDER);
             CliResult first;
             try (LostJobSubmitAckProxy proxy = new LostJobSubmitAckProxy(f.port, droppedAcknowledgement)) {
-                first = runDevCli(f, proxy.port(), owner, submitCommand);
+                first = runDevCli(cliWork, f, proxy.port(), owner, submitCommand);
             }
 
             assertThat(first.exitCode()).as("CLI stdout=%s stderr=%s", first.stdout(), first.stderr()).isEqualTo(1);
@@ -866,7 +945,7 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(restartedJob).isEqualTo(completedBeforeRestart);
             assertSourceArtifactReadback(f, owner, source);
 
-            CliResult replay = runDevCli(f, f.port, owner, submitCommand);
+            CliResult replay = runDevCli(cliWork, f, f.port, owner, submitCommand);
             assertThat(replay.exitCode()).as("CLI stdout=%s stderr=%s", replay.stdout(), replay.stderr()).isZero();
             assertThat(replay.stderr()).isEmpty();
             JsonNode replayOutput = JSON.readTree(replay.stdout().strip());
@@ -874,7 +953,7 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(replayOutput.path("commandId").asString()).isEqualTo("media.cli.local-development.job.submit");
             assertCliJobReadback(replayOutput.path("job"), restartedJob, jobId, requestId);
 
-            CliResult status = runDevCli(f, f.port, owner,
+            CliResult status = runDevCli(cliWork, f, f.port, owner,
                     List.of("job", "get", "--job", jobId, "--request-id", requestId));
             assertThat(status.exitCode()).as("CLI stdout=%s stderr=%s", status.stdout(), status.stderr()).isZero();
             assertThat(status.stderr()).isEmpty();
@@ -1109,17 +1188,9 @@ class MediaDevJobRestartRecoveryIT {
 
     private record CliResult(int exitCode, String stdout, String stderr) { }
 
-    private static CliResult runDevCli(Fixture f, int endpointPort, String bearerToken,
+    private static CliResult runDevCli(Path work, Fixture f, int endpointPort, String bearerToken,
                                        List<String> commandArguments) throws Exception {
-        Path root = repoRoot();
-        Path packageJson = root.resolve("libs/audio-video-client/package.json");
-        JsonNode packageMetadata = JSON.readTree(Files.readString(packageJson));
-        String entrypoint = packageMetadata.path("bin").path("ghatanamedia-api-dev").asString();
-        assertThat(entrypoint).isEqualTo("./dist/cli-dev.js");
-        Path cli = packageJson.getParent().resolve(entrypoint).normalize();
-        assertThat(Files.isRegularFile(cli)).as("build @audio-video/client before running the DEV_ONLY integration test")
-                .isTrue();
-
+        Path cli = work.resolve(MediaDevLiveFixtures.INSTALLED_CLI);
         List<String> command = new ArrayList<>(List.of("node", cli.toString()));
         command.addAll(commandArguments);
         command.addAll(List.of("--endpoint", "http://127.0.0.1:" + endpointPort,
@@ -1128,7 +1199,8 @@ class MediaDevJobRestartRecoveryIT {
         Path stderr = Files.createTempFile("media-job-cli-stderr-", ".capture");
         try {
             ProcessBuilder builder = new ProcessBuilder(command);
-            builder.directory(root.toFile());
+            builder.directory(work.resolve("packed-cli/consumer").toFile());
+            builder.environment().remove("NODE_PATH");
             builder.redirectOutput(stdout.toFile());
             builder.redirectError(stderr.toFile());
             builder.environment().put("MEDIA_PROFILE", "dev");
@@ -1264,6 +1336,18 @@ class MediaDevJobRestartRecoveryIT {
         }
         throw new AssertionError("Event Plane outbox did not persist UNKNOWN before readback recovery"
                 + "; snapshot=" + snapshot + ", POSTs=" + bridge.postCalls() + ", GETs=" + bridge.lookupCalls());
+    }
+
+    private static void assertExactSourceVersion(Fixture f, String bearerToken, Source source) throws Exception {
+        String version = java.net.URLEncoder.encode(source.versionId(), StandardCharsets.UTF_8);
+        HttpResponse<String> response = http(f, f.tenant, bearerToken, "GET",
+                "/dev/v1/artifacts/" + source.artifactId() + "/metadata?versionId=" + version, null);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        JsonNode readback = JSON.readTree(response.body());
+        assertThat(readback.path("outcome").asString()).isEqualTo("SUCCEEDED");
+        JsonNode exactArtifact = readback.path("outputs").path(0).path("payload");
+        assertThat(exactArtifact.path("artifactId").asString()).isEqualTo(source.artifactId());
+        assertThat(exactArtifact.path("versionId").asString()).isEqualTo(source.versionId());
     }
 
     private static void assertSourceArtifactReadback(Fixture f, String bearerToken, Source source) throws Exception {
@@ -2120,7 +2204,11 @@ class MediaDevJobRestartRecoveryIT {
         assertThat(ack.statusCode()).as(ack.body()).isEqualTo(200);
         HttpResponse<String> done = http(f, f.tenant, token, "POST", "/api/v1/artifacts/uploads/" + uploadId + "/complete", "");
         assertThat(done.statusCode()).as(done.body()).isEqualTo(201);
-        return new Source(JSON.readTree(done.body()).path("artifactId").asString(), digest, wav);
+        String artifactId = JSON.readTree(done.body()).path("artifactId").asString();
+        var stored = MediaDevLiveFixtures.storedArtifact(POSTGRES, f.tenant, f.principal, artifactId);
+        assertThat(stored.versionId()).isNotBlank().isNotEqualTo(digest).isNotEqualTo("sha256:" + digest);
+        assertThat(stored.sha256()).isEqualTo(digest);
+        return new Source(artifactId, stored.versionId(), digest, wav);
     }
 
     private static JsonNode submit(Fixture f, String token, Source source, String requestId,
@@ -2147,12 +2235,22 @@ class MediaDevJobRestartRecoveryIT {
 
     private static HttpResponse<String> submitRaw(Fixture f, String token, Source source, String requestId,
                                                   String parametersJson, String providerHint) throws Exception {
-        String request = """
-                {"requestId":"%s","tenantId":"%s","principalId":"%s","correlationId":"corr-%s","artifactId":"%s",
-                 "expectedArtifactVersion":"sha256:%s","jobType":"TRANSCODE","providerHint":"%s","parameters":%s}
-                """.formatted(requestId, f.tenant, f.principal, requestId, source.artifactId(), source.sha256(),
-                providerHint, parametersJson);
-        return http(f, f.tenant, token, "POST", "/api/v1/jobs", request);
+        return http(f, f.tenant, token, "POST", "/api/v1/jobs",
+                jobSubmission(f, source, requestId, parametersJson, providerHint).toString());
+    }
+
+    private static ObjectNode jobSubmission(
+            Fixture f, Source source, String requestId, String parametersJson, String providerHint) throws Exception {
+        return JSON.createObjectNode()
+                .put("requestId", requestId)
+                .put("tenantId", f.tenant)
+                .put("principalId", f.principal)
+                .put("correlationId", "corr-" + requestId)
+                .put("artifactId", source.artifactId())
+                .put("expectedArtifactVersion", source.legacyJobVersion())
+                .put("jobType", "TRANSCODE")
+                .put("providerHint", providerHint)
+                .set("parameters", JSON.readTree(parametersJson));
     }
 
     private static JsonNode get(Fixture f, String token, String jobId) throws Exception {

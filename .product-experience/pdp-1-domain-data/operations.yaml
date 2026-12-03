@@ -6413,7 +6413,7 @@ individualOperationContracts:
                     observedAt:
                       type: string
                       format: date-time
-                      pattern: ^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$
+                      pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$
                       meaning: host-time-sampled-after-exact-job-read-and-after-current-per-source-rights-revalidation-required-for-PUBLISHED-recorder-RENDER-disclosure
                     readAuthorityRef:
                       allOf:
@@ -10868,9 +10868,11 @@ actionOperationDispositionInventory:
           - resolve-the-current-workspace-and-exact-target-before-access-or-change
           - confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects
           - preserve-the-requested-context-and-exact-version-across-recovery
-      classificationBasis: source delegates workspace selection to Shared and requires
-        upstream authorization confirmation; exact Shared contract binding
-        remains unresolved
+      classificationBasis: After authentication and explicit selection, the host may
+        bind the selected workspace to the Shared Auth Gateway continuation under
+        the proposed consumer binding in PDP-3. A current completed ALLOWED
+        result establishes workspace context only. Shared owner acceptance and
+        runtime admission remain pending.
       ownerDefinitionStatus: Media-owner-source-classification;
         independent-PDP3-and-PDP1-review-open; runtime-not-admitted
     - actionId: media.action.select-keyframe
@@ -10996,9 +10998,11 @@ actionOperationDispositionInventory:
           - resolve-the-current-workspace-and-exact-target-before-access-or-change
           - confirm-current-actor-authority-and-owner-approved-capability-before-governed-effects
           - preserve-the-requested-context-and-exact-version-across-recovery
-      classificationBasis: source transfers navigation to Shared and explicitly says
-        handoff does not confirm authentication or access; exact Shared handoff
-        contract remains unresolved
+      classificationBasis: Anonymous initiation transfers navigation only and keeps
+        the allowlisted destination. Workspace and actor authority preconditions
+        apply to later access or governed effects. A Shared workspace challenge
+        requires an exact workspace and belongs to the separate authenticated
+        selection action.
       ownerDefinitionStatus: Media-owner-source-classification;
         independent-PDP3-and-PDP1-review-open; runtime-not-admitted
     - actionId: media.action.stop-authorized-voice-use

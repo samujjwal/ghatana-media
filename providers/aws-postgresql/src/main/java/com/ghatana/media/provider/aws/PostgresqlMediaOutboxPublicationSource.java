@@ -220,6 +220,20 @@ public final class PostgresqlMediaOutboxPublicationSource implements OutboxPubli
             try (Connection connection = state.connection()) {
                 connection.setAutoCommit(false);
                 try {
+                    // Claim, release and acknowledgement must acquire shared rows in the same order.
+                    try (PreparedStatement lease = connection.prepareStatement(
+                            "UPDATE media_lifecycle_outbox_publisher_lease SET claim_owner=NULL,claim_token=NULL,claim_expires_at=NULL "
+                                    + "WHERE publisher_key='media-lifecycle' AND claim_token=?")) {
+                        lease.setObject(1, claimToken);
+                        lease.executeUpdate();
+                    }
+                    int released;
+                    try (PreparedStatement statement = connection.prepareStatement(
+                            "UPDATE media_lifecycle_outbox SET claim_owner=NULL,claim_token=NULL,claim_expires_at=NULL "
+                                    + "WHERE claim_token=? AND published_at IS NULL")) {
+                        statement.setObject(1, claimToken);
+                        released = statement.executeUpdate();
+                    }
                     try (PreparedStatement attempts = connection.prepareStatement(
                             "UPDATE media_lifecycle_outbox_delivery_attempts "
                                     + "SET status=CASE WHEN claim_expires_at<=? THEN 'OUTCOME_UNKNOWN' ELSE 'CLAIM_RELEASED' END, "
@@ -229,19 +243,6 @@ public final class PostgresqlMediaOutboxPublicationSource implements OutboxPubli
                         attempts.setLong(2, observedAt.toEpochMilli());
                         attempts.setObject(3, claimToken);
                         attempts.executeUpdate();
-                    }
-                    int released;
-                    try (PreparedStatement statement = connection.prepareStatement(
-                            "UPDATE media_lifecycle_outbox SET claim_owner=NULL,claim_token=NULL,claim_expires_at=NULL "
-                                    + "WHERE claim_token=? AND published_at IS NULL")) {
-                        statement.setObject(1, claimToken);
-                        released = statement.executeUpdate();
-                    }
-                    try (PreparedStatement lease = connection.prepareStatement(
-                            "UPDATE media_lifecycle_outbox_publisher_lease SET claim_owner=NULL,claim_token=NULL,claim_expires_at=NULL "
-                                    + "WHERE publisher_key='media-lifecycle' AND claim_token=?")) {
-                        lease.setObject(1, claimToken);
-                        lease.executeUpdate();
                     }
                     connection.commit();
                     return released;

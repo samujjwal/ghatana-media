@@ -342,6 +342,50 @@ try {
   assert.equal(JSON.parse(response.request().postData()).requestId, sent.requestId);
   await result.getByText(/Replayed: the same request identifier/u).waitFor({ timeout: 15_000 });
 
+  // Reopen the stored render through its read-only route, with no submission from the draft.
+  await page.getByLabel("Stored render ID").fill(created.renderId);
+  const submitsBeforeReopen = apiRequests.filter((entry) => entry.method === "POST").length;
+  const openedResponse = page.waitForResponse((candidate) =>
+    new URL(candidate.url()).pathname === `/dev/v1/rigs/renders/${created.renderId}` && candidate.request().method() === "GET");
+  await page.getByRole("button", { name: "Reopen render" }).click();
+  const opened = await openedResponse;
+  assert.equal(opened.status(), 200, await opened.text());
+  assert.equal((await opened.json()).glb.artifactVersionId, created.glb.artifactVersionId);
+  await result.locator("[data-render-id]").waitFor();
+  assert.equal(await result.locator("[data-render-id]").textContent(), created.renderId);
+  assert.equal(await result.getByRole("link", { name: "Download verified GLB" }).count(), 0);
+  await result.getByRole("button", { name: "Verify the GLB export" }).click();
+  const downloadLink = result.getByRole("link", { name: "Download verified GLB" });
+  await downloadLink.waitFor();
+  const downloadEvent = page.waitForEvent("download");
+  await downloadLink.click();
+  const download = await downloadEvent;
+  assert.equal(download.suggestedFilename(), "rig.glb");
+  assert.equal(sha256Of(await readFile(await download.path())), created.glb.sha256);
+  const loadVideo = result.getByRole("button", { name: /^Load the video/u });
+  const videoDownload = result.getByRole("link", { name: "Download verified video" });
+  await loadVideo.click();
+  await videoDownload.waitFor();
+  const videoDownloadEvent = page.waitForEvent("download");
+  await videoDownload.click();
+  const downloadedVideo = await videoDownloadEvent;
+  assert.equal(downloadedVideo.suggestedFilename(), "rig.mp4");
+  const videoBytes = await readFile(await downloadedVideo.path());
+  assert.equal(videoBytes.length, created.video.sizeBytes);
+  assert.equal(sha256Of(videoBytes), created.video.sha256);
+
+  const videoPath = (url) => url.pathname === `/dev/v1/artifacts/${created.video.artifactId}/content`;
+  await page.route(videoPath, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), "content-type": "application/octet-stream" } });
+  });
+  await loadVideo.click();
+  await result.getByText(/The video type or size does not match/u).waitFor();
+  assert.equal(await video.count(), 0, "a failed readback withdraws the loaded video");
+  assert.equal(await videoDownload.count(), 0, "a failed readback withdraws the download");
+  await page.unroute(videoPath);
+  assert.equal(apiRequests.filter((entry) => entry.method === "POST").length, submitsBeforeReopen);
+
   // 12. Accessibility structure.
   const audit = await page.evaluate(() => {
     const unlabelled = [...document.querySelectorAll("input:not([type=hidden]), select, textarea")].filter((element) => {
@@ -374,10 +418,37 @@ try {
     .map((element) => element.id || element.textContent?.trim()));
   assert.deepEqual(smallTargets, [], "touch targets are at least 40px tall");
 
+  const reopenedRoute = `**/dev/v1/rigs/renders/${created.renderId}`;
+  for (const artifact of ["video", "glb"]) {
+    await page.route(reopenedRoute, async (route) => {
+      const response = await route.fetch();
+      const received = await response.json();
+      received[artifact].artifactVersionId = "different-version";
+      await route.fulfill({ response, json: received });
+    });
+    await page.getByRole("button", { name: "Reopen render" }).click();
+    await page.getByRole("alert").filter({ hasText: "The stored render did not match" }).waitFor();
+    assert.equal(await result.count(), 0, `a mismatched ${artifact} version cannot stay visible or downloadable`);
+    await page.unroute(reopenedRoute);
+  }
+
+  const submitRoute = "**/dev/v1/rigs/renders";
+  await page.route(submitRoute, async (route) => {
+    const response = await route.fetch();
+    const received = await response.json();
+    received.manifest.requestId = "different-request";
+    await route.fulfill({ response, json: received });
+  });
+  await page.getByRole("button", { name: "Render", exact: true }).click();
+  const unknown = await failureOf("OUTCOME_UNKNOWN");
+  assert.match(await unknown.textContent(), /No verified render is available to display/u);
+  assert.equal(await result.count(), 0, "an unbound render reply cannot be displayed");
+  await page.unroute(submitRoute);
+
   assert.deepEqual(pageErrors, [], `browser page errors: ${JSON.stringify(pageErrors)}`);
   assert.deepEqual(consoleErrors, [], `browser console errors: ${JSON.stringify(consoleErrors)}`);
   const renderBodies = apiRequests.filter((entry) => entry.method === "POST" && entry.path === "/dev/v1/rigs/renders").map((entry) => JSON.parse(entry.body));
-  assert.equal(renderBodies.length, 6);
+  assert.equal(renderBodies.length, 7);
   assert.equal(new Set(renderBodies.map((entry) => entry.requestId)).size, 5, "each different spec gets a fresh identifier; the replay reuses one");
   assert.ok(apiRequests.every((entry) => entry.headers.authorization === `Bearer ${token}`), "bearer is sent as a header only");
   assert.ok(apiRequests.every((entry) => !entry.path.includes(token)), "token never appears in a URL");

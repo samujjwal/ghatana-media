@@ -62,6 +62,7 @@ final class MediaRuntimeDeliveryPackageRegistrationTest {
         private final String reportedDigest;
         private final boolean reconcileSuccess;
         private int copyCalls;
+        private int reconciliationCalls;
 
         private FixtureProvider(Instant receiptExpiry, String reportedDigest, boolean reconcileSuccess) {
             this.receiptExpiry = receiptExpiry;
@@ -82,6 +83,7 @@ final class MediaRuntimeDeliveryPackageRegistrationTest {
         }
         @Override public boolean reconcilesExpiredAttempts() { return reconcileSuccess; }
         @Override public CompletableFuture<ProviderAttemptObservation> reconcileAttempt(ProviderAttemptQuery query) {
+            reconciliationCalls++;
             return CompletableFuture.completedFuture(new ProviderAttemptObservation(
                     query, reconcileSuccess ? AttemptFinality.SUCCEEDED : AttemptFinality.UNKNOWN,
                     query.providerReceiptId(), Map.of(), "a".repeat(64), Instant.now()));
@@ -177,10 +179,13 @@ final class MediaRuntimeDeliveryPackageRegistrationTest {
             ProcessingJob job = new ProcessingJob("job-restart-package", "req-restart-package", TENANT, PRINCIPAL,
                     "source-restart-package", JobType.TRANSCODE, provider.providerId(), JobStatus.RUNNING,
                     createdAt, createdAt, null, Map.of(), "", 2, "sha256:" + "a".repeat(64), FINGERPRINT);
-            ProcessingAttempt attempt = attempt(job, provider);
+            // The provider fingerprint binds a narrower operation than the accepted job fingerprint.
+            ProcessingAttempt attempt = new ProcessingAttempt(TENANT, job.jobId(), job.requestId(), 1, 1,
+                    "e".repeat(64), provider.providerId(), "operation", "receipt", AttemptFinality.UNKNOWN, "", "", null);
             doReturn(Optional.of(attempt)).when(jobStore).findProcessingAttempt(TENANT, job.jobId(), 1);
 
             assertThat(runtime.resolveExpiredAttemptFromProvider(job)).isFalse();
+            assertThat(provider.reconciliationCalls).isEqualTo(1);
             assertThat(provider.copyCalls).isZero();
             verify(jobStore, never()).resolveExpiredAttempt(any(), any(), any(), any(), any());
         }

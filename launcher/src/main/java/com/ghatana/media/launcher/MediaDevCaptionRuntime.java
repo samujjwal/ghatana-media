@@ -10,6 +10,9 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -184,7 +187,6 @@ public final class MediaDevCaptionRuntime {
                     "the edited cues are identical to the base version; nothing was registered");
         }
         byte[] bytes = serialize(cues);
-        parse(bytes);
 
         Map<String, Object> lineage = new LinkedHashMap<>();
         lineage.put("captionSchema", SCHEMA);
@@ -441,18 +443,29 @@ public final class MediaDevCaptionRuntime {
     }
 
     static byte[] serialize(List<MediaDevWebVtt.Cue> cues) {
-        StringBuilder out = new StringBuilder("WEBVTT\n\n");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.writeBytes("WEBVTT\n\n".getBytes(StandardCharsets.UTF_8));
+        var encoder = StandardCharsets.UTF_8.newEncoder();
         int index = 1;
         for (MediaDevWebVtt.Cue cue : cues) {
-            out.append(index++).append('\n').append(timestamp(cue.startMillis())).append(" --> ")
-                    .append(timestamp(cue.endMillis())).append('\n').append(cue.text()).append("\n\n");
+            String cueBlock = index++ + "\n" + MediaDevWebVtt.timingLine(cue) + "\n" + cue.text() + "\n\n";
+            ByteBuffer encoded;
+            try {
+                encoded = encoder.encode(CharBuffer.wrap(cueBlock));
+            } catch (CharacterCodingException invalid) {
+                throw new CaptionRefusedException(422, "CAPTION_TEXT_INVALID", "caption cue is not valid Unicode");
+            }
+            if (encoded.remaining() > MediaDevWebVtt.MAX_BYTES - out.size()) {
+                throw new CaptionRefusedException(422, "RENDER_LIMIT_EXCEEDED", "WebVTT file exceeds the byte ceiling");
+            }
+            out.write(encoded.array(), encoded.arrayOffset() + encoded.position(), encoded.remaining());
         }
-        return out.toString().getBytes(StandardCharsets.UTF_8);
-    }
-
-    private static String timestamp(long millis) {
-        return "%02d:%02d:%02d.%03d".formatted(millis / 3_600_000, millis / 60_000 % 60, millis / 1_000 % 60,
-                millis % 1_000);
+        byte[] bytes = out.toByteArray();
+        if (!parse(bytes).equals(cues)) {
+            throw new CaptionRefusedException(422, "CAPTION_TEXT_INVALID",
+                    "caption cues do not round-trip as exact UTF-8 WebVTT");
+        }
+        return bytes;
     }
 
     /** Per-cue difference summary between the parent and the corrected cues. */

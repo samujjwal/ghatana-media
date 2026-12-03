@@ -17,7 +17,7 @@ const capabilitiesBody = (): unknown => ({ scope: "DEV_ONLY", videoSourceTypes: 
   limits: { maxClips: 64, maxTimelineSeconds: 120, maxOutputBytes: 67108864 } });
 const renderBody = (replayed = false): unknown => ({ schema: "media.dev.composite-render.v1", scope: "DEV_ONLY", renderId: "render-1", replayed,
   artifact: { artifactId: "render-1", artifactVersionId: "av1-composite-render-b", contentType: "video/mp4", sizeBytes: 1234, sha256: hex("b") },
-  lineage: { width: 320, height: 240, framesPerSecond: 25, frameCount: 100, durationSeconds: "4.000000000",
+  lineage: { projectId: "project-1", revisionId: "rev-2", timelineId: "timeline-main", width: 320, height: 240, framesPerSecond: 25, frameCount: 100, durationSeconds: "4.000000000",
     sources: [{ clipId: "v-a", trackKind: "VIDEO", artifactId: "a", artifactVersionId: VERSION, sha256: hex("a") }],
     composition: { captionMode: "BOTH", captionCueCount: 2 },
     encoding: { videoCodec: "h264", audioCodec: "aac", subtitleCodec: "mov_text", formatDurationSeconds: 4.0 } } });
@@ -38,6 +38,25 @@ const asPort = (port: FakePort): DevCompositePort => port as unknown as DevCompo
 const ids = (): (() => string) => { let n = 0; return () => `composite-req-${++n}`; };
 
 describe("composite render boundary", () => {
+  it("only shows the exact registered master requested on reopen", async () => {
+    const reopenRender = vi.fn(() => ok(200, renderBody(true)));
+    const port = fakePort({ reopenRender });
+    render(React.createElement(DevCompositeRenderPanel, { composite: asPort(port) }));
+    const id = screen.getByLabelText("Known master ID");
+    const submit = screen.getByRole("button", { name: "Reopen master" });
+    fireEvent.change(id, { target: { value: "render-1" } });
+    fireEvent.click(submit);
+    await screen.findByText("Reopened registered master.");
+    expect(screen.getByText("project-1 / rev-2 / timeline-main")).toBeTruthy();
+
+    fireEvent.change(id, { target: { value: "different-master" } });
+    fireEvent.click(submit);
+    await screen.findByText(/INVALID_RESPONSE: The host did not return the requested master/u);
+    expect(screen.queryByText("project-1 / rev-2 / timeline-main")).toBeNull();
+    expect(reopenRender.mock.calls).toEqual([["render-1"], ["different-master"]]);
+    expect(port.render).not.toHaveBeenCalled();
+  });
+
   it("builds the scene, one track per distinct track id in first-seen order, and one putClip per row", () => {
     const row = (over: Partial<CompositeClipRow>): CompositeClipRow => ({ clipId: "c", trackId: "video-main", trackKind: "VIDEO", artifactId: "a",
       artifactVersionId: VERSION, sourceInMs: 1000, sourceOutMs: 3000, storyStartMs: 0, storyDurationMs: 2000, ...over });
@@ -100,7 +119,7 @@ describe("DevCompositeRenderPanel", () => {
     const row = screen.getByRole("group", { name: "Clip 1" });
     fireEvent.change(within(row).getByLabelText("Clip id"), { target: { value: "v-a" } });
     fireEvent.change(within(row).getByLabelText("Artifact id"), { target: { value: "artifact-a" } });
-    fireEvent.change(within(row).getByLabelText("Opaque artifact version ID"), { target: { value: "sha256:abc" } });
+    fireEvent.change(within(row).getByLabelText("Opaque artifact version ID"), { target: { value: "invalid version" } });
     fireEvent.click(screen.getByRole("button", { name: "Place clips on the timeline" }));
     expect(await screen.findByText(/Clip 1: enter a bounded opaque artifact version ID/u)).toBeTruthy();
     expect(port.applyEdits).not.toHaveBeenCalled();
@@ -111,15 +130,20 @@ describe("DevCompositeRenderPanel", () => {
     }
     fireEvent.change(within(row).getByLabelText("Opaque artifact version ID"), { target: { value: VERSION } });
     fireEvent.click(screen.getByLabelText(/Create the scene and tracks first/u));
+    port.applyEdits.mockRejectedValueOnce(new DevCompositeHostError("OUTCOME_UNKNOWN", 0, "Lost edit acknowledgement."));
     fireEvent.click(screen.getByRole("button", { name: "Place clips on the timeline" }));
-    await waitFor(() => expect(port.applyEdits).toHaveBeenCalledTimes(1));
+    await screen.findByText(/OUTCOME_UNKNOWN: Lost edit acknowledgement/u);
+    fireEvent.click(screen.getByRole("button", { name: "Place clips on the timeline" }));
+    await waitFor(() => expect(port.applyEdits).toHaveBeenCalledTimes(2));
     expect(port.applyEdits.mock.calls[0]!.slice(0, 3)).toEqual(["project-1", "timeline-main", "rev-1"]);
+    expect(port.applyEdits.mock.calls[0]![4]).toBe("composite-req-1");
+    expect(port.applyEdits.mock.calls[1]).toEqual(port.applyEdits.mock.calls[0]);
     await waitFor(() => expect((screen.getByLabelText("Head revision id") as HTMLInputElement).value).toBe("rev-2"));
 
     fireEvent.change(screen.getByLabelText("Brightness (-0.5 to 0.5)"), { target: { value: "-0.1" } });
     fireEvent.click(screen.getByRole("button", { name: "Render finished master" }));
     await waitFor(() => expect(port.render).toHaveBeenCalledTimes(1));
-    expect(port.render.mock.calls[0]![0]).toMatchObject({ requestId: "composite-req-1", projectId: "project-1", revisionId: "rev-2",
+    expect(port.render.mock.calls[0]![0]).toMatchObject({ requestId: "composite-req-2", projectId: "project-1", revisionId: "rev-2",
       width: 320, height: 240, framesPerSecond: 25, gapPolicy: "REFUSE", captionMode: "MUX", color: { brightness: -0.1, contrast: 1, saturation: 1 } });
     expect(await screen.findByText(/320 x 240 at 25 fps, 100 frames/u)).toBeTruthy();
     expect(screen.getByText(hex("b"))).toBeTruthy();
@@ -129,11 +153,11 @@ describe("DevCompositeRenderPanel", () => {
     // an unchanged request reuses its requestId (a replay), a changed one gets a fresh id
     fireEvent.click(screen.getByRole("button", { name: "Render finished master" }));
     await waitFor(() => expect(port.render).toHaveBeenCalledTimes(2));
-    expect(port.render.mock.calls[1]![0].requestId).toBe("composite-req-1");
+    expect(port.render.mock.calls[1]![0].requestId).toBe("composite-req-2");
     fireEvent.change(screen.getByLabelText("Brightness (-0.5 to 0.5)"), { target: { value: "-0.2" } });
     fireEvent.click(screen.getByRole("button", { name: "Render finished master" }));
     await waitFor(() => expect(port.render).toHaveBeenCalledTimes(3));
-    expect(port.render.mock.calls[2]![0].requestId).toBe("composite-req-2");
+    expect(port.render.mock.calls[2]![0].requestId).toBe("composite-req-3");
   });
 
   it("shows a typed refusal with its path as an alert and no result", async () => {

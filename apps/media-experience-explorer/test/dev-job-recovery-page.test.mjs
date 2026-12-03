@@ -34,7 +34,8 @@ test("job watch panel only polls the owner-scoped read, keeps the last state whi
   ]);
   assert.match(html, /id="watch-toggle"/u);
   assert.match(html, /aria-label="Observed job states, oldest first"/u);
-  assert.match(source, /current\.getJob\(jobId, controller\.signal\)/u);
+  assert.match(source, /AbortSignal\.any\(\[controller\.signal, AbortSignal\.timeout\(WATCH_READ_TIMEOUT_MS\)\]\)/u);
+  assert.match(source, /current\.getJob\(jobId, signal\)/u);
   assert.match(source, /Local host is unavailable\. Last observed state:/u);
   assert.match(source, /statusCode === 404/u, "a not-found read must stop watching and reveal nothing");
   assert.doesNotMatch(source, /method:\s*"(?:POST|PUT|DELETE|PATCH)"|\.cancelJob\(|\.createJob\(|\/cancel|fetch\(`\$\{origin\}\/api/u);

@@ -4,6 +4,7 @@ import {
   type DevVideoHostResponse, type DevVideoPort, type VideoComparisonDocument,
 } from "./devVideoComparison";
 import { DevContentError, describeContentFailure, readVerifiedContent, type DevArtifactContentReader } from "./devArtifactContent";
+import { isOpaqueArtifactVersionId } from "./devAudioRestoration";
 import { VideoWipeComparison } from "./VideoWipeComparison";
 
 export interface DevVideoComparisonPanelProps {
@@ -30,13 +31,13 @@ const defaultRequestId = (): string => {
   return `ui-${random}`;
 };
 
-const VERSION = /^sha256:[0-9a-f]{64}$/u;
 const OPAQUE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
 interface OutputView {
   readonly outputId: string;
   readonly artifact: { readonly artifactVersionId: string; readonly sha256: string; readonly sizeBytes: number; readonly contentType: string };
-  readonly sources: readonly string[];
+  readonly sources: readonly unknown[];
+  readonly reference: unknown;
 }
 
 function parseOutputView(body: unknown): OutputView {
@@ -45,12 +46,17 @@ function parseOutputView(body: unknown): OutputView {
   const view = body as Record<string, unknown>;
   const artifact = view.artifact as Record<string, unknown> | undefined;
   const lineage = view.lineage as Record<string, unknown> | undefined;
-  if (view.scope !== "DEV_ONLY" || typeof view.outputId !== "string" || !artifact || !lineage
-    || typeof artifact.artifactVersionId !== "string" || typeof artifact.sha256 !== "string" || typeof artifact.sizeBytes !== "number"
+  if (view.scope !== "DEV_ONLY" || typeof view.outputId !== "string" || !OPAQUE.test(view.outputId) || !artifact || artifact.artifactId !== view.outputId || !lineage
+    || typeof artifact.artifactVersionId !== "string" || !isOpaqueArtifactVersionId(artifact.artifactVersionId) || typeof artifact.sha256 !== "string" || typeof artifact.sizeBytes !== "number"
     || artifact.contentType !== "application/json" || lineage.kind !== "VIDEO_QUALITY_COMPARISON" || !Array.isArray(lineage.sources)) return fail();
-  const sources = (lineage.sources as unknown[]).map((entry) => (entry as { sha256?: unknown } | null)?.sha256);
-  if (sources.some((entry) => typeof entry !== "string")) return fail();
-  return { outputId: view.outputId, artifact: { artifactVersionId: artifact.artifactVersionId, sha256: artifact.sha256, sizeBytes: artifact.sizeBytes, contentType: artifact.contentType }, sources: sources as string[] };
+  return { outputId: view.outputId, artifact: { artifactVersionId: artifact.artifactVersionId, sha256: artifact.sha256, sizeBytes: artifact.sizeBytes, contentType: artifact.contentType }, sources: lineage.sources, reference: lineage.reference };
+}
+
+function matchesSource(value: unknown, expected: VideoComparisonDocument["subjects"][number]["source"]): boolean {
+  if (!value || typeof value !== "object") return false;
+  const source = value as Record<string, unknown>;
+  return source.artifactId === expected.artifactId && source.artifactVersionId === expected.artifactVersionId
+    && source.sha256 === expected.sha256 && source.contentType === expected.contentType;
 }
 
 /**
@@ -73,8 +79,11 @@ export function DevVideoComparisonPanel({ video, locked = false, newRequestId = 
   React.useEffect(() => () => { for (const url of urlsRef.current) URL.revokeObjectURL(url); }, []);
   const setLane = (lane: Lane, next: Phase): void => setPhase((current) => ({ ...current, [lane]: next }));
 
-  async function load(response: DevVideoHostResponse, via: Loaded["via"], lane: Lane): Promise<void> {
+  async function load(response: DevVideoHostResponse, via: Loaded["via"], lane: Lane, expectedOutputId?: string): Promise<void> {
     const view = parseOutputView(response.body);
+    if (expectedOutputId !== undefined && view.outputId !== expectedOutputId) {
+      throw new DevVideoHostError("INVALID_RESPONSE", response.status, "The host returned a different comparison output.");
+    }
     if (!reader) throw new DevContentError("CONTENT_UNAVAILABLE", 0, "This host exposes no DEV_ONLY content route to this page, so the comparison and the videos cannot be verified or shown.");
     setLane(lane, { kind: "busy", text: "Verifying the registered comparison bytes…" });
     const output = await readVerifiedContent(reader, { artifactId: view.outputId, artifactVersionId: view.artifact.artifactVersionId, contentType: view.artifact.contentType, sizeBytes: view.artifact.sizeBytes, sha256: view.artifact.sha256 });
@@ -84,9 +93,10 @@ export function DevVideoComparisonPanel({ video, locked = false, newRequestId = 
     } catch (error) {
       throw new DevVideoHostError("COMPARISON_DOCUMENT_INVALID", 200, error instanceof Error ? error.message : "The comparison document is invalid.");
     }
-    const documentDigests = document.subjects.map((subject) => subject.source.sha256);
-    if (documentDigests.length !== view.sources.length || documentDigests.some((digest, index) => digest !== view.sources[index])) {
-      throw new DevVideoHostError("COMPARISON_LINEAGE_MISMATCH", 200, "The comparison document names different source digests than its registered lineage.");
+    if (document.subjects.length !== view.sources.length
+      || document.subjects.some((subject, index) => !matchesSource(view.sources[index], subject.source))
+      || (document.reference ? !matchesSource(view.reference, document.reference) : view.reference !== undefined)) {
+      throw new DevVideoHostError("COMPARISON_LINEAGE_MISMATCH", 200, "The comparison document names different source versions or digests than its registered lineage.");
     }
     const urls: Record<string, string> = {};
     const created: string[] = [];
@@ -123,10 +133,10 @@ export function DevVideoComparisonPanel({ video, locked = false, newRequestId = 
       { label: "baseline", id: t(form.baselineId), version: t(form.baselineVersion) },
       { label: "candidate", id: t(form.candidateId), version: t(form.candidateVersion) },
     ];
-    const invalid = subjects.some((s) => !OPAQUE.test(s.id) || !VERSION.test(s.version))
-      || (hasReference && (!OPAQUE.test(t(form.referenceId)) || !VERSION.test(t(form.referenceVersion))));
+    const invalid = subjects.some((s) => !OPAQUE.test(s.id) || !isOpaqueArtifactVersionId(s.version))
+      || (hasReference && (!OPAQUE.test(t(form.referenceId)) || !isOpaqueArtifactVersionId(t(form.referenceVersion))));
     if (invalid) {
-      setLane("compare", { kind: "failed", tone: "refused", code: "INVALID_REQUEST", text: "INVALID_REQUEST: enter the baseline and candidate artifact ids with their exact versions (sha256:…); a reference needs both fields. Nothing was sent." });
+      setLane("compare", { kind: "failed", tone: "refused", code: "INVALID_REQUEST", text: "INVALID_REQUEST: enter the baseline and candidate artifact ids with their exact opaque versions; a reference needs both fields. Nothing was sent." });
       return;
     }
     const fingerprint = JSON.stringify([form.referenceId, form.referenceVersion, subjects]);
@@ -157,7 +167,7 @@ export function DevVideoComparisonPanel({ video, locked = false, newRequestId = 
     setPending(true);
     setLane("reopen", { kind: "busy", text: "Reopening the registered comparison from the host…" });
     try {
-      await load(await video.getComparison(id), "reopened", "reopen");
+      await load(await video.getComparison(id), "reopened", "reopen", id);
     } catch (error) {
       fail("reopen", error);
     } finally {

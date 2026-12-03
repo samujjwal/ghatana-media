@@ -13,6 +13,8 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSessionRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.media.runtime.MediaStreamOutcomeUnknownException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -27,6 +29,12 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 /** Verifies ambiguous provider timeout is persisted as UNKNOWN and cannot be replayed. */
 class MediaRuntimeStreamTimeoutTest {
@@ -245,6 +253,51 @@ class MediaRuntimeStreamTimeoutTest {
             assertThat(calls).hasValue(1);
         } finally {
             runtime.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void providerAcknowledgementWithoutExactCommittedBindingRemainsUnknown(boolean wrongLease) throws Exception {
+        var root = Files.createTempDirectory("media-stream-unconfirmed-ack-");
+        var provider = new BlockingStreamingProvider();
+        provider.future().complete(new StreamAck(0, 3, false));
+        var streamStore = spy(new LocalMediaRuntimeSupport.StreamStore());
+        doAnswer(call -> {
+            StreamSession reserved = call.getArgument(0);
+            if (!wrongLease) return reserved;
+            return new StreamSession(reserved.tenantId(), reserved.sessionId(), reserved.principalId(),
+                    reserved.streamKind(), reserved.providerId(), reserved.state(), 0, 3,
+                    reserved.maximumBufferedBytes(), reserved.reconnectCount(), reserved.leaseExpiresAt().plusSeconds(30),
+                    reserved.createdAt(), Instant.now(), reserved.closedAt(), reserved.metadata(), reserved.version() + 1,
+                    reserved.sequenceTokenHash(), reserved.acknowledgementRevision() + 1, reserved.finality(),
+                    null, "", reserved.sourceVersion(), reserved.sourceCursor(), reserved.sourcePresentationTime(),
+                    reserved.clockDomainRef(), reserved.sourceRef(), reserved.sequenceStart());
+        }).when(streamStore).recordFrame(
+                isA(StreamSession.class), eq(0L), anyLong(), eq(false), isNull(), isNull(), isNull());
+        try (var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 1, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(), streamStore, null,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(provider))) {
+            var registration = runtime.openStream(new StreamSessionRequest(
+                    "tenant-a", "principal-a", "correlation-unconfirmed", StreamKind.AUDIO,
+                    provider.providerId(), 128, Duration.ofSeconds(30), java.util.Map.of()));
+            var connected = runtime.connectStream(
+                    "tenant-a", registration.session().sessionId(), registration.connectionToken());
+            var frame = new StreamFrame("tenant-a", connected.sessionId(), registration.connectionToken(),
+                    0, new byte[] {1, 2, 3}, false, Instant.now());
+
+            assertThatThrownBy(() -> runtime.acceptFrame(frame))
+                    .isInstanceOf(MediaStreamOutcomeUnknownException.class)
+                    .hasRootCauseMessage("Media stream store did not confirm the exact frame acknowledgement");
+            var observed = runtime.stream("tenant-a", connected.sessionId()).orElseThrow();
+            assertThat(observed.lastSequence()).isEqualTo(connected.lastSequence());
+            assertThat(observed.inFlightSequence()).isZero();
+            assertThat(observed.finality()).isEqualTo(StreamFinality.UNKNOWN);
+            assertThatThrownBy(() -> runtime.acceptFrame(frame)).isInstanceOf(IllegalStateException.class);
+            assertThat(provider.calls()).isOne();
         }
     }
 

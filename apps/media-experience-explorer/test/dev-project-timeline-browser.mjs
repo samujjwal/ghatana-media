@@ -37,6 +37,7 @@ const fixture = {
   restoreResponses: new Map(),
   projectPostAttempts: 0,
   failNextInitialRevisionRead: false,
+  unavailableRestoreTargetId: null,
   timelinePostAttempts: 0,
   graphEditPostAttempts: 0,
   restorePostAttempts: 0,
@@ -86,6 +87,9 @@ const apiServer = createServer(async (request, response) => {
       fixture.projectRequests.push(JSON.parse(body));
       fixture.projectPostAttempts += 1;
       if (fixture.projectPostAttempts === 1) return request.socket.destroy();
+      if (fixture.projectPostAttempts === 2) {
+        return respond(response, 403, { error: { code: "FORBIDDEN", message: "Replay access temporarily denied." } });
+      }
       const payload = JSON.parse(body);
       if (fixture.project) {
         const original = fixture.projectRequests[0];
@@ -253,6 +257,9 @@ const apiServer = createServer(async (request, response) => {
     const revisionMatch = path.match(/^\/dev\/v1\/projects\/([^/]+)\/revisions\/([^/]+)$/u);
     if (request.method === "GET" && revisionMatch) {
       const revisionId = decodeURIComponent(revisionMatch[2]);
+      if (revisionId === fixture.unavailableRestoreTargetId) {
+        return respond(response, 503, { error: { code: "FIXTURE_RESTORE_TARGET_UNAVAILABLE", message: "Temporary restore target read failure." } });
+      }
       if (fixture.failNextInitialRevisionRead && revisionId === "revision-1") {
         fixture.failNextInitialRevisionRead = false;
         return respond(response, 503, { error: { code: "FIXTURE_READ_UNAVAILABLE", message: "Temporary initial-revision read failure." } });
@@ -522,12 +529,17 @@ try {
   assert.equal(await page.getByRole("button", { name: "Replay same create request" }).isEnabled(), true, "unknown project create must expose its same-request replay");
   assert.equal(await page.locator("#status").getAttribute("aria-live"), "polite", "project outcome status must be announced");
   await keyboardActivate(page, page.getByRole("button", { name: "Replay same create request" }));
+  await page.getByText(/The original project creation remains OUTCOME_UNKNOWN/u).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create project", exact: true }).isEnabled(), false,
+    "a denied replay cannot resolve the original create or allow a new request");
+  assert.equal(await page.getByRole("button", { name: "Replay same create request" }).isEnabled(), true);
+  await keyboardActivate(page, page.getByRole("button", { name: "Replay same create request" }));
   await page.getByText(/Project creation was acknowledged, but its exact initial revision could not be reopened\. Replay the same request to reconcile it\./u).waitFor();
   assert.equal(await page.getByRole("button", { name: "Create project", exact: true }).isEnabled(), false,
     "an acknowledged create without exact initial-revision readback must not unlock a new request");
   assert.equal(await page.getByRole("button", { name: "Replay same create request" }).isEnabled(), true,
     "an acknowledged create without readback must remain recoverable by the exact same request");
-  assert.equal(fixture.projectRequests.length, 2);
+  assert.equal(fixture.projectRequests.length, 3);
   assert.deepEqual(fixture.projectRequests[1], fixture.projectRequests[0]);
   await keyboardActivate(page, page.getByRole("button", { name: "Replay same create request" }));
   await page.getByText(/exact initial revision revision-1 reopened/u).waitFor();
@@ -542,9 +554,10 @@ try {
   assert.equal(await page.locator("#review-status").getAttribute("aria-live"), "polite", "review status must be a polite live region");
   assert.equal(fixture.requests.some((entry) => /\/renders|\/reviews/u.test(String(entry))), false,
     "no render or review request may be sent without a user action on an exact revision with clips");
-  assert.equal(fixture.projectRequests.length, 3);
-  assert.deepEqual(fixture.projectRequests[1], fixture.projectRequests[0], "replay must reuse exactly the original request payload and requestId");
-  assert.deepEqual(fixture.projectRequests[2], fixture.projectRequests[0], "readback reconciliation must preserve the original request payload and requestId");
+  assert.equal(fixture.projectRequests.length, 4);
+  for (const replayed of fixture.projectRequests.slice(1)) {
+    assert.deepEqual(replayed, fixture.projectRequests[0], "each replay must preserve the original request payload and requestId");
+  }
   assert.equal(fixture.projectRequests[0].title, submittedTitle, "the original Unicode title and whitespace must be preserved");
 
   await keyboardFill(page, page.getByLabel("Timeline ID"), "main-cut");
@@ -624,7 +637,18 @@ try {
   assert.equal(fixture.graphEditPostAttempts, 2, "comparison must not submit a graph edit");
   assert.equal(await page.getByRole("button", { name: "Restore as new project head" }).isEnabled(), true);
   await keyboardActivate(page, page.getByRole("button", { name: "Restore as new project head" }));
-  await keyboardActivate(page, page.getByRole("button", { name: "Reconcile by replaying exact restore request" }));
+  await page.locator("#workspace-status").filter({ hasText: "OUTCOME_UNKNOWN: restore is still unresolved" }).waitFor();
+  fixture.unavailableRestoreTargetId = sceneRevisionId;
+  const reconcileRestore = page.getByRole("button", { name: "Reconcile by replaying exact restore request" });
+  await keyboardActivate(page, reconcileRestore);
+  await page.waitForFunction(() => document.getElementById("workspace-status")?.textContent
+    .includes("No retry was sent. The original restore remains unresolved."), null, { timeout: 15_000 }).catch(async () => {
+    throw new Error(`Expected restore reread to preserve UNKNOWN: ${await page.locator("#workspace-status").textContent()}; requests=${JSON.stringify(fixture.responseStatuses.slice(-6))}`);
+  });
+  assert.equal(await page.getByRole("button", { name: "Add scene", exact: true }).isDisabled(), true);
+  assert.equal(fixture.restoreRequests.length, 1, "target read failure must keep the original request fenced");
+  fixture.unavailableRestoreTargetId = null;
+  await keyboardActivate(page, reconcileRestore);
   await page.getByText(/Restored exact graph state from revision-4 as new head revision-6; prior revisions remain available\./u).waitFor();
   assert.equal(fixture.restorePostAttempts, 1, "malformed restore response must replay the owner request without a second effect");
   assert.equal(fixture.restoreRequests.length, 2, "UNKNOWN restore reconciliation must replay the POST once");
@@ -851,6 +875,7 @@ try {
   await keyboardActivate(page, openProjectButton);
   await page.getByText(/PROJECT_NOT_FOUND: no project with that id exists in this tenant and owner scope/u).waitFor();
   await keyboardFill(page, page.getByLabel("Project ID", { exact: true }), fixture.project.projectId);
+  await page.locator("#open-project:enabled").waitFor();
   await keyboardActivate(page, openProjectButton);
   await page.getByText(new RegExp(`Opened existing DEV_ONLY project ${fixture.project.projectId}; current head revision ${fixture.project.headRevisionId} read from the host\\.`, "u")).waitFor();
   await keyboardFill(page, page.getByLabel("Known render ID"), "render-1");

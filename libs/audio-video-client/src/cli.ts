@@ -8,6 +8,8 @@
 import { basename, resolve } from 'node:path';
 import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { open } from 'node:fs/promises';
 import { MediaClientError, MediaOperationAmbiguousError } from './http-core.js';
 import { createMediaOperationClient } from './operations.js';
@@ -990,6 +992,7 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
 
   let knownUploadId: string | undefined;
   let knownArtifactId: string | undefined;
+  let knownJobId: string | undefined;
   try {
     const config = {
       baseUrl: endpoint,
@@ -1152,9 +1155,9 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
       return;
     }
     const awaitMs = Number(args.values['--await-finality-ms'] ?? 0);
-    const readJob = (jobId: string) => args.values['--request-id'] === undefined || args.command === 'job submit'
-      ? canonical.getJob(jobId, signal)
-      : canonical.getJobByRequest(jobId, args.values['--request-id'], signal);
+    const readJob = (jobId: string, readSignal = signal) => args.values['--request-id'] === undefined || args.command === 'job submit'
+      ? canonical.getJob(jobId, readSignal)
+      : canonical.getJobByRequest(jobId, args.values['--request-id'], readSignal);
     let job = args.command === 'job submit'
       ? await canonical.submitJob({
         requestId: args.values['--request-id']!, correlationId: `cli-${args.values['--request-id']!}`.slice(0, 128),
@@ -1164,12 +1167,40 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
         idempotencyKey: args.values['--request-id']!,
       }, signal)
       : await readJob(args.values['--job']!);
+    if (args.command === 'job submit' && !containsCredential(job.jobId, bearerToken)) knownJobId = job.jobId;
     // A 202/ACCEPTED/RUNNING observation is never finality. With --await-finality-ms the same read is
     // repeated until the job is COMPLETED, FAILED or CANCELLED or the bound elapses (then JOB_NOT_FINAL).
-    const deadline = Date.now() + awaitMs;
-    while (awaitMs > 0 && !TERMINAL_JOB_STATES.has(job.status) && Date.now() < deadline) {
-      await new Promise((done) => setTimeout(done, Math.min(FINALITY_POLL_MS, Math.max(1, deadline - Date.now()))));
-      job = await readJob(job.jobId);
+    const deadline = performance.now() + awaitMs;
+    while (awaitMs > 0 && !TERMINAL_JOB_STATES.has(job.status) && performance.now() < deadline) {
+      await delay(Math.min(FINALITY_POLL_MS, Math.max(1, deadline - performance.now())), undefined, { signal });
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) break;
+      const pollDeadline = AbortSignal.timeout(remaining);
+      const pollSignal = signal === undefined ? pollDeadline : AbortSignal.any([signal, pollDeadline]);
+      let observed: typeof job;
+      try {
+        observed = await readJob(job.jobId, pollSignal);
+      } catch (failure) {
+        if (pollDeadline.aborted && !signal?.aborted) break;
+        throw failure;
+      }
+      if (pollDeadline.aborted || performance.now() >= deadline) break;
+      if (observed.requestId !== job.requestId
+        || observed.requestFingerprint !== job.requestFingerprint
+        || observed.artifactId !== job.artifactId
+        || observed.expectedArtifactVersion !== job.expectedArtifactVersion
+        || observed.jobType !== job.jobType
+        || observed.createdAt !== job.createdAt
+        || observed.version < job.version
+        || (observed.version === job.version && !isDeepStrictEqual(observed, job))) {
+        writeError('OUTCOME_UNKNOWN',
+          'The job readback changed identity or returned inconsistent progress. Reconcile the same job without resubmitting.',
+          { finality: 'UNKNOWN', ...(containsCredential([job.jobId, job.requestId], bearerToken)
+            ? {} : { jobId: job.jobId, requestId: job.requestId }) },
+          JOB_NOT_FINAL_EXIT_CODE, args.command, commandIds);
+        return;
+      }
+      job = observed;
     }
     if (awaitMs > 0 && !TERMINAL_JOB_STATES.has(job.status)) {
       if (containsCredential(job, bearerToken)) {
@@ -1193,7 +1224,16 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
     if (signal?.aborted && args.command === 'job submit') {
       writeError('OUTCOME_UNKNOWN',
         'Local observation was interrupted. Reconcile this exact request ID; the interruption did not cancel the job.',
-        { requestId: args.values['--request-id']!, finality: 'UNKNOWN' }, 10, args.command, commandIds);
+        { requestId: args.values['--request-id']!, finality: 'UNKNOWN',
+          ...(knownJobId === undefined ? {} : { jobId: knownJobId }) },
+        JOB_NOT_FINAL_EXIT_CODE, args.command, commandIds);
+      return;
+    }
+    if (args.command === 'job submit' && knownJobId !== undefined) {
+      writeError('OUTCOME_UNKNOWN',
+        'The submission returned a job ID, but finality readback failed. Reconcile the same job without resubmitting.',
+        { requestId: args.values['--request-id']!, jobId: knownJobId, finality: 'UNKNOWN' },
+        JOB_NOT_FINAL_EXIT_CODE, args.command, commandIds);
       return;
     }
     if (error instanceof MediaOperationAmbiguousError) {

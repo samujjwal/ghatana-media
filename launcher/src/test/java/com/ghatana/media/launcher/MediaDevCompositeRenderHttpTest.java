@@ -552,7 +552,7 @@ class MediaDevCompositeRenderHttpTest {
     }
 
     @Test
-    void canonicalFinalPlayableRejectsWrongSizeAndTransparentCreditBeforeEncoderDispatch() throws Exception {
+    void canonicalFinalPlayableRejectsWrongSizeTransparentAndMislabeledCreditBeforeEncoderDispatch() throws Exception {
         tools();
         Path root = Files.createTempDirectory("media-dev-composite-credit-reject-");
         Path temp = Files.createDirectories(root.resolve("work"));
@@ -570,6 +570,12 @@ class MediaDevCompositeRenderHttpTest {
             MediaArtifact transparentCredit = upload(runtime, "transparent-credit.png", "image/png", transparentPng.toByteArray());
             Fixture transparent = withCreditSource(base, wrongSize, transparentCredit);
             assertRejectedCreditSource(temp, transparent, "job-credit-transparent", "CREDIT_SLATE_NOT_OPAQUE");
+
+            ByteArrayOutputStream opaqueJpeg = new ByteArrayOutputStream();
+            assertThat(ImageIO.write(new BufferedImage(W, H, BufferedImage.TYPE_INT_RGB), "jpeg", opaqueJpeg)).isTrue();
+            MediaArtifact mislabeledCredit = upload(runtime, "mislabeled-credit.png", "image/png", opaqueJpeg.toByteArray());
+            Fixture mislabeled = withCreditSource(base, transparent, mislabeledCredit);
+            assertRejectedCreditSource(temp, mislabeled, "job-credit-mislabeled", "CREDIT_SLATE_NOT_DECODABLE");
         } finally {
             server.stop(0);
             deleteTree(root);

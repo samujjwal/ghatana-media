@@ -470,7 +470,7 @@
       "gradleTestTask": ":services:media:integration-tests:test",
       "selectors": [
         "com.ghatana.media.integration.MediaLauncherArtifactIntakeRestartIT.authenticatedUploadResumesAcknowledgedPrefixAfterLauncherProcessRestart",
-        "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT.ownerIssuedDevIdentityCompletesAndReadsBackUploadAndDiagnosticJobAcrossRestart",
+        "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT.ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart",
         "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT.devOnlyCliResumesPartialOpenUploadFromSameIdempotencyKeyAfterLauncherRestart",
         "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT.realExplorerUploadKeepsProductInspectionNotAdmittedAcrossLauncherRestart",
         "com.ghatana.media.integration.MediaDevProjectTimelineRestartIT.realExplorerResumesUploadAfterReloadAndLauncherRestart",
@@ -972,7 +972,7 @@
       "selectors": [
         "com.ghatana.media.integration.MediaLauncherSttProcessIT.dispatchedJobBecomesUnknownAfterHardProcessRestartWithoutRedispatch",
         "com.ghatana.media.integration.MediaRuntimePostgresWorkflowMetricsIT.hardProcessLossRetainsSubjectArtifactAndUnknownJobWithoutReplayingEffects",
-        "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT.ownerIssuedDevIdentityCompletesAndReadsBackUploadAndDiagnosticJobAcrossRestart",
+        "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT.ownerIssuedDevIdentityCompletesAndReadsBackUploadAndTranscodeAcrossRestart",
         "com.ghatana.media.launcher.MediaDevOnlyJobCancellationFinalityPostgresIT.definitiveProviderSuccessFinalizesAfterUnconfirmedCancellation",
         "com.ghatana.media.launcher.MediaDevOnlyJobCancellationRestartPostgresIT.hardProcessLossDuringCancelDispatchReplaysUnknownWithoutRedispatch",
         "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.killedLauncherJobsAreReconciledAcrossRestartWithoutRerunAndTheExplorerWatchesThem",
@@ -982,6 +982,8 @@
         "com.ghatana.media.integration.MediaDevJobRestartRecoveryIT.providerAbsentAfterRestartLeavesAnHonestUnknownAndNeverReRunsOrGuessesTheOutput"
       ],
       "sources": [
+        "libs/audio-video-client/scripts/test-isolated-package-consumer.mjs",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
         ".product-experience/pdp-0-product-truth/journey-catalog.yaml",
         ".product-experience/pdp-3-product-experience/journey-contracts/long-running-job-observation-and-recovery.yaml",
         ".product-experience/pdp-3-product-experience/cli/local-development-command-registry.yaml",
@@ -1010,13 +1012,14 @@
       ],
       "prerequisites": [
         "JDK/Gradle runtime and Docker daemon; uses disposable PostgreSQL and LocalStack containers",
-        "pnpm install and pnpm --filter @audio-video/client build for the workspace SDK and compiled CLI entry point",
+        "pnpm install and pnpm --filter @audio-video/client build before offline npm pack/install for the isolated CLI consumer",
         "MEDIA_FFMPEG and MEDIA_FFPROBE host binaries for the generated local transcode fixture",
+        "GHATANA_MEDIA_FFMPEG and GHATANA_MEDIA_FFPROBE for the headless transcode restart selector",
         "Pinned Playwright 1.63.0 Chromium runtime for the Explorer observer selector"
       ],
       "assets": "Synthetic WAV bytes, DEV_ONLY test identities, a local synthetic provider's typed success receipt, and isolated PostgreSQL/LocalStack state.",
       "safety": "The CLI observation uses an exact job:read-only DEV_ONLY token and requestId-bound GET before and after launcher restart. The cancellation finality and hard-loss selectors use only test-owned LOCAL providers with production eligibility false and PostgreSQL-backed DEV_ONLY runtime state; they perform no real provider operation or qualified external effect.",
-      "evidenceLimit": "The CLI selector proves only caller-scoped point-in-time readback of a completed local-diagnostic job across launcher restart. The finality selector proves a definitive typed synthetic provider receipt persists after an unconfirmed DEV_ONLY cancellation and PostgreSQL runtime/store reconstruction. The hard-loss selector kills the process after a test-owned LOCAL cancellation callback begins, then proves replay remains UNKNOWN with the persisted cancellation fingerprint and no second provider call. PostgreSQL and LocalStack are local fixtures. These do not prove real provider output, real provider effect, transformed output, or complete J-20; the profile remains local/synthetic and does not establish journey completion. The five added methods cover job kill/restart reconciliation, test-owned cancellation/failure readback, lost installed-CLI submit ACK without a second effect, and provider-absent UNKNOWN without redispatch. Stream open/close, Event Plane lost-append ACK, and artifact-completion feed methods are deliberately outside this J-20 profile. Local PostgreSQL/LocalStack, synthetic identities, local FFmpeg and Chromium do not establish a production provider effect or full J-20 acceptance."
+      "evidenceLimit": "The headless restart selector exercises caller-scoped readback and local transcode across launcher restart. The finality selector proves a definitive typed synthetic provider receipt persists after an unconfirmed DEV_ONLY cancellation and PostgreSQL runtime/store reconstruction. The hard-loss selector kills the process after a test-owned LOCAL cancellation callback begins, then proves replay remains UNKNOWN with the persisted cancellation fingerprint and no second provider call. PostgreSQL and LocalStack are local fixtures. The synthetic cancellation and hard-loss selectors establish no real provider effect or transformed output, and the combined profile does not complete J-20; the profile remains local/synthetic and does not establish journey completion. The five added methods cover job kill/restart reconciliation, test-owned cancellation/failure readback, lost installed-CLI submit ACK without a second effect, and provider-absent UNKNOWN without redispatch. Stream open/close, Event Plane lost-append ACK, and artifact-completion feed methods are deliberately outside this J-20 profile. Local PostgreSQL/LocalStack, synthetic identities, local FFmpeg and Chromium do not establish a production provider effect or full J-20 acceptance."
     },
     {
       "id": "journey-outcome-j21",
@@ -1099,6 +1102,7 @@
         "providers/aws-postgresql/src/test/java/com/ghatana/media/provider/aws/MediaPostgresqlS3ArtifactErasureTreeTest.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevErasureJourneyIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevExplorerErasureLiveIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevResumableIntakeIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevVoiceJourneySupport.java",
         "apps/media-experience-explorer/package.json",
@@ -1187,6 +1191,25 @@
       "assets": "Synthetic identities, request values, and test-owned fixture data only.",
       "safety": "Local or synthetic scenario boundary only; rights, identity, and provider inputs are fixtures, and no qualified external effect is claimed.",
       "evidenceLimit": "J-28 selector slice only; local/synthetic test evidence does not establish the genuine hosted journey, qualified provider output, or journey completion."
+    },
+    {
+      "id": "recorder-canonical-render-restart",
+      "tier": "ISOLATED_INTEGRATION",
+      "gradleTestTask": ":services:media:integration-tests:test",
+      "selectors": [
+        "com.ghatana.media.integration.MediaDevIssuerHeadlessRestartIT.ownerResolvedCanonicalRenderPublishesReplaysAndRevalidatesRightsAcrossLauncherRestart"
+      ],
+      "sources": [
+        ".product-experience/pdp-1-domain-data/recorder-studio-contracts.yaml",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevIssuerHeadlessRestartIT.java",
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaRenderUploadAckGateDriver.java",
+        "integration-tests/src/test/resources/media-dev-recorder-download.mjs"
+      ],
+      "resources": ["JUnit Jupiter", "Testcontainers PostgreSQL and LocalStack", "launcher subprocesses", "Node.js SDK", "host FFmpeg/FFprobe"],
+      "prerequisites": ["JDK/Gradle runtime and Docker daemon", "built @audio-video/client SDK", "GHATANA_MEDIA_FFMPEG and GHATANA_MEDIA_FFPROBE host binaries"],
+      "assets": "Generated nonpersonal video, audio, captions and credit slate in disposable test storage.",
+      "safety": "A test-only JDBC wrapper withholds acknowledgment after one matched caption upload commit. The test uses isolated storage and DEV_ONLY fixture identities.",
+      "evidenceLimit": "Verifies owner-resolved development mux, exact MP4/WebVTT readback, and replay after a lost acknowledgment and launcher restart, and no redispatch after an interrupted FFmpeg attempt. Recorder producer authority, protected toolchain qualification and full journey acceptance are separate."
     },
     {
       "id": "journey-outcome-j29",
@@ -1328,6 +1351,7 @@
         "com.ghatana.media.integration.MediaDevStructuredCliBatchIT.builtCliBatchHasTrueFinalityTypedFailuresAndConvergesAcrossLauncherKill"
       ],
       "sources": [
+        "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevLiveFixtures.java",
         ".product-experience/pdp-1-domain-data/operations.yaml",
         ".product-experience/pdp-2-design-interface-system/cli-language.yaml",
         ".product-experience/pdp-3-product-experience/cli/local-development-command-registry.yaml",
@@ -1336,6 +1360,8 @@
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaDevStructuredCliBatchIT.java",
         "integration-tests/src/test/java/com/ghatana/media/integration/MediaLauncherProcessFixtures.java",
         "libs/audio-video-client/package.json",
+        "libs/audio-video-client/scripts/test-isolated-package-consumer.mjs",
+        "libs/audio-video-types/package.json",
         "libs/audio-video-client/src/cli-dev.ts",
         "libs/audio-video-client/src/dev-batch.ts",
         "pnpm-lock.yaml",
@@ -1345,18 +1371,19 @@
         "Testcontainers PostgreSQL 16",
         "Testcontainers LocalStack S3 (localstack/localstack:3.8)",
         "Media launcher JVM process",
-        "built CLI in a separate Node.js process",
+        "offline-installed CLI and SDK package in isolated Node.js processes",
         "loopback TCP HTTP fault forwarder"
       ],
       "prerequisites": [
         "JDK/Gradle integration-tests test task and Docker daemon",
         "pnpm install and pnpm --filter @audio-video/client build",
-        "Node.js runtime",
+        "Node.js runtime, npm, tar, and built Media development packages",
+        "DEV_ONLY FFmpeg and FFprobe executable paths",
         "loopback TCP port availability"
       ],
-      "assets": "Test-generated PNG bytes, synthetic DEV_ONLY token, unique test tenant/principal/bucket, and temporary filesystem only; no customer media or real credentials.",
+      "assets": "Test-generated WAV bytes, synthetic DEV_ONLY token, unique test tenant/principal/bucket, and temporary filesystem only; no customer media or real credentials.",
       "safety": "Uses disposable PostgreSQL and LocalStack state, unique synthetic tenant/principal and bucket, a DEV_ONLY test token, and loopback-only launcher and forwarder processes. No customer data, real AWS credentials, or qualified external provider effect.",
-      "evidenceLimit": "This exact J-24 DEV_ONLY CLI batch selector covers closed plan preflight, scope denial before job dispatch, terminal job readback, lost-response OUTCOME_UNKNOWN and same-file replay, and launcher kill/restart without duplicate jobs. It does not establish production admission, source rights, qualified provider output, verified-output review, or J-24 journey completion."
+      "evidenceLimit": "This exact J-24 DEV_ONLY CLI batch selector covers closed plan preflight, scope denial before job dispatch, exact CLI and SDK terminal job readback, FFprobe-verified FLAC bytes, source/version lineage and digest, lost-response OUTCOME_UNKNOWN and same-file replay, and launcher kill/restart without duplicate jobs. It does not establish production admission, genuine source rights, qualified provider output, independent verified-output review, or full J-24 journey completion."
     }
   ],
   "journeySelectorCoverage": {

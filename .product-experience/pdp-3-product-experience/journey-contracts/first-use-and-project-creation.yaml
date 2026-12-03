@@ -127,8 +127,10 @@ steps:
       status: source-defined; runtime-admission-pending
       scope: external-identity-handoff
       sourceRef: media.handoff.identity
-      proposal: The admitted Shared identity consumer contract establishes the current principal and an
-        authorized tenant/workspace, or returns a recoverable identity/access state.
+      proposal: Anonymous navigation preserves the allowlisted destination without
+        starting a workspace continuation. After sign-in and explicit workspace
+        selection, the proposed Shared consumer binding requires current membership
+        before proceeding or returns a recoverable identity/access state.
     failure:
       status: source-defined; runtime-admission-pending
       scope: step-specific-fail-closed
@@ -245,8 +247,10 @@ steps:
           status: source-defined; runtime-admission-pending
           scope: external-identity-handoff
           sourceRef: media.handoff.identity
-          proposal: The admitted Shared identity consumer contract establishes the current principal and an
-            authorized tenant/workspace, or returns a recoverable identity/access state.
+          proposal: Anonymous navigation preserves the allowlisted destination without
+            starting a workspace continuation. After sign-in and explicit workspace
+            selection, the proposed Shared consumer binding requires current membership
+            before proceeding or returns a recoverable identity/access state.
         failure:
           status: source-defined; runtime-admission-pending
           scope: step-specific-fail-closed
@@ -320,8 +324,10 @@ steps:
           status: source-defined; runtime-admission-pending
           scope: external-identity-handoff
           sourceRef: media.handoff.identity
-          proposal: The admitted Shared identity consumer contract establishes the current principal and an
-            authorized tenant/workspace, or returns a recoverable identity/access state.
+          proposal: Anonymous navigation preserves the allowlisted destination without
+            starting a workspace continuation. After sign-in and explicit workspace
+            selection, the proposed Shared consumer binding requires current membership
+            before proceeding or returns a recoverable identity/access state.
         nonhappyBranch:
           status: source-defined; runtime-admission-pending
           scope: step-specific-fail-closed

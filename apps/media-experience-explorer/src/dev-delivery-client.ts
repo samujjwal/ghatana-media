@@ -3,6 +3,7 @@ export interface DevExportView {
   readonly requestId: string;
   readonly artifactId: string;
   readonly artifactVersionId: string;
+  readonly artifactDigest: string;
   readonly destinationId: string;
   readonly status: string;
   readonly ackState: "DELIVERED" | "UNKNOWN" | "NOT_DELIVERED";
@@ -22,6 +23,40 @@ export class DevDeliveryHostError extends Error {
   }
 }
 
+type ExportIdentity = Pick<DevExportView, "requestId" | "artifactId" | "artifactVersionId" | "destinationId">;
+
+const STATUS = new Set(["QUEUED", "SENT", "DESTINATION_CONFIRMED", "OUTCOME_UNKNOWN", "REVOKED", "UNAVAILABLE"]);
+const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const SHA256 = /^(?:sha256:)?[0-9a-f]{64}$/u;
+const count = (value: unknown): boolean => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const text = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+
+function matchesDeliveryResponse(value: unknown, expected: Pick<ExportIdentity, "requestId"> & Partial<ExportIdentity>): value is DevExportView {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const view = value as Record<string, unknown>;
+  if (view.scope !== "DEV_ONLY" || view.requestId !== expected.requestId
+    || ![view.requestId, view.artifactId, view.artifactVersionId, view.destinationId].every((id) => typeof id === "string" && ID.test(id))
+    || typeof view.artifactVersionId !== "string" || /^(?:sha256:)?[0-9a-f]{64}$/u.test(view.artifactVersionId)
+    || typeof view.artifactDigest !== "string" || !SHA256.test(view.artifactDigest)
+    || (expected.artifactId !== undefined && view.artifactId !== expected.artifactId)
+    || (expected.artifactVersionId !== undefined && view.artifactVersionId !== expected.artifactVersionId)
+    || (expected.destinationId !== undefined && view.destinationId !== expected.destinationId)
+    || typeof view.status !== "string" || !STATUS.has(view.status)
+    || !count(view.acknowledgedBytes) || (view.destinationReceivedBytes !== null && !count(view.destinationReceivedBytes))
+    || (view.failure !== null && !text(view.failure))
+    || (view.observedAt !== null && !text(view.observedAt))
+    || typeof view.replayed !== "boolean") return false;
+
+  if (view.status === "DESTINATION_CONFIRMED") {
+    return view.ackState === "DELIVERED" && view.destinationConfirmed === true
+      && text(view.destinationReceiptRef) && view.failure === null;
+  }
+  if (view.destinationConfirmed !== false || view.destinationReceiptRef !== null) return false;
+  return view.status === "SENT" || view.status === "OUTCOME_UNKNOWN"
+    ? view.ackState === "UNKNOWN" || view.ackState === "NOT_DELIVERED"
+    : view.ackState === "NOT_DELIVERED";
+}
+
 export interface DevDeliveryClient {
   exportArtifact(request: { requestId: string; artifactId: string; artifactVersionId: string; destinationId: string }): Promise<{ status: number; view: DevExportView }>;
   read(requestId: string): Promise<{ status: number; view: DevExportView }>;
@@ -34,7 +69,7 @@ export interface DevDeliveryClient {
  * same request id rather than to export again.
  */
 export function createDevDeliveryClient(options: { readonly origin: string; readonly bearerToken: () => string }): DevDeliveryClient {
-  async function call(method: "GET" | "POST", path: string, body: unknown, mutating: boolean): Promise<{ status: number; view: DevExportView }> {
+  async function call(method: "GET" | "POST", path: string, body: unknown, mutating: boolean, expected: Pick<ExportIdentity, "requestId"> & Partial<ExportIdentity>): Promise<{ status: number; view: DevExportView }> {
     const token = options.bearerToken();
     if (!token || token.startsWith("Bearer ")) throw new DevDeliveryHostError("INVALID_CONFIGURATION", 0, "A raw DEV_ONLY bearer token is required.");
     let response: Response;
@@ -51,15 +86,23 @@ export function createDevDeliveryClient(options: { readonly origin: string; read
     try { parsed = await response.json(); } catch {
       throw new DevDeliveryHostError(mutating ? "OUTCOME_UNKNOWN" : "INVALID_RESPONSE", response.status, "The host returned an unreadable response.");
     }
-    if (response.ok) return { status: response.status, view: parsed as DevExportView };
+    if (response.ok) {
+      if (!matchesDeliveryResponse(parsed, expected)
+        || response.status !== (path !== "/dev/v1/exports" ? 200
+          : !parsed.destinationConfirmed ? 202 : parsed.replayed ? 200 : 201)) {
+        throw new DevDeliveryHostError(mutating ? "OUTCOME_UNKNOWN" : "INVALID_RESPONSE", response.status,
+          "The host response did not confirm the exact delivery request.");
+      }
+      return { status: response.status, view: parsed };
+    }
     const error = (parsed as { error?: { code?: unknown; message?: unknown } } | null)?.error;
     throw new DevDeliveryHostError(
       typeof error?.code === "string" && error.code ? error.code : "HTTP_ERROR", response.status,
       typeof error?.message === "string" && error.message ? error.message : "The local Media request failed.");
   }
   return {
-    exportArtifact: (request) => call("POST", "/dev/v1/exports", request, true),
-    read: (requestId) => call("GET", `/dev/v1/exports/${encodeURIComponent(requestId)}`, undefined, false),
-    reconcile: (requestId, resume) => call("POST", `/dev/v1/exports/${encodeURIComponent(requestId)}/reconcile`, { resume }, true),
+    exportArtifact: (request) => call("POST", "/dev/v1/exports", request, true, request),
+    read: (requestId) => call("GET", `/dev/v1/exports/${encodeURIComponent(requestId)}`, undefined, false, { requestId }),
+    reconcile: (requestId, resume) => call("POST", `/dev/v1/exports/${encodeURIComponent(requestId)}/reconcile`, { resume }, true, { requestId }),
   };
 }
