@@ -43,11 +43,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** Exercises the production interceptor chain through a real in-process gRPC server. */
 class RpcDeadlineGrpcStackIntegrationTest {
     private static final String SERVICE = "com.ghatana.audio.video.stt.grpc.STTService";
-    private static final String METHOD = "Transcribe";
+    private static final String METHOD = "SubmitCorrection";
     private static final String FULL_METHOD = SERVICE + "/" + METHOD;
     private static final String TEST_JWT_SECRET = "jc03-deadline-stack-secret-0123456789";
     private static final List<ProviderMethod> PROVIDERS = List.of(
-            new ProviderMethod("com.ghatana.audio.video.stt.grpc.STTService", "Transcribe"),
+            new ProviderMethod("com.ghatana.audio.video.stt.grpc.STTService", "SubmitCorrection"),
             new ProviderMethod("com.ghatana.audio.video.tts.grpc.TTSService", "Synthesize"),
             new ProviderMethod("com.ghatana.audio.video.vision.grpc.VisionService", "AnalyzeImage"),
             new ProviderMethod("com.ghatana.audio.video.multimodal.grpc.MultimodalService", "ProcessMultimodal"));

@@ -36,8 +36,26 @@ handoffs:
             decision: ALLOWED
             requiredEvidence: [receiptId, membershipRevision, grantedScopes, checkedAt, membershipExpiresAt, continuationExpiresAt]
             rule: Bind the response to the original challenge and verified principal and tenant. Require every requested scope and fresh membership and continuation timestamps. Reconcile an ambiguous completion through the same continuation, and recheck current membership before a governed effect.
+          mediaDefinedRequestMapping:
+            sourceDecisionRef: .product-experience/decision-log.md#PXD-293
+            status: MEDIA_OWNER_DEFINED_SHARED_ALLOWLIST_ACCEPTANCE_PENDING
+            appliesToActionRef: media.action.select-identity-confirmed-workspace
+            mediaRegisteredReturnRouteId: media.return.first-use.project-list.v1
+            sharedReturnTargetRef: media.return.first-use.project-list.v1
+            returnViewRef: media.view.find-projects
+            requestedScopes:
+              - wireValue: media.operation-slice.list-projects.v1
+                operationRef: media.operation-slice.list-projects
+                operationVersion: 1
+            hostRules:
+              - Resolve the exact return-route ID only through Media host configuration; never accept a URL, path, or caller-supplied route mapping.
+              - Construct requestedScopes and returnTargetRef from this fixed mapping, not from request fields or UI state.
+              - Carry only the exact workspace reference selected by the user and bound in the continuation create request; enter the project-list view only after a current ALLOWED membership result, and never derive the workspace reference from the Shared response. The list operation still requires its own current tenant, principal, workspace, and project-read checks.
+              - Ignore additional Shared granted scopes for Media capability projection; this handoff consumes only the exact requested scope above.
+            disallowedEffectFamilies: [project-create, project-mutation, artifact-access, job-submission, provider-execution, export, delivery, agent-execution]
+            sharedOwnerDisposition: REQUIRED_FOR_ALLOWLIST_CONFIGURATION_AND_RUNTIME_ADMISSION
           negativeCases: [no-selected-workspace, wrong-return-target, wrong-principal-or-tenant, missing-scope, revoked-or-expired-membership, expired-continuation, unknown-or-unavailable, receipt-mismatch]
-          remainingOwnerInputs: [accepted-Shared-implementation-and-contract-receipt, configured-return-target-and-scope-mapping, owner-provisioned-member]
+          remainingOwnerInputs: [accepted-Shared-implementation-and-contract-receipt, Shared-owner-acceptance-and-allowlisting-of-PXD-293-mapping, owner-provisioned-member]
       adapterEnvelopeDefinition:
         authority: Media-owned proposal for the typed boundary presented to an approved host adapter; it is not Shared's public wire schema.
         sharedWireSchemaStatus: PENDING_SHARED_OWNER_EVIDENCE

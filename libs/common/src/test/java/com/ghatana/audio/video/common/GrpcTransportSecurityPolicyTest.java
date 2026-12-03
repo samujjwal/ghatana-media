@@ -41,7 +41,7 @@ class GrpcTransportSecurityPolicyTest {
 
     private static final String TEST_JWT_SECRET = "jc04-in-process-transport-secret-0123456789";
     private static final List<ProviderMethod> PROVIDERS = List.of(
-            new ProviderMethod("com.ghatana.audio.video.stt.grpc.STTService", "Transcribe"),
+            new ProviderMethod("com.ghatana.audio.video.stt.grpc.STTService", "SubmitCorrection"),
             new ProviderMethod("com.ghatana.audio.video.tts.grpc.TTSService", "Synthesize"),
             new ProviderMethod("com.ghatana.audio.video.vision.grpc.VisionService", "AnalyzeImage"),
             new ProviderMethod("com.ghatana.audio.video.multimodal.grpc.MultimodalService", "ProcessMultimodal"));
@@ -253,7 +253,7 @@ class GrpcTransportSecurityPolicyTest {
     }
 
     @Test
-    void sharedInterceptorChainProtectsAllFourCurrentProviderMethodsInProcess() throws Exception {
+    void sharedInterceptorChainProtectsOneGrantedMethodForEachProviderInProcess() throws Exception {
         System.setProperty("AV_JWT_SECRET", TEST_JWT_SECRET);
         String token = signedUserToken();
 

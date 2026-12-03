@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const GRADLE_FLAGS = ['--offline', '--no-parallel', '--max-workers=2', '--continue', '--rerun-tasks', '--console=plain'];
+const GRADLE_FLAGS = ['--offline', '--no-parallel', '--max-workers=2', '--continue', '--console=plain'];
 const MAX_CPU_COUNT = 4;
 
 const gradle = (...tasks) => ({ command: './gradlew', args: [...GRADLE_FLAGS, ...tasks] });
@@ -243,18 +243,25 @@ export function parseGradleXmlCounts(xmlFiles) {
   return found ? totals : null;
 }
 
-function gradleReportFiles(command, cwd) {
+function gradleReportEntries(command, cwd) {
   const taskPaths = command.args.filter((arg) => /^:services:media:.+:(?:test|integrationTest)$/.test(arg));
   return taskPaths.flatMap((taskPath) => {
     const parts = taskPath.slice(':services:media:'.length).split(':');
     const task = parts.pop();
     const reportDir = path.join(cwd, ...parts, 'build', 'test-results', task);
     try {
-      return readdirSync(reportDir).filter((name) => name.endsWith('.xml')).map((name) => path.join(reportDir, name));
+      return readdirSync(reportDir).filter((name) => name.endsWith('.xml')).map((name) => ({
+        file: path.join(reportDir, name),
+        taskPath,
+      }));
     } catch {
       return [];
     }
   });
+}
+
+function gradleReportFiles(command, cwd) {
+  return gradleReportEntries(command, cwd).map(({ file }) => file);
 }
 
 export function reportSnapshot(files) {
@@ -268,17 +275,30 @@ export function reportSnapshot(files) {
   }));
 }
 
-export function freshGradleReportCounts(command, cwd, before) {
-  const files = gradleReportFiles(command, cwd);
-  const fresh = files.filter((file) => {
+export function currentGradleReportCounts(command, cwd, before, output = '') {
+  let freshCount = 0;
+  let reusedCount = 0;
+  const reportEntries = gradleReportEntries(command, cwd).filter(({ file, taskPath }) => {
     try {
       const contents = readFileSync(file);
-      return before.get(file) !== createHash('sha256').update(contents).digest('hex');
+      const hash = createHash('sha256').update(contents).digest('hex');
+      if (before.get(file) !== hash) {
+        freshCount += 1;
+        return true;
+      }
+      const escapedTaskPath = taskPath.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+      const reusedByGradle = new RegExp(`^> Task ${escapedTaskPath} (?:UP-TO-DATE|FROM-CACHE)$`, 'mu').test(String(output));
+      if (reusedByGradle) reusedCount += 1;
+      return reusedByGradle;
     } catch {
       return false;
     }
   });
-  return parseGradleXmlCounts(fresh.map((file) => readFileSync(file, 'utf8')));
+  const counts = parseGradleXmlCounts(reportEntries.map(({ file }) => readFileSync(file, 'utf8')));
+  const kind = freshCount > 0 && reusedCount > 0 ? 'MIXED_FRESH_AND_REUSED_REPORTS'
+    : reusedCount > 0 ? 'GRADLE_REUSED_REPORTS'
+      : freshCount > 0 ? 'FRESH_REPORTS' : null;
+  return { counts, kind };
 }
 
 export function selectTargets(selection, targets = TARGETS) {
@@ -305,23 +325,25 @@ function commandStatus(command, result) {
   if (result?.code !== 0) {
     const counts = result?.counts ?? parseTestCounts(`${result?.stdout ?? ''}\n${result?.stderr ?? ''}`);
     if (result?.timedOut || result?.error?.code === 'ETIMEDOUT') {
-      return { status: 'FAIL', reason: 'command timed out', counts };
+      return { status: 'FAIL', reason: 'command timed out', counts, kind: result?.reportEvidenceKind };
     }
     const unavailable = unavailableReason(result);
     return {
       status: unavailable ? 'UNAVAILABLE' : 'FAIL',
       reason: unavailable ?? (counts?.failed > 0 ? 'test failures reported' : `exit ${result?.code ?? 'unknown'}`),
       counts,
+      kind: result?.reportEvidenceKind,
     };
   }
   if (isInventoryGuard) return { status: 'PASS', reason: '', counts: null, kind: 'inventory' };
   const counts = result?.counts ?? parseTestCounts(`${result?.stdout ?? ''}\n${result?.stderr ?? ''}`);
-  if (!counts) return { status: 'UNAVAILABLE', reason: 'test summary missing', counts: null };
-  if (!countsAreConsistent(counts)) return { status: 'UNAVAILABLE', reason: 'inconsistent test counts', counts };
-  if (counts.tests <= counts.skipped || counts.tests === 0) return { status: 'UNAVAILABLE', reason: 'no tests executed', counts };
-  if (counts.failed > 0) return { status: 'FAIL', reason: 'test failures reported', counts };
-  if (counts.skipped > 0) return { status: 'PARTIAL', reason: 'tests skipped', counts };
-  return { status: 'PASS', reason: '', counts };
+  const kind = result?.reportEvidenceKind;
+  if (!counts) return { status: 'UNAVAILABLE', reason: 'test summary missing', counts: null, kind };
+  if (!countsAreConsistent(counts)) return { status: 'UNAVAILABLE', reason: 'inconsistent test counts', counts, kind };
+  if (counts.tests <= counts.skipped || counts.tests === 0) return { status: 'UNAVAILABLE', reason: 'no tests executed', counts, kind };
+  if (counts.failed > 0) return { status: 'FAIL', reason: 'test failures reported', counts, kind };
+  if (counts.skipped > 0) return { status: 'PARTIAL', reason: 'tests skipped', counts, kind };
+  return { status: 'PASS', reason: '', counts, kind };
 }
 
 function formatCounts(counts) {
@@ -334,7 +356,50 @@ function countsAreConsistent(counts) {
   ) && counts.passed + counts.failed + counts.skipped === counts.tests;
 }
 
+export function gradleJavaExecutable(javaHome = process.env.JAVA_HOME, platform = process.platform) {
+  if (typeof javaHome === 'string' && javaHome.length > 0) {
+    return path.join(javaHome, 'bin', platform === 'win32' ? 'java.exe' : 'java');
+  }
+  return 'java';
+}
+
+export function validateGradleJavaVersion(versionOutput) {
+  const output = String(versionOutput ?? '');
+  const match = /(?:version\s+["']|(?:openjdk|java)\s+)(\d+)(?:[.\s"'_+-]|$)/iu.exec(output);
+  const major = match ? Number(match[1]) : NaN;
+  if (!Number.isSafeInteger(major)) {
+    throw new Error('Gradle targets require JDK 27 or higher; could not determine the Java version');
+  }
+  if (major < 27) {
+    throw new Error(`Gradle targets require JDK 27 or higher; detected Java ${major}`);
+  }
+  return major;
+}
+
+export function preflightGradleJvm(
+  targets,
+  {
+    javaHome = process.env.JAVA_HOME,
+    platform = process.platform,
+    versionProbe = (java) => spawnSync(java, ['-version'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      maxBuffer: 1024 * 1024,
+    }),
+  } = {},
+) {
+  if (!targets.some(({ commands }) => commands.some(({ command }) => command === './gradlew'))) return null;
+  const java = gradleJavaExecutable(javaHome, platform);
+  const result = versionProbe(java);
+  if (result.error || result.status !== 0) {
+    const detail = result.error?.message ?? result.stderr?.trim() ?? `exit ${result.status}`;
+    throw new Error(`Gradle JVM preflight could not run ${java} -version: ${detail}`);
+  }
+  return validateGradleJavaVersion(`${result.stdout ?? ''}\n${result.stderr ?? ''}`);
+}
+
 export async function runSuite({ targets = TARGETS, commandRunner = defaultCommandRunner, cwd = ROOT, write = console.log } = {}) {
+  preflightGradleJvm(targets);
   const cpuAffinity = cpuAffinityConfiguration();
   if (cpuAffinity.mode === 'enforced') {
     verifyLinuxCpuAffinity(cpuAffinity.cpuSet);
@@ -401,6 +466,9 @@ function defaultCommandRunner({ command, args }, { cwd, timeoutMs, cpuAffinity }
     maxBuffer: 32 * 1024 * 1024,
     env: { ...process.env, GHATANA_CPUSET: cpuAffinity.cpuSet },
   });
+  const reportEvidence = before
+    ? currentGradleReportCounts(spec, cwd, before, `${result.stdout ?? ''}\n${result.stderr ?? ''}`)
+    : null;
   return {
     code: result.status,
     signal: result.signal,
@@ -408,7 +476,7 @@ function defaultCommandRunner({ command, args }, { cwd, timeoutMs, cpuAffinity }
     stdout: result.stdout,
     stderr: result.stderr,
     timedOut: result.error?.code === 'ETIMEDOUT',
-    ...(before ? { counts: freshGradleReportCounts(spec, cwd, before) } : {}),
+    ...(reportEvidence ? { counts: reportEvidence.counts, reportEvidenceKind: reportEvidence.kind } : {}),
   };
 }
 

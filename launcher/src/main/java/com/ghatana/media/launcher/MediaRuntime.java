@@ -3,6 +3,8 @@ package com.ghatana.media.launcher;
 import com.ghatana.audio.streaming.CanonicalStreamFramePort;
 import com.ghatana.video.streaming.CanonicalVideoStreamFramePort;
 import com.ghatana.media.runtime.MediaRuntimeContracts;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts;
+import com.ghatana.media.runtime.MediaRecorderCreditRegistration;
 import com.ghatana.media.runtime.MediaRuntimeContracts.Cancellation;
 import com.ghatana.media.runtime.MediaRuntimeContracts.CancellationOutcome;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ParentCancellationContext;
@@ -70,6 +72,7 @@ import com.ghatana.media.runtime.MediaSpeechToTextAdmission;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Evidence;
+import com.ghatana.media.runtime.internal.MediaPolicyEngineAware;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RecorderRenderResult;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.CurrentRightsReadback;
@@ -240,6 +243,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final MediaLifecycleEventPublisher lifecyclePublisher;
     private final List<MediaLifecycleOutboxSource> lifecycleOutboxSources;
     private final MediaNativeLifecycleFeedService nativeLifecycleFeed;
+    /** One Shared policy engine shared by both Postgres policy adapters; closed after those adapters. */
+    private final MediaSharedPolicyRuntime sharedPolicyRuntime;
     private final PrometheusMeterRegistry metricsRegistry;
     private final MediaDevRenderAdmission devAdmission;
     private final MediaWorkflowMetrics workflowMetrics;
@@ -398,7 +403,31 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             Clock clock,
             com.ghatana.media.runtime.MediaRightsConsentAuthority rightsConsentAdministration,
             MediaNativeLifecycleFeedService nativeLifecycleFeed) {
+        this(config, artifactStore, jobStore, streamStore, consentAuthority, semanticRedaction,
+                lifecyclePublisher, processingProviders, streamingProviders, lifecycleOutboxSources,
+                sourceAuthorizationAuthority, transcriptStore, clock, rightsConsentAdministration,
+                nativeLifecycleFeed, null);
+    }
+
+    MediaRuntime(
+            MediaRuntimeConfig config,
+            MediaArtifactStore artifactStore,
+            MediaJobStore jobStore,
+            MediaStreamSessionStore streamStore,
+            MediaConsentAuthority consentAuthority,
+            MediaSemanticRedactionRuntime semanticRedaction,
+            MediaLifecycleEventPublisher lifecyclePublisher,
+            List<MediaProcessingProvider> processingProviders,
+            List<MediaStreamingProvider> streamingProviders,
+            List<MediaLifecycleOutboxSource> lifecycleOutboxSources,
+            MediaSourceAuthorizationContracts.Authority sourceAuthorizationAuthority,
+            MediaTranscriptStore transcriptStore,
+            Clock clock,
+            com.ghatana.media.runtime.MediaRightsConsentAuthority rightsConsentAdministration,
+            MediaNativeLifecycleFeedService nativeLifecycleFeed,
+            MediaSharedPolicyRuntime sharedPolicyRuntime) {
         this.nativeLifecycleFeed = java.util.Objects.requireNonNull(nativeLifecycleFeed, "nativeLifecycleFeed");
+        this.sharedPolicyRuntime = sharedPolicyRuntime;
         this.rightsConsentAdministration = rightsConsentAdministration;
         this.config = java.util.Objects.requireNonNull(config, "config");
         this.artifactStore = java.util.Objects.requireNonNull(artifactStore, "artifactStore");
@@ -524,6 +553,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         MediaSemanticRedactionRuntime semanticRedaction = null;
         MediaLifecyclePublisher lifecyclePublisher = null;
         MediaNativeLifecycleFeedService nativeLifecycleFeed = null;
+        MediaSharedPolicyRuntime sharedPolicyRuntime = null;
         MediaRuntime runtime = null;
         List<MediaProcessingProvider> processing = new ArrayList<>();
         List<MediaStreamingProvider> streaming = new ArrayList<>();
@@ -532,6 +562,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         List<MediaTranscriptStore> transcriptStores = new ArrayList<>();
         List<MediaLifecycleOutboxSource> lifecycleOutboxSources = new ArrayList<>();
         try {
+            sharedPolicyRuntime = MediaSharedPolicyRuntime.compose(environment).orElse(null);
             List<MediaArtifactStore> artifactStores = loadUnique(MediaArtifactStore.class, MediaArtifactStore::storeId);
             List<MediaJobStore> jobStores = loadUnique(MediaJobStore.class, MediaJobStore::storeId);
             List<MediaStreamSessionStore> streamStores = loadUnique(
@@ -539,9 +570,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             for (MediaConsentAuthority authority : ServiceLoader.load(MediaConsentAuthority.class)) {
                 register(consentAuthorities, authority, MediaConsentAuthority::authorityId);
             }
-            sourceAuthorizationAuthorities.addAll(loadUnique(
-                    MediaSourceAuthorizationContracts.Authority.class,
-                    MediaSourceAuthorizationContracts.Authority::authorityId));
+            sourceAuthorizationAuthorities.addAll(loadSourceAuthorizationAuthorities(sharedPolicyRuntime));
             transcriptStores = loadUnique(MediaTranscriptStore.class,
                     store -> store.getClass().getName());
             lifecycleOutboxSources = loadUnique(MediaLifecycleOutboxSource.class,
@@ -615,7 +644,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     environment, config.productionLike(), config.jobTimeout());
             lifecyclePublisher = MediaLifecyclePublisher.compose(
                     environment, config.productionLike(), config.eventPlaneEnabled());
-            nativeLifecycleFeed = MediaNativeLifecycleFeedService.compose(environment);
+            nativeLifecycleFeed = MediaNativeLifecycleFeedService.compose(environment,
+                    sharedPolicyRuntime == null ? null : sharedPolicyRuntime.engine(),
+                    sharedPolicyRuntime == null ? "" : sharedPolicyRuntime.policyVersion());
 
             // ServiceLoader instantiates every registered candidate and some
             // implementations own resources at construction (e.g., a shared
@@ -632,7 +663,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     config, artifactStore, jobStore, streamStore, consentAuthority, semanticRedaction,
                     lifecyclePublisher, processing, streaming, lifecycleOutboxSources,
                     sourceAuthorizationAuthority, transcriptStore, Clock.systemUTC(), rightsConsentAdministration,
-                    nativeLifecycleFeed);
+                    nativeLifecycleFeed, sharedPolicyRuntime);
             if (!runtime.ready()) throw new IllegalStateException("Media Runtime dependencies are not ready");
             return runtime;
         } catch (RuntimeException failure) {
@@ -659,6 +690,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             safeClose(streamStore, failure);
             safeClose(jobStore, failure);
             safeClose(artifactStore, failure);
+            safeClose(sharedPolicyRuntime, failure);
             throw failure;
         }
     }
@@ -1060,6 +1092,67 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         } catch (RuntimeException unavailable) {
             return sourceAuthorizationDecision(
                     MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+    }
+
+    /**
+     * Rechecks the recorder's exact current-use authority tuple for one source version. This uses the same operation,
+     * renderer identity, boundary, region and retention values as canonical render admission; it does not accept a
+     * caller-supplied digest or substitute a generic processing-provider identity.
+     */
+    MediaSourceAuthorizationContracts.Decision resolveRecorderSourceRights(
+            AuthenticatedPrincipal authenticated, MediaArtifactVersionReference exactVersion,
+            String purpose, String rendererProviderVersion) {
+        ensureOpen();
+        Objects.requireNonNull(authenticated, "authenticated");
+        Objects.requireNonNull(exactVersion, "exactVersion");
+        if (purpose == null || purpose.isBlank() || rendererProviderVersion == null || rendererProviderVersion.isBlank()) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        if (sourceAuthorizationAuthority == null || !sourceAuthorizationAuthority.ready()
+                || config.productionLike() && !sourceAuthorizationAuthority.productionEligible()) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        try {
+            MediaArtifact artifact = artifactStore.artifact(authenticated.tenantId(), exactVersion)
+                    .filter(value -> authenticated.principalId().equals(value.principalId()))
+                    .filter(value -> exactVersion.artifactId().equals(value.artifactId())
+                            && exactVersion.versionId().equals(value.versionId()))
+                    .filter(value -> value.expiresAt().isAfter(clock.instant()))
+                    .orElse(null);
+            if (artifact == null) return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.STALE);
+            var request = new MediaSourceAuthorizationContracts.Request(
+                    authenticated.tenantId(), authenticated.principalId(), artifact.artifactId(), artifact.version(),
+                    artifact.sha256(), RenderSubmissionSnapshot.OPERATION_REF, purpose,
+                    MediaDevCompositeRenderRuntime.ENGINE, rendererProviderVersion,
+                    ProcessingBoundary.LOCAL, "local", ProviderDataRetention.NONE, artifact.versionId());
+            MediaSourceAuthorizationContracts.Decision decision =
+                    sourceAuthorizationAuthority.resolve(request, authenticated);
+            if (decision == null) return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            if (decision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED) return decision;
+            Evidence evidence = decision.evidence();
+            if (evidence == null || !evidence.matches(request) || !evidence.currentAt(clock)) {
+                return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.STALE);
+            }
+            return decision;
+        } catch (RuntimeException unavailable) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+    }
+
+    Optional<MediaRecorderCreditRegistration.Receipt> findRecorderCreditRegistrationByTimelineSelectors(
+            String tenantId, String principalId,
+            MediaProjectTimelineContracts.RegisteredCreditSource selectors,
+            MediaRecorderCreditRegistration.Authority authority) {
+        ensureOpen();
+        if (tenantId == null || principalId == null || selectors == null || authority == null) {
+            return Optional.empty();
+        }
+        try {
+            return artifactStore.findRecorderCreditRegistrationByTimelineSelectors(
+                    tenantId, principalId, selectors, authority);
+        } catch (UnsupportedOperationException unavailable) {
+            return Optional.empty();
         }
     }
 
@@ -6044,7 +6137,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 && owner.registrationRequest(authenticated, revision, timeline, clip)
                         .filter(request -> MediaCanonicalRecorderRenderPlanResolver.registeredCreditAuthority(
                                 artifactStore, request, (phase, ignored, exact, observedAt) ->
-                                        owner.permits(phase, authenticated, exact, observedAt))
+                                        owner.permits(phase, authenticated, exact,
+                                                clip, new MediaArtifactVersionReference(clip.source().artifactId(),
+                                                        clip.source().artifactVersionId()), observedAt))
                                 .allows(use, reader, revision, timeline, clip))
                         .isPresent();
     }
@@ -6767,6 +6862,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         if (consentAuthority != null) failure = close(consentAuthority, failure);
         if (sourceAuthorizationAuthority != null) failure = close(sourceAuthorizationAuthority, failure);
+        // The two adapters stop before their one shared engine, executor, and audit sink are closed.
+        if (sharedPolicyRuntime != null) failure = close(sharedPolicyRuntime, failure);
         if (transcriptStore != null) failure = close(transcriptStore, failure);
         failure = close(streamStore, failure);
         failure = close(jobStore, failure);
@@ -9140,6 +9237,47 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw new IllegalStateException("Duplicate Media provider ID: " + providerId);
         }
         providers.add(provider);
+    }
+
+    /**
+     * Binds Media source-authority candidates to the one launcher-owned Shared engine. Unaware candidates are not
+     * admitted through this source-rights path because their evaluation policy cannot be verified here.
+     */
+    static List<MediaSourceAuthorizationContracts.Authority> loadSourceAuthorizationAuthorities(
+            MediaSharedPolicyRuntime sharedPolicyRuntime) {
+        if (sharedPolicyRuntime == null) return List.of();
+        List<MediaSourceAuthorizationContracts.Authority> authorities = new ArrayList<>();
+        MediaSourceAuthorizationContracts.Authority configuring = null;
+        try {
+            for (ServiceLoader.Provider<MediaSourceAuthorizationContracts.Authority> provider
+                    : ServiceLoader.load(MediaSourceAuthorizationContracts.Authority.class).stream().toList()) {
+                configuring = provider.get();
+                if (!(configuring instanceof MediaPolicyEngineAware aware)) {
+                    MediaSourceAuthorizationContracts.Authority unconfigured = configuring;
+                    configuring = null;
+                    closeUnselected(List.of(unconfigured), null);
+                    continue;
+                }
+                aware.configurePolicyEngine(sharedPolicyRuntime.engine(), sharedPolicyRuntime.policyVersion());
+                register(authorities, configuring, MediaSourceAuthorizationContracts.Authority::authorityId);
+                configuring = null;
+            }
+        } catch (RuntimeException | java.util.ServiceConfigurationError invalidProvider) {
+            if (configuring != null && !authorities.contains(configuring)) {
+                try {
+                    closeUnselected(List.of(configuring), null);
+                } catch (RuntimeException closeFailure) {
+                    invalidProvider.addSuppressed(closeFailure);
+                }
+            }
+            try {
+                closeUnselected(authorities, null);
+            } catch (RuntimeException closeFailure) {
+                invalidProvider.addSuppressed(closeFailure);
+            }
+            throw new IllegalStateException("Failed to load Media source authorization providers", invalidProvider);
+        }
+        return List.copyOf(authorities);
     }
 
     private static <T> void closeUnselected(List<T> candidates, T selected) {

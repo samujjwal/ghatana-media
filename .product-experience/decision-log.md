@@ -3889,3 +3889,18 @@ Persist the first canonical JobAttempt, stable dispatch intent identity, and own
 Activation compares the existing reservation and exact job version after fresh authority checks. It claims a worker lease and a newer execution fence on the same attempt and moves the job to RUNNING. Write EFFECT_STARTED under that lease and fence before any provider call. Exact acceptance replay keeps the original job, attempt and intent. Neither receipt establishes provider acceptance or finality.
 
 Restart preserves a complete, unactivated reservation. An expired claim can be replaced on the same attempt only after durable proof that the effect marker was never committed and fresh authority checks. When a prior effect is possible, retain OUTCOME_UNKNOWN and reconcile the same attempt without automatic redispatch. This changes neither legacy submission behavior nor the T04/T05 reconciliation fence.
+
+
+### PXD-293 — Define the least-privilege Media workspace return mapping
+
+**Authority.** User-delegated Media product-definition ownership. This decision supplies Media's request values only; Shared continues to own membership, allowlisting, authentication, and authorization.
+
+For J-01's authenticated workspace selection, resolve the Media-registered return route `media.return.first-use.project-list.v1` to the existing `media.view.find-projects` destination and request only `media.operation-slice.list-projects.v1`, bound to `media.operation-slice.list-projects` contract version 1. The host constructs both values from this fixed mapping after the user selects the exact workspace. It never accepts a return URL, path, scope list, or route mapping from the caller. Media consumes only this requested scope even if Shared reports additional granted scopes; the project-list operation still performs its own current tenant, principal, workspace, and project-read checks.
+
+Carry only the exact workspace reference selected by the user and bound in the continuation create request. Enter the project-list view only after a current `ALLOWED` membership result; do not derive a workspace reference from the Shared response, which contains no workspace ID.
+
+This mapping does not grant project creation or mutation, artifact access, job submission, provider execution, export, delivery, or agent execution. Each such operation continues to require its own current authority at its effect boundary. Anonymous sign-in remains navigation-only and does not create a workspace continuation or assert membership.
+
+**Verification.** The focused `tests/pdp-experience-identity-handoff.test.mjs` selector passes 6/6 and asserts the exact route/scope mapping, caller-input boundary, and retained Shared-owner gate. The Media portable manifest and Explorer index were regenerated (379 manifest records, 380 Explorer records), refreshing raw source hashes. This is local Media definition evidence only; Lifecycle semantic currentness, independent PDP review, Shared acceptance, and runtime admission remain pending.
+
+**Negative acceptance.** Reject an unregistered or mismatched return target, any arbitrary URL/path, missing or substituted requested scope, caller-selected scope expansion, a workspace other than the exact user selection, and any use of extra Shared grants to widen Media capabilities. A successful return never substitutes for operation-level authorization. Shared owner acceptance/configuration of the exact target and scope, current contract receipt, provisioned membership, and runtime admission remain pending; this decision establishes none of them.

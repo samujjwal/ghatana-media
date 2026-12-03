@@ -1099,6 +1099,13 @@
     "title": "README"
   },
   {
+    "artifactId": "ART-P3-API-OPERATION-ACKNOWLEDGE-MEDIA-LIFECYCLE-EVENTS-YAML",
+    "authorityClass": "PRODUCT_EXPERIENCE_AUTHORITY",
+    "phase": "PDP-3",
+    "path": ".product-experience/pdp-3-product-experience/api/operations/acknowledgeMediaLifecycleEvents.yaml",
+    "title": "AcknowledgeMediaLifecycleEvents"
+  },
+  {
     "artifactId": "ART-MEDIA-7843729AD8A2B7C6C98D",
     "authorityClass": "PRODUCT_EXPERIENCE_AUTHORITY",
     "phase": "PDP-3",
@@ -1181,6 +1188,20 @@
     "phase": "PDP-3",
     "path": ".product-experience/pdp-3-product-experience/api/operations/getMediaJob.yaml",
     "title": "GetMediaJob"
+  },
+  {
+    "artifactId": "ART-P3-API-OPERATION-GET-MEDIA-JOB-BY-LIFECYCLE-REF-YAML",
+    "authorityClass": "PRODUCT_EXPERIENCE_AUTHORITY",
+    "phase": "PDP-3",
+    "path": ".product-experience/pdp-3-product-experience/api/operations/getMediaJobByLifecycleRef.yaml",
+    "title": "GetMediaJobByLifecycleRef"
+  },
+  {
+    "artifactId": "ART-P3-API-OPERATION-GET-MEDIA-LIFECYCLE-CHECKPOINT-YAML",
+    "authorityClass": "PRODUCT_EXPERIENCE_AUTHORITY",
+    "phase": "PDP-3",
+    "path": ".product-experience/pdp-3-product-experience/api/operations/getMediaLifecycleCheckpoint.yaml",
+    "title": "GetMediaLifecycleCheckpoint"
   },
   {
     "artifactId": "ART-MEDIA-130CC25246B39D4BB5E4",
@@ -1272,6 +1293,13 @@
     "phase": "PDP-3",
     "path": ".product-experience/pdp-3-product-experience/api/operations/listMediaJobs.yaml",
     "title": "ListMediaJobs"
+  },
+  {
+    "artifactId": "ART-P3-API-OPERATION-LIST-MEDIA-LIFECYCLE-EVENTS-YAML",
+    "authorityClass": "PRODUCT_EXPERIENCE_AUTHORITY",
+    "phase": "PDP-3",
+    "path": ".product-experience/pdp-3-product-experience/api/operations/listMediaLifecycleEvents.yaml",
+    "title": "ListMediaLifecycleEvents"
   },
   {
     "artifactId": "ART-MEDIA-38C9537B69DBDE662590",

@@ -14,6 +14,8 @@ import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Policy;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Store;
+import com.ghatana.media.runtime.internal.MediaPolicyEngineAware;
+import com.ghatana.governance.PolicyEngine;
 
 import java.util.Map;
 import java.util.ServiceConfigurationError;
@@ -48,17 +50,51 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
     }
 
     static MediaNativeLifecycleFeedService compose(Map<String, String> environment) {
+        return compose(environment, null, "");
+    }
+
+    /** Uses the one engine instance owned by {@link MediaRuntime} for both authorization paths. */
+    static MediaNativeLifecycleFeedService compose(
+            Map<String, String> environment, PolicyEngine engine, String policyVersion) {
+        if (engine == null || !engine.isOpen() || policyVersion == null || policyVersion.isBlank()) {
+            return unavailable();
+        }
+        Policy policy = null;
+        Store store = null;
+        boolean policyOwnershipTransferred = false;
         try {
             var factories = ServiceLoader.load(MediaNativeLifecycleFeedContracts.StoreFactory.class).stream()
                     .limit(2).toList();
             var policies = ServiceLoader.load(Policy.class).stream().limit(2).toList();
             if (factories.size() != 1 || policies.size() != 1) return unavailable();
 
-            // Resolve policy before opening persistence for an unavailable optional feed.
-            Policy policy = policies.getFirst().get();
-            Store store = factories.getFirst().get().create(Map.copyOf(environment));
-            return store == null ? unavailable() : new MediaNativeLifecycleFeedService(store, policy);
+            policy = policies.getFirst().get();
+            if (!(policy instanceof MediaPolicyEngineAware aware)) {
+                policyOwnershipTransferred = true;
+                closePolicyCandidate(policy, null);
+                return unavailable();
+            }
+            aware.configurePolicyEngine(engine, policyVersion);
+            if (!policy.ready()) {
+                policyOwnershipTransferred = true;
+                closePolicyCandidate(policy, null);
+                return unavailable();
+            }
+            store = factories.getFirst().get().create(Map.copyOf(environment));
+            if (store == null) {
+                policyOwnershipTransferred = true;
+                closePolicyCandidate(policy, null);
+                return unavailable();
+            }
+            MediaNativeLifecycleFeedService service = new MediaNativeLifecycleFeedService(store, policy);
+            policyOwnershipTransferred = true;
+            return service;
         } catch (RuntimeException | ServiceConfigurationError unavailable) {
+            RuntimeException cleanupFailure = unavailable instanceof RuntimeException runtimeFailure
+                    ? runtimeFailure
+                    : new IllegalStateException("Native lifecycle provider composition failed", unavailable);
+            if (store != null) closeStoreCandidate(store, cleanupFailure);
+            if (!policyOwnershipTransferred) closePolicyCandidate(policy, cleanupFailure);
             return unavailable();
         }
     }
@@ -117,5 +153,28 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
         catch (RuntimeException unavailable) { return false; }
     }
 
-    @Override public void close() { if (store != null) store.close(); }
+    @Override public void close() {
+        RuntimeException failure = null;
+        if (store != null) {
+            try { store.close(); }
+            catch (RuntimeException closeFailure) { failure = closeFailure; }
+        }
+        failure = closePolicyCandidate(policy, failure);
+        if (failure != null) throw failure;
+    }
+
+    private static RuntimeException closePolicyCandidate(Policy candidate, RuntimeException primary) {
+        if (!(candidate instanceof AutoCloseable closeable)) return primary;
+        try { closeable.close(); }
+        catch (Exception failure) {
+            if (primary == null) return new IllegalStateException("Native lifecycle policy close failed", failure);
+            primary.addSuppressed(failure);
+        }
+        return primary;
+    }
+
+    private static void closeStoreCandidate(Store candidate, RuntimeException primary) {
+        try { candidate.close(); }
+        catch (RuntimeException failure) { primary.addSuppressed(failure); }
+    }
 }

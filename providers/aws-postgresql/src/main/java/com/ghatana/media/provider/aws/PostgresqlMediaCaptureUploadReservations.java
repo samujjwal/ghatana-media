@@ -65,6 +65,11 @@ public final class PostgresqlMediaCaptureUploadReservations implements AutoClose
                 .map(existing -> ReserveResult.REPLAYED).orElse(ReserveResult.CONFLICT);
     }
 
+    /** True only while the durable PostgreSQL/S3 runtime and its required schema are available. */
+    public boolean ready() {
+        return !closed.get() && state.ready();
+    }
+
     public Optional<Entry> find(CaptureAttemptIdentity identity, String principalId) {
         ensureOpen();
         try (var connection = state.connection();

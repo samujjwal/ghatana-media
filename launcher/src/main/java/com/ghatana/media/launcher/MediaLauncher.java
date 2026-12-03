@@ -79,8 +79,9 @@ public final class MediaLauncher {
             MediaDevDeliveryRuntime finalDevDelivery = devDelivery;
             MediaDevRightsRuntime finalDevRights = devRights;
             MediaDevCompositeRenderRuntime devComposite = MediaDevCompositeRenderRuntime.compose(runtime,
-                    finalDevProjectTimeline, environment, finalDevRights == null ? null : finalDevRights.resolver(),
-                    finalDevLedger);
+                    finalDevProjectTimeline, finalCaptions, environment,
+                    finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger);
+            MediaDevCompositeRenderRuntime finalDevComposite = devComposite;
             MediaDevAnimationRuntime devAnimation = finalDevLedger == null ? null
                     : MediaDevAnimationRuntime.compose(runtime, environment,
                             finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger);
@@ -135,6 +136,10 @@ public final class MediaLauncher {
                 }
                 if (finalDevReview != null) {
                     try { finalDevReview.close(); }
+                    catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
+                }
+                if (finalDevComposite != null) {
+                    try { finalDevComposite.close(); }
                     catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
                 }
                 if (finalDevProjectTimeline != null) {

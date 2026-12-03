@@ -50,7 +50,7 @@ class JwtServerInterceptorInProcessRevocationTest {
     private static final byte[] SIGNING_KEY =
             "in-process-revocation-test-key-012345".getBytes(StandardCharsets.UTF_8);
     private static final List<ProviderMethod> PROVIDERS = List.of(
-            new ProviderMethod("com.ghatana.audio.video.stt.grpc.STTService", "Transcribe"),
+            new ProviderMethod("com.ghatana.audio.video.stt.grpc.STTService", "SubmitCorrection"),
             new ProviderMethod("com.ghatana.audio.video.tts.grpc.TTSService", "Synthesize"),
             new ProviderMethod("com.ghatana.audio.video.vision.grpc.VisionService", "AnalyzeImage"),
             new ProviderMethod("com.ghatana.audio.video.multimodal.grpc.MultimodalService", "ProcessMultimodal"));

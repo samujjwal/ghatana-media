@@ -96,7 +96,7 @@ import java.util.regex.Pattern;
  * instead. The pre- and post-limit true peaks and the gain reduction are recorded in the lineage. A quiet sum is passed
  * to the encoder sample for sample.
  */
-final class MediaDevCompositeRenderRuntime {
+final class MediaDevCompositeRenderRuntime implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(MediaDevCompositeRenderRuntime.class);
 
     static final String SCHEMA = "media.dev.composite-render.v1";
@@ -387,6 +387,8 @@ final class MediaDevCompositeRenderRuntime {
     private final ConcurrentHashMap<String, BoundedProcessRunner.CancellationSource> inFlight = new ConcurrentHashMap<>();
     private volatile MediaDevCaptionRuntime.CaptionUseGate captionUseGate;
     private volatile RecorderSourceOwners recorderSourceOwners;
+    private volatile AutoCloseable recorderSourceOwnerLifecycle;
+    private final AtomicBoolean recorderSourceOwnersClosed = new AtomicBoolean();
 
     private record RecorderSourceOwners(
             MediaCanonicalRecorderRenderPlanResolver.CurrentCaptureReceiptReader captureReader,
@@ -571,6 +573,13 @@ final class MediaDevCompositeRenderRuntime {
                                                   Map<String, String> environment,
                                                   com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver resolver,
                                                   MediaDevRequestLedger ledger) {
+        return compose(runtime, projects, null, environment, resolver, ledger);
+    }
+
+    static MediaDevCompositeRenderRuntime compose(MediaRuntime runtime, MediaDevProjectTimelineRuntime projects,
+                                                  MediaCaptionRuntime captions, Map<String, String> environment,
+                                                  com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver resolver,
+                                                  MediaDevRequestLedger ledger) {
         String ffmpeg = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
         String ffprobe = environment.get(MediaDevProjectRenderRuntime.FFPROBE_ENV);
         if (projects == null || ledger == null || ffmpeg == null || ffmpeg.isBlank() || ffprobe == null || ffprobe.isBlank()) {
@@ -602,16 +611,25 @@ final class MediaDevCompositeRenderRuntime {
                 new MediaDevDubSupport(runtime, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), resolver),
                 ledger, config, () -> root.toFile().getUsableSpace(),
                 environment.get(RECORDER_FFMPEG_PIN_ENV), environment.get(RECORDER_FFPROBE_PIN_ENV));
-        composite.installRecorderSourceOwners();
+        composite.installRecorderSourceOwners(captions);
         composite.sweepOrphans();
         return composite;
     }
 
-    private void installRecorderSourceOwners() {
+    private void installRecorderSourceOwners(MediaCaptionRuntime captions) {
         if (runtime.config().productionLike() || !runtime.recorderSourcePolicyReady()) return;
         try {
             var installed = java.util.ServiceLoader.load(MediaDevRecorderSourceOwnerProvider.class).stream().toList();
-            if (installed.isEmpty()) return;
+            if (installed.isEmpty()) {
+                var provider = new MediaRuntimeRecorderSourceOwnerProvider(runtime, projects, captions,
+                        this::rendererProviderVersion);
+                if (!provider.ready()) {
+                    provider.close();
+                    return;
+                }
+                bindSourceOwnerProvider(provider);
+                return;
+            }
             if (installed.size() != 1) {
                 log.warn("Installed DEV recorder source owner binding refused: {} providers", installed.size());
                 return;
@@ -619,8 +637,18 @@ final class MediaDevCompositeRenderRuntime {
             var provider = installed.getFirst().get();
             if (!provider.ready()) {
                 log.warn("Installed DEV recorder source owner binding refused: provider unavailable");
+                closeSourceOwnerProvider(provider);
                 return;
             }
+            bindSourceOwnerProvider(provider);
+        } catch (RuntimeException | java.util.ServiceConfigurationError unavailable) {
+            log.warn("Installed DEV recorder source owner binding refused (type={})",
+                    unavailable.getClass().getSimpleName());
+        }
+    }
+
+    private void bindSourceOwnerProvider(MediaDevRecorderSourceOwnerProvider provider) {
+        try {
             var ports = Objects.requireNonNull(provider.ports(), "recorder source owner ports");
             bindRecorderSourceOwners(new RecorderSourceOwners(
                     ports.capture() == null ? null : ports.capture()::find,
@@ -634,10 +662,29 @@ final class MediaDevCompositeRenderRuntime {
                                     "the installed owner does not admit this exact recorder caption");
                         }
                     }));
-        } catch (RuntimeException | java.util.ServiceConfigurationError unavailable) {
-            log.warn("Installed DEV recorder source owner binding refused (type={})",
-                    unavailable.getClass().getSimpleName());
+            recorderSourceOwnerLifecycle = provider instanceof AutoCloseable closeable ? closeable : null;
+        } catch (RuntimeException failure) {
+            try { closeSourceOwnerProvider(provider); }
+            catch (RuntimeException closeFailure) { failure.addSuppressed(closeFailure); }
+            throw failure;
         }
+    }
+
+    private static void closeSourceOwnerProvider(MediaDevRecorderSourceOwnerProvider provider) {
+        if (provider instanceof AutoCloseable closeable) {
+            try { closeable.close(); }
+            catch (Exception failure) { throw new IllegalStateException("recorder source-owner close failed", failure); }
+        }
+    }
+
+    @Override
+    public void close() {
+        if (!recorderSourceOwnersClosed.compareAndSet(false, true)) return;
+        AutoCloseable owner = recorderSourceOwnerLifecycle;
+        recorderSourceOwnerLifecycle = null;
+        if (owner == null) return;
+        try { owner.close(); }
+        catch (Exception failure) { throw new IllegalStateException("recorder source-owner close failed", failure); }
     }
 
     private static long longEnv(Map<String, String> environment, String name, long fallback, long min, long max) {

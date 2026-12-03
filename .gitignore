@@ -48,5 +48,8 @@ local-models/
 *.swp
 *.log
 
+# Local generated session metadata sidecar
+/:memory:.ses
+
 # AP-03 local snapshot candidates bind absolute checkout paths; issue authority externally
 /config/closure/admission/

@@ -740,6 +740,66 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         }
     }
 
+    @Override
+    public Optional<MediaRecorderCreditRegistration.Receipt> findRecorderCreditRegistrationByTimelineSelectors(
+            String tenantId, String principalId,
+            com.ghatana.media.runtime.MediaProjectTimelineContracts.RegisteredCreditSource selectors,
+            MediaRecorderCreditRegistration.Authority authority) {
+        ensureOpen();
+        if (tenantId == null || tenantId.isBlank() || principalId == null || principalId.isBlank()
+                || selectors == null) {
+            return Optional.empty();
+        }
+        state.recorderCreditTimelineSchema();
+
+        PersistedCreditRegistration persisted;
+        try (Connection connection = state.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT request_fingerprint, request_body, receipt_ref
+                     FROM media_recorder_credit_registration_receipts
+                     WHERE tenant_id=? AND principal_id=? AND request_id=?
+                     """)) {
+            statement.setString(1, tenantId);
+            statement.setString(2, principalId);
+            statement.setString(3, selectors.registrationRequestId());
+            try (ResultSet row = statement.executeQuery()) {
+                if (!row.next()) return Optional.empty();
+                String storedFingerprint = row.getString(1);
+                String storedBody = row.getString(2);
+                String storedReceiptRef = row.getString(3);
+                MediaRecorderCreditRegistration.Request request;
+                try {
+                    request = state.mapper().readValue(storedBody, MediaRecorderCreditRegistration.Request.class);
+                } catch (Exception malformed) {
+                    throw new IllegalStateException("Recorder credit request readback is malformed", malformed);
+                }
+                String canonicalBody = creditRequestBody(request);
+                String actualFingerprint = sha256(storedBody.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                if (!actualFingerprint.equals(storedFingerprint) || !canonicalBody.equals(storedBody)
+                        || !tenantId.equals(request.tenantId()) || !principalId.equals(request.principalId())
+                        || !selectors.registrationRequestId().equals(request.requestId())) {
+                    throw new IllegalStateException("Recorder credit request readback does not match its stored identity");
+                }
+                if (!selectors.authoredRevisionId().equals(request.revisionId())
+                        || !selectors.candidateSha256().equals("sha256:" + request.digest())) {
+                    return Optional.empty();
+                }
+                if (!selectors.registrationReceiptRef().equals(storedReceiptRef)) return Optional.empty();
+                persisted = new PersistedCreditRegistration(request, storedReceiptRef);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read recorder credit registration selectors", failure);
+        }
+
+        // Reuse the full-request path so expiry and the caller's current exact owner authorization are checked
+        // against the authoritative database clock before the immutable receipt can be returned.
+        return findRecorderCreditRegistration(persisted.request(), authority)
+                .filter(receipt -> receipt.request().equals(persisted.request())
+                        && receipt.receiptRef().equals(persisted.receiptRef()));
+    }
+
+    private record PersistedCreditRegistration(MediaRecorderCreditRegistration.Request request, String receiptRef) { }
+
     private String creditRequestBody(MediaRecorderCreditRegistration.Request request) {
         try {
             return state.mapper().writeValueAsString(request);

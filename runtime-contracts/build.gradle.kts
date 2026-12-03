@@ -12,6 +12,14 @@ java {
 }
 
 dependencies {
+    val dependencyProfile = providers.gradleProperty("ghatana.media.dependencyProfile")
+        .orElse("DEV_SOURCE_COMPOSITE").get()
+    val artifactOnly = dependencyProfile == "DEV_ARTIFACT_ONLY"
+    val sharedVersion = providers.gradleProperty(
+        if (artifactOnly) "ghatana.media.dev.shared.version" else "ghatana.shared.version"
+    ).get()
+
+    api("com.ghatana.platform:governance:$sharedVersion")
     // Validate versioned PDP JSON Schemas at the effect-free H-02 compile boundary.
     implementation(libs.jackson.databind)
     implementation(libs.networknt.validator)

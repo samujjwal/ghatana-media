@@ -3,10 +3,12 @@ package com.ghatana.media.launcher;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactVersion;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaProductionAdmissionBinding.AdmissionException;
 import com.ghatana.media.runtime.MediaProductionAdmissionBinding.AdmissionFailure;
 import com.ghatana.media.runtime.MediaProductionSpecCompiler;
@@ -26,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -244,6 +247,42 @@ class MediaRuntimePortProbeTest {
     }
 
     @Test
+    void recorderSourceRightsUsesTheCanonicalRenderAuthorityTuple() throws Exception {
+        var root = Files.createTempDirectory("media-recorder-source-rights-");
+        var observed = new AtomicReference<MediaSourceAuthorizationContracts.Request>();
+        var delegate = allowAllAuthority();
+        var authority = new MediaSourceAuthorizationContracts.Authority() {
+            @Override public String authorityId() { return delegate.authorityId(); }
+            @Override public boolean ready() { return delegate.ready(); }
+            @Override public boolean productionEligible() { return delegate.productionEligible(); }
+            @Override public MediaSourceAuthorizationContracts.Decision resolve(
+                    MediaSourceAuthorizationContracts.Request request,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+                observed.set(request);
+                return delegate.resolve(request, authenticated);
+            }
+            @Override public MediaSourceAuthorizationContracts.Decision revalidate(
+                    MediaSourceAuthorizationContracts.Request request,
+                    MediaSourceAuthorizationContracts.Evidence expectedEvidence,
+                    MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+                return delegate.revalidate(request, expectedEvidence, authenticated);
+            }
+        };
+        try (var runtime = runtime(root, "local", List.of(), authority)) {
+            var source = artifact(runtime, "tenant-a", "principal-a");
+            var exact = MediaArtifactVersionReference.from(source);
+            var decision = runtime.resolveRecorderSourceRights(authenticated("tenant-a", "principal-a"),
+                    exact, "recorder-render-purpose", "ffmpeg version 8.1.2");
+            assertThat(decision.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(observed.get()).isEqualTo(new MediaSourceAuthorizationContracts.Request(
+                    "tenant-a", "principal-a", source.artifactId(), source.version(), source.sha256(),
+                    RenderSubmissionSnapshot.OPERATION_REF, "recorder-render-purpose",
+                    MediaDevCompositeRenderRuntime.ENGINE, "ffmpeg version 8.1.2", ProcessingBoundary.LOCAL,
+                    "local", ProviderDataRetention.NONE, source.versionId()));
+        }
+    }
+
+    @Test
     void resolveSourceAuthorizationDeniedByAuthority() throws Exception {
         var root = Files.createTempDirectory("media-probe-deny-");
         var runtime = runtime(root, "local",
@@ -409,7 +448,7 @@ class MediaRuntimePortProbeTest {
                         "rights-1", "policy-1", "policy-v1",
                         MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                         MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                        "", "fixture-clock", 0, now.minusSeconds(1), now.plusSeconds(300));
+                        "", "fixture-clock", 0, now.minusSeconds(1), now.plusSeconds(300), request.sourceVersionId());
                 return new MediaSourceAuthorizationContracts.Decision(
                         MediaSourceAuthorizationContracts.Status.ALLOWED, evidence);
             }

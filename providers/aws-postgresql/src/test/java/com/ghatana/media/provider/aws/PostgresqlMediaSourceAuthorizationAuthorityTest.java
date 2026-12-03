@@ -84,11 +84,71 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
             assertThat(evidence.revocationEpoch()).isZero();
             assertThat(evidence.policyDecisionId()).isEqualTo("policy-decision-fixture");
             assertThat(evidence.policyVersion()).isEqualTo("policy-v1");
+            assertThat(fixture.engine().lastRequest().policyVersion()).isEqualTo("policy-v1");
+            assertThat(fixture.engine().lastRequest().attributes()).containsEntry("actorPrincipalId", "principal-a")
+                    .containsEntry("operation", "SPEECH_TO_TEXT")
+                    .containsEntry("policyTargetType", "MEDIA_SOURCE_ARTIFACT")
+                    .containsEntry("policyTargetId", "artifact-a")
+                    .containsEntry("sourceVersion", versionId(DIGEST))
+                    .containsEntry("sourceSha256", DIGEST)
+                    .containsEntry("purpose", "transcription")
+                    .containsEntry("processingRegion", "local")
+                    .containsEntry("providerRetention", "NONE")
+                    .containsEntry("providerId", "provider-a")
+                    .containsEntry("providerVersion", "v1")
+                    .containsEntry("processingBoundary", "LOCAL")
+                    .containsEntry("provenanceRef", "provenance://record/1")
+                    .containsEntry("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT")
+                    .containsEntry("revocationEpoch", "0")
+                    .doesNotContainKey("workspaceId");
             var revalidated = fixture.authority().revalidate(
                     request("tenant-reg", "principal-a", "artifact-a"), evidence,
                     authenticated("tenant-reg", "principal-a"));
             assertThat(revalidated.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
             assertThat(revalidated.evidence()).isEqualTo(evidence);
+        }
+    }
+
+    @Test
+    void missingEngineAndMismatchedPolicySnapshotCannotIssueRightsEvidence() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            fixture.administration().register(register("tenant-policy-pin", "principal-a", "artifact-a"),
+                    authenticated("tenant-policy-pin", "principal-a"));
+
+            var unconfigured = new PostgresqlMediaSourceAuthorizationAuthority(fixture.state(), null);
+            assertThat(unconfigured.ready()).isFalse();
+            assertThat(unconfigured.resolve(request("tenant-policy-pin", "principal-a", "artifact-a"),
+                    authenticated("tenant-policy-pin", "principal-a")).status())
+                    .isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+
+            var wrongVersion = new PostgresqlMediaSourceAuthorizationAuthority(
+                    fixture.state(), fixture.engine(), "policy-v2");
+            var decision = wrongVersion.resolve(request("tenant-policy-pin", "principal-a", "artifact-a"),
+                    authenticated("tenant-policy-pin", "principal-a"));
+            assertThat(fixture.engine().lastRequest().policyVersion()).isEqualTo("policy-v2");
+            assertThat(decision.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            assertThat(decision.evidence()).isNull();
+        }
+    }
+
+    @Test
+    void runtimeBoundPolicyFailsClosedWithoutAuthoritativeWorkspaceMembership() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            fixture.administration().register(register("tenant-workspace-gap", "principal-a", "artifact-a"),
+                    authenticated("tenant-workspace-gap", "principal-a"));
+            try (var bound = new PostgresqlMediaSourceAuthorizationAuthority(fixture.engine(), "policy-v1")) {
+                assertThat(bound.ready()).isFalse();
+                assertThat(bound.resolve(request("tenant-workspace-gap", "principal-a", "artifact-a"),
+                        authenticated("tenant-workspace-gap", "principal-a")).status())
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            }
+            try (var legacy = new PostgresqlMediaSourceAuthorizationAuthority(fixture.engine())) {
+                assertThat(legacy.ready()).isFalse();
+                assertThat(legacy.resolve(request("tenant-workspace-gap", "principal-a", "artifact-a"),
+                        authenticated("tenant-workspace-gap", "principal-a")).status())
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+            }
+            assertThat(fixture.engine().lastRequest()).isNull();
         }
     }
 
@@ -1046,7 +1106,7 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
         FakePolicyEngine engine = new FakePolicyEngine();
         return new Fixture(installed, state, engine,
                 new PostgresqlMediaSourceRightsAdministration(state),
-                new PostgresqlMediaSourceAuthorizationAuthority(state, engine));
+                new PostgresqlMediaSourceAuthorizationAuthority(state, engine, "policy-v1"));
     }
 
     private static Map<String, String> environment(String bucket) {
@@ -1073,8 +1133,10 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
         private final AtomicReference<Boolean> throwOnEvaluate = new AtomicReference<>(false);
         private final AtomicReference<String> targetIdOverride = new AtomicReference<>();
         private final AtomicReference<Runnable> beforeNextDecision = new AtomicReference<>();
+        private final AtomicReference<PolicyEvaluationRequest> lastRequest = new AtomicReference<>();
 
         @Override public CompletionStage<PolicyDecisionRecord> evaluate(PolicyEvaluationRequest request) {
+            lastRequest.set(request);
             if (throwOnEvaluate.get()) throw new IllegalStateException("policy engine unavailable");
             PolicyEvaluationContext context = new PolicyEvaluationContext(
                     request.principalId(), request.tenantId(), request.actionClass(), request.targetType(),
@@ -1092,6 +1154,8 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
             if (beforeDecision != null) beforeDecision.run();
             return CompletableFuture.completedFuture(decision);
         }
+
+        PolicyEvaluationRequest lastRequest() { return lastRequest.get(); }
 
         @Override public CompletionStage<Boolean> policyExists(String policyId) {
             return CompletableFuture.completedFuture("policy-v1".equals(policyId));

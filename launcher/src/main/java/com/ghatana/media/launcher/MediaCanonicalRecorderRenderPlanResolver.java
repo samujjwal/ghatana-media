@@ -465,7 +465,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         };
     }
 
-    private static boolean matchesCreditRegistrationInputs(
+    static boolean matchesCreditRegistrationInputs(
             TimelineSnapshot timeline, MediaRecorderCreditRegistration.Request request) {
         var selected = request.textInputs().stream()
                 .map(text -> Map.entry(text.editId(), text.layerRef())).toList();

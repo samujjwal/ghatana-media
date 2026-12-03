@@ -7,43 +7,57 @@ import com.ghatana.governance.PolicyEvaluationRequest;
 import com.ghatana.governance.VerifiedPolicyContext;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.internal.MediaPolicyEngineAware;
 import com.ghatana.security.identity.PrincipalIdentity;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
-import java.util.ServiceConfigurationError;
-import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Exact-request Media lifecycle policy adapter. Missing Shared policy installation fails closed. */
 public final class PostgresqlMediaNativeLifecyclePolicy
-        implements MediaNativeLifecycleFeedContracts.Policy {
+        implements MediaNativeLifecycleFeedContracts.Policy, MediaPolicyEngineAware {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
-    private final PolicyEngine policyEngine;
+    private final AtomicReference<PolicyBinding> policyBinding = new AtomicReference<>();
 
-    public PostgresqlMediaNativeLifecyclePolicy() {
-        this(discoverPolicyEngine());
-    }
+    /** ServiceLoader fallback only; without runtime injection this policy stays unavailable. */
+    public PostgresqlMediaNativeLifecyclePolicy() { }
 
+    /** Legacy constructor retained for source compatibility; it cannot authorize without runtime binding. */
     public PostgresqlMediaNativeLifecyclePolicy(PolicyEngine policyEngine) {
-        this.policyEngine = policyEngine;
+        // PolicyEngine injection through an unpinned public path is deliberately ignored.
     }
 
-    static PolicyEngine discoverPolicyEngine() {
-        try {
-            var candidates = ServiceLoader.load(PolicyEngine.class).stream().limit(2).toList();
-            if (candidates.size() != 1) return null;
-            PolicyEngine candidate = candidates.getFirst().get();
-            return candidate.isOpen() ? candidate : null;
-        } catch (RuntimeException | ServiceConfigurationError unavailable) {
-            return null;
+    /** Creates an adapter pinned to the exact current consumer-owned policy snapshot. */
+    public PostgresqlMediaNativeLifecyclePolicy(PolicyEngine policyEngine, String policyVersion) {
+        configurePolicyEngine(policyEngine, policyVersion);
+    }
+
+    /** Package-private harness seam for positive adapter tests with an explicit workspace fixture. */
+    PostgresqlMediaNativeLifecyclePolicy(
+            PolicyEngine policyEngine, String policyVersion, boolean workspaceScopeAvailable) {
+        if (policyEngine != null) {
+            policyBinding.set(new PolicyBinding(policyEngine, policyVersion, !workspaceScopeAvailable));
+        }
+    }
+
+    @Override
+    public void configurePolicyEngine(PolicyEngine engine, String policyVersion) {
+        Objects.requireNonNull(engine, "engine");
+        if (policyVersion == null || policyVersion.isBlank()) {
+            throw new IllegalArgumentException("exact policyVersion is required");
+        }
+        if (!engine.isOpen()) throw new IllegalStateException("Shared policy engine must be open before injection");
+        if (!policyBinding.compareAndSet(null, new PolicyBinding(engine, policyVersion, true))) {
+            throw new IllegalStateException("Shared policy engine configuration is one-shot");
         }
     }
 
@@ -57,15 +71,17 @@ public final class PostgresqlMediaNativeLifecyclePolicy
         if (targetScope == null || targetScope.isBlank() || targetScope.length() > 1024) {
             return unavailable();
         }
-        if (!ready()) return unavailable();
+        PolicyBinding binding = policyBinding.get();
+        if (!ready(binding)) return unavailable();
         AuthenticatedPrincipal authenticated = scope.principal();
         PolicyEvaluationRequest evaluation;
         try {
-            evaluation = request(operation, authenticated, targetScope);
+            evaluation = request(operation, authenticated, targetScope, binding.policyVersion());
         } catch (RuntimeException invalidContext) {
             return unavailable();
         }
-        PolicyDecisionRecord decision = evaluate(evaluation);
+        if (binding.requireWorkspaceScope() && !hasWorkspaceScope(evaluation)) return unavailable();
+        PolicyDecisionRecord decision = evaluate(binding.engine(), evaluation);
         if (decision == null) return unavailable();
         if (decision.outcome() == PolicyDecisionOutcome.DENY) {
             return new MediaNativeLifecycleFeedContracts.AuthorizationDecision(
@@ -76,10 +92,11 @@ public final class PostgresqlMediaNativeLifecyclePolicy
                 MediaNativeLifecycleFeedContracts.AuthorizationStatus.ALLOW, decision.decisionId());
     }
 
-    private static PolicyEvaluationRequest request(
+    private PolicyEvaluationRequest request(
             MediaNativeLifecycleFeedContracts.Operation operation,
             AuthenticatedPrincipal authenticated,
-            String targetScope) {
+            String targetScope,
+            String policyVersion) {
         String correlationId = UUID.randomUUID().toString();
         PrincipalIdentity principal = new PrincipalIdentity(
                 authenticated.tenantId(), authenticated.principalId(), null, Set.of(), authenticated.authenticatedAt());
@@ -90,7 +107,7 @@ public final class PostgresqlMediaNativeLifecyclePolicy
             case CHECKPOINT_READ, CHECKPOINT_ACK -> "MEDIA_LIFECYCLE_CHECKPOINT";
             case TERMINAL_JOB_READBACK -> "MEDIA_JOB";
         };
-        return PolicyEvaluationRequest.builder()
+        PolicyEvaluationRequest.Builder builder = PolicyEvaluationRequest.builder()
                 .principalId(authenticated.principalId())
                 .tenantId(authenticated.tenantId())
                 .actionClass(actionClass)
@@ -99,14 +116,18 @@ public final class PostgresqlMediaNativeLifecyclePolicy
                 .criticality("HIGH")
                 .reversibility("REVERSIBLE")
                 .attributes(Map.of(
+                        "actorPrincipalId", authenticated.principalId(),
                         "operation", operation.operationId(),
+                        "policyTargetType", targetType,
+                        "policyTargetId", targetScope,
                         "targetScope", targetScope))
                 .correlationId(correlationId)
-                .verifiedContext(VerifiedPolicyContext.from(principal, correlationId))
-                .build();
+                .verifiedContext(VerifiedPolicyContext.from(principal, correlationId));
+        if (policyVersion != null) builder.policyVersion(policyVersion);
+        return builder.build();
     }
 
-    private PolicyDecisionRecord evaluate(PolicyEvaluationRequest request) {
+    private static PolicyDecisionRecord evaluate(PolicyEngine policyEngine, PolicyEvaluationRequest request) {
         try {
             CompletionStage<PolicyDecisionRecord> stage = policyEngine.evaluate(request);
             if (stage == null) return null;
@@ -124,6 +145,7 @@ public final class PostgresqlMediaNativeLifecyclePolicy
         if (decision.outcome() != PolicyDecisionOutcome.ALLOW || !decision.isAuthoritative()
                 || decision.decisionId() == null || decision.decisionId().isBlank()
                 || decision.policyVersion() == null || decision.policyVersion().isBlank()
+                || (request.policyVersion() != null && !request.policyVersion().equals(decision.policyVersion()))
                 || (decision.expiresAt() != null && !decision.expiresAt().isAfter(Instant.now()))) {
             return false;
         }
@@ -145,8 +167,19 @@ public final class PostgresqlMediaNativeLifecyclePolicy
 
     @Override
     public boolean ready() {
-        if (policyEngine == null) return false;
-        try { return policyEngine.isOpen(); }
+        return ready(policyBinding.get());
+    }
+
+    private static boolean ready(PolicyBinding binding) {
+        if (binding == null || binding.requireWorkspaceScope()) return false;
+        try { return binding.engine().isOpen(); }
         catch (RuntimeException unavailable) { return false; }
     }
+
+    private static boolean hasWorkspaceScope(PolicyEvaluationRequest request) {
+        Object workspace = request.attributes().get("workspaceId");
+        return workspace instanceof String value && !value.isBlank();
+    }
+
+    private record PolicyBinding(PolicyEngine engine, String policyVersion, boolean requireWorkspaceScope) { }
 }

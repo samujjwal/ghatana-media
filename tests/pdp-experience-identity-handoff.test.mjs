@@ -49,8 +49,25 @@ test('Shared continuation starts only after workspace selection and retains the 
   assert.deepEqual(selection.completeRequiredFields, ['requestId', 'nonce']);
   assert.equal(selection.membershipAcceptance.completionState, 'COMPLETED');
   assert.equal(selection.membershipAcceptance.decision, 'ALLOWED');
+  assert.equal(selection.mediaDefinedRequestMapping.status, 'MEDIA_OWNER_DEFINED_SHARED_ALLOWLIST_ACCEPTANCE_PENDING');
+  assert.equal(selection.mediaDefinedRequestMapping.sourceDecisionRef, '.product-experience/decision-log.md#PXD-293');
+  assert.equal(selection.mediaDefinedRequestMapping.mediaRegisteredReturnRouteId, 'media.return.first-use.project-list.v1');
+  assert.equal(selection.mediaDefinedRequestMapping.sharedReturnTargetRef, 'media.return.first-use.project-list.v1');
+  assert.equal(selection.mediaDefinedRequestMapping.returnViewRef, 'media.view.find-projects');
+  assert.deepEqual(selection.mediaDefinedRequestMapping.requestedScopes, [{
+    wireValue: 'media.operation-slice.list-projects.v1',
+    operationRef: 'media.operation-slice.list-projects',
+    operationVersion: 1,
+  }]);
+  assert.ok(selection.mediaDefinedRequestMapping.hostRules.some((rule) => /construct requestedScopes and returnTargetRef from this fixed mapping/iu.test(rule)));
+  assert.ok(selection.mediaDefinedRequestMapping.hostRules.some((rule) => /Carry only the exact workspace reference selected by the user and bound in the continuation create request/iu.test(rule)));
+  assert.ok(selection.mediaDefinedRequestMapping.hostRules.some((rule) => /never derive the workspace reference from the Shared response/iu.test(rule)));
+  assert.ok(selection.mediaDefinedRequestMapping.hostRules.some((rule) => /Ignore additional Shared granted scopes/u.test(rule)));
+  assert.equal(selection.mediaDefinedRequestMapping.sharedOwnerDisposition, 'REQUIRED_FOR_ALLOWLIST_CONFIGURATION_AND_RUNTIME_ADMISSION');
   assert.ok(selection.negativeCases.includes('revoked-or-expired-membership'));
   assert.ok(selection.remainingOwnerInputs.includes('accepted-Shared-implementation-and-contract-receipt'));
+  assert.ok(selection.remainingOwnerInputs.includes('Shared-owner-acceptance-and-allowlisting-of-PXD-293-mapping'));
+  assert.ok(selection.remainingOwnerInputs.includes('owner-provisioned-member'));
 });
 
 test('anonymous initiation and authenticated workspace selection use distinct trusted host contexts', () => {

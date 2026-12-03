@@ -150,6 +150,7 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
                 text(parameters.get("destinationRef"), "destinationRef", 384, null),
                 text(parameters.get("deliveryProfileRef"), "deliveryProfileRef", 384, null), expected);
 
+        MediaDevTranscodeProfileCatalog.PXD_291_FLAC_8KHZ_MONO.requireRequest(typed);
         validateTranscodeSubmissionControls(request);
         return new TranscodeRequest(request, typed);
     }

@@ -370,6 +370,25 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
         catch (RuntimeException failure) { return false; }
     }
 
+    /** Probe the V070 audit table without checking unrelated Media tables or S3. */
+    boolean policyAuditReady() {
+        if (!configured()) return false;
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement migration = connection.prepareStatement(
+                     "SELECT 1 FROM flyway_schema_history "
+                             + "WHERE version='70' AND script='V070__media_policy_decision_audit.sql' AND success=TRUE");
+             var migrationResult = migration.executeQuery()) {
+            if (!migrationResult.next()) return false;
+            try (PreparedStatement audit = connection.prepareStatement(
+                    "SELECT decision_id FROM media_policy_decision_audit WHERE 1=0");
+                 var result = audit.executeQuery()) {
+                return true;
+            }
+        } catch (SQLException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     void verifyReady() {
         ensureConfigured();
         try (Connection connection = dataSource.getConnection();

@@ -2864,6 +2864,18 @@ public final class MediaRuntimeContracts {
                 MediaRecorderCreditRegistration.Request request, MediaRecorderCreditRegistration.Authority authority) {
             throw new UnsupportedOperationException("Exact recorder credit registration readback is unavailable");
         }
+
+        /**
+         * Resolves a committed credit registration from its immutable timeline selectors and the caller's current
+         * tenant/principal. Implementations must verify every selector against the persisted original request and
+         * receipt, then recheck current authorization before returning it. They must never reconstruct request fields.
+         */
+        default Optional<MediaRecorderCreditRegistration.Receipt> findRecorderCreditRegistrationByTimelineSelectors(
+                String tenantId, String principalId,
+                MediaProjectTimelineContracts.RegisteredCreditSource selectors,
+                MediaRecorderCreditRegistration.Authority authority) {
+            throw new UnsupportedOperationException("Selector-based recorder credit readback is unavailable");
+        }
         UploadSession begin(UploadRequest request, String idempotencyKey);
         default UploadBeginResult beginWithDisposition(UploadRequest request, String idempotencyKey) {
             throw new UnsupportedOperationException("Atomic upload begin disposition is not supported by this store");

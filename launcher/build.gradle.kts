@@ -96,6 +96,7 @@ dependencies {
     implementation("com.ghatana.platform:config:$sharedVersion")
     implementation("com.ghatana.platform:database:$sharedVersion")
     implementation("com.ghatana.platform:security:$sharedVersion")
+    implementation("com.ghatana.platform:governance:$sharedVersion")
     implementation("com.ghatana.platform:messaging:$sharedVersion")
     implementation("com.ghatana.platform:contracts:$sharedVersion")
 

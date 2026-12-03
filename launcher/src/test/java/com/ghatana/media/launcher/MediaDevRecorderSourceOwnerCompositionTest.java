@@ -2,6 +2,10 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.media.launcher.MediaDevRecorderSourceOwnerProvider.CaptionSourceUse;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureAttemptIdentity;
+import com.ghatana.media.runtime.MediaCaptureSourceContracts.CaptureFinalizationReceipt;
+import com.ghatana.media.runtime.internal.MediaCaptureFinalReceiptReader;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.Authority;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
@@ -72,6 +76,33 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
                     reader, foreignRevision, "tenant", "principal", caption))
                     .isInstanceOf(MediaDevProjectRenderRuntime.RenderNotSupportedException.class);
 
+        }
+    }
+
+    @Test
+    void productionOwnerAdapterKeepsFileNarrationDeniedWithoutCurrentOwnerReadAndClosesCaptureReaderOnce(
+            @TempDir Path root) {
+        var authority = mock(Authority.class);
+        when(authority.ready()).thenReturn(true);
+        var closed = new AtomicBoolean();
+        MediaCaptureFinalReceiptReader capture = new MediaCaptureFinalReceiptReader() {
+            @Override public Optional<CaptureFinalizationReceipt> findFinalReceipt(CaptureAttemptIdentity attempt,
+                    String receiptRef, MediaArtifactVersionReference artifact, AuthenticatedPrincipal reader,
+                    String purposeRef, CurrentReaderRights currentRights) { return Optional.empty(); }
+            @Override public boolean ready() { return true; }
+            @Override public void close() { closed.set(true); }
+        };
+        try (var projects = new MediaDevProjectTimelineRuntime(new MediaDevProjectRenderHttpTest.InMemoryManagedStore());
+             var runtime = runtime(root, authority)) {
+            var provider = new MediaRuntimeRecorderSourceOwnerProvider(runtime, projects, null,
+                    () -> "ffmpeg version 8.1.2", capture);
+            assertThat(provider.ready()).isTrue();
+            var reader = new AuthenticatedPrincipal("tenant", "principal", Instant.now(), AssuranceSource.DEV_ISSUED);
+            assertThat(provider.ports().narration().permits(reader, "project", "revision", "timeline-version",
+                    "recorder-render-purpose", null, null, null, Instant.now())).isFalse();
+            provider.close();
+            provider.close();
+            assertThat(closed).isTrue();
         }
     }
 

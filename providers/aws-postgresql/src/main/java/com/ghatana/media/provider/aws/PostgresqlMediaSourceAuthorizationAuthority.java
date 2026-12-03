@@ -12,6 +12,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.SourceRightsDecisionRef;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration.SourceRecord;
+import com.ghatana.media.runtime.internal.MediaPolicyEngineAware;
 import com.ghatana.security.identity.PrincipalIdentity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +34,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Canonical Media source-authorization authority over durable PostgreSQL source records plus the
@@ -52,29 +54,68 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @doc.pattern Provider, PolicyConsumer
  */
 public final class PostgresqlMediaSourceAuthorizationAuthority
-        implements MediaSourceAuthorizationContracts.Authority {
+        implements MediaSourceAuthorizationContracts.Authority, MediaPolicyEngineAware {
     private static final Logger audit = LoggerFactory.getLogger("media.auditTrail");
     private static final String AUTHORITY_ID = "postgresql-media-source-authorization";
     private static final Duration POLICY_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration MAX_DECISION_TTL = Duration.ofMinutes(30);
 
     private final MediaAwsPostgresqlRuntimeState state;
-    private final PolicyEngine policyEngine;
+    private final AtomicReference<PolicyBinding> policyBinding = new AtomicReference<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
-    /** ServiceLoader composition: absent an installed Shared PolicyEngine the authority fails closed. */
+    /** ServiceLoader fallback; runtime composition must inject its managed Shared PolicyEngine. */
     public PostgresqlMediaSourceAuthorizationAuthority() {
-        this(MediaAwsPostgresqlRuntimeState.acquire(), PostgresqlMediaNativeLifecyclePolicy.discoverPolicyEngine());
+        this(MediaAwsPostgresqlRuntimeState.acquire(), null, null, false);
     }
 
+    /** Legacy constructor retained for source compatibility; it cannot authorize without runtime binding. */
     public PostgresqlMediaSourceAuthorizationAuthority(PolicyEngine policyEngine) {
-        this(MediaAwsPostgresqlRuntimeState.acquire(), policyEngine);
+        this(MediaAwsPostgresqlRuntimeState.acquire(), null, null, true);
+    }
+
+    /** Creates an authority pinned to the exact current consumer-owned policy snapshot. */
+    public PostgresqlMediaSourceAuthorizationAuthority(PolicyEngine policyEngine, String policyVersion) {
+        this(MediaAwsPostgresqlRuntimeState.acquire(), null, null, true);
+        try {
+            configurePolicyEngine(policyEngine, policyVersion);
+        } catch (RuntimeException failure) {
+            close();
+            throw failure;
+        }
     }
 
     PostgresqlMediaSourceAuthorizationAuthority(
             MediaAwsPostgresqlRuntimeState state, PolicyEngine policyEngine) {
+        this(state, policyEngine, null, false);
+    }
+
+    PostgresqlMediaSourceAuthorizationAuthority(
+            MediaAwsPostgresqlRuntimeState state, PolicyEngine policyEngine, String policyVersion) {
+        this(state, policyEngine, policyVersion, false);
+    }
+
+    private PostgresqlMediaSourceAuthorizationAuthority(
+            MediaAwsPostgresqlRuntimeState state,
+            PolicyEngine policyEngine,
+            String policyVersion,
+            boolean requireWorkspaceScope) {
         this.state = state;
-        this.policyEngine = policyEngine;
+        if (policyEngine != null) {
+            policyBinding.set(new PolicyBinding(policyEngine, policyVersion, requireWorkspaceScope));
+        }
+    }
+
+    @Override
+    public void configurePolicyEngine(PolicyEngine engine, String policyVersion) {
+        Objects.requireNonNull(engine, "engine");
+        if (policyVersion == null || policyVersion.isBlank()) {
+            throw new IllegalArgumentException("exact policyVersion is required");
+        }
+        if (!engine.isOpen()) throw new IllegalStateException("Shared policy engine must be open before injection");
+        if (!policyBinding.compareAndSet(null, new PolicyBinding(engine, policyVersion, true))) {
+            throw new IllegalStateException("Shared policy engine configuration is one-shot");
+        }
     }
 
     @Override public String authorityId() { return AUTHORITY_ID; }
@@ -88,6 +129,9 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         Objects.requireNonNull(authenticated, "authenticated");
         if (!authenticated(authenticated, request)) {
             return decision(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        if (workspaceBindingUnavailable()) {
+            return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
         }
         try {
             SourceRecord record = readRecord(request.tenantId(), request.artifactId(),
@@ -124,6 +168,9 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         Objects.requireNonNull(authenticated, "authenticated");
         if (!authenticated(authenticated, request)) {
             return decision(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        if (workspaceBindingUnavailable()) {
+            return decision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
         }
         try {
             var initial = readCurrentEvidence(request, expectedEvidence);
@@ -687,7 +734,7 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                         .isAfter(Instant.now().plus(Duration.ofMinutes(1)));
     }
 
-    private static PolicyEvaluationRequest policyEvaluationRequest(
+    private PolicyEvaluationRequest policyEvaluationRequest(
             MediaSourceAuthorizationContracts.Request request,
             SourceRecord record,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
@@ -697,7 +744,8 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
         PrincipalIdentity principal = new PrincipalIdentity(
                 authenticated.tenantId(), authenticated.principalId(), null, Set.of(),
                 authenticated.authenticatedAt());
-        return PolicyEvaluationRequest.builder()
+        PolicyBinding binding = policyBinding.get();
+        PolicyEvaluationRequest.Builder builder = PolicyEvaluationRequest.builder()
                 .principalId(request.principalId())
                 .tenantId(request.tenantId())
                 .actionClass("CALL_EXTERNAL")
@@ -705,18 +753,20 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
                 .targetId(request.artifactId())
                 .criticality("HIGH")
                 .reversibility("IRREVERSIBLE")
-                .attributes(policyAttributes(request, record))
+                .attributes(policyAttributes(request, record, authenticated.principalId()))
                 .correlationId(correlationId)
-                .verifiedContext(VerifiedPolicyContext.from(principal, correlationId))
-                .build();
+                .verifiedContext(VerifiedPolicyContext.from(principal, correlationId));
+        if (binding != null && binding.policyVersion() != null) builder.policyVersion(binding.policyVersion());
+        return builder.build();
     }
 
     private PolicyDecisionRecord evaluatePolicy(PolicyEvaluationRequest evaluation) {
-        if (policyEngine == null) return null;
+        PolicyBinding binding = policyBinding.get();
+        if (binding == null || workspaceBindingUnavailable()) return null;
         java.util.concurrent.CompletableFuture<PolicyDecisionRecord> result = null;
         CompletionStage<PolicyDecisionRecord> stage;
         try {
-            stage = policyEngine.evaluate(evaluation);
+            stage = binding.engine().evaluate(evaluation);
             if (stage == null) return null;
             result = stage.toCompletableFuture();
             return result.get(POLICY_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS);
@@ -733,12 +783,22 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
     }
 
     private static Map<String, String> policyAttributes(
-            MediaSourceAuthorizationContracts.Request request, SourceRecord record) {
+            MediaSourceAuthorizationContracts.Request request,
+            SourceRecord record,
+            String authenticatedPrincipalId) {
         java.util.Map<String, String> attributes = new java.util.LinkedHashMap<>();
+        attributes.put("actorPrincipalId", authenticatedPrincipalId);
         attributes.put("operation", request.operation());
+        attributes.put("policyTargetType", "MEDIA_SOURCE_ARTIFACT");
+        attributes.put("policyTargetId", request.artifactId());
         attributes.put("sourceVersion", request.sourceVersionId());
         attributes.put("sourceSha256", request.sourceSha256());
         attributes.put("purpose", request.purpose());
+        attributes.put("processingRegion", request.processingRegion());
+        attributes.put("providerRetention", request.providerRetention().name());
+        attributes.put("providerId", request.providerId());
+        attributes.put("providerVersion", request.providerVersion());
+        attributes.put("processingBoundary", request.processingBoundary().name());
         attributes.put("provenanceRef", record.provenanceRef());
         if (!record.consentDecisionId().isBlank()) {
             attributes.put("consentReference", record.consentDecisionId());
@@ -798,9 +858,10 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
 
     @Override
     public boolean ready() {
-        if (closed.get() || policyEngine == null || !state.ready()) return false;
+        PolicyBinding binding = policyBinding.get();
+        if (closed.get() || binding == null || workspaceBindingUnavailable() || !state.ready()) return false;
         try {
-            if (!policyEngine.isOpen()) return false;
+            if (!binding.engine().isOpen()) return false;
         } catch (RuntimeException unavailable) {
             return false;
         }
@@ -822,8 +883,9 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
 
     @Override
     public boolean productionEligible() {
-        if (closed.get() || policyEngine == null || !state.productionEligible()) return false;
-        try { return policyEngine.isOpen(); }
+        PolicyBinding binding = policyBinding.get();
+        if (closed.get() || binding == null || workspaceBindingUnavailable() || !state.productionEligible()) return false;
+        try { return binding.engine().isOpen(); }
         catch (RuntimeException unavailable) { return false; }
     }
 
@@ -839,4 +901,16 @@ public final class PostgresqlMediaSourceAuthorizationAuthority
             throw new IllegalStateException("Media source authorization authority is not configured");
         }
     }
+
+    /**
+     * The current authenticated-principal and source-use request contracts have no workspace field or membership
+     * readback. Exact-version runtime configuration therefore remains unavailable until that authority is bound;
+     * no tenant/JWT/source label is promoted to a workspace.
+     */
+    private boolean workspaceBindingUnavailable() {
+        PolicyBinding binding = policyBinding.get();
+        return binding != null && binding.requireWorkspaceScope();
+    }
+
+    private record PolicyBinding(PolicyEngine engine, String policyVersion, boolean requireWorkspaceScope) { }
 }

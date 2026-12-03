@@ -11,18 +11,29 @@ The installation at `launcher/build/install/launcher` contains two entrypoints:
 - `bin/launcher` starts the Media Runtime HTTP service.
 - `bin/vision-service` starts the standalone Vision gRPC server using the same packaged runtime classpath. This includes the launcher's `ComposedMediaRuntimePortFactory` ServiceLoader registration, without making Vision depend on the launcher.
 
-For a persistent host, include the owner-provisioned Shared policy provider on the
-launcher classpath. It must register exactly one open
-`com.ghatana.governance.PolicyEngine` through Java ServiceLoader and load the
-approved Media policies and audit sink. With the normal `MEDIA_*` configuration
-set, start the installed runtime on Linux with:
+For a persistent host, configure an owner-provisioned Media policy snapshot and
+include exactly one durable `com.ghatana.governance.PolicyAuditSink` provider on
+the launcher classpath. Set `MEDIA_POLICY_SNAPSHOT_PATH` to an absolute regular
+file and `MEDIA_POLICY_SNAPSHOT_SHA256` to its lowercase SHA-256. The JSON uses
+`schemaVersion: "media.policy-snapshot.v1"` with a source, exact version, and
+versioned rules. The launcher validates the immutable snapshot, constructs one
+Shared `PolicyEngineImpl`, and injects that same engine and version into the
+source-rights and native-lifecycle adapters. ALLOW rules must bind a non-wildcard
+tenant, authenticated principal, selected workspace, operation, target type and
+exact target; source-use rules also bind the immutable source version and digest,
+purpose, processing region, provider retention, and consent reference or
+disposition. The runtime never supplies fallback ALLOW rules. Missing, duplicate,
+or invalid snapshot/audit inputs leave the authority unavailable and persistent
+runtime readiness fails closed.
+
+With the normal `MEDIA_*` configuration set, start the installed runtime on Linux with:
 
 ```bash
-java -cp "$MEDIA_INSTALL/lib/*:$OWNER_POLICY_SPI_JAR" com.ghatana.media.launcher.MediaLauncher
+java -cp "$MEDIA_INSTALL/lib/*" com.ghatana.media.launcher.MediaLauncher
 ```
 
-This uses the installed application libraries and the external provider JAR.
-The generated `bin/launcher` script uses its packaged classpath.
+This uses the installed application and provider libraries. The generated
+`bin/launcher` script uses the same packaged classpath.
 
 Set `VISION_CAPABILITY_PROFILE=OCR_ONLY` and the required `DI_*` endpoint/provider/model configuration to select the Document Intelligence consumer path. The launcher runtime must also be configured and admitted through the normal `MEDIA_*` environment settings. Missing factory/runtime/rights or DI admission remains fail-closed. This entrypoint does not itself qualify a DI worker, OCR quality, or source rights.
 

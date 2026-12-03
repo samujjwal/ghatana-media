@@ -15,12 +15,6 @@ import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.security.identity.PrincipalIdentity;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-
-import java.net.URL;
-import java.net.URLClassLoader;
-import java.nio.file.Files;
-import java.nio.file.Path;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -29,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -44,22 +39,29 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
             TENANT, PRINCIPAL, Instant.parse("2026-11-28T00:00:00Z")));
 
     @Test
-    void serviceDiscoveryRequiresOneHealthyProvider(@TempDir Path directory) throws Exception {
-        Path registrations = directory.resolve("META-INF/services").resolve(PolicyEngine.class.getName());
-        Files.createDirectories(registrations.getParent());
-        Thread caller = Thread.currentThread();
-        ClassLoader original = caller.getContextClassLoader();
-        try (var installed = new URLClassLoader(new URL[]{directory.toUri().toURL()}, original)) {
-            caller.setContextClassLoader(installed);
-            Files.writeString(registrations, InstalledEngine.class.getName());
-            assertThat(PostgresqlMediaNativeLifecyclePolicy.discoverPolicyEngine()).isInstanceOf(InstalledEngine.class);
-            Files.writeString(registrations, InstalledEngine.class.getName() + "\n" + BrokenEngine.class.getName());
-            assertThat(PostgresqlMediaNativeLifecyclePolicy.discoverPolicyEngine()).isNull();
-            Files.writeString(registrations, BrokenEngine.class.getName());
-            assertThat(PostgresqlMediaNativeLifecyclePolicy.discoverPolicyEngine()).isNull();
-        } finally {
-            caller.setContextClassLoader(original);
-        }
+    void unconfiguredPolicyWithoutInjectedEngineFailsClosed() {
+        PostgresqlMediaNativeLifecyclePolicy policy = new PostgresqlMediaNativeLifecyclePolicy();
+
+        assertThat(policy.ready()).isFalse();
+        assertThat(policy.authorize(Operation.FEED_READ, SCOPE, TARGET))
+                .isEqualTo(new AuthorizationDecision(AuthorizationStatus.UNAVAILABLE, ""));
+    }
+
+    @Test
+    void productionBindingWithoutAuthoritativeWorkspaceFailsBeforePolicyEvaluation() {
+        AtomicInteger evaluations = new AtomicInteger();
+        FakePolicyEngine engine = new FakePolicyEngine(request -> {
+            evaluations.incrementAndGet();
+            return decision(request, PolicyDecisionOutcome.ALLOW, requestContext(request), null);
+        });
+        PostgresqlMediaNativeLifecyclePolicy configured = new PostgresqlMediaNativeLifecyclePolicy(
+                engine, "media-lifecycle-policy-v1");
+
+        assertThat(configured.ready()).isFalse();
+        assertThat(configured.authorize(Operation.FEED_READ, SCOPE, TARGET).status())
+                .isEqualTo(AuthorizationStatus.UNAVAILABLE);
+        assertThat(evaluations).hasValue(0);
+        assertThat(new PostgresqlMediaNativeLifecyclePolicy(engine).ready()).isFalse();
     }
 
     @Test
@@ -70,7 +72,8 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
                 observed.set(request);
                 return decision(request, PolicyDecisionOutcome.ALLOW, requestContext(request), null);
             });
-            PostgresqlMediaNativeLifecyclePolicy policy = new PostgresqlMediaNativeLifecyclePolicy(engine);
+            PostgresqlMediaNativeLifecyclePolicy policy = new PostgresqlMediaNativeLifecyclePolicy(
+                    engine, "media-lifecycle-policy-v1", true);
 
             AuthorizationDecision authorization = policy.authorize(operation, SCOPE, TARGET);
 
@@ -81,11 +84,15 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
             assertThat(request.tenantId()).isEqualTo(TENANT);
             assertThat(request.principalId()).isEqualTo(PRINCIPAL);
             assertThat(request.targetId()).isEqualTo(TARGET);
+            assertThat(request.policyVersion()).isEqualTo("media-lifecycle-policy-v1");
             assertThat(request.actionClass()).isEqualTo(
                     operation == Operation.CHECKPOINT_ACK ? "WRITE_REVERSIBLE" : "READ");
             assertThat(request.targetType()).isEqualTo(targetType(operation));
             assertThat(request.attributes()).containsExactlyInAnyOrderEntriesOf(Map.of(
+                    "actorPrincipalId", PRINCIPAL,
                     "operation", operation.operationId(),
+                    "policyTargetType", targetType(operation),
+                    "policyTargetId", TARGET,
                     "targetScope", TARGET));
             assertThat(request.verifiedContext()).isNotNull();
             assertThat(request.verifiedContext().tenantId()).isEqualTo(TENANT);
@@ -98,7 +105,7 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
     void explicitDenyNeverReturnsAnAuthorityReference() {
         FakePolicyEngine engine = new FakePolicyEngine(request ->
                 decision(request, PolicyDecisionOutcome.DENY, requestContext(request), null));
-        PostgresqlMediaNativeLifecyclePolicy policy = new PostgresqlMediaNativeLifecyclePolicy(engine);
+        PostgresqlMediaNativeLifecyclePolicy policy = new PostgresqlMediaNativeLifecyclePolicy(engine, null, true);
 
         AuthorizationDecision authorization = policy.authorize(Operation.FEED_READ, SCOPE, TARGET);
 
@@ -112,17 +119,25 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
             return decision(request, PolicyDecisionOutcome.ALLOW, requestContext(request),
                     expired.minusSeconds(60), expired);
         });
-        AuthorizationDecision stale = new PostgresqlMediaNativeLifecyclePolicy(staleEngine)
+        AuthorizationDecision stale = new PostgresqlMediaNativeLifecyclePolicy(staleEngine, null, true)
                 .authorize(Operation.CHECKPOINT_ACK, SCOPE, TARGET);
         assertThat(stale.status()).isEqualTo(AuthorizationStatus.UNAVAILABLE);
         assertThat(stale.decisionId()).isEmpty();
 
         FakePolicyEngine mismatchedEngine = new FakePolicyEngine(request ->
                 decision(request, PolicyDecisionOutcome.ALLOW, contextWithTarget(request, "other-target"), null));
-        AuthorizationDecision mismatched = new PostgresqlMediaNativeLifecyclePolicy(mismatchedEngine)
+        AuthorizationDecision mismatched = new PostgresqlMediaNativeLifecyclePolicy(mismatchedEngine, null, true)
                 .authorize(Operation.TERMINAL_JOB_READBACK, SCOPE, TARGET);
         assertThat(mismatched.status()).isEqualTo(AuthorizationStatus.UNAVAILABLE);
         assertThat(mismatched.decisionId()).isEmpty();
+
+        FakePolicyEngine wrongVersionEngine = new FakePolicyEngine(request ->
+                decision(request, PolicyDecisionOutcome.ALLOW, requestContext(request), null, "other-policy-v2"));
+        AuthorizationDecision wrongVersion = new PostgresqlMediaNativeLifecyclePolicy(
+                wrongVersionEngine, "media-lifecycle-policy-v1", true)
+                .authorize(Operation.TERMINAL_JOB_READBACK, SCOPE, TARGET);
+        assertThat(wrongVersion.status()).isEqualTo(AuthorizationStatus.UNAVAILABLE);
+        assertThat(wrongVersion.decisionId()).isEmpty();
     }
 
     @Test
@@ -182,15 +197,34 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
             PolicyEvaluationRequest request,
             PolicyDecisionOutcome outcome,
             PolicyEvaluationContext context,
+            Instant expiresAt,
+            String policyVersion) {
+        return decision(request, outcome, context, Instant.now(), expiresAt, policyVersion);
+    }
+
+    private static PolicyDecisionRecord decision(
+            PolicyEvaluationRequest request,
+            PolicyDecisionOutcome outcome,
+            PolicyEvaluationContext context,
             Instant decidedAt,
             Instant expiresAt) {
+        return decision(request, outcome, context, decidedAt, expiresAt, "media-lifecycle-policy-v1");
+    }
+
+    private static PolicyDecisionRecord decision(
+            PolicyEvaluationRequest request,
+            PolicyDecisionOutcome outcome,
+            PolicyEvaluationContext context,
+            Instant decidedAt,
+            Instant expiresAt,
+            String policyVersion) {
         boolean allowed = outcome == PolicyDecisionOutcome.ALLOW;
         return new PolicyDecisionRecord(
                 "decision-fixture", outcome,
                 List.of("media-lifecycle-policy:v1"),
                 List.of(allowed ? "allow-exact-operation" : "deny-exact-operation"),
                 List.of("source-bound test policy decision"), context, decidedAt, expiresAt,
-                "media-lifecycle-policy-v1",
+                policyVersion,
                 List.of(allowed ? PolicyReasonCode.POLICY_ALLOWED : PolicyReasonCode.POLICY_DENIED));
     }
 
@@ -202,25 +236,19 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
         };
     }
 
-    public static final class InstalledEngine extends FakePolicyEngine {
-        public InstalledEngine() { super(request -> { throw new AssertionError("discovery must not evaluate policies"); }); }
-    }
-
-    public static final class BrokenEngine extends FakePolicyEngine {
-        public BrokenEngine() {
-            super(request -> { throw new AssertionError("discovery must not evaluate policies"); });
-            throw new IllegalStateException("fixture provider could not initialize");
-        }
-    }
-
     private static class FakePolicyEngine implements PolicyEngine {
         private final Function<PolicyEvaluationRequest, PolicyDecisionRecord> evaluator;
+        private final AtomicInteger evaluations = new AtomicInteger();
+        private final AtomicReference<PolicyEvaluationRequest> lastRequest = new AtomicReference<>();
         private FakePolicyEngine(Function<PolicyEvaluationRequest, PolicyDecisionRecord> evaluator) {
             this.evaluator = evaluator;
         }
         @Override public CompletionStage<PolicyDecisionRecord> evaluate(PolicyEvaluationRequest request) {
+            evaluations.incrementAndGet();
+            lastRequest.set(request);
             return CompletableFuture.completedFuture(evaluator.apply(request));
         }
+        int evaluations() { return evaluations.get(); }
         @Override public CompletionStage<Boolean> policyExists(String policyId) {
             return CompletableFuture.completedFuture(true);
         }

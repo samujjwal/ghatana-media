@@ -37,6 +37,20 @@ public interface MediaDevRecorderSourceOwnerProvider {
 
         boolean permits(RegisteredCreditUse use, AuthenticatedPrincipal reader, MediaRecorderCreditRegistration.Request request,
                         Instant observedAt);
+
+        /** Exact-output overload used by canonical render; legacy hosts remain source-compatible. */
+        default boolean permits(RegisteredCreditUse use, AuthenticatedPrincipal reader,
+                                MediaRecorderCreditRegistration.Request request,
+                                MediaArtifactVersionReference exactOutputArtifact, Instant observedAt) {
+            return permits(use, reader, request, observedAt);
+        }
+
+        /** Exact occurrence overload for providers that bind registration authorization to one timeline clip. */
+        default boolean permits(RegisteredCreditUse use, AuthenticatedPrincipal reader,
+                                MediaRecorderCreditRegistration.Request request, Clip exactClip,
+                                MediaArtifactVersionReference exactOutputArtifact, Instant observedAt) {
+            return permits(use, reader, request, exactOutputArtifact, observedAt);
+        }
     }
 
     @FunctionalInterface

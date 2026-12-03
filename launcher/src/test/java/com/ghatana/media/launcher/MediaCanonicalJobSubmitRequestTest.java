@@ -1,6 +1,7 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
@@ -45,10 +46,81 @@ class MediaCanonicalJobSubmitRequestTest {
         assertThat(parsed.canonicalRequest()).isEqualTo(request);
         assertThat(parsed.inputs().source().artifactId()).isEqualTo("source-1");
         assertThat(parsed.inputs().source().versionId()).isEqualTo("source-v1");
-        assertThat(parsed.inputs().profileVersion()).isEqualTo("v2");
-        assertThat(parsed.inputs().destinationRef()).isEqualTo("target@v1");
+        assertThat(parsed.inputs().profileVersion()).isEqualTo("1");
+        assertThat(parsed.inputs().profileId()).isEqualTo("media.dev.transcode.flac-8khz-mono");
+        assertThat(parsed.inputs().deliveryProfileRef())
+                .isEqualTo("delivery-profile:media.dev.transcode.flac-8khz-mono:1");
+        assertThat(parsed.inputs().destinationRef())
+                .isEqualTo("delivery-destination:media.dev.private-artifact-registration:1");
         assertThatThrownBy(() -> MediaCanonicalJobSubmitRequest.parse(
                 JSON.writeValueAsBytes(request), JSON, "tenant-1")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void rejectsPxd291ProfileSourceAndDestinationMismatchesWithoutAdmission() throws Exception {
+        var candidate = MediaDevTranscodeProfileCatalog.PXD_291_FLAC_8KHZ_MONO;
+        assertThat(candidate.sourceKind()).isEqualTo("accepted-media-artifact");
+        assertThat(candidate.sourceContentType()).isEqualTo("audio/wav");
+        assertThat(candidate.container()).isEqualTo("flac");
+        assertThat(candidate.codec()).isEqualTo("flac");
+        assertThat(candidate.outputContentType()).isEqualTo("audio/flac");
+        assertThat(candidate.sampleRateHz()).isEqualTo(8_000);
+        assertThat(candidate.channels()).isEqualTo(1);
+        assertThat(candidate.destinationClassification())
+                .isEqualTo("PRIVATE_MEDIA_IMMUTABLE_ARTIFACT_REGISTRATION");
+        assertThat(candidate.ownerApproval()).isEqualTo(MediaDevTranscodeProfileCatalog.ApprovalState.PENDING);
+        assertThat(candidate.qualification()).isEqualTo(MediaDevTranscodeProfileCatalog.QualificationState.NOT_EVALUATED);
+        assertThat(candidate.runtimeAdmission()).isEqualTo(MediaDevTranscodeProfileCatalog.RuntimeAdmission.NOT_ADMITTED);
+
+        Map<String, Object> request = transcodeIntent();
+        Map<String, Object> input0 = mutableMap((Map<?, ?>) ((List<?>) request.get("typedInputs")).getFirst());
+        Map<String, Object> payload0 = mutableMap((Map<?, ?>) input0.get("payload"));
+        payload0.put("kind", "composition");
+        input0.put("payload", payload0);
+        replaceTypedInputs(request, List.of(input0, ((List<?>) request.get("typedInputs")).get(1)));
+        assertRejected(request, "accepted-media-artifact source");
+
+        request = transcodeIntent();
+        Map<String, Object> input1 = mutableMap((Map<?, ?>) ((List<?>) request.get("typedInputs")).get(1));
+        Map<String, Object> payload1 = mutableMap((Map<?, ?>) input1.get("payload"));
+        payload1.put("profileId", "other-profile");
+        input1.put("payload", payload1);
+        replaceTypedInputs(request, List.of(((List<?>) request.get("typedInputs")).getFirst(), input1));
+        assertRejected(request, "candidate profile identity and reference");
+
+        request = transcodeIntent();
+        input1 = mutableMap((Map<?, ?>) ((List<?>) request.get("typedInputs")).get(1));
+        payload1 = mutableMap((Map<?, ?>) input1.get("payload"));
+        payload1.put("profileVersion", "2");
+        input1.put("payload", payload1);
+        replaceTypedInputs(request, List.of(((List<?>) request.get("typedInputs")).getFirst(), input1));
+        assertRejected(request, "candidate profile identity and reference");
+
+        request = transcodeIntent();
+        Map<String, Object> parameters = mutableMap((Map<?, ?>) request.get("parameters"));
+        parameters.put("deliveryProfileRef", "delivery-profile:other:1");
+        request.put("parameters", parameters);
+        assertRejected(request, "candidate profile identity and reference");
+
+        request = transcodeIntent();
+        parameters = mutableMap((Map<?, ?>) request.get("parameters"));
+        parameters.put("destinationRef", "delivery-destination:external:1");
+        request.put("parameters", parameters);
+        assertRejected(request, "private registration destination");
+
+        request = transcodeIntent();
+        parameters = mutableMap((Map<?, ?>) request.get("parameters"));
+        parameters.put("expectedSourceVersionRefs", List.of(
+                new MediaArtifactVersionReference("other-source", "source-v1").canonicalRef()));
+        request.put("parameters", parameters);
+        assertRejected(request, "must equal the selected immutable source version");
+
+        request = transcodeIntent();
+        parameters = mutableMap((Map<?, ?>) request.get("parameters"));
+        parameters.put("expectedSourceVersionRefs", List.of(
+                new MediaArtifactVersionReference("source-1", "other-version").canonicalRef()));
+        request.put("parameters", parameters);
+        assertRejected(request, "must equal the selected immutable source version");
     }
 
     @Test
@@ -90,9 +162,12 @@ class MediaCanonicalJobSubmitRequestTest {
                 Map.of("artifactType", "accepted-media-artifact-or-composition",
                         "payload", Map.of("kind", "accepted-media-artifact", "artifactId", "source-1", "versionId", "source-v1")),
                 Map.of("artifactType", "requested-delivery-profile-and-destination",
-                        "payload", Map.of("profileId", "delivery", "profileVersion", "v2"))));
-        request.put("parameters", Map.of("destinationRef", "target@v1", "deliveryProfileRef", "delivery@v2",
-                "expectedSourceVersionRefs", List.of("source@v1")));
+                        "payload", Map.of("profileId", "media.dev.transcode.flac-8khz-mono", "profileVersion", "1"))));
+        request.put("parameters", Map.of(
+                "destinationRef", "delivery-destination:media.dev.private-artifact-registration:1",
+                "deliveryProfileRef", "delivery-profile:media.dev.transcode.flac-8khz-mono:1",
+                "expectedSourceVersionRefs", List.of(
+                        new MediaArtifactVersionReference("source-1", "source-v1").canonicalRef())));
         request.put("profile", Map.of("profileRef", "codec@v1", "profileVersion", "v1", "profileVersionRef", "codec@v1",
                 "configurationDigest", "sha256:" + "a".repeat(64)));
         request.put("fallbackPolicy", Map.of("mode", "DENY", "alternatives", List.of()));
@@ -102,6 +177,21 @@ class MediaCanonicalJobSubmitRequestTest {
         request.put("purpose", "delivery");
         request.put("purposeRef", "delivery-purpose@v1");
         return request;
+    }
+
+    private static void assertRejected(Map<String, Object> request, String message) throws Exception {
+        assertThatThrownBy(() -> MediaCanonicalJobSubmitRequest.parseTranscode(JSON.writeValueAsBytes(request)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(message);
+    }
+
+    private static void replaceTypedInputs(Map<String, Object> request, List<?> inputs) {
+        request.put("typedInputs", inputs);
+    }
+
+    private static Map<String, Object> mutableMap(Map<?, ?> value) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        value.forEach((key, item) -> copy.put((String) key, item));
+        return copy;
     }
 
     @Test
