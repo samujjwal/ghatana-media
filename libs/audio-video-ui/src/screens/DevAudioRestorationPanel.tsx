@@ -360,7 +360,9 @@ function AudioAbPlayer({ reader, source, restored, locked, digest }: {
   const onLoaded = (): void => {
     const audioElement = element.current;
     const seek = pendingSeek.current;
-    if (!audioElement || !seek) return;
+    const selectedUrl = which === "A" ? urls?.a : urls?.b;
+    if (!audioElement || !seek || selectedUrl === undefined || audioElement.currentSrc !== selectedUrl
+      || audioElement.readyState < HTMLMediaElement.HAVE_METADATA) return;
     pendingSeek.current = null;
     audioElement.currentTime = Math.min(seek.time, Number.isFinite(audioElement.duration) ? audioElement.duration : seek.time);
     if (seek.playing) void audioElement.play().catch(() => undefined);

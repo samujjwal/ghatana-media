@@ -134,7 +134,7 @@ function parseArtifact(value: unknown): RegisteredArtifact | null {
 export function parseAnimationRenderView(response: DevAnimationHostResponse, expectedRenderId?: string): AnimationRenderView {
   const bad = (): never => { throw new DevAnimationHostError("INVALID_RESPONSE", response.status, "The host returned an invalid animation render view."); };
   const body = response.body;
-  if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.manifest)) return bad();
+  if (!isRecord(body) || body.schema !== "media.dev.animation-render.v1" || body.scope !== "DEV_ONLY" || !isRecord(body.manifest)) return bad();
   const renderId = str(body.renderId);
   const video = parseArtifact(body.video);
   const manifestArtifact = parseArtifact(body.manifestArtifact);
@@ -146,29 +146,43 @@ export function parseAnimationRenderView(response: DevAnimationHostResponse, exp
   const frameSetSha256 = str(manifest.frameSetSha256);
   if (!renderId || !video || !manifestArtifact || renderId !== manifestArtifact.artifactId
     || (expectedRenderId !== undefined && renderId !== expectedRenderId)
+    || manifest.schema !== "media.dev.animation-manifest.v1" || manifest.scope !== "DEV_ONLY"
     || !manifestVideo || manifestVideo.artifactId !== video.artifactId
     || manifestVideo.artifactVersionId !== video.artifactVersionId || manifestVideo.sha256 !== video.sha256
     || !profile || !verification || !frameSetSha256 || !SHA.test(frameSetSha256)
     || !Array.isArray(manifest.frames) || video.contentType !== "video/mp4"
     || manifestArtifact.contentType !== "application/json") return bad();
+  const positiveInteger = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+  const { width, height, fpsNumerator, fpsDenominator, frameCount } = profile;
+  const verifiedRate = typeof verification.averageFrameRate === "string"
+    ? /^([1-9][0-9]{0,15})\/([1-9][0-9]{0,15})$/u.exec(verification.averageFrameRate) : null;
+  const timeBase = typeof verification.timeBase === "string"
+    ? /^1\/([1-9][0-9]{0,15})$/u.exec(verification.timeBase) : null;
+  if (!positiveInteger(width) || !positiveInteger(height) || !positiveInteger(fpsNumerator)
+    || !positiveInteger(fpsDenominator) || !positiveInteger(frameCount) || frameCount > 240 || manifest.frames.length !== frameCount
+    || verification.codec !== "h264" || verification.pixelFormat !== "yuv420p" || verification.ptsExact !== true
+    || verification.width !== width || verification.height !== height || verification.frameCount !== frameCount
+    || !verifiedRate || !timeBase || !positiveInteger(verification.ticksPerFrame)) return bad();
+  const rateNum = BigInt(fpsNumerator), rateDen = BigInt(fpsDenominator);
+  const timescale = BigInt(timeBase[1]!);
+  const tickStep = BigInt(verification.ticksPerFrame);
+  if (BigInt(verifiedRate[1]!) * rateDen !== BigInt(verifiedRate[2]!) * rateNum
+    || tickStep * rateNum !== timescale * rateDen) return bad();
+
   const frames: AnimationFrameEntry[] = [];
   for (const entry of manifest.frames) {
     if (!isRecord(entry)) return bad();
-    const index = finite(entry.index);
-    const ticks = finite(entry.ptsTicks);
+    const { index, ptsTicks } = entry;
     const num = str(entry.ptsNumerator);
     const den = str(entry.ptsDenominator);
     const png = str(entry.pngSha256);
     const pixel = str(entry.pixelSha256);
-    if (index === null || ticks === null || !num || !den || !png || !pixel || !SHA.test(png) || !SHA.test(pixel)) return bad();
-    frames.push({ index, ptsNumerator: num, ptsDenominator: den, ptsTicks: ticks, pngSha256: png, pixelSha256: pixel });
+    if (index !== frames.length || typeof ptsTicks !== "number" || !Number.isSafeInteger(ptsTicks)
+      || !num || !/^[0-9]{1,16}$/u.test(num) || !den || !/^[1-9][0-9]{0,15}$/u.test(den)
+      || BigInt(ptsTicks) !== BigInt(index) * tickStep || BigInt(num) * timescale !== BigInt(den) * BigInt(ptsTicks)
+      || !png || !pixel || !SHA.test(png) || !SHA.test(pixel)) return bad();
+    frames.push({ index, ptsNumerator: num, ptsDenominator: den, ptsTicks, pngSha256: png, pixelSha256: pixel });
   }
-  const width = finite(profile.width);
-  const height = finite(profile.height);
-  const fpsNumerator = finite(profile.fpsNumerator);
-  const fpsDenominator = finite(profile.fpsDenominator);
-  const frameCount = finite(profile.frameCount);
-  if (width === null || height === null || fpsNumerator === null || fpsDenominator === null || frameCount === null || frames.length !== frameCount) return bad();
   return {
     renderId, video, manifestArtifact, reportedManifest: manifest,
     width, height, fpsNumerator, fpsDenominator, frameCount, frameSetSha256, frames,

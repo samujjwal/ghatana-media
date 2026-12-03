@@ -15,15 +15,18 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactContentReadReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -34,6 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -115,6 +119,55 @@ class MediaDevAudioRestorationUnitTest {
         }
         verify(runtime, never()).copyArtifactContent(any(), any(), any(), any(), any(), anyLong());
         verifyNoInteractions(rights, registrar);
+    }
+
+    @Test
+    void reopenedComparisonMustBindTheExactStoredReportAndMeasuredInputs() throws Exception {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var audio = new MediaDevAudioRestorationRuntime(runtime,
+                mock(MediaDevProjectRenderRuntime.OutputRegistrar.class), mock(RightsConsentResolver.class),
+                MediaDevRequestLedger.inMemory(), null, Path.of("/unused-fixture-encoder"), null, Duration.ofSeconds(2));
+        var json = tools.jackson.databind.json.JsonMapper.builder().build();
+        var source = comparisonInput("source", "source-version", "a");
+        var restored = comparisonInput("restored", "restored-version", "b");
+        var reference = comparisonInput("reference", "reference-version", "c");
+        String schema = MediaDevAudioRestorationRuntime.SCHEMA_COMPARISON;
+        var document = Map.<String, Object>of("schema", schema, "requestId", "measure",
+                "source", source, "restored", restored, "reference", reference, "metrics", Map.of("sampleCount", 4));
+        byte[] verified = json.writeValueAsBytes(document);
+        var lineage = Map.<String, Object>of("comparisonSchema", schema, "requestId", "measure",
+                "source", source, "restored", restored, "reference", reference);
+
+        String digest = MediaDevProjectRenderRuntime.sha256Hex(verified);
+        stubComparisonReport(runtime, lineage, digest, verified);
+        assertThat(audio.reopen("tenant", "owner", "report").orElseThrow().document()).isEqualTo(document);
+        stubComparisonReport(runtime, lineage, "0".repeat(64), verified);
+        assertThatThrownBy(() -> audio.reopen("tenant", "owner", "report"))
+                .isInstanceOf(MediaDevAudioRestorationRuntime.AudioRegistrationFailedException.class);
+
+        var substituted = new LinkedHashMap<>(document);
+        substituted.put("restored", comparisonInput("restored", "other-restored-version", "b"));
+        byte[] wrongVersion = json.writeValueAsBytes(substituted);
+        stubComparisonReport(runtime, lineage, MediaDevProjectRenderRuntime.sha256Hex(wrongVersion), wrongVersion);
+        assertThatThrownBy(() -> audio.reopen("tenant", "owner", "report"))
+                .isInstanceOf(MediaDevAudioRestorationRuntime.AudioRegistrationFailedException.class);
+    }
+
+    private static Map<String, Object> comparisonInput(String id, String version, String digestCharacter) {
+        return Map.of("artifactId", id, "artifactVersionId", version, "sha256", digestCharacter.repeat(64),
+                "contentType", "audio/wav");
+    }
+
+    private static void stubComparisonReport(MediaRuntime runtime, Map<String, Object> metadata,
+                                             String digest, byte[] bytes) throws Exception {
+        var report = new MediaArtifact("tenant", "owner", "report", "report-version", "compare.json",
+                "application/json", bytes.length, digest, "test:report", "INTERNAL",
+                Instant.EPOCH, Instant.EPOCH.plusSeconds(3_600), metadata);
+        when(runtime.artifact("tenant", "owner", "report")).thenReturn(Optional.of(report));
+        doAnswer(call -> {
+            call.<OutputStream>getArgument(4).write(bytes);
+            return Optional.of(new ArtifactContentReadReceipt(report.version(), report.sha256(), bytes.length));
+        }).when(runtime).copyArtifactContent(any(), any(), any(), any(), any(), anyLong());
     }
 
     @Test

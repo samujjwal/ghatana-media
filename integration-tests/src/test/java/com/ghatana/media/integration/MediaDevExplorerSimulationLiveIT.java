@@ -15,10 +15,15 @@ import java.awt.image.BufferedImage;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -153,6 +158,12 @@ class MediaDevExplorerSimulationLiveIT {
             JsonNode newtonAfterRestart = get(port, tenant, afterToken, newtonPath, 200);
             assertThat(newtonAfterRestart.path("result")).isEqualTo(newtonResult);
             assertThat(newtonAfterRestart.path("plotArtifact")).isEqualTo(newtonPlot);
+            assertThat(afterRestart.path("resultArtifact")).isEqualTo(spring.path("resultArtifact"));
+            assertThat(downloadExact(port, tenant, afterToken, afterRestart.path("resultArtifact"), "application/json"))
+                    .isEqualTo(resultBytes);
+            assertThat(downloadExact(port, tenant, afterToken, newtonAfterRestart.path("plotArtifact"), "image/png"))
+                    .isEqualTo(newtonPlotBytes);
+            assertThat(countArtifacts(tenant, principal, "application/json")).isEqualTo(resultRows);
             assertThat(get(port, tenant, afterToken, "/dev/v1/simulations/" + event.path("abstainedSimulationId").asString(), 200)
                     .path("outcome").asString()).isEqualTo("ABSTAINED");
             passed = true;
@@ -165,6 +176,23 @@ class MediaDevExplorerSimulationLiveIT {
             else System.err.println("Explorer simulation live failure log retained at " + log);
             deleteTree(services);
         }
+    }
+
+    private static byte[] downloadExact(int port, String tenant, String token, JsonNode artifact, String mime)
+            throws Exception {
+        String sha = artifact.path("sha256").asString();
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/dev/v1/artifacts/"
+                        + artifact.path("artifactId").asString() + "/content?versionId="
+                        + artifact.path("artifactVersionId").asString()))
+                .header("Authorization", "Bearer " + token)
+                .header("X-Tenant-Id", tenant)
+                .header("If-Match", "sha256:" + sha)
+                .timeout(Duration.ofSeconds(20)).GET().build();
+        HttpResponse<byte[]> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Content-Type")).contains(mime);
+        assertThat(sha256(response.body())).isEqualTo(sha);
+        return response.body();
     }
 
     private static int countArtifacts(String tenant, String principal, String contentType) throws Exception {

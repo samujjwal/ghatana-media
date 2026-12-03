@@ -14,9 +14,15 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -179,6 +185,21 @@ class MediaDevExplorerAudioRestorationLiveIT {
             JsonNode reopened = get(port, tenant, token, comparisonPath, 200);
             assertThat(reopened.path("artifact")).isEqualTo(comparison.path("artifact"));
             assertThat(reopened.path("report")).isEqualTo(report);
+            String reportId = reopened.path("artifact").path("artifactId").asString();
+            var storedReport = storedArtifact(POSTGRES, tenant, principal, reportId);
+            assertReportArtifact(reopened.path("artifact"), reportId, storedReport);
+            String exactReportPath = "/dev/v1/artifacts/" + reportId + "/content?versionId="
+                    + URLEncoder.encode(storedReport.versionId(), StandardCharsets.UTF_8);
+            HttpRequest exactReport = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + exactReportPath))
+                    .header("Authorization", "Bearer " + token).header("X-Tenant-Id", tenant)
+                    .header("If-Match", "sha256:" + storedReport.sha256())
+                    .timeout(Duration.ofSeconds(20)).GET().build();
+            var download = HttpClient.newHttpClient().send(exactReport, HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(download.statusCode()).isEqualTo(200);
+            assertThat(download.body()).isEqualTo(s3Bytes(LOCALSTACK, bucket, storedReport));
+            assertThat(sha256(download.body())).isEqualTo(storedReport.sha256());
+            assertThat(JSON.readTree(download.body())).isEqualTo(report);
+
             assertReportArtifact(report.path("source"), sourceId, sourceArtifact);
             assertReportArtifact(report.path("reference"), cleanId, cleanArtifact);
             assertReportArtifact(report.path("restored"), restoredId, restoredArtifact);

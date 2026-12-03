@@ -358,7 +358,19 @@ class MediaDevSimulationIT {
                     + 0.5 * 200 * (2 * Math.abs(passed15Truth[0]) * xErrorBound + xErrorBound * xErrorBound);
             assertThat(passed15Final.get(8).asDouble()).as("stored final total energy within propagated position/velocity envelope")
                     .isCloseTo(expectedEnergy, within(energyErrorBound));
-            for (JsonNode c : passed15Doc.path("verification").path("constraints")) assertThat(c.path("satisfied").asBoolean()).isTrue();
+            Map<String, JsonNode> verifiedConstraints = new LinkedHashMap<>();
+            for (JsonNode constraint : passed15Doc.path("verification").path("constraints")) {
+                assertThat(constraint.path("satisfied").asBoolean()).isTrue();
+                verifiedConstraints.put(constraint.path("id").asString(), constraint);
+            }
+            assertThat(verifiedConstraints).containsOnlyKeys("amplitude", "energy");
+            double sampledAmplitude = Double.NEGATIVE_INFINITY;
+            for (JsonNode row : passed15Doc.path("trace").path("rows")) {
+                sampledAmplitude = Math.max(sampledAmplitude, row.get(1).asDouble());
+            }
+            assertThat(verifiedConstraints.get("amplitude").path("observedSi").asDouble()).isEqualTo(sampledAmplitude);
+            assertThat(verifiedConstraints.get("energy").path("observedSi").asDouble())
+                    .isEqualTo(passed15Final.get(8).asDouble());
 
             // ---------------------------------------------------------------- tenancy, idempotent replay and a changed scenario
             String simId = newton.path("simulationId").asString();
@@ -456,6 +468,22 @@ class MediaDevSimulationIT {
                 assertThat(reopened.path("outcome").asString()).isEqualTo("ABSTAINED");
                 assertThat(reopened.path("result").path("reasons").get(0).path("code").asString()).isEqualTo(entry.getKey());
             }
+            int rowsBeforeConstraintReplay = rows(tenant, principal, "SIMULATION");
+            String violatedRequestId = "abstain-CONSTRAINT_VIOLATED-" + run;
+            String violatedId = abstainedIds.get("CONSTRAINT_VIOLATED");
+            JsonNode violatedReopened = get(port, tenant, token, SIMS + "/" + violatedId, 200);
+            JsonNode violatedReplay = solve(violatedRequestId, constrained, 200);
+            assertThat(violatedReplay.path("simulationId").asString()).isEqualTo(violatedId);
+            assertThat(violatedReplay.path("replayed").asBoolean()).isTrue();
+            assertThat(violatedReplay.path("resultArtifact")).isEqualTo(violatedReopened.path("resultArtifact"));
+            assertThat(violatedReplay.path("result")).isEqualTo(violatedReopened.path("result"));
+            assertThat(violatedReplay.path("result").path("reasons").get(0)).isEqualTo(violated);
+            assertThat(violatedReplay.has("plotArtifact")).isFalse();
+            for (String forbidden : List.of("trace", "observables", "verification", "plot")) {
+                assertThat(violatedReplay.path("result").has(forbidden)).isFalse();
+            }
+            assertThat(rows(tenant, principal, "SIMULATION")).isEqualTo(rowsBeforeConstraintReplay);
+
             JsonNode replayAfterRestart = solve(newtonRequestId, newtonScenario(), 200);
             assertThat(replayAfterRestart.path("simulationId").asString()).isEqualTo(simId);
             assertThat(replayAfterRestart.path("resultArtifact").path("sha256").asString())

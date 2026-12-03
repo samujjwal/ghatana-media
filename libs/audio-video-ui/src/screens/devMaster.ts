@@ -79,8 +79,10 @@ function parseArtifact(value: unknown): RegisteredArtifact | null {
   const artifactVersionId = str(value.artifactVersionId);
   const contentType = str(value.contentType);
   const sha256 = str(value.sha256);
-  if (!artifactId || !artifactVersionId || !contentType || !sha256 || !/^[0-9a-f]{64}$/u.test(sha256)) return null;
-  return { artifactId, artifactVersionId, contentType, sizeBytes: finite(value.sizeBytes), sha256 };
+  const sizeBytes = finite(value.sizeBytes);
+  if (!artifactId || !artifactVersionId || !contentType || !sha256 || !/^[0-9a-f]{64}$/u.test(sha256)
+    || sizeBytes === null || !Number.isSafeInteger(sizeBytes) || sizeBytes < 1) return null;
+  return { artifactId, artifactVersionId, contentType, sizeBytes, sha256 };
 }
 
 export interface StemView {
@@ -154,6 +156,11 @@ export function parseMasterView(response: DevMasterHostResponse, expected?: Mast
   const mix = isRecord(m.mix) ? m.mix : bad();
   const format = isRecord(report.format) ? report.format : bad();
   const frames = number(format.frames);
+  const durationSeconds = number(format.durationSeconds);
+  if (report.schema !== "media.dev.master-report.v1" || report.scope !== "DEV_ONLY"
+    || format.sampleRate !== 48_000 || format.channels !== 2 || format.bitsPerSample !== 16
+    || !Number.isSafeInteger(frames) || frames < 1 || report.resolvedDurationFrames !== frames
+    || durationSeconds !== frames / 48_000) return bad();
   const outputs = isRecord(report.outputs) ? report.outputs : bad();
   const flac = isRecord(outputs.flac) ? outputs.flac : bad();
   const wavArtifact = parseArtifact(body.wav) ?? bad();
@@ -162,7 +169,8 @@ export function parseMasterView(response: DevMasterHostResponse, expected?: Mast
   const masterId = str(body.masterId) ?? bad();
   const matches = (ref: unknown, artifact: RegisteredArtifact): boolean =>
     isRecord(ref) && ref.artifactId === artifact.artifactId
-      && ref.artifactVersionId === artifact.artifactVersionId && ref.sha256 === artifact.sha256;
+      && ref.artifactVersionId === artifact.artifactVersionId && ref.sha256 === artifact.sha256
+      && ref.contentType === artifact.contentType && ref.bytes === artifact.sizeBytes;
   if (reportArtifact.artifactId !== masterId || reportArtifact.contentType !== "application/json"
     || wavArtifact.contentType !== "audio/wav" || flacArtifact.contentType !== "audio/flac"
     || !matches(outputs.wav, wavArtifact) || !matches(flac, flacArtifact)) return bad();
@@ -189,7 +197,7 @@ export function parseMasterView(response: DevMasterHostResponse, expected?: Mast
   }
   return {
     masterId, wav: wavArtifact, flac: flacArtifact,
-    reportArtifact, frames, durationSeconds: number(format.durationSeconds),
+    reportArtifact, frames, durationSeconds,
     target: reportedTarget,
     measurement: {
       integratedLufs: number(m.integratedLufs), truePeakDbtp: number(m.truePeakDbtp), samplePeakDbfs: number(m.samplePeakDbfs),

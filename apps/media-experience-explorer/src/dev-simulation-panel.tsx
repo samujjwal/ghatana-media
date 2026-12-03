@@ -17,6 +17,28 @@ function sameReport(left: unknown, right: unknown): boolean {
     && keys.every((key) => Object.hasOwn(right, key) && sameReport(left[key], right[key]));
 }
 
+export async function readRegisteredSimulationReport(
+  simulation: Pick<DevSimulationPort, "readArtifactContent">, artifact: RegisteredArtifact,
+  reported: Json, operation: "submitted" | "reopened",
+): Promise<Json> {
+  let registered: unknown;
+  try {
+    const verified = await readVerifiedContent(simulation, artifact);
+    registered = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(verified.bytes));
+  } catch (error) {
+    const shown = describeContentFailure(error);
+    if (operation === "submitted") {
+      throw new DevSimulationHostError("OUTCOME_UNKNOWN", 0, `The submitted simulation result could not be verified. ${shown.text}`);
+    }
+    throw new DevSimulationHostError(shown.code, 0, shown.text);
+  }
+  if (!isRecord(registered) || !sameReport(registered, reported)) {
+    throw new DevSimulationHostError(operation === "submitted" ? "OUTCOME_UNKNOWN" : "INVALID_RESPONSE", 0,
+      `The ${operation} report does not match the exact registered result.`);
+  }
+  return registered;
+}
+
 type ModelType = "NEWTON_CONSTANT_FORCE" | "DAMPED_SPRING" | "PROJECTILE";
 const UNIT_GROUPS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["Mass", ["kg", "g"]], ["Length", ["m", "km", "cm", "mm"]], ["Time", ["s", "ms"]], ["Velocity", ["m/s", "km/h", "cm/s"]],
@@ -90,7 +112,29 @@ interface View {
   readonly simulationId: string; readonly outcome: "COMPLETED" | "ABSTAINED"; readonly replayed: boolean; readonly result: Json;
   readonly resultArtifact: Artifact; readonly plot: Artifact | null; readonly video: Artifact | null;
 }
-function parseView(body: unknown, expected: { requestId: string } | { simulationId: string }): View {
+function hasExactConstraintViolations(result: Json, reasons: readonly Json[]): boolean {
+  const violatedPaths = new Set<string>();
+  for (const reason of reasons) {
+    if (reason.code !== "CONSTRAINT_VIOLATED") continue;
+    const index = typeof reason.path === "string" ? /^\$\.constraints\[(0|[1-9][0-9]{0,1})\]$/u.exec(reason.path) : null;
+    if (!index || violatedPaths.has(index[0])) return false;
+    const scenario = isRecord(result.scenario) ? result.scenario : {};
+    const declared = Array.isArray(scenario.constraints) ? scenario.constraints[Number(index[1])] : null;
+    const evidence = reason.details;
+    if (!isRecord(declared) || !isRecord(evidence) || typeof declared.id !== "string" || !declared.id
+      || evidence.constraintId !== declared.id || evidence.observable !== declared.observable
+      || evidence.aggregate !== declared.aggregate || evidence.op !== declared.op
+      || typeof declared.limitSi !== "number" || !Number.isFinite(declared.limitSi) || evidence.limitSi !== declared.limitSi
+      || typeof evidence.observedSi !== "number" || !Number.isFinite(evidence.observedSi)) return false;
+    const violated = declared.op === "LE" ? evidence.observedSi > declared.limitSi
+      : declared.op === "GE" && evidence.observedSi < declared.limitSi;
+    if (!violated) return false;
+    violatedPaths.add(index[0]);
+  }
+  return true;
+}
+
+export function parseSimulationView(body: unknown, expected: { requestId: string } | { simulationId: string }): View {
   const bad = (): never => { throw new DevSimulationHostError("INVALID_RESPONSE", 0, "The host returned an invalid simulation view."); };
   if (!isRecord(body) || body.scope !== "DEV_ONLY" || !isRecord(body.result) || typeof body.simulationId !== "string") return bad();
   const { result, outcome, simulationId } = body;
@@ -104,6 +148,7 @@ function parseView(body: unknown, expected: { requestId: string } | { simulation
     !Array.isArray(result.reasons) || result.reasons.length === 0
     || !result.reasons.every((reason) => isRecord(reason) && typeof reason.code === "string" && reason.code.length > 0
       && typeof reason.message === "string" && reason.message.length > 0 && typeof reason.path === "string")
+    || !hasExactConstraintViolations(result, result.reasons)
     || ["trace", "observables", "verification", "impact", "plot"].some((field) => Object.hasOwn(result, field))
     || Object.hasOwn(body, "plotArtifact") || Object.hasOwn(body, "videoArtifact")
   )) return bad();
@@ -370,7 +415,9 @@ export function DevSimulationPanel({ simulation }: { simulation: DevSimulationPo
     try {
       const requestId = request.current.id;
       const response = await simulation.run({ requestId, scenario: built.scenario });
-      show(parseView(response.body, { requestId }));
+      const submitted = parseSimulationView(response.body, { requestId });
+      const registered = await readRegisteredSimulationReport(simulation, submitted.resultArtifact, submitted.result, "submitted");
+      show({ ...submitted, result: registered });
     } catch (error) { fail(error); } finally { setBusy(false); }
   };
 
@@ -381,18 +428,8 @@ export function DevSimulationPanel({ simulation }: { simulation: DevSimulationPo
     const simulationId = reopenId.trim();
     setView(null);
     try {
-      const opened = parseView((await simulation.reopen(simulationId)).body, { simulationId });
-      let registered: unknown;
-      try {
-        const verified = await readVerifiedContent(simulation, opened.resultArtifact);
-        registered = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(verified.bytes));
-      } catch (error) {
-        const shown = describeContentFailure(error);
-        throw new DevSimulationHostError(shown.code, 0, shown.text);
-      }
-      if (!isRecord(registered) || !sameReport(registered, opened.result)) {
-        throw new DevSimulationHostError("INVALID_RESPONSE", 0, "The reopened report does not match the exact registered result.");
-      }
+      const opened = parseSimulationView((await simulation.reopen(simulationId)).body, { simulationId });
+      const registered = await readRegisteredSimulationReport(simulation, opened.resultArtifact, opened.result, "reopened");
       show({ ...opened, result: registered });
     } catch (error) { fail(error); } finally { setBusy(false); }
   };

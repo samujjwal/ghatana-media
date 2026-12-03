@@ -164,6 +164,29 @@ describe("JobRecoveryScreen canonical read", () => {
     expect(retry).toHaveProperty("disabled", false);
   });
 
+  it("refuses a newer terminal readback for the same job ID with a different request fingerprint", async () => {
+    const canonicalJobReadClient = { getJob: vi.fn()
+      .mockResolvedValueOnce(canonicalJob({ status: "OUTCOME_UNKNOWN", version: 9 }))
+      .mockResolvedValueOnce(canonicalJob({ status: "FAILED", version: 10, requestFingerprint: `sha256:${"b".repeat(64)}` }))
+      .mockResolvedValueOnce(canonicalJob({ status: "FAILED", version: 10 })) };
+    render(React.createElement(JobRecoveryScreen, {
+      ...baseProps, canonicalJobReadClient,
+      actions: [{ id: "media.action.retry-job", label: "Retry job", enabled: true, subjectRefs: ["job:job-canonical-17"] }],
+    }));
+    const refresh = screen.getByRole("button", { name: "Refresh canonical status" });
+    const retry = screen.getByRole("button", { name: "Retry job" });
+    fireEvent.click(refresh);
+    await screen.findByText(/Canonical job reports OUTCOME_UNKNOWN/u);
+    fireEvent.click(refresh);
+    await screen.findByText(/Canonical job status is unknown/u);
+    expect(screen.queryByText(/Terminal status observed/u)).toBeNull();
+    expect(retry).toHaveProperty("disabled", true);
+
+    fireEvent.click(refresh);
+    await screen.findByText("Terminal status observed: FAILED (version 10).");
+    expect(retry).toHaveProperty("disabled", false);
+  });
+
   it("distinguishes denied, unknown, and server-reported unknown outcomes", async () => {
     const deniedClient: CanonicalJobReadClient = {
       getJob: vi.fn(async () => { throw Object.assign(new Error("forbidden"), { statusCode: 403 }); }),

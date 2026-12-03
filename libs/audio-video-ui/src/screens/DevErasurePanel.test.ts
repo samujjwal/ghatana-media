@@ -66,7 +66,7 @@ describe("DevErasurePanel", () => {
     const original = planBody();
     const duplicated = { ...original, artifacts: [...original.artifacts.slice(0, 3), node("cap", "RENDER", 4, ["tr"])] };
     const p = port({ plan: vi.fn(() => Promise.resolve({ status: 200, body: duplicated })) });
-    render(React.createElement(DevErasurePanel, { erasure: p }));
+    render(React.createElement(DevErasurePanel, { erasure: p as never }));
     fireEvent.change(screen.getByLabelText("Root artifact ID"), { target: { value: "root" } });
     fireEvent.click(screen.getByRole("button", { name: "Review tree" }));
 

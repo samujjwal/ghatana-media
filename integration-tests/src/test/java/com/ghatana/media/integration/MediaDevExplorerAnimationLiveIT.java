@@ -151,22 +151,29 @@ class MediaDevExplorerAnimationLiveIT {
             StoredArtifact stored = storedArtifact(POSTGRES, tenant, principal, videoId);
             assertThat(reopened.path("video").path("artifactVersionId").asString()).isEqualTo(videoVersion);
             assertThat(stored.versionId()).isEqualTo(videoVersion);
-            HttpRequest read = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
-                            + "/dev/v1/artifacts/" + videoId + "/content?versionId=" + videoVersion))
-                    .header("Authorization", "Bearer " + token)
-                    .header("X-Tenant-Id", tenant)
-                    .header("If-Match", "sha256:" + stored.sha256())
-                    .timeout(Duration.ofSeconds(20))
-                    .GET().build();
-            HttpResponse<byte[]> downloaded = HttpClient.newHttpClient().send(read, HttpResponse.BodyHandlers.ofByteArray());
-            assertThat(downloaded.statusCode()).isEqualTo(200);
-            byte[] mp4 = downloaded.body();
+            byte[] mp4 = downloadExact(port, tenant, token, videoId, stored);
             assertThat(mp4).isEqualTo(s3Bytes(LOCALSTACK, bucket, stored));
             assertThat(sha256(mp4)).isEqualTo(event.path("videoSha256").asString());
             JsonNode videoProbe = probe(mp4, "mp4");
             assertThat(stream(videoProbe, "video").path("codec_name").asString()).isEqualTo("h264");
             assertThat(stream(videoProbe, "video").path("avg_frame_rate").asString()).isEqualTo("24/1");
             assertThat(stream(videoProbe, "video").path("width").asInt()).isEqualTo(320);
+            JsonNode verification = reopened.path("manifest").path("verification");
+            JsonNode encoded = stream(videoProbe, "video");
+            int frameCount = reopened.path("manifest").path("profile").path("frameCount").asInt();
+            assertThat(frameCount).isPositive();
+            assertThat(Integer.parseInt(encoded.path("nb_frames").asString())).isEqualTo(frameCount);
+            assertThat(encoded.path("time_base").asString()).isEqualTo(verification.path("timeBase").asString());
+            assertThat(encoded.path("duration_ts").asLong())
+                    .isEqualTo(frameCount * verification.path("ticksPerFrame").asLong());
+
+            String manifestId = reopened.path("renderId").asString();
+            StoredArtifact storedManifest = storedArtifact(POSTGRES, tenant, principal, manifestId);
+            assertThat(reopened.path("manifestArtifact").path("artifactVersionId").asString())
+                    .isEqualTo(storedManifest.versionId());
+            byte[] manifestBytes = downloadExact(port, tenant, token, manifestId, storedManifest);
+            assertThat(manifestBytes).isEqualTo(s3Bytes(LOCALSTACK, bucket, storedManifest));
+            assertThat(JSON.readTree(manifestBytes)).isEqualTo(reopened.path("manifest"));
             passed = true;
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
@@ -177,6 +184,20 @@ class MediaDevExplorerAnimationLiveIT {
             else System.err.println("Explorer animation live failure log retained at " + log);
             deleteTree(services);
         }
+    }
+
+    private static byte[] downloadExact(int port, String tenant, String token, String id, StoredArtifact artifact)
+            throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/dev/v1/artifacts/" + id + "/content?versionId=" + artifact.versionId()))
+                .header("Authorization", "Bearer " + token)
+                .header("X-Tenant-Id", tenant)
+                .header("If-Match", "sha256:" + artifact.sha256())
+                .timeout(Duration.ofSeconds(20)).GET().build();
+        HttpResponse<byte[]> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(sha256(response.body())).isEqualTo(artifact.sha256());
+        return response.body();
     }
 
     private static int countArtifacts(String tenant, String principal, String contentType) throws Exception {

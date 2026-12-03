@@ -123,6 +123,29 @@ describe('DEV_ONLY J-24 job submission batch', () => {
     ]);
   });
 
+  it('stops when a later request is reported against a job already bound to an earlier request', async () => {
+    const items = parsed(validItem('first', 'request-1'), validItem('second', 'request-2'), validItem('third', 'request-3'));
+    const dispatched: string[] = [];
+    const report = await runBatch(items, {
+      ...runOptions,
+      dispatch: async item => {
+        dispatched.push(item.options['request-id']);
+        const result = jobResult(item);
+        return outcome({ ...result, job: { ...result.job, jobId: 'one-reused-job' } });
+      },
+    });
+
+    expect(dispatched).toEqual(['request-1', 'request-2']);
+    expect(report.exitCode).toBe(10);
+    expect(report.document.items).toMatchObject([
+      { status: 'SUCCESS', jobId: 'one-reused-job' },
+      { status: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN', resume: { requestId: 'request-2' } },
+      { status: 'NOT_RUN' },
+    ]);
+    expect(report.document.items[1]).not.toHaveProperty('jobId');
+    expect(report.document.items[1]).not.toHaveProperty('result');
+  });
+
   it('reports terminal FAILED and CANCELLED as typed non-success and stops later items', async () => {
     for (const [status, exitCode, finality] of [
       ['FAILED', 7, 'FAILED'],

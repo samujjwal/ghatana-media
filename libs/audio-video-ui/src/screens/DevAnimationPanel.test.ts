@@ -26,9 +26,9 @@ const artifact = (id: string, c: string, type: string) => ({ artifactId: id, art
 const renderBody = (replayed = false, frames = 3) => ({
   schema: "media.dev.animation-render.v1", scope: "DEV_ONLY", renderId: "manifest-1", replayed, note: "DEV_ONLY",
   video: artifact("video-1", "b", "video/mp4"), manifestArtifact: artifact("manifest-1", "c", "application/json"),
-  manifest: { video: artifact("video-1", "b", "video/mp4"), profile: { width: 320, height: 180, fpsNumerator: 24, fpsDenominator: 1, frameCount: frames }, frameSetSha256: hex("d"),
+  manifest: { schema: "media.dev.animation-manifest.v1", scope: "DEV_ONLY", video: artifact("video-1", "b", "video/mp4"), profile: { width: 320, height: 180, fpsNumerator: 24, fpsDenominator: 1, frameCount: frames }, frameSetSha256: hex("d"),
     encoder: { crf: 14, tool: "ffmpeg 7.0.2" }, assets: [],
-    verification: { codec: "h264", pixelFormat: "yuv420p", averageFrameRate: "24/1", timeBase: "1/12816", ptsExact: true },
+    verification: { codec: "h264", pixelFormat: "yuv420p", averageFrameRate: "24/1", timeBase: "1/12816", ticksPerFrame: 534, ptsExact: true, width: 320, height: 180, frameCount: frames },
     frames: Array.from({ length: frames }, (_, index) => ({ index, ptsNumerator: String(index), ptsDenominator: "24", ptsTicks: index * 534,
       pngSha256: hex("e"), pixelSha256: hex("f") })) },
 });
@@ -71,6 +71,18 @@ describe("animation authoring model", () => {
     const broken = { ...exampleSpec(), shapes: [{ ...exampleSpec().shapes[0]!, keyframes: [{ ...exampleSpec().shapes[0]!.keyframes[0]!, opacity: "half" }] }] };
     expect(toRequestSpec(broken).problems).toEqual([{ path: "$.shapes[0].keyframes[0].opacity", message: "Enter a number." }]);
     expect(toRequestSpec({ ...exampleSpec(), frameCount: "4.5" }).problems[0]).toEqual({ path: "$.frameCount", message: "Enter a whole number." });
+  });
+
+  it("refuses playback metadata whose exact decoded frame times contradict the manifest", () => {
+    const response = renderBody();
+    response.manifest.frames[1]!.ptsTicks += 1;
+    expect(() => parseAnimationRenderView({ status: 200, body: response })).toThrow(DevAnimationHostError);
+    response.manifest.frames[1]!.ptsTicks -= 1;
+    response.manifest.frames[1]!.ptsDenominator = "25";
+    expect(() => parseAnimationRenderView({ status: 200, body: response })).toThrow(DevAnimationHostError);
+    response.manifest.frames[1]!.ptsDenominator = "24";
+    response.manifest.verification.ptsExact = false;
+    expect(() => parseAnimationRenderView({ status: 200, body: response })).toThrow(DevAnimationHostError);
   });
 
   it("parses status and render views strictly and types every host failure", () => {

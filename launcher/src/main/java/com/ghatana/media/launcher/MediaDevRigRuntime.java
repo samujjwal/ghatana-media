@@ -235,7 +235,9 @@ final class MediaDevRigRuntime {
         Map<String, Object> document = readManifest(tenantId, principalId, manifest.get());
         if (document == null || !MANIFEST_SCHEMA.equals(document.get("schema"))
                 || !artifactRef(video.get()).equals(document.get("video"))
+                || !artifactRef(video.get()).equals(siblings.get("video"))
                 || !artifactRef(glb.get()).equals(document.get("glb"))
+                || !artifactRef(glb.get()).equals(siblings.get("glb"))
                 || !matchesGlbLineage(document, manifest.get(), video.get(), glb.get())) {
             throw new RigRefusedException(422, "RIG_MANIFEST_INVALID",
                     "the stored manifest does not bind the exact rig outputs and GLB export lineage", Map.of());
@@ -247,7 +249,11 @@ final class MediaDevRigRuntime {
     private static boolean matchesGlbLineage(Map<String, Object> document, MediaArtifact manifest,
                                              MediaArtifact video, MediaArtifact glb) {
         if (!(document.get("glbExport") instanceof Map<?, ?> export) || !export.equals(glb.metadata().get("glb"))
-                || !glb.sha256().equals(glb.metadata().get("resultSha256"))) return false;
+                || !(export.get("bytes") instanceof Number bytes)
+                || !(bytes instanceof Integer || bytes instanceof Long) || bytes.longValue() != glb.sizeBytes()
+                || !"model/gltf-binary".equals(glb.contentType()) || !"video/mp4".equals(video.contentType())
+                || !glb.sha256().equals(glb.metadata().get("resultSha256"))
+                || !video.sha256().equals(video.metadata().get("resultSha256"))) return false;
         for (String key : List.of("requestId", "specSha256", "frameSetSha256")) {
             if (!(document.get(key) instanceof String value) || value.isBlank()
                     || !value.equals(manifest.metadata().get(key)) || !value.equals(video.metadata().get(key))
@@ -260,7 +266,8 @@ final class MediaDevRigRuntime {
         if (!(ref instanceof Map<?, ?> map) || !(map.get("artifactId") instanceof String id)
                 || !(map.get("artifactVersionId") instanceof String version)) return Optional.empty();
         return runtime.artifact(tenantId, principalId, id)
-                .filter(artifact -> artifact.versionId().equals(version) && kind.equals(artifact.metadata().get("kind")));
+                .filter(artifact -> artifact.artifactId().equals(id) && artifact.versionId().equals(version)
+                        && SCHEMA.equals(artifact.metadata().get("rigSchema")) && kind.equals(artifact.metadata().get("kind")));
     }
 
     private Map<String, Object> readManifest(String tenantId, String principalId, MediaArtifact manifest) {
@@ -271,7 +278,12 @@ final class MediaDevRigRuntime {
         try {
             runtime.copyArtifactContent(tenantId, principalId, manifest.artifactId(), manifest.version(), content,
                     MAX_DOCUMENT_BYTES).orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
-            return JSON.readValue(content.toByteArray(), new TypeReference<LinkedHashMap<String, Object>>() { });
+            byte[] bytes = content.toByteArray();
+            if (bytes.length != manifest.sizeBytes()
+                    || !manifest.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))) {
+                throw new IOException("rig manifest content does not match its registered artifact");
+            }
+            return JSON.readValue(bytes, new TypeReference<LinkedHashMap<String, Object>>() { });
         } catch (IOException | RuntimeException unreadable) {
             if (unreadable instanceof MediaDevProjectRenderRuntime.SourceVersionUnavailableException missing) throw missing;
             throw new RigRefusedException(422, "RIG_MANIFEST_INVALID", "the stored manifest is not a readable JSON document",

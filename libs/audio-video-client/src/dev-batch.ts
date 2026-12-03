@@ -430,6 +430,7 @@ export async function runBatch(
   options: BatchRunOptions,
 ): Promise<BatchRunReport> {
   const results: BatchItemResult[] = [];
+  const completedJobIds = new Set<string>();
   let stoppedAt: string | null = null;
   let exitCode = 0;
 
@@ -469,9 +470,10 @@ export async function runBatch(
     const output = parseObject(outcome.stdout.trim());
     const job = jobFromResult(output);
     if (outcome.exitCode === 0 && outcome.stderr.trim() === '' && job !== undefined
-      && validJobIdentity(job, item, options.tenantId, options.principalId)) {
+      && validJobIdentity(job, item, options.tenantId, options.principalId) && !completedJobIds.has(job.jobId)) {
       const status = job.status;
       if (status === 'COMPLETED') {
+        completedJobIds.add(job.jobId);
         results.push({
           id: item.id,
           command: item.command,
@@ -532,9 +534,11 @@ export async function runBatch(
       continue;
     }
 
-    const error = itemError(outcome, item);
+    const reportedError = itemError(outcome, item);
+    const errorJobId = safeJobId(reportedError?.jobId);
+    // Every request in the plan is distinct. A previously completed job cannot bind a later one.
+    const error = errorJobId !== undefined && completedJobIds.has(errorJobId) ? undefined : reportedError;
     const classification = classifyError(outcome, error);
-    const errorJobId = safeJobId(error?.jobId);
     exitCode = classification.exitCode;
     results.push({
       id: item.id,
@@ -543,7 +547,7 @@ export async function runBatch(
       status: classification.status,
       finality: classification.finality,
       exitCode,
-      ...(errorJobId === undefined ? {} : { jobId: errorJobId }),
+      ...(error === undefined || errorJobId === undefined ? {} : { jobId: errorJobId }),
       error: error ?? {
         code: classification.status === 'OUTCOME_UNKNOWN' ? 'OUTCOME_UNKNOWN' : 'ITEM_FAILED',
         message: classification.status === 'OUTCOME_UNKNOWN'

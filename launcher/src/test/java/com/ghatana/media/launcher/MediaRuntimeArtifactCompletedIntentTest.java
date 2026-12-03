@@ -3,6 +3,7 @@ package com.ghatana.media.launcher;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventPublisher;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ArtifactCompletionResult;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import org.junit.jupiter.api.Test;
@@ -18,8 +19,10 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MediaRuntimeArtifactCompletedIntentTest {
 
@@ -30,6 +33,7 @@ class MediaRuntimeArtifactCompletedIntentTest {
         var classifications = new ArrayList<String>();
         var insertedDispositions = new ArrayList<Boolean>();
         var directPublications = new AtomicInteger();
+        var replacementReceipt = new AtomicReference<MediaArtifact>();
         MediaArtifactStore artifactStore = (MediaArtifactStore) Proxy.newProxyInstance(
                 MediaArtifactStore.class.getClassLoader(),
                 new Class<?>[] {MediaArtifactStore.class},
@@ -40,8 +44,9 @@ class MediaRuntimeArtifactCompletedIntentTest {
                         var disposition = backingStore.completeWithDisposition(
                                 (String) arguments[0], (String) arguments[1], (String) arguments[2]);
                         insertedDispositions.add(disposition.completedNow());
-                        return new ArtifactCompletionResult(
-                                disposition.artifact(), disposition.completedNow(), disposition.completedNow());
+                        MediaArtifact replacement = replacementReceipt.get();
+                        return new ArtifactCompletionResult(replacement == null ? disposition.artifact() : replacement,
+                                disposition.completedNow(), disposition.completedNow());
                     }
                     try {
                         return method.invoke(backingStore, arguments);
@@ -78,9 +83,28 @@ class MediaRuntimeArtifactCompletedIntentTest {
             assertThat(classifications).containsExactly("INTERNAL", "INTERNAL");
             assertThat(insertedDispositions).containsExactly(true, false);
             assertThat(directPublications).hasValue(0);
+
+            for (MediaArtifact contradictory : List.of(
+                    withReceiptIdentity(created, "foreign-tenant", created.sizeBytes(), created.sha256()),
+                    withReceiptIdentity(created, created.tenantId(), created.sizeBytes() + 1, created.sha256()),
+                    withReceiptIdentity(created, created.tenantId(), created.sizeBytes(), "0".repeat(64)))) {
+                replacementReceipt.set(contradictory);
+                assertThatThrownBy(() -> runtime.completeUpload(request.tenantId(), request.principalId(), upload.uploadId()))
+                        .isInstanceOf(IllegalStateException.class).hasMessageContaining("does not bind the accepted owner");
+            }
+            replacementReceipt.set(null);
+            assertThat(runtime.completeUpload(request.tenantId(), request.principalId(), upload.uploadId())).isEqualTo(created);
+            assertThat(insertedDispositions.stream().filter(Boolean::booleanValue)).hasSize(1);
+            assertThat(directPublications).hasValue(0);
         } finally {
             runtime.close();
         }
+    }
+
+    private static MediaArtifact withReceiptIdentity(MediaArtifact original, String tenant, long size, String sha) {
+        return new MediaArtifact(tenant, original.principalId(), original.artifactId(), original.versionId(),
+                original.fileName(), original.contentType(), size, sha, original.objectReference(), original.classification(),
+                original.createdAt(), original.expiresAt(), original.metadata());
     }
 
     private static String sha256(byte[] bytes) throws Exception {

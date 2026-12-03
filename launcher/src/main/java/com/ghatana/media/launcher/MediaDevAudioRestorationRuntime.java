@@ -1181,9 +1181,25 @@ public final class MediaDevAudioRestorationRuntime {
             try {
                 runtime.copyArtifactContent(tenantId, principalId, artifact.artifactId(), artifact.version(), content,
                         MAX_COMPARISON_DOCUMENT_BYTES).orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+                byte[] bytes = content.toByteArray();
+                if (bytes.length != artifact.sizeBytes()
+                        || !artifact.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))) {
+                    throw new IllegalStateException("comparison bytes do not match the registered artifact");
+                }
                 @SuppressWarnings("unchecked")
-                Map<String, Object> document = JSON.readValue(content.toByteArray(), Map.class);
-                return Optional.of(new AudioOutput("COMPARISON", artifact, lineageOf(artifact), document, true));
+                Map<String, Object> document = JSON.readValue(bytes, Map.class);
+                Map<String, Object> lineage = lineageOf(artifact);
+                if (!SCHEMA_COMPARISON.equals(document.get("schema"))
+                        || !(document.get("requestId") instanceof String requestId) || requestId.isBlank()
+                        || !requestId.equals(lineage.get("requestId"))
+                        || !(document.get("source") instanceof Map<?, ?> source)
+                        || !source.equals(lineage.get("source"))
+                        || !(document.get("restored") instanceof Map<?, ?> restored)
+                        || !restored.equals(lineage.get("restored"))
+                        || !Objects.equals(document.get("reference"), lineage.get("reference"))) {
+                    throw new IllegalStateException("comparison measurements do not match the registered lineage");
+                }
+                return Optional.of(new AudioOutput("COMPARISON", artifact, lineage, document, true));
             } catch (IOException | RuntimeException unreadable) {
                 if (unreadable instanceof MediaDevProjectRenderRuntime.SourceVersionUnavailableException) return Optional.empty();
                 throw new AudioRegistrationFailedException(unreadable);

@@ -33,6 +33,14 @@ export interface JobRecoveryScreenProps extends Omit<MediaTaskScreenProps, "chil
   readonly canonicalJobReadClient?: CanonicalJobReadClient;
 }
 
+function sameCanonicalRequest(previous: CanonicalProcessingJob, next: CanonicalProcessingJob): boolean {
+  return previous.jobId === next.jobId && previous.requestId === next.requestId
+    && previous.requestFingerprint === next.requestFingerprint
+    && previous.tenantId === next.tenantId && previous.principalId === next.principalId
+    && previous.artifactId === next.artifactId && previous.expectedArtifactVersion === next.expectedArtifactVersion
+    && previous.jobType === next.jobType && previous.createdAt === next.createdAt;
+}
+
 /** Candidate J-20 body. It preserves job identity and reports observed facts; safe actions come from the host. */
 export function JobRecoveryScreen({ job, canonicalJobReadClient, ...flow }: JobRecoveryScreenProps): React.ReactElement {
   const [, refreshDispatchState] = React.useState(0);
@@ -91,6 +99,10 @@ export function JobRecoveryScreen({ job, canonicalJobReadClient, ...flow }: JobR
       if (snapshot.jobId !== job.jobId || ![
         "ACCEPTED", "RUNNING", "OUTCOME_UNKNOWN", "COMPLETED", "FAILED", "CANCELLED",
       ].includes(snapshot.status) || !Number.isSafeInteger(snapshot.version) || snapshot.version < 1) {
+        setReadState({ state: "UNKNOWN" });
+        return;
+      }
+      if (lastObserved && !sameCanonicalRequest(lastObserved, snapshot)) {
         setReadState({ state: "UNKNOWN" });
         return;
       }

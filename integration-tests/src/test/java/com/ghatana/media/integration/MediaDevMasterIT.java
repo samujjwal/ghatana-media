@@ -178,7 +178,14 @@ class MediaDevMasterIT {
             assertThat(audio.path("channels").asInt()).isEqualTo(2);
             assertThat(audio.path("sample_rate").asString()).isEqualTo("48000");
             JsonNode flacProbe = MediaDevVoiceJourneySupport.probe(flac, "flac");
-            assertThat(MediaDevVoiceJourneySupport.stream(flacProbe, "audio").path("codec_name").asString()).isEqualTo("flac");
+            JsonNode losslessAudio = MediaDevVoiceJourneySupport.stream(flacProbe, "audio");
+            assertThat(losslessAudio.path("codec_name").asString()).isEqualTo("flac");
+            assertThat(losslessAudio.path("sample_rate")).isEqualTo(audio.path("sample_rate"));
+            assertThat(losslessAudio.path("channels")).isEqualTo(audio.path("channels"));
+            assertThat(losslessAudio.path("time_base").asString()).isEqualTo("1/48000");
+            assertThat(losslessAudio.path("duration_ts").asLong()).isEqualTo(report.path("format").path("frames").asLong());
+            assertThat(losslessAudio.path("duration_ts")).isEqualTo(audio.path("duration_ts"));
+            assertThat(losslessAudio.path("bits_per_raw_sample").asString()).isEqualTo("16");
 
             // independent loudness and true peak from FFmpeg's own EBU R128 meter
             double[] measured = ebur128(wavFile);
@@ -479,8 +486,15 @@ class MediaDevMasterIT {
             JsonNode publishedAfterRestart = get(port, tenant, token, MASTERS + "/" + master.path("masterId").asString(), 200);
             assertThat(publishedAfterRestart.path("wav")).isEqualTo(master.path("wav"));
             assertThat(publishedAfterRestart.path("flac")).isEqualTo(master.path("flac"));
-            assertPublishedAudio(port, tenant, token, publishedAfterRestart.path("wav"), wav, "audio/wav");
-            String flacPath = assertPublishedAudio(port, tenant, token, publishedAfterRestart.path("flac"), flac, "audio/flac");
+            JsonNode reportArtifact = publishedAfterRestart.path("reportArtifact");
+            assertThat(reportArtifact).isEqualTo(master.path("reportArtifact"));
+            byte[] masterReport = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal,
+                    reportArtifact.path("artifactId").asString()));
+            assertThat(JSON.readTree(masterReport)).isEqualTo(report);
+            assertThat(sha256(masterReport)).isEqualTo(reportArtifact.path("sha256").asString());
+            assertPublishedArtifact(port, tenant, token, reportArtifact, masterReport, "application/json");
+            assertPublishedArtifact(port, tenant, token, publishedAfterRestart.path("wav"), wav, "audio/wav");
+            String flacPath = assertPublishedArtifact(port, tenant, token, publishedAfterRestart.path("flac"), flac, "audio/flac");
             String wavVersion = URLEncoder.encode(master.path("wav").path("artifactVersionId").asString(), StandardCharsets.UTF_8);
             String wrongFlacVersion = flacPath.substring(0, flacPath.indexOf('=') + 1) + wavVersion
                     + flacPath.substring(flacPath.indexOf('&'));
@@ -549,7 +563,7 @@ class MediaDevMasterIT {
 
     // ---------------------------------------------------------------------------------------------- requests
 
-    private static String assertPublishedAudio(int port, String tenant, String token, JsonNode artifact,
+    private static String assertPublishedArtifact(int port, String tenant, String token, JsonNode artifact,
                                                byte[] expected, String contentType) throws Exception {
         String artifactId = URLEncoder.encode(artifact.path("artifactId").asString(), StandardCharsets.UTF_8);
         String versionId = URLEncoder.encode(artifact.path("artifactVersionId").asString(), StandardCharsets.UTF_8);

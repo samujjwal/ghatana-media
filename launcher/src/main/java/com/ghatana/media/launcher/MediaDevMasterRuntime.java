@@ -16,6 +16,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -673,6 +674,23 @@ final class MediaDevMasterRuntime {
 
     // ------------------------------------------------------------------ encode
 
+    static boolean hasExactFlacStreamInfo(byte[] encoded, int expectedFrames) {
+        // Native FLAC starts with a marker followed by a mandatory, 34-byte STREAMINFO block.
+        if (expectedFrames < 1 || encoded.length < 42
+                || encoded[0] != 'f' || encoded[1] != 'L' || encoded[2] != 'a' || encoded[3] != 'C'
+                || (encoded[4] & 0x7f) != 0 || encoded[5] != 0 || encoded[6] != 0 || encoded[7] != 34) {
+            return false;
+        }
+        // STREAMINFO packs 20 rate bits, 3 channel bits, 5 sample-depth bits and 36 total-sample bits.
+        long stream = ByteBuffer.wrap(encoded).getLong(18);
+        long sampleRate = stream >>> 44;
+        long channels = ((stream >>> 41) & 7) + 1;
+        long bitsPerSample = ((stream >>> 36) & 31) + 1;
+        long totalSamplesPerChannel = stream & ((1L << 36) - 1);
+        return sampleRate == MediaDevMasterSpec.RATE && channels == 2 && bitsPerSample == 16
+                && totalSamplesPerChannel == expectedFrames;
+    }
+
     /** Encodes the WAV to FLAC with the real FFmpeg and requires it to decode back to exactly the same samples. */
     private byte[] encodeFlac(byte[] wav, int pcmBytes, String comment) {
         Path dir = privateTempDirectory();
@@ -699,7 +717,12 @@ final class MediaDevMasterRuntime {
                 throw new MasterRefusedException(502, "MASTER_ENCODE_VERIFICATION_FAILED",
                         "the FLAC does not decode to the master samples; nothing was registered", Map.of());
             }
-            return Files.readAllBytes(out);
+            byte[] encoded = Files.readAllBytes(out);
+            if (!hasExactFlacStreamInfo(encoded, pcmBytes / (2 * Short.BYTES))) {
+                throw new MasterRefusedException(502, "MASTER_ENCODE_VERIFICATION_FAILED",
+                        "the FLAC playback format or frame count does not match the master; nothing was registered", Map.of());
+            }
+            return encoded;
         } catch (IOException failure) {
             throw new MasterRefusedException(503, "AUDIO_ENGINE_UNAVAILABLE",
                     "the audio tools could not be run; nothing was registered", Map.of());

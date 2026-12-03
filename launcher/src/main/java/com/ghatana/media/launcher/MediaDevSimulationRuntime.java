@@ -201,7 +201,9 @@ final class MediaDevSimulationRuntime {
                 || !Objects.equals(lineage.get("requestId"), document.get("requestId"))
                 || !Objects.equals(lineage.get("scenarioSha256"), document.get("scenarioSha256"))
                 || !Objects.equals(lineage.get("outcome"), document.get("outcome"))
-                || !hasExactTraceSummary(document)) {
+                || !(document.get("scenario") instanceof Map<?, ?> scenario)
+                || !MediaDevProjectRenderRuntime.sha256Hex(canonicalJson(scenario)).equals(document.get("scenarioSha256"))
+                || !hasExactTraceSummary(document) || !hasConsistentConstraintEvidence(document, scenario)) {
             throw invalidStoredResult();
         }
         Object storedSiblings = lineage.get("siblings");
@@ -228,21 +230,93 @@ final class MediaDevSimulationRuntime {
         return Optional.of(new Run(resultArtifact, document, plot, video, lineage, true));
     }
 
-    private static boolean hasExactTraceSummary(Map<String, Object> document) {
+    static boolean hasExactTraceSummary(Map<String, Object> document) {
         if ("ABSTAINED".equals(document.get("outcome"))) {
             return !document.containsKey("trace") && !document.containsKey("observables");
         }
         if (!"COMPLETED".equals(document.get("outcome")) || !(document.get("trace") instanceof Map<?, ?> trace)
                 || !"SI".equals(trace.get("units")) || !TRACE_COLUMNS.equals(trace.get("columns"))
                 || !(trace.get("rows") instanceof List<?> rows) || rows.isEmpty()
-                || !(rows.getLast() instanceof List<?> last) || last.size() != TRACE_COLUMNS.size()
+                || rows.size() > Scenario.MAX_ACCEPTED_STEPS + 1
+                || !(rows.getLast() instanceof List<?> last)
+                || !(document.get("verification") instanceof Map<?, ?> verification)
+                || !Integer.valueOf(rows.size() - 1).equals(verification.get("acceptedSteps"))
                 || !(document.get("observables") instanceof Map<?, ?> observables)
                 || observables.size() != TRACE_COLUMNS.size()) return false;
+        double previousTime = -1;
+        for (Object value : rows) {
+            if (!(value instanceof List<?> row) || row.size() != TRACE_COLUMNS.size()) return false;
+            for (Object cell : row) {
+                if (!(cell instanceof Number number) || !Double.isFinite(number.doubleValue())) return false;
+            }
+            double time = ((Number) row.getFirst()).doubleValue();
+            if (time <= previousTime || (previousTime < 0 && time != 0)) return false;
+            previousTime = time;
+        }
         for (int index = 0; index < TRACE_COLUMNS.size(); index++) {
             if (!(last.get(index) instanceof Number value) || !Double.isFinite(value.doubleValue())
                     || !value.equals(observables.get(TRACE_COLUMNS.get(index)))) return false;
         }
         return true;
+    }
+
+    static boolean hasConsistentConstraintEvidence(Map<String, Object> document, Map<?, ?> scenario) {
+        if (!(scenario.get("constraints") instanceof List<?> constraints)
+                || constraints.size() > Scenario.MAX_CONSTRAINTS) return false;
+        if ("COMPLETED".equals(document.get("outcome"))) {
+            if (!(document.get("verification") instanceof Map<?, ?> verification)
+                    || !(verification.get("constraints") instanceof List<?> rows)
+                    || rows.size() != constraints.size()) return false;
+            for (int index = 0; index < rows.size(); index++) {
+                if (!(rows.get(index) instanceof Map<?, ?> evidence)
+                        || !Boolean.TRUE.equals(evidence.get("satisfied"))
+                        || !matchesConstraintEvidence(constraints.get(index), evidence, "id", true)) return false;
+            }
+            return true;
+        }
+        if (!(document.get("reasons") instanceof List<?> reasons) || reasons.isEmpty()
+                || document.containsKey("verification")) return false;
+        for (Object row : reasons) {
+            if (!(row instanceof Map<?, ?> reason) || !(reason.get("code") instanceof String code) || code.isBlank()) {
+                return false;
+            }
+            if ("CONSTRAINT_VIOLATED".equals(code) && !matchesConstraintViolation(reason, constraints)) return false;
+        }
+        return true;
+    }
+
+    private static boolean matchesConstraintViolation(Map<?, ?> reason, List<?> constraints) {
+        if (!(reason.get("details") instanceof Map<?, ?> evidence)) return false;
+        for (int index = 0; index < constraints.size(); index++) {
+            if (("$.constraints[" + index + "]").equals(reason.get("path"))) {
+                return matchesConstraintEvidence(constraints.get(index), evidence, "constraintId", false);
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesConstraintEvidence(
+            Object declaration, Map<?, ?> evidence, String evidenceIdKey, boolean expectedSatisfied) {
+        if (!(declaration instanceof Map<?, ?> constraint)
+                || !(constraint.get("id") instanceof String id) || !id.equals(evidence.get(evidenceIdKey))
+                || !(constraint.get("observable") instanceof String observable) || !observable.equals(evidence.get("observable"))
+                || !(constraint.get("aggregate") instanceof String aggregate) || !aggregate.equals(evidence.get("aggregate"))
+                || !(constraint.get("op") instanceof String operation) || !operation.equals(evidence.get("op"))
+                || !(constraint.get("limitSi") instanceof Number declaredLimit)
+                || !(evidence.get("limitSi") instanceof Number bound)
+                || !(evidence.get("observedSi") instanceof Number value)) {
+            return false;
+        }
+        double limit = declaredLimit.doubleValue();
+        double observed = value.doubleValue();
+        if (!Double.isFinite(limit) || Double.compare(limit, bound.doubleValue()) != 0 || !Double.isFinite(observed)) {
+            return false;
+        }
+        return switch (operation) {
+            case "LE" -> (observed <= limit) == expectedSatisfied;
+            case "GE" -> (observed >= limit) == expectedSatisfied;
+            default -> false;
+        };
     }
 
     private static SimulationRefusedException invalidStoredResult() {
@@ -266,7 +340,12 @@ final class MediaDevSimulationRuntime {
         try {
             runtime.copyArtifactContent(tenantId, principalId, result.artifactId(), result.version(), content, MAX_DOCUMENT_BYTES)
                     .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
-            return JSON.readValue(content.toByteArray(), new TypeReference<LinkedHashMap<String, Object>>() { });
+            byte[] bytes = content.toByteArray();
+            if (bytes.length != result.sizeBytes()
+                    || !result.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))) {
+                throw new IOException("simulation result content does not match its registered artifact");
+            }
+            return JSON.readValue(bytes, new TypeReference<LinkedHashMap<String, Object>>() { });
         } catch (IOException | RuntimeException unreadable) {
             if (unreadable instanceof MediaDevProjectRenderRuntime.SourceVersionUnavailableException missing) throw missing;
             throw new SimulationRefusedException(422, "SIMULATION_RESULT_INVALID",

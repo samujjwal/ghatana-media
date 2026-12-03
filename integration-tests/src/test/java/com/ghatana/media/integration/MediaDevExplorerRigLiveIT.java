@@ -151,7 +151,11 @@ class MediaDevExplorerRigLiveIT {
                     .isEqualTo(videosBefore + 1);
             JsonNode reopened = get(port, tenant, token, "/dev/v1/rigs/renders/" + event.path("renderId").asString(), 200);
             assertThat(reopened.path("manifest").path("frameSetSha256").asString()).isEqualTo(event.path("frameSetSha256").asString());
-            byte[] mp4 = s3Bytes(LOCALSTACK, bucket, storedArtifact(POSTGRES, tenant, principal, event.path("videoId").asString()));
+            String videoId = event.path("videoId").asString();
+            StoredArtifact storedVideo = storedArtifact(POSTGRES, tenant, principal, videoId);
+            assertThat(reopened.path("video").path("artifactVersionId").asString()).isEqualTo(storedVideo.versionId());
+            byte[] mp4 = downloadExact(port, tenant, token, videoId, storedVideo, "video/mp4");
+            assertThat(mp4).isEqualTo(s3Bytes(LOCALSTACK, bucket, storedVideo));
             assertThat(sha256(mp4)).isEqualTo(event.path("videoSha256").asString());
             JsonNode videoProbe = probe(mp4, "mp4");
             assertThat(stream(videoProbe, "video").path("codec_name").asString()).isEqualTo("h264");
@@ -163,20 +167,16 @@ class MediaDevExplorerRigLiveIT {
             StoredArtifact storedGlb = storedArtifact(POSTGRES, tenant, principal, glbId);
             assertThat(storedGlb.versionId()).isEqualTo(glbVersion);
             assertThat(reopened.path("glb").path("artifactVersionId").asString()).isEqualTo(glbVersion);
-            HttpRequest exactGlb = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
-                            + "/dev/v1/artifacts/" + glbId + "/content?versionId=" + glbVersion))
-                    .header("Authorization", "Bearer " + token)
-                    .header("X-Tenant-Id", tenant)
-                    .header("If-Match", "sha256:" + storedGlb.sha256())
-                    .timeout(Duration.ofSeconds(20))
-                    .GET().build();
-            HttpResponse<byte[]> downloaded = HttpClient.newHttpClient().send(exactGlb, HttpResponse.BodyHandlers.ofByteArray());
-            assertThat(downloaded.statusCode()).isEqualTo(200);
-            assertThat(downloaded.headers().firstValue("Content-Type")).contains("model/gltf-binary");
-            byte[] glb = downloaded.body();
+            byte[] glb = downloadExact(port, tenant, token, glbId, storedGlb, "model/gltf-binary");
             assertThat(glb).isEqualTo(s3Bytes(LOCALSTACK, bucket, storedGlb));
             assertThat(sha256(glb)).isEqualTo(event.path("glbSha256").asString());
             assertThat(java.nio.ByteBuffer.wrap(glb).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(0)).isEqualTo(0x46546c67);
+            String manifestId = reopened.path("renderId").asString();
+            StoredArtifact storedManifest = storedArtifact(POSTGRES, tenant, principal, manifestId);
+            assertThat(reopened.path("manifestArtifact").path("artifactVersionId").asString()).isEqualTo(storedManifest.versionId());
+            byte[] manifest = downloadExact(port, tenant, token, manifestId, storedManifest, "application/json");
+            assertThat(manifest).isEqualTo(s3Bytes(LOCALSTACK, bucket, storedManifest));
+            assertThat(JSON.readTree(manifest)).isEqualTo(reopened.path("manifest"));
             passed = true;
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
@@ -187,6 +187,21 @@ class MediaDevExplorerRigLiveIT {
             else System.err.println("Explorer rig live failure log retained at " + log);
             deleteTree(services);
         }
+    }
+
+    private static byte[] downloadExact(int port, String tenant, String token, String id,
+                                        StoredArtifact artifact, String mime) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/dev/v1/artifacts/" + id + "/content?versionId=" + artifact.versionId()))
+                .header("Authorization", "Bearer " + token)
+                .header("X-Tenant-Id", tenant)
+                .header("If-Match", "sha256:" + artifact.sha256())
+                .timeout(Duration.ofSeconds(20)).GET().build();
+        HttpResponse<byte[]> downloaded = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(downloaded.statusCode()).isEqualTo(200);
+        assertThat(downloaded.headers().firstValue("Content-Type")).contains(mime);
+        assertThat(sha256(downloaded.body())).isEqualTo(artifact.sha256());
+        return downloaded.body();
     }
 
     private static int countArtifacts(String tenant, String principal, String contentType) throws Exception {

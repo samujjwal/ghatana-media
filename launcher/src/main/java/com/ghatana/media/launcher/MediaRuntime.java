@@ -831,6 +831,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 ? artifactStore.completeWithLifecycleIntent(
                         tenantId, principalId, uploadId, acceptedEventClassification(upload.classification())).artifact()
                 : artifactStore.completeWithDisposition(tenantId, principalId, uploadId).artifact();
+        if (!upload.tenantId().equals(artifact.tenantId()) || !upload.principalId().equals(artifact.principalId())
+                || upload.expectedSizeBytes() != artifact.sizeBytes() || !upload.expectedSha256().equals(artifact.sha256())) {
+            throw new IllegalStateException("Completed upload does not bind the accepted owner, byte length and SHA-256");
+        }
         audit.info("MEDIA_UPLOAD_COMPLETED tenantId={} uploadId={} artifactId={} size={} sha256={} classification={}",
                 tenantId, uploadId, artifact.artifactId(), artifact.sizeBytes(), artifact.sha256(),
                 artifact.classification());
@@ -893,7 +897,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         requirePrincipal(principalId);
         return artifactStore.upload(tenantId, uploadId)
-                .filter(session -> session.principalId().equals(principalId))
+                .filter(session -> session.tenantId().equals(tenantId) && session.uploadId().equals(uploadId)
+                        && session.principalId().equals(principalId))
                 .filter(session -> !RECORDER_OUTPUT_SCHEMA.equals(session.metadata().get("renderSchema")))
                 .filter(session -> !isLiveSessionOutput(session.metadata()));
     }
@@ -4414,7 +4419,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ensureOpen();
         requirePrincipal(principalId);
         return jobStore.find(tenantId, jobId)
-                .filter(value -> value.principalId().equals(principalId));
+                .filter(value -> value.tenantId().equals(tenantId) && value.jobId().equals(jobId)
+                        && value.principalId().equals(principalId));
     }
 
     /**
@@ -4477,10 +4483,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return snapshot;
     }
 
-    /** Projects only from the row in the list snapshot; it does not issue an out-of-snapshot attempt read. */
+    /** Projects only from the row in the list snapshot. */
     public MediaJobView projectJobListView(ProcessingJob job) {
-        return withholdUnvalidatedRenderResult(MediaJobView.of(job, MediaLifecycleProjection.projectJob(
-                job, null, MediaLifecycleProjection.JobFacts.none())));
+        return projectJobView(job);
     }
 
     /**
@@ -4490,9 +4495,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
      * verbatim rather than optimistically re-labeled.
      */
     public MediaJobView projectJobView(ProcessingJob job) {
-        JobAttempt latest = jobStore.latestAttempt(job.tenantId(), job.jobId()).orElse(null);
         return withholdUnvalidatedRenderResult(MediaJobView.of(job, MediaLifecycleProjection.projectJob(
-                job, latest, MediaLifecycleProjection.JobFacts.none())));
+                job, null, MediaLifecycleProjection.JobFacts.none())));
     }
 
     /** Generic job projections cannot disclose recorder output without live current-rights readback. */

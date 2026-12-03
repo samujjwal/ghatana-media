@@ -299,6 +299,19 @@ class MediaDevStructuredCliBatchIT {
             assertThat(wrongVersionRead.stderrJson().path("code").asString()).isEqualTo("NOT_FOUND_IN_CALLER_SCOPE");
             assertThat(forwarder.requestsMatching("GET /dev/v1/artifacts/")).isEqualTo(metadataRequests + 1);
             assertThat(forwarder.requestsMatching("GET /api/v1/artifacts/")).isEqualTo(unversionedRequests);
+            String otherPrincipal = principal + "-other-reader";
+            String otherReadToken = token(tenant, otherPrincipal, List.of("media:artifact:read", "media:project:dev:read"));
+            Cli foreignExactRead = cliCommand(work, cliPort, tenant, otherPrincipal, otherReadToken, "artifact", "get",
+                    "--request-json", JSON.writeValueAsString(Map.of(
+                            "artifactId", resumedFirst.artifactId(), "artifactVersionId", resumedFirst.versionId())));
+            assertThat(foreignExactRead.exit()).isEqualTo(wrongVersionRead.exit());
+            assertThat(foreignExactRead.stdout()).isBlank();
+            assertThat(foreignExactRead.stderrJson().path("commandId")).isEqualTo(wrongVersionRead.stderrJson().path("commandId"));
+            assertThat(foreignExactRead.stderrJson().path("code")).isEqualTo(wrongVersionRead.stderrJson().path("code"));
+            assertThat(foreignExactRead.stderr()).doesNotContain(resumedFirst.artifactId(), resumedFirst.versionId());
+            assertThat(forwarder.requestsMatching("GET /dev/v1/artifacts/")).isEqualTo(metadataRequests + 2);
+            assertThat(forwarder.requestsMatching("GET /api/v1/artifacts/")).isEqualTo(unversionedRequests);
+
             assertTerminalOutputReadback(work, cliPort, tenant, principal, outputReadToken, bucket,
                     rerun.stdoutJson().path("items").get(1), secondRequest, sourceArtifacts.get(30), 30);
             for (String request : List.of(firstRequest, secondRequest, "job-kill-c-" + run)) {

@@ -581,6 +581,13 @@ class MediaDevJobRestartRecoveryIT {
                 assertThat(get(f, owner, entry.getKey())).isEqualTo(entry.getValue());
             }
             assertThat(attemptStates(f, idC)).containsExactly("OUTCOME_UNKNOWN");
+            String peer = token(f.tenant, f.principal + "-peer");
+            for (String hiddenId : List.of(idC, idE)) {
+                HttpResponse<String> hidden = http(f, f.tenant, peer, "GET", "/api/v1/jobs/" + hiddenId, null);
+                assertThat(hidden.statusCode()).isEqualTo(404);
+                assertThat(hidden.body()).doesNotContain(hiddenId, outShaBeforeKill, "outputVersionRefs");
+            }
+            assertThat(jobEventCount(f, idC, "media.job.completed")).isZero();
             consumeAcceptedLifecycleEventAfterRestart(f, idC);
         } finally {
             if (browser != null) browser.destroyForcibly();

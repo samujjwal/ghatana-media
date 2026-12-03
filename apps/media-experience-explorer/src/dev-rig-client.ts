@@ -28,14 +28,18 @@ interface RigArtifactRef {
 const EXACT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const DIGEST_VERSION = /^(?:sha256:)?[0-9a-f]{64}$/iu;
 
-function matchesArtifact(actual: RigArtifactRef | undefined, expected: RigArtifactRef | undefined, contentType: string): boolean {
+function isRegisteredArtifact(actual: RigArtifactRef | undefined, contentType: string): actual is RigArtifactRef {
   return typeof actual?.artifactId === "string" && EXACT_ID.test(actual.artifactId)
     && typeof actual.artifactVersionId === "string" && EXACT_ID.test(actual.artifactVersionId)
     && !DIGEST_VERSION.test(actual.artifactVersionId)
     && typeof actual.sha256 === "string" && /^[a-f0-9]{64}$/u.test(actual.sha256)
     && actual.contentType === contentType
-    && typeof actual.sizeBytes === "number" && Number.isSafeInteger(actual.sizeBytes) && actual.sizeBytes > 0
-    && expected?.artifactId === actual.artifactId && expected.artifactVersionId === actual.artifactVersionId
+    && typeof actual.sizeBytes === "number" && Number.isSafeInteger(actual.sizeBytes) && actual.sizeBytes > 0;
+}
+
+function matchesArtifact(actual: RigArtifactRef | undefined, expected: RigArtifactRef | undefined, contentType: string): boolean {
+  return isRegisteredArtifact(actual, contentType) && expected != null
+    && expected.artifactId === actual.artifactId && expected.artifactVersionId === actual.artifactVersionId
     && expected.sha256 === actual.sha256;
 }
 
@@ -44,18 +48,21 @@ function isBoundResult(body: unknown, exact: { renderId: string } | { requestId:
     schema?: unknown;
     scope?: unknown;
     renderId?: unknown;
-    manifestArtifact?: { artifactId?: unknown };
+    manifestArtifact?: RigArtifactRef;
     video?: RigArtifactRef;
     glb?: RigArtifactRef;
-    manifest?: { schema?: unknown; scope?: unknown; requestId?: unknown; video?: RigArtifactRef; glb?: RigArtifactRef };
+    manifest?: { schema?: unknown; scope?: unknown; requestId?: unknown; video?: RigArtifactRef; glb?: RigArtifactRef;
+      glbExport?: { bytes?: unknown } };
   } | null;
   return result?.schema === "media.dev.rig-render.v1" && result.scope === "DEV_ONLY"
     && typeof result.renderId === "string" && EXACT_ID.test(result.renderId)
-    && result.manifestArtifact?.artifactId === result.renderId
+    && isRegisteredArtifact(result.manifestArtifact, "application/json")
+    && result.manifestArtifact.artifactId === result.renderId
     && result.manifest?.schema === "media.dev.rig-manifest.v1" && result.manifest.scope === "DEV_ONLY"
     && ("renderId" in exact ? result.renderId === exact.renderId : result.manifest.requestId === exact.requestId)
     && matchesArtifact(result.video, result.manifest.video, "video/mp4")
-    && matchesArtifact(result.glb, result.manifest.glb, "model/gltf-binary");
+    && matchesArtifact(result.glb, result.manifest.glb, "model/gltf-binary")
+    && result.manifest.glbExport?.bytes === result.glb?.sizeBytes;
 }
 
 /**

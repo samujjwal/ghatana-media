@@ -27,11 +27,12 @@ const masterBody = (replayed = false, startFrame = 4800): unknown => ({
   schema: "media.dev.master.v1", scope: "DEV_ONLY", masterId: "report-1", replayed,
   wav: artifact("wav-1", "b", "audio/wav"), flac: artifact("flac-1", "c", "audio/flac"), reportArtifact: artifact("report-1", "d", "application/json"),
   report: {
-    format: { frames: 48000, durationSeconds: 1.0 }, target: { integratedLufs: -16, truePeakDbtp: -1 },
+    schema: "media.dev.master-report.v1", scope: "DEV_ONLY", resolvedDurationFrames: 48000,
+    format: { sampleRate: 48000, channels: 2, bitsPerSample: 16, frames: 48000, durationSeconds: 1.0 }, target: { integratedLufs: -16, truePeakDbtp: -1 },
     measurement: { integratedLufs: -16.01, truePeakDbtp: -2.3, samplePeakDbfs: -2.4, clippedSamples: 0, preLimiterGainDb: 7.5,
       limiter: { maxGainReductionDb: 0, limitedFrames: 0 }, mix: { integratedLufs: -23.5 }, targetMet: true },
     rightsDecision: { uploadedStems: 0, originalProceduralStems: 1 },
-    outputs: { wav: artifact("wav-1", "b", "audio/wav"), flac: { ...artifact("flac-1", "c", "audio/flac"), verification: "decoded by FFmpeg and compared sample for sample with the WAV: identical" } },
+    outputs: { wav: { ...artifact("wav-1", "b", "audio/wav"), bytes: 5 }, flac: { ...artifact("flac-1", "c", "audio/flac"), bytes: 5, verification: "decoded by FFmpeg and compared sample for sample with the WAV: identical" } },
     stems: [{ index: 0, artifactId: "stem-1", artifactVersionId: "av1-stem-1", origin: "ORIGINAL_PROCEDURAL_SYNTHESIS", channels: 1, frames: 48000, gainDb: 0, pan: 0, startFrame,
       fadeInFrames: 0, fadeOutFrames: 0 }],
   },
@@ -62,6 +63,23 @@ it("reopens the exact requested master without a new mix and withdraws a mismatc
   await waitFor(() => expect(screen.queryByText("Report artifact and version ID")).toBeNull());
   expect(port.readMaster).toHaveBeenLastCalledWith("report-2");
   expect(port.master).not.toHaveBeenCalled();
+});
+
+it("withholds playback for a reopened master with inconsistent sample clock or sibling byte lengths", async () => {
+  const inconsistent = masterBody(true) as { report: { outputs: { wav: { bytes: number } }; format: { sampleRate: number } } };
+  inconsistent.report.format.sampleRate = 44_100;
+  expect(() => parseMasterView({ status: 200, body: inconsistent })).toThrow("invalid master");
+  inconsistent.report.format.sampleRate = 48_000;
+  inconsistent.report.outputs.wav.bytes += 1;
+
+  const readArtifactContent = vi.fn();
+  const port = fakePort({ readMaster: vi.fn(() => ok(200, inconsistent)), readArtifactContent });
+  await mounted(port);
+  fireEvent.change(screen.getByLabelText("Master report ID"), { target: { value: "report-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Reopen master" }));
+  await screen.findByText(/The host returned an invalid master/u);
+  expect(screen.queryByRole("button", { name: /Load the WAV master/u })).toBeNull();
+  expect(readArtifactContent).not.toHaveBeenCalled();
 });
 
 it("withholds outputs when the report binds a different WAV version", () => {

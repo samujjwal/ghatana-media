@@ -82,6 +82,7 @@ final class MediaDevAnimationRuntime {
     static final String COLOR_MATRIX = "bt709";
     private static final Duration ENCODE_TIMEOUT = Duration.ofMinutes(5);
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(60);
+    private static final java.util.regex.Pattern FRAME_DIGEST = java.util.regex.Pattern.compile("[0-9a-f]{64}");
     private static final ObjectMapper JSON = JsonMapper.builder().build();
     private static final List<String> LINEAGE_KEYS = List.of("animationSchema", "scope", "kind", "requestId", "specSha256",
             "frameSetSha256", "frameCount", "width", "height", "fps", "sources", "parent", "siblings", "encoder",
@@ -258,7 +259,36 @@ final class MediaDevAnimationRuntime {
             if (!(profile.get(key) instanceof Number value)
                     || !value.equals(manifest.get(key)) || !value.equals(video.get(key))) return false;
         }
-        return true;
+        return matchesFrameManifest(document, profile);
+    }
+
+    static boolean matchesFrameManifest(Map<String, Object> document, Map<?, ?> profile) {
+        if (!(document.get("frames") instanceof List<?> frames)
+                || !(profile.get("frameCount") instanceof Integer count)
+                || count < 1 || count > MediaDevAnimationSpec.MAX_FRAMES || frames.size() != count
+                || !(profile.get("fpsNumerator") instanceof Integer numerator)
+                || !(profile.get("fpsDenominator") instanceof Integer denominator)
+                || denominator < 1 || denominator > 10_000 || numerator < denominator
+                || numerator > (long) MediaDevAnimationSpec.MAX_FPS * denominator) {
+            return false;
+        }
+        long ticksPerFrame = timescale(numerator) / numerator * denominator;
+        StringBuilder frameSet = new StringBuilder();
+        for (int index = 0; index < frames.size(); index++) {
+            if (!(frames.get(index) instanceof Map<?, ?> row) || !Integer.valueOf(index).equals(row.get("index"))
+                    || !(row.get("ptsTicks") instanceof Number pts)
+                    || !(pts instanceof Integer || pts instanceof Long) || pts.longValue() != index * ticksPerFrame
+                    || !(row.get("pngSha256") instanceof String png) || !FRAME_DIGEST.matcher(png).matches()
+                    || !(row.get("pixelSha256") instanceof String pixel) || !FRAME_DIGEST.matcher(pixel).matches()) {
+                return false;
+            }
+            appendFrameDigest(frameSet, index, png, pixel);
+        }
+        return MediaDevProjectRenderRuntime.sha256Hex(frameSet.toString()).equals(document.get("frameSetSha256"));
+    }
+
+    private static void appendFrameDigest(StringBuilder frameSet, int index, String png, String pixel) {
+        frameSet.append(index).append(':').append(png).append(':').append(pixel).append('\n');
     }
 
     private Map<String, Object> readManifest(String tenantId, String principalId, MediaArtifact manifest) {
@@ -270,7 +300,12 @@ final class MediaDevAnimationRuntime {
         try {
             runtime.copyArtifactContent(tenantId, principalId, manifest.artifactId(), manifest.version(), content,
                     MAX_DOCUMENT_BYTES).orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
-            return JSON.readValue(content.toByteArray(), new TypeReference<LinkedHashMap<String, Object>>() { });
+            byte[] bytes = content.toByteArray();
+            if (bytes.length != manifest.sizeBytes()
+                    || !manifest.sha256().equals(MediaDevProjectRenderRuntime.sha256Hex(bytes))) {
+                throw new IOException("animation manifest content does not match its registered artifact");
+            }
+            return JSON.readValue(bytes, new TypeReference<LinkedHashMap<String, Object>>() { });
         } catch (IOException | RuntimeException unreadable) {
             if (unreadable instanceof MediaDevProjectRenderRuntime.SourceVersionUnavailableException missing) throw missing;
             throw new AnimationRefusedException(422, "ANIMATION_MANIFEST_INVALID",
@@ -402,7 +437,7 @@ final class MediaDevAnimationRuntime {
                 Files.write(framesDir.resolve(String.format(Locale.ROOT, "f%05d.png", frame.index())), png);
                 String pngSha = MediaDevProjectRenderRuntime.sha256Hex(png);
                 String pixelSha = pixelDigest(png);
-                frameSet.append(frame.index()).append(':').append(pngSha).append(':').append(pixelSha).append('\n');
+                appendFrameDigest(frameSet, frame.index(), pngSha, pixelSha);
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("index", frame.index());
                 entry.put("ptsNumerator", frame.ptsNumerator());

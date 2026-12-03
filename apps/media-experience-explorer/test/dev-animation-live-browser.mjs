@@ -391,11 +391,22 @@ try {
     .map((element) => element.id || element.textContent?.trim()));
   assert.deepEqual(smallTargets, [], "touch targets are at least 40px tall");
 
-  // A valid digest for the stored JSON cannot verify a contradictory frame report.
+  // Reject a broken encoded clock immediately, before offering playback or manifest downloads.
   await page.route(`**${renderPath}`, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     const frames = body.manifest.frames.map((frame, index) => index === 0 ? { ...frame, ptsTicks: frame.ptsTicks + 1 } : frame);
+    await route.fulfill({ response, json: { ...body, manifest: { ...body.manifest, frames } } });
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Reopen render", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "INVALID_RESPONSE" }).waitFor();
+  assert.equal(await result.count(), 0);
+
+  // A valid digest for the stored JSON cannot verify a contradictory inline frame report.
+  await page.route(`**${renderPath}`, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const frames = body.manifest.frames.map((frame, index) => index === 0 ? { ...frame, pngBytes: frame.pngBytes + 1 } : frame);
     await route.fulfill({ response, json: { ...body, manifest: { ...body.manifest, frames } } });
   }, { times: 1 });
   await page.getByRole("button", { name: "Reopen render", exact: true }).click();

@@ -326,11 +326,13 @@ describe("DevAudioRestorationPanel", () => {
       Object.defineProperty(audio, "currentTime", { value: 1.25, writable: true, configurable: true });
       Object.defineProperty(audio, "paused", { value: false, configurable: true });
       Object.defineProperty(audio, "duration", { value: 9, configurable: true });
+      Object.defineProperty(audio, "readyState", { value: HTMLMediaElement.HAVE_METADATA });
       const play = vi.fn(() => Promise.resolve());
       (audio as unknown as { play: () => Promise<void> }).play = play;
       fireEvent.click(screen.getByRole("button", { name: /Switch to restored/u }));
       expect(audio.getAttribute("src")).toBe("blob:fake-2");
       expect(audio.getAttribute("aria-label")).toContain("Restored (B)");
+      Object.defineProperty(audio, "currentSrc", { value: "blob:fake-2" });
       fireEvent.loadedMetadata(audio);
       expect(audio.currentTime).toBe(1.25);
       expect(play).toHaveBeenCalledTimes(1);
@@ -353,6 +355,7 @@ describe("DevAudioRestorationPanel", () => {
       Object.defineProperty(audio, "currentTime", { value: 1.25, writable: true, configurable: true });
       Object.defineProperty(audio, "paused", { value: false, configurable: true });
       Object.defineProperty(audio, "duration", { value: 9, configurable: true });
+      Object.defineProperty(audio, "readyState", { value: HTMLMediaElement.HAVE_METADATA });
       const play = vi.fn(async () => undefined);
       audio.play = play;
 
@@ -363,6 +366,12 @@ describe("DevAudioRestorationPanel", () => {
       Object.defineProperty(audio, "paused", { value: true, configurable: true });
       fireEvent.click(screen.getByLabelText("Source (A)"));
       expect(audio.getAttribute("src")).toBe("blob:fake-1");
+      // A delayed metadata notification still backed by B must not consume the preserved seek.
+      Object.defineProperty(audio, "currentSrc", { value: "blob:fake-2", configurable: true });
+      fireEvent.loadedMetadata(audio);
+      expect(audio.currentTime).toBe(0);
+      expect(play).not.toHaveBeenCalled();
+      Object.defineProperty(audio, "currentSrc", { value: "blob:fake-1" });
       fireEvent.loadedMetadata(audio);
 
       expect(audio.currentTime).toBe(1.25);
