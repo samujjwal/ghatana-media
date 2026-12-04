@@ -117,7 +117,9 @@ records:
       retry: Re-observation is a new scoped QUERY; command replay is not applicable
     negativeCases:
       - missing or mismatched trusted tenant, principal, workspace or project-read authority
-      - Shared membership is not current, does not grant the exact list-projects scope, changes membershipRevision, or is not re-resolved before a page
+      - Shared membership is missing, denied, expired, or lacks the exact list-projects scope, or is not re-resolved before a page
+      - a pageToken continuation's freshly resolved membershipRevision differs from the revision bound to that token
+      - a first-page observation is not bound to the freshly resolved current membershipRevision
       - project row is released without a separate current inspect-project READ decision for MEDIA_PROJECT and its exact current head
       - unknown, unavailable, stale, or mismatched per-row project-read decision returns any page rows or continuation token
       - caller body attempts to supply or override trusted context

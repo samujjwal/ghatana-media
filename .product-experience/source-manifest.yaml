@@ -57,11 +57,11 @@ externalOwnerObservations:
         sha256: 6e3c97321d1b241c6bccbb31120e64956263d6683d107792eeb8214bad49cfdf
   - repositoryId: gharbatai
     available: true
-    revision: 99852df945e4854b465318459447a4359b052c1a
+    revision: c0cb4f17184f5c66f0841db1c940b6c9c83cba76
     workingTree: MODIFIED
     files:
       - path: "pnpm-lock.yaml"
-        sha256: 90bf0dc2a9ae604bd1b749b597acc0ce595973821592973b7cbf8f1cfa8ff573
+        sha256: 552975d9fc6716bf145cd19ab8707f10c915f14dbe1fda38c45a33ab555ffd96
       - path: "products/org/apps/api/src/modules/document-extraction/document-intelligence.config.ts"
         sha256: 64c826272180f46048638fc0c8a3d2bf4307e781d772cff596b565246e55b65b
   - repositoryId: ghatana-tools
@@ -108,7 +108,7 @@ externalOwnerObservations:
         sha256: d64fbe50981b427d031c4122960c5b2d897386757dd37cf609d1422a9c4d7ee8
   - repositoryId: ghatana-shared
     available: true
-    revision: e776ef68a13eb7c4b76b85ba217d6f45fc2918d0
+    revision: d2af6dc4f3eb8c62a44d5c3362df6ef2575b186d
     workingTree: MODIFIED
     files:
       - path: "platform/typescript/tokens/package.json"
@@ -2432,7 +2432,7 @@ productArtifactIndex:
     explorerProjection: SPECIFICATION_SOURCE_RECORD
     semanticFingerprint:
       status: PENDING_OWNER_APPROVED_TOOLS_GENERATION
-      contentSha256: 26ea89ec36f6cad1425e695f6ad1497c0bddcab28aec5ea9345c5c9f641572ac
+      contentSha256: d43e91bb66accd65a27a1a5bdc620963468d583b8c63697dea44b1a6b4f524ed
       contentFingerprintSemantics: "Exact file bytes for provenance only; not semantic currentness or acceptance."
     legacyPlanTaskRefs: []
   - artifactId: ART-MEDIA-AFA090EA88CC
@@ -6986,7 +6986,7 @@ productArtifactIndex:
     explorerProjection: SPECIFICATION_SOURCE_RECORD
     semanticFingerprint:
       status: PENDING_OWNER_APPROVED_TOOLS_GENERATION
-      contentSha256: eab791f9a815cb995614c504e17931b1295aedbd02f14586e98b5996cf73d77f
+      contentSha256: b5f2fd437c978c1cefcffa6cc00648d5cd5d5226290ebbe6cb82425ed6c46a12
       contentFingerprintSemantics: "Exact file bytes for provenance only; not semantic currentness or acceptance."
     legacyPlanTaskRefs: []
   - artifactId: ART-P3-MANAGE-REUSABLE-RULES-PROPOSAL-JOURNEY

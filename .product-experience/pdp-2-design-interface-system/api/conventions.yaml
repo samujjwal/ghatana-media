@@ -87,7 +87,7 @@ ownerDefinedProjectListHttpBinding:
     workspace: Resolve only from the latest exact user-selected preference persisted after a correlated Shared continuation returns fresh current ALLOWED; key by verified tenantId and principalId. This preference is non-authoritative. The request workspaceId must match; never derive it from a Shared response, and re-resolve current membership on every page.
     sharedMembership:
       requiredScope: media.operation-slice.list-projects.v1
-      check: Require current Shared ALLOW and exact granted scope before each page read and before releasing rows; re-resolve every page and bind the same membershipRevision into continuation tokens.
+      check: Require current Shared ALLOW and exact granted scope before each page read and before releasing rows. Bind the freshly resolved membershipRevision on a first-page request; on a pageToken continuation, require the freshly resolved revision to equal the revision bound to that token or return no rows and no nextPageToken.
       unknownOrUnavailable: Return the P1 UNKNOWN_OBSERVATION shape without records or nextPageToken.
     projectReadPolicy: Separately evaluate current Media inspect-project policy for each candidate row before including it; Shared membership alone does not authorize project disclosure.
   queryAndPagination:
@@ -120,7 +120,9 @@ ownerDefinedProjectListHttpBinding:
     - caller-principal-or-role-claim-used-as-authority
     - request-workspace-does-not-match-host-retained-continuation-workspace
     - workspace-derived-from-Shared-response
-    - missing-denied-expired-wrong-scope-or-revision-changed-Shared-membership
+    - missing-denied-expired-or-wrong-scope-Shared-membership
+    - pageToken-continuation-membershipRevision-differs-from-token-bound-revision
+    - first-page-not-bound-to-freshly-resolved-current-membershipRevision
     - Shared-membership-not-reresolved-before-every-page
     - inspect-project-policy-denies-or-is-unknown-before-row-release
     - changed-trust-tuple-query-or-snapshot-with-old-pageToken
@@ -131,7 +133,7 @@ ownerDefinedProjectListHttpBinding:
   runtimeAdmission: NOT_ADMITTED
   independentPdp1Review: OPEN
   acceptanceEffect: none
-  scopeStatus: OWNER_DEFINED_PDP2_INTERFACE_DEFINITION_ONLY; transport implementation, SDK implementation, runtime admission, and independent acceptance remain open.
+  scopeStatus: OWNER_DEFINED_PDP2_INTERFACE_DEFINITION_ONLY; local DEV_ONLY HTTP route and membership/project-policy adapters are implemented with focused tests recorded; the SDK projection remains NOT_IMPLEMENTED; runtime admission remains NOT_ADMITTED and independent PDP review/acceptance remain open.
 ownerDefinedWorkspaceContextHttpBinding:
   id: media.api.http.workspace-context-selection.v1
   authority: Media technical-owner transport definition for the existing J-01 external Shared identity handoff; it persists only a non-authoritative selection preference and introduces no Media domain operation or domain mutation.
@@ -193,7 +195,7 @@ ownerDefinedWorkspaceContextHttpBinding:
     - list-request-uses-preference-as-membership-or-authorization
   runtimeAdmission: NOT_ADMITTED
   acceptanceEffect: none
-  scopeStatus: OWNER_DEFINED_PDP2_HOST_ADAPTER_DEFINITION_ONLY; transport implementation, persistence adapter, runtime admission, and independent acceptance remain open.
+  scopeStatus: OWNER_DEFINED_PDP2_HOST_ADAPTER_DEFINITION_ONLY; local DEV_ONLY HTTP route and PostgreSQL preference adapter are implemented with focused tests recorded; runtime admission remains NOT_ADMITTED; current Shared contract/allowlisting receipt, provisioned membership, and independent PDP review/acceptance remain open.
 ownerDefinedExecutionBoundary:
   id: media.api.product-execution-and-tools-development-boundary.v1
   sourceRefs: [.product-experience/pdp-0-product-truth/reuse-decisions.yaml#mediaArchitectureRules/genericMechanicsBoundary]
