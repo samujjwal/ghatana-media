@@ -15,6 +15,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.internal.MediaCaptureFinalReceiptReader;
+import com.ghatana.media.runtime.internal.MediaRecorderFileNarrationApprovalReader;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -37,21 +38,48 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
     private final MediaCaptionRuntime captions;
     private final Supplier<String> rendererVersion;
     private final MediaCaptureFinalReceiptReader captureReader;
+    private final MediaRecorderFileNarrationAuthority.CurrentPerformanceApproval fileNarrationApprovalReadback;
+    private final MediaRecorderFileNarrationApprovalReader fileNarrationApprovalReader;
     private final AtomicBoolean closed = new AtomicBoolean();
+
+    private static final MediaRecorderFileNarrationAuthority.CurrentPerformanceApproval NO_FILE_NARRATION_APPROVAL =
+            (reader, projectId, revisionId, timelineVersion, purposeRef, clip, script, audio, observedAt) -> false;
 
     MediaRuntimeRecorderSourceOwnerProvider(MediaRuntime runtime, MediaDevProjectTimelineRuntime projects,
             MediaCaptionRuntime captions, Supplier<String> rendererVersion) {
-        this(runtime, projects, captions, rendererVersion, loadCaptureReader());
+        this(runtime, projects, captions, rendererVersion, loadCaptureReader(), null,
+                loadFileNarrationApprovalReader());
     }
 
     MediaRuntimeRecorderSourceOwnerProvider(MediaRuntime runtime, MediaDevProjectTimelineRuntime projects,
             MediaCaptionRuntime captions, Supplier<String> rendererVersion,
             MediaCaptureFinalReceiptReader captureReader) {
+        this(runtime, projects, captions, rendererVersion, captureReader, null,
+                loadFileNarrationApprovalReader());
+    }
+
+    MediaRuntimeRecorderSourceOwnerProvider(MediaRuntime runtime, MediaDevProjectTimelineRuntime projects,
+            MediaCaptionRuntime captions, Supplier<String> rendererVersion,
+            MediaCaptureFinalReceiptReader captureReader,
+            MediaRecorderFileNarrationAuthority.CurrentPerformanceApproval fileNarrationApprovalReadback) {
+        this(runtime, projects, captions, rendererVersion, captureReader, fileNarrationApprovalReadback, null);
+    }
+
+    private MediaRuntimeRecorderSourceOwnerProvider(MediaRuntime runtime, MediaDevProjectTimelineRuntime projects,
+            MediaCaptionRuntime captions, Supplier<String> rendererVersion,
+            MediaCaptureFinalReceiptReader captureReader,
+            MediaRecorderFileNarrationAuthority.CurrentPerformanceApproval fileNarrationApprovalReadback,
+            MediaRecorderFileNarrationApprovalReader fileNarrationApprovalReader) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.projects = Objects.requireNonNull(projects, "projects");
         this.captions = captions;
         this.rendererVersion = Objects.requireNonNull(rendererVersion, "rendererVersion");
         this.captureReader = captureReader;
+        this.fileNarrationApprovalReader = fileNarrationApprovalReader;
+        this.fileNarrationApprovalReadback = fileNarrationApprovalReadback != null
+                ? fileNarrationApprovalReadback
+                : fileNarrationApprovalReader == null ? NO_FILE_NARRATION_APPROVAL
+                        : fileNarrationApprovalReader::permits;
     }
 
     @Override
@@ -210,9 +238,54 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
     private boolean permitsFileNarration(AuthenticatedPrincipal reader, String projectId, String revisionId,
             String timelineVersion, String purposeRef, Clip clip, MediaArtifact script, MediaArtifact audio,
             Instant observedAt) {
-        // Timeline selectors alone do not prove a current performance approval or voice-rights record.
-        return false;
+        if (!ready() || reader == null || blank(projectId) || blank(revisionId) || blank(timelineVersion)
+                || blank(purposeRef) || clip == null || script == null || audio == null || observedAt == null) {
+            return false;
+        }
+        var selection = clip.fileNarrationSource();
+        if (selection == null || !purposeRef.equals(selection.purposeRef())
+                || blank(selection.performanceApprovalRef()) || blank(selection.voiceRightsRef())) return false;
+
+        try {
+            var expectedAudio = new MediaArtifactVersionReference(
+                    clip.source().artifactId(), clip.source().artifactVersionId());
+            var exactAudio = MediaArtifactVersionReference.from(audio);
+            var exactScript = MediaArtifactVersionReference.from(script);
+            if (!reader.tenantId().equals(script.tenantId()) || !reader.principalId().equals(script.principalId())
+                    || !reader.tenantId().equals(audio.tenantId()) || !reader.principalId().equals(audio.principalId())
+                    || !selection.approvedScript().equals(exactScript) || !expectedAudio.equals(exactAudio)
+                    || !"audio/wav".equals(audio.contentType())
+                    || !selection.contentSha256().equals(audio.sha256())
+                    || !script.expiresAt().isAfter(observedAt) || !audio.expiresAt().isAfter(observedAt)) {
+                return false;
+            }
+
+            Project project = projects.project(reader.tenantId(), reader.principalId(), projectId);
+            Revision revision = projects.revision(reader.tenantId(), reader.principalId(), projectId, revisionId);
+            List<TimelineSnapshot> matchingTimelines = revision.timelines().stream()
+                    .filter(timeline -> timeline.semanticVersionId().equals(timelineVersion))
+                    .toList();
+            if (!project.tenantId().equals(reader.tenantId())
+                    || !project.projectId().equals(projectId)
+                    || !project.ownerPrincipalId().equals(reader.principalId())
+                    || !revision.tenantId().equals(reader.tenantId())
+                    || !revision.projectId().equals(projectId) || !revision.revisionId().equals(revisionId)
+                    || matchingTimelines.size() != 1 || !matchingTimelines.getFirst().graph().clips().contains(clip)
+                    || !sourceAllowed(reader, exactScript, purposeRef)
+                    || !sourceAllowed(reader, exactAudio, purposeRef)) {
+                return false;
+            }
+
+            // The injected owner readback must confirm the exact current performance/voice-rights tuple.
+            if (fileNarrationApprovalReader != null && !fileNarrationApprovalReader.ready()) return false;
+            return fileNarrationApprovalReadback.permits(reader, projectId, revisionId, timelineVersion,
+                    purposeRef, clip, script, audio, observedAt);
+        } catch (RuntimeException unavailableOrDenied) {
+            return false;
+        }
     }
+
+    private static boolean blank(String value) { return value == null || value.isBlank(); }
 
     private boolean permitsRegisteredCaption(AuthenticatedPrincipal reader,
             MediaDevRecorderSourceOwnerProvider.CaptionSourceUse use, MediaArtifact exactCaption) {
@@ -355,6 +428,30 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
         }
     }
 
+    private static MediaRecorderFileNarrationApprovalReader loadFileNarrationApprovalReader() {
+        List<MediaRecorderFileNarrationApprovalReader> readers = new ArrayList<>();
+        try {
+            for (var candidate : ServiceLoader.load(MediaRecorderFileNarrationApprovalReader.class)) {
+                readers.add(candidate);
+                if (readers.size() > 1) break;
+            }
+            if (readers.size() != 1 || !readers.getFirst().ready()) {
+                closeAllNarrationReaders(readers);
+                return null;
+            }
+            return readers.getFirst();
+        } catch (RuntimeException | ServiceConfigurationError unavailable) {
+            closeAllNarrationReaders(readers);
+            return null;
+        }
+    }
+
+    private static void closeAllNarrationReaders(List<MediaRecorderFileNarrationApprovalReader> readers) {
+        for (MediaRecorderFileNarrationApprovalReader reader : readers) {
+            try { reader.close(); } catch (RuntimeException ignored) { }
+        }
+    }
+
     private static void closeAll(List<MediaCaptureFinalReceiptReader> readers) {
         for (MediaCaptureFinalReceiptReader reader : readers) {
             try { reader.close(); } catch (RuntimeException ignored) { }
@@ -363,6 +460,12 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
 
     @Override
     public void close() {
-        if (closed.compareAndSet(false, true) && captureReader != null) captureReader.close();
+        if (closed.compareAndSet(false, true)) {
+            try {
+                if (captureReader != null) captureReader.close();
+            } finally {
+                if (fileNarrationApprovalReader != null) fileNarrationApprovalReader.close();
+            }
+        }
     }
 }
