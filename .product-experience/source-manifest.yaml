@@ -61,7 +61,7 @@ externalOwnerObservations:
     workingTree: MODIFIED
     files:
       - path: "pnpm-lock.yaml"
-        sha256: 552975d9fc6716bf145cd19ab8707f10c915f14dbe1fda38c45a33ab555ffd96
+        sha256: e906e199ef9a46c7ff64c5e00ad1f48bd2d934f45dedfeebfb749b39a181dd74
       - path: "products/org/apps/api/src/modules/document-extraction/document-intelligence.config.ts"
         sha256: 64c826272180f46048638fc0c8a3d2bf4307e781d772cff596b565246e55b65b
   - repositoryId: ghatana-tools
@@ -108,8 +108,8 @@ externalOwnerObservations:
         sha256: d64fbe50981b427d031c4122960c5b2d897386757dd37cf609d1422a9c4d7ee8
   - repositoryId: ghatana-shared
     available: true
-    revision: d2af6dc4f3eb8c62a44d5c3362df6ef2575b186d
-    workingTree: MODIFIED
+    revision: 79fe7e132adb488ea4fb8ed6061e8b54728db1a1
+    workingTree: CLEAN
     files:
       - path: "platform/typescript/tokens/package.json"
         package: "@ghatana/tokens"
