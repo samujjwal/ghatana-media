@@ -49,9 +49,17 @@ public final class OidcAccessTokenVerifier implements VerifiedIdentityPort {
     public enum Status { VERIFIED, REJECTED, UNAVAILABLE }
 
     /** Outcome of one verification. {@code reason} is a stable internal code and is never echoed with token content. */
-    public record Result(Status status, VerifiedIdentity identity, Set<String> permissions, String reason) {
-        static Result rejected(String reason) { return new Result(Status.REJECTED, null, Set.of(), reason); }
-        static Result unavailable() { return new Result(Status.UNAVAILABLE, null, Set.of(), "KEYS_UNAVAILABLE"); }
+    public record Result(Status status, VerifiedIdentity identity, Set<String> permissions, String reason,
+                         Long identityEpoch) {
+        /** Source-compatible constructor for callers that consume only legacy verification fields. */
+        public Result(Status status, VerifiedIdentity identity, Set<String> permissions, String reason) {
+            this(status, identity, permissions, reason, null);
+        }
+
+        static Result rejected(String reason) { return new Result(Status.REJECTED, null, Set.of(), reason, null); }
+        static Result unavailable() {
+            return new Result(Status.UNAVAILABLE, null, Set.of(), "KEYS_UNAVAILABLE", null);
+        }
         public boolean verified() { return status == Status.VERIFIED; }
     }
 
@@ -136,7 +144,12 @@ public final class OidcAccessTokenVerifier implements VerifiedIdentityPort {
         Date nbf = claims.getNotBeforeTime();
         if (nbf != null && now.plus(config.clockSkew()).isBefore(nbf.toInstant())) return Result.rejected("TOKEN_NOT_YET_VALID");
         Date iat = claims.getIssueTime();
-        if (iat != null && now.plus(config.clockSkew()).isBefore(iat.toInstant())) return Result.rejected("TOKEN_NOT_YET_VALID");
+        Long identityEpoch = null;
+        if (iat != null) {
+            Instant issuedAt = iat.toInstant();
+            if (now.plus(config.clockSkew()).isBefore(issuedAt)) return Result.rejected("TOKEN_NOT_YET_VALID");
+            if (!issuedAt.isAfter(now)) identityEpoch = issuedAt.getEpochSecond();
+        }
         Object type = claims.getClaim("typ");
         if (type instanceof String text && ("ID".equalsIgnoreCase(text) || "Refresh".equalsIgnoreCase(text)
                 || "Offline".equalsIgnoreCase(text))) {
@@ -153,7 +166,7 @@ public final class OidcAccessTokenVerifier implements VerifiedIdentityPort {
         } catch (IllegalArgumentException invalid) {
             return Result.rejected("IDENTITY_INVALID");
         }
-        return new Result(Status.VERIFIED, identity, permissions, "OK");
+        return new Result(Status.VERIFIED, identity, permissions, "OK", identityEpoch);
     }
 
     private String tenant(Map<String, Object> claims) {

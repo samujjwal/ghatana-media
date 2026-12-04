@@ -47,7 +47,8 @@ final class MediaSharedWorkspaceMembership {
             HttpExchange exchange, String selectedWorkspaceId) {
         MediaSecurityFilter.VerifiedOidcBearer credential = exchange == null
                 ? null : MediaSecurityFilter.verifiedOidcBearer(exchange);
-        if (!gateway.isEnabled() || credential == null || !validWorkspace(selectedWorkspaceId)) {
+        if (!gateway.isEnabled() || credential == null || credential.identityEpoch() == null
+                || !validWorkspace(selectedWorkspaceId)) {
             return Optional.empty();
         }
         VerifiedIdentity identity = credential.identity();
@@ -103,8 +104,52 @@ final class MediaSharedWorkspaceMembership {
 
         AuthGatewayClient.ContinuationOutcome current = readback.orElseThrow();
         return Optional.of(new CurrentWorkspaceMembership(identity.tenantId(), identity.principalId(),
-                selectedWorkspaceId, RETURN_TARGET, LIST_PROJECTS_SCOPE, current.receiptId(),
+                credential.identityEpoch(), selectedWorkspaceId, RETURN_TARGET, LIST_PROJECTS_SCOPE, current.receiptId(),
                 current.membershipRevision(), current.checkedAt(), current.membershipExpiresAt(), clock));
+    }
+
+    /** Resolves current membership directly when an existing continuation has expired or was discarded. */
+    Optional<ResolvedWorkspaceMembership> resolveCurrentSelectedWorkspace(
+            HttpExchange exchange, String selectedWorkspaceId) {
+        MediaSecurityFilter.VerifiedOidcBearer credential = exchange == null
+                ? null : MediaSecurityFilter.verifiedOidcBearer(exchange);
+        if (!gateway.isEnabled() || credential == null || credential.identityEpoch() == null
+                || !validWorkspace(selectedWorkspaceId)) {
+            return Optional.empty();
+        }
+        VerifiedIdentity identity = credential.identity();
+        if (identity.assurance() != AssuranceSource.OIDC_VERIFIED || identity.tenantId().isBlank()
+                || identity.principalId().isBlank() || credential.token().isBlank()) {
+            return Optional.empty();
+        }
+
+        Instant startedAt = clock.instant();
+        AuthGatewayClient.WorkspaceMembershipResolveRequest request;
+        try {
+            request = new AuthGatewayClient.WorkspaceMembershipResolveRequest(
+                    selectedWorkspaceId, List.of(LIST_PROJECTS_SCOPE));
+        } catch (IllegalArgumentException invalid) {
+            return Optional.empty();
+        }
+        Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> result = gateway.resolveMembership(
+                request, credential.token(), identity.tenantId());
+        if (result.isEmpty()) return Optional.empty();
+        AuthGatewayClient.WorkspaceMembershipResolutionOutcome outcome = result.orElseThrow();
+        Instant now = clock.instant();
+        if (outcome.decision() != AuthGatewayClient.MembershipDecision.ALLOWED
+                || !outcome.grantedScopes().containsAll(request.requestedScopes())
+                || outcome.membershipRevision() == null || outcome.membershipRevision().isBlank()
+                || outcome.checkedAt() == null
+                || outcome.checkedAt().isBefore(startedAt.minus(ALLOWED_CLOCK_SKEW))
+                || outcome.checkedAt().isAfter(now.plus(ALLOWED_CLOCK_SKEW))
+                || outcome.checkedAt().plus(MAX_CHECK_AGE).isBefore(now)
+                || outcome.membershipExpiresAt() == null || !outcome.membershipExpiresAt().isAfter(now)) {
+            return Optional.empty();
+        }
+        return Optional.of(new ResolvedWorkspaceMembership(identity.tenantId(), identity.principalId(),
+                credential.identityEpoch(), selectedWorkspaceId, LIST_PROJECTS_SCOPE,
+                outcome.membershipRevision(), outcome.checkedAt(),
+                outcome.membershipExpiresAt(), clock));
     }
 
     private boolean matchesAllowed(
@@ -144,6 +189,7 @@ final class MediaSharedWorkspaceMembership {
     static final class CurrentWorkspaceMembership {
         private final String tenantId;
         private final String principalId;
+        private final Long identityEpoch;
         private final String workspaceId;
         private final String returnTargetRef;
         private final String operationScope;
@@ -155,11 +201,12 @@ final class MediaSharedWorkspaceMembership {
         private final AtomicBoolean consumed = new AtomicBoolean();
 
         private CurrentWorkspaceMembership(
-                String tenantId, String principalId, String workspaceId, String returnTargetRef,
+                String tenantId, String principalId, Long identityEpoch, String workspaceId, String returnTargetRef,
                 String operationScope, String receiptId, String membershipRevision, Instant checkedAt,
                 Instant membershipExpiresAt, Clock clock) {
             this.tenantId = tenantId;
             this.principalId = principalId;
+            this.identityEpoch = identityEpoch;
             this.workspaceId = workspaceId;
             this.returnTargetRef = returnTargetRef;
             this.operationScope = operationScope;
@@ -170,11 +217,12 @@ final class MediaSharedWorkspaceMembership {
             this.clock = clock;
         }
 
-        boolean consumeForProjectList(VerifiedIdentity identity, String selectedWorkspaceId) {
-            if (!consumed.compareAndSet(false, true) || identity == null) return false;
+        boolean consumeForProjectList(VerifiedIdentity identity, String selectedWorkspaceId, Long identityEpoch) {
+            if (!consumed.compareAndSet(false, true) || identity == null || identityEpoch == null) return false;
             Instant now = clock.instant();
             return identity.assurance() == AssuranceSource.OIDC_VERIFIED
                     && tenantId.equals(identity.tenantId()) && principalId.equals(identity.principalId())
+                    && this.identityEpoch.equals(identityEpoch)
                     && workspaceId.equals(selectedWorkspaceId)
                     && RETURN_TARGET.equals(returnTargetRef) && LIST_PROJECTS_SCOPE.equals(operationScope)
                     && checkedAt != null && !checkedAt.isAfter(now.plus(ALLOWED_CLOCK_SKEW))
@@ -186,11 +234,64 @@ final class MediaSharedWorkspaceMembership {
         String workspaceId() { return workspaceId; }
         String operationScope() { return operationScope; }
         String membershipRevision() { return membershipRevision; }
+        Long identityEpoch() { return identityEpoch; }
         Instant checkedAt() { return checkedAt; }
         String receiptId() { return receiptId; }
 
         @Override public String toString() {
             return "CurrentWorkspaceMembership[workspaceId=" + workspaceId + ", operationScope="
+                    + operationScope + ", decision=ALLOWED, evidence=redacted]";
+        }
+    }
+
+    /** One-shot direct-resolution evidence; this intentionally has no continuation receipt or return target. */
+    static final class ResolvedWorkspaceMembership {
+        private final String tenantId;
+        private final String principalId;
+        private final Long identityEpoch;
+        private final String workspaceId;
+        private final String operationScope;
+        private final String membershipRevision;
+        private final Instant checkedAt;
+        private final Instant membershipExpiresAt;
+        private final Clock clock;
+        private final AtomicBoolean consumed = new AtomicBoolean();
+
+        private ResolvedWorkspaceMembership(
+                String tenantId, String principalId, Long identityEpoch, String workspaceId, String operationScope,
+                String membershipRevision, Instant checkedAt, Instant membershipExpiresAt, Clock clock) {
+            this.tenantId = tenantId;
+            this.principalId = principalId;
+            this.identityEpoch = identityEpoch;
+            this.workspaceId = workspaceId;
+            this.operationScope = operationScope;
+            this.membershipRevision = membershipRevision;
+            this.checkedAt = checkedAt;
+            this.membershipExpiresAt = membershipExpiresAt;
+            this.clock = clock;
+        }
+
+        boolean consumeForProjectList(VerifiedIdentity identity, String selectedWorkspaceId, Long identityEpoch) {
+            if (!consumed.compareAndSet(false, true) || identity == null || identityEpoch == null) return false;
+            Instant now = clock.instant();
+            return identity.assurance() == AssuranceSource.OIDC_VERIFIED
+                    && tenantId.equals(identity.tenantId()) && principalId.equals(identity.principalId())
+                    && this.identityEpoch.equals(identityEpoch)
+                    && workspaceId.equals(selectedWorkspaceId)
+                    && LIST_PROJECTS_SCOPE.equals(operationScope)
+                    && checkedAt != null && !checkedAt.isAfter(now.plus(ALLOWED_CLOCK_SKEW))
+                    && !checkedAt.plus(MAX_CHECK_AGE).isBefore(now) && membershipExpiresAt.isAfter(now)
+                    && membershipRevision != null && !membershipRevision.isBlank();
+        }
+
+        String workspaceId() { return workspaceId; }
+        String operationScope() { return operationScope; }
+        String membershipRevision() { return membershipRevision; }
+        Long identityEpoch() { return identityEpoch; }
+        Instant checkedAt() { return checkedAt; }
+
+        @Override public String toString() {
+            return "ResolvedWorkspaceMembership[workspaceId=" + workspaceId + ", operationScope="
                     + operationScope + ", decision=ALLOWED, evidence=redacted]";
         }
     }

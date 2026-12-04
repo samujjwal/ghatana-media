@@ -56,6 +56,7 @@ class OidcAccessTokenVerifierTest {
         assertThat(identity.subject()).isEqualTo("5b6c1c1e-0000-4000-8000-000000000001");
         assertThat(identity.tenantId()).isEqualTo("tenant-a");
         assertThat(identity.authenticatedAt()).isEqualTo(NOW);
+        assertThat(result.identityEpoch()).isEqualTo(NOW.getEpochSecond());
         assertThat(identity.principalId())
                 .isEqualTo(MediaVerifiedIdentityContracts.oidcPrincipalId(ISSUER, identity.subject()))
                 .startsWith("oidc:");
@@ -132,6 +133,22 @@ class OidcAccessTokenVerifierTest {
     void rejectsTokenWithoutExpiry() {
         assertThat(verify(OidcTestSupport.signRs256(rsa, claims().expirationTime(null).build())).reason())
                 .isEqualTo("TOKEN_EXPIRED");
+    }
+
+    @Test
+    void permitsGeneralAuthenticationWithoutIssuedAtButLeavesIdentityEpochUnbound() {
+        var result = verify(OidcTestSupport.signRs256(rsa, claims().issueTime(null).build()));
+
+        assertThat(result.verified()).isTrue();
+        assertThat(result.identityEpoch()).isNull();
+    }
+
+    @Test
+    void futureIssuedAtWithinClockSkewIsNotUsableAsIdentityEpoch() {
+        var result = verify(OidcTestSupport.signRs256(rsa, claims().issueTime(Date.from(NOW.plusSeconds(1))).build()));
+
+        assertThat(result.verified()).isTrue();
+        assertThat(result.identityEpoch()).isNull();
     }
 
     @Test

@@ -23,10 +23,18 @@ val visionStartScripts = tasks.register<CreateStartScripts>("visionStartScripts"
     classpath = files(tasks.named<Jar>("jar").map { it.archiveFile }, configurations.runtimeClasspath)
 }
 
+val sourceRightsStartScripts = tasks.register<CreateStartScripts>("sourceRightsStartScripts") {
+    applicationName = "media-dev-source-rights"
+    mainClass.set("com.ghatana.media.launcher.MediaDevSourceRightsProvisioningCommand")
+    outputDir = layout.buildDirectory.dir("source-rights-start-scripts").get().asFile
+    classpath = files(tasks.named<Jar>("jar").map { it.archiveFile }, configurations.runtimeClasspath)
+}
+
 distributions {
     main {
         contents {
             from(visionStartScripts) { into("bin") }
+            from(sourceRightsStartScripts) { into("bin") }
         }
     }
 }
@@ -54,7 +62,27 @@ val verifyVisionDistributionEntryPoint = tasks.register("verifyVisionDistributio
     }
 }
 
-tasks.named("installDist") { dependsOn(verifyVisionDistributionEntryPoint) }
+val verifySourceRightsDistributionEntryPoint = tasks.register("verifySourceRightsDistributionEntryPoint") {
+    group = "verification"
+    description = "Verifies the private DEV source-rights command is packaged as a separate entry point."
+    dependsOn(sourceRightsStartScripts, tasks.named<Jar>("jar"))
+    doLast {
+        val outputDir = sourceRightsStartScripts.get().outputDir
+            ?: error("Source-rights start script output directory is unset")
+        val script = outputDir.resolve("media-dev-source-rights")
+        check(script.isFile) { "Source-rights start script was not generated: $script" }
+        check(script.readText().contains("com.ghatana.media.launcher.MediaDevSourceRightsProvisioningCommand")) {
+            "Source-rights start script does not target the private DEV command"
+        }
+        check(script.readText().contains("\$APP_HOME/lib/launcher-${project.version}.jar")) {
+            "Source-rights start script is missing the launcher JAR from its classpath"
+        }
+    }
+}
+
+tasks.named("installDist") {
+    dependsOn(verifyVisionDistributionEntryPoint, verifySourceRightsDistributionEntryPoint)
+}
 
 dependencies {
     val dependencyProfile = providers.gradleProperty("ghatana.media.dependencyProfile")

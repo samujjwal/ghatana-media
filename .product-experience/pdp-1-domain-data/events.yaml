@@ -110,8 +110,8 @@ observedEnvelope:
       - {eventType: media.job.cancel_requested, callSite: "MediaRuntime#requestJobCancellation and #cancelOwnedJob -> #publishCancellationRequested", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L1919-L1927, #L2302-L2359", publisherCallSite: {identity: MediaRuntime#publishCancellationRequested, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [artifactId, jobType, providerId, status, cancellationOutcome], trigger: cancellation-remains-unconfirmed-and-requested-state-is-stored, aggregateType: job, aggregateId: job.jobId, aggregateVersion: job.version}
       - {eventType: media.stream.opened, callSite: "MediaRuntime#openStream", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L2366-L2370", publisherCallSite: {identity: MediaRuntime#openStream, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [streamKind, providerId], trigger: stream-session-created, aggregateType: stream, aggregateId: sessionId, aggregateVersion: session.version}
       - {eventType: media.stream.closed, callSite: "MediaRuntime#closeStream", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L2626-L2632", publisherCallSite: {identity: MediaRuntime#closeStream, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [streamKind, providerId, lastSequence, state], trigger: stream-transitions-to-closed, aggregateType: stream, aggregateId: sessionId, aggregateVersion: closed.version}
-      - {eventType: media.job.completed, callSite: "MediaRuntime#startJob terminal publication", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L3704-L3711", publisherCallSite: {identity: MediaRuntime#startJob-terminal-publication, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [artifactId, jobType, providerId, status, failureCode], trigger: terminal-job-record-persisted-and-current-status-is-COMPLETED, aggregateType: job, aggregateId: value.jobId, aggregateVersion: terminal.version}
-      - {eventType: media.job.failed, callSite: "MediaRuntime#startJob terminal publication", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L3704-L3711", publisherCallSite: {identity: MediaRuntime#startJob-terminal-publication, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [artifactId, jobType, providerId, status, failureCode], trigger: terminal-job-record-persisted-and-current-status-is-FAILED, aggregateType: job, aggregateId: value.jobId, aggregateVersion: terminal.version}
+      - {eventType: media.job.completed, callSite: "MediaRuntime#startJob terminal publication", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L8808-L8817", publisherCallSite: {identity: MediaRuntime#startJob-terminal-publication, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [artifactId, jobType, providerId, status, failureCode], trigger: terminal-job-record-persisted-and-current-status-is-COMPLETED, aggregateType: job, aggregateId: value.jobId, aggregateVersion: terminal.version}
+      - {eventType: media.job.failed, callSite: "MediaRuntime#startJob terminal publication", sourceRef: "launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L8808-L8817", publisherCallSite: {identity: MediaRuntime#startJob-terminal-publication, sourcePath: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java}, observedPayloadFields: [artifactId, jobType, providerId, status, failureCode], trigger: terminal-job-record-persisted-and-current-status-is-FAILED, aggregateType: job, aggregateId: value.jobId, aggregateVersion: terminal.version}
     sharedPublisher: "MediaRuntime#publishLifecycle constructs dynamic media.job.<status>; current startJob assignments establish only completed and failed concrete outcomes in this inventory"
     perEventProducerAuthority: unresolved
     canonicalTaxonomy: unresolved
@@ -171,14 +171,14 @@ observedEnvelope:
         policySemantics: pending-owner-review
       - eventType: media.job.completed
         callSite: MediaRuntime#startJob-terminal-publication
-        sourceObservation: { sourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L3704-L3711, candidate: terminal-ProcessingJob-persisted-with-COMPLETED-status}
+        sourceObservation: { sourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L8808-L8817, candidate: terminal-ProcessingJob-persisted-with-COMPLETED-status}
         aggregateProposal: { type: job, identity: value.jobId, version: terminal.version}
         provenanceCandidates: [ tenantId, principalId, request.correlationId, request.requestId, value.artifactId, value.jobType, terminal.providerId, terminal.status, terminal.failureCode, artifact.classification ]
         evidenceStatus: source-observation-candidate-only; terminal-record-is-not-independent-quality-or-delivery-evidence
         policySemantics: pending-owner-review
       - eventType: media.job.failed
         callSite: MediaRuntime#startJob-terminal-publication
-        sourceObservation: { sourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L3704-L3711, candidate: terminal-ProcessingJob-persisted-with-FAILED-status}
+        sourceObservation: { sourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L8808-L8817, candidate: terminal-ProcessingJob-persisted-with-FAILED-status}
         aggregateProposal: { type: job, identity: value.jobId, version: terminal.version}
         provenanceCandidates: [ tenantId, principalId, request.correlationId, request.requestId, value.artifactId, value.jobType, terminal.providerId, terminal.status, terminal.failureCode, artifact.classification ]
         evidenceStatus: source-observation-candidate-only; failure-record-is-not-independent-delivery-or-recovery-evidence
@@ -506,16 +506,34 @@ ownerEventContracts:
         legacyRows: missing-source-identities-or-native-positions-remain-unmapped; typed-unavailable-or-RESET_REQUIRED; never-skip-or-backfill-from-timestamps/sequences
         implementationGap: local V016 native feed/index/checkpoint/ACK and public-record projection have focused local tests; PostgreSQL/H2 V052, the artifact store, local file-backed manifests and the attempt-output relation now persist/read exact PXD-049 opaque versionId, with focused migration, dedup/restart, reference, HTTP-shape and output-manifest tests; focused launcher/provider/PostgreSQL selectors now cover attempt-scoped FFmpeg package registration, bounded expiry/idempotency, exact output-manifest binding, explicit no-package persistence, terminal intent/readback, and truthful finalization after registration failure; the joined launcher-to-PostgreSQL FFmpeg package completion followed by process restart, native-feed/terminal-readback/checkpoint selector now passes with Event Plane disabled; provider success recovered after process death before finalization remains OUTCOME_UNKNOWN until fresh ingress identity and current source-rights evidence are available; the no-package branch is test-supported but the current FFmpeg provider does not produce it; VISION and MULTIMODAL cardinalities are now bound per canonical operation in terminalOutputVersions.operationVariantMappings, but exact validated canonical targetOperationRef/targetOperationVersion persistence and resolution from media.operation.job.submit.v1 at finalization and restart remain required; the operation-aware finalizer still needs explicit complete-empty manifests for inline VISION and exact artifact writers/readback for the two artifact-backed VISION plus seven MULTIMODAL operations; inline VISION results remain nonpersistent with no job/result join or durable readback claim; cancellation terminal readback passed under fixture authorization, while completed-package API readback under deployed PolicyEngine authorization remains unverified/unadmitted; production PolicyEngine installation/permissions and exact applied-policy ID, key provisioning/rotation, retention/holds, effect receipts, and unmapped legacy-row disposition remain BUILD or DELIVER obligations.
       operations:
-        feedRead: { id: media.operation.lifecycle-events.read.v1, experienceRef: media.http.listMediaLifecycleEvents, behavior: bounded-tenant-authorized-pull-and-replay; pull-does-not-advance-checkpoint }
-        checkpointRead: { id: media.operation.lifecycle-events.checkpoint.read.v1, experienceRef: media.http.getMediaLifecycleCheckpoint, behavior: fixed-media.lifecycle.v1-group-keyed-by-trusted-tenant-and-verified-principal }
+        feedRead: { id: media.operation.lifecycle-events.read.v1, experienceRef: media.http.listMediaLifecycleEvents, behavior: bounded-pull-and-replay-with-current-exact-workspace-membership-and-policy; pull-does-not-advance-checkpoint }
+        checkpointRead: { id: media.operation.lifecycle-events.checkpoint.read.v1, experienceRef: media.http.getMediaLifecycleCheckpoint, behavior: fixed-media.lifecycle.v1-group-keyed-by-trusted-tenant-verified-principal-and-retained-workspace }
         checkpointAck:
           id: media.operation.lifecycle-events.checkpoint.ack.v1
           experienceRef: media.http.acknowledgeMediaLifecycleEvents
-          behavior: monotonic-contiguous-receipt-ACK-with-version-CAS-and-readback
+          behavior: monotonic-contiguous-workspace-receipt-ACK-with-current-exact-workspace-membership-version-CAS-and-readback
           requestSchema: LifecycleCheckpointAck.v1
           responseSchema: MediaLifecycleCheckpoint.v1
-        terminalJobReadback: { id: media.operation.job.lifecycle-ref.read.v1, experienceRef: media.http.getMediaJobByLifecycleRef, behavior: current-policy-authorized-canonical-job-state-and-version-only }
-        authorization: PXD-261-current-authoritative-PolicyEngine-ALLOW-per-exact-operation-target-or-declared-read-scope-and-verified-tenant/principal; terminal-readback-authorizes-requested-aggregateRef-before-store-lookup; HTTP-permission-is-an-additional-ingress-check
+        terminalJobReadback: { id: media.operation.job.lifecycle-ref.read.v1, experienceRef: media.http.getMediaJobByLifecycleRef, behavior: current-workspace-membership-and-policy-authorized-canonical-job-state-and-version-only }
+        authorization: PXD-261-current-authoritative-PolicyEngine-ALLOW-per-exact-operation-target-or-declared-read-scope-and-verified-tenant/principal/workspace/membershipRevision; terminal-readback-authorizes-requested-aggregateRef-before-store-lookup; HTTP-permission-is-an-additional-ingress-check
+      workspaceBinding:
+        source: trusted-OIDC-tenant-and-principal-plus-the-exact-user-selected-workspace-retained-by-the-host-under-PXD-293; workspace-is-not-a-query/body/header-value-or-derived-from-an-event/Shared-response
+        sharedMembershipOwner: Shared-Auth-Gateway-direct-current-membership-resolution; require-ALLOW-and-the-exact-scope-in-grantedScopes; ignore-all-additional-grants
+        exactOperationScopes:
+          feedRead: media.operation.lifecycle-events.read.v1
+          checkpointRead: media.operation.lifecycle-events.checkpoint.read.v1
+          checkpointAck: media.operation.lifecycle-events.checkpoint.ack.v1
+          terminalJobReadback: media.operation.job.lifecycle-ref.read.v1
+        currentness: Resolve-before-each-page/checkpoint-read/checkpoint-ACK/terminal-readback; membershipRevision-must-be-nonblank; checkedAt-must-be-no-earlier-than-now-minus-30s-and-no-later-than-now-plus-5s; membershipExpiresAt-must-be-after-now-and-remain-valid-through-disclosure-or-ACK-commit
+        policyBinding: Each-operation-PolicyEngine-ALLOW-is-a-separate-required-decision-bound-to-the-same-tenant/principal/workspace/membershipRevision/exact-operation/target; MediaMembership-does-not-grant-source-use/provider/delivery-rights
+        sourceWorkspaceMapping: Each-returnable-V016-event-and-terminal-job-must-have-an-immutable-workspaceId-from-its-canonical-owner-at-the-authoritative-transition; never-infer-from-tenant/principal/project-usage/neighboring-event-or-caller-input; no-backfill
+        visibility: Return-only-events-with-sourceWorkspaceId-equal-to-the-retained-workspace; other-workspace-rows-are-never-returned; an-encountered-unmapped-or-contradictory-row-fails-the-page-as-UNAVAILABLE-with-no-partial-records/receipt/nextCursor-or-checkpoint-advance
+        feedPosition: nativePosition-is-contiguous-within-trusted-tenant/exact-workspace/lifecycle-family; tenant-only-position-counters-are-not-exposed-through-this-path
+        cursorAndReceipt: Bind-tenant/principal/exact-workspace/operationScope/membershipRevision/feedRevision/checkpointVersion-and-contiguous-workspace-nativePositions/eventFingerprints; checkedAt-is-revalidated-per-request-but-is-not-in-the-stable-fingerprint
+        checkpoint: Keep-fixed-group-media.lifecycle.v1-and-key-durable-progress-by-trusted-tenant/verified-principal/exact-workspace; ACK-requires-current-membershipRevision-and-the-matching-current-workspace-receipt; stale-revision-receipts-never-advance
+        membershipRevisionChange: Reject-old-page-cursors-with-RESET_REQUIRED-and-old-ACK-receipts-with-CONFLICT; preserve-last-ACKed-workspace-position; a-fresh-authorized-checkpoint-read-may-issue-a-new-cursor-from-that-position
+        terminalReadback: Require-current-exact-workspace-membership-and-PolicyEngine-ALLOW-before-alias/store-lookup; disclose-only-a-job-whose-persisted-sourceWorkspaceId-matches-the-retained-workspace; missing-mapping-is-UNAVAILABLE-and-other-workspace-aliases-remain-nondisclosing-not-found
+        wireCompatibility: Keep-client-query-and-MediaPublicLifecycleEvent-v1-envelope-and-event-payloads-unchanged; workspace-and-membership-revision-remain-in-trusted-host/pagination/checkpoint-context-and-are-not-public-event-fields
       stateSeparation:
         v043: Existing V043 receipt and tenant-cursor columns retain their Event Plane bridge meaning only.
         nativeFeedPosition: Must be separate native state; do not reuse Event Plane offsets or published_at as native feed progress.
@@ -527,7 +545,7 @@ ownerEventContracts:
         rule: >-
           occurredAt is the RFC3339 UTC timestamp assigned by the owning Media transition path and persisted atomically
           with that transition and its V016 intent. It is not an exact database COMMIT/WAL timestamp and does not establish
-          event order; use aggregateVersion for aggregate-local order and nativePosition for tenant/family feed position.
+          event order; use aggregateVersion for aggregate-local order and nativePosition for the exact workspace/family feed position.
         media.upload.started: PostgreSQL clock_timestamp() sampled in the first upload-insert transaction and reused as upload createdAt and event occurredAt; an idempotent replay emits no second event.
         media.artifact.completed: PostgreSQL clock_timestamp() sampled in the first artifact-insert transaction and reused as artifact createdAt and event occurredAt; deduplication reuse emits no second event.
         media.job.accepted: persisted ProcessingJob.createdAt captured by trusted MediaRuntime submission and reused for the job row and accepted intent in one transaction.
@@ -714,7 +732,7 @@ ownerEventContracts:
             checkpointVersion: { type: integer, minimum: 0, meaning: current-durable-checkpoint-version-used-as-ACK-CAS-input }
             nextCursor: { type: opaque-signed-cursor, optional: true, meaning: resume-after-this-page-at-the-same-feed-snapshot }
             deliveryReceipt: { type: opaque-server-issued-receipt, optional: true, meaning: binds-the-exact-contiguous-returned-positions-and-immutable-event-fingerprints }
-          constraints: [nonempty-records-require-deliveryReceipt,empty-records-forbid-deliveryReceipt-and-nextCursor,pull-does-not-advance-checkpoint,receipt-binds-tenant-principal-fixed-group-feed-revision-checkpointVersion-contiguous-positions-and-event-fingerprints,first-ACK-starts-at-retained-floor-when-checkpoint-is-uninitialized,subsequent-ACK-range-starts-immediately-after-current-nativePosition,later-cursor-page-cannot-be-ACKed-while-earlier-position-is-unacknowledged,omitted-request-cursor-starts-after-checkpoint-or-at-retained-floor-before-first-ACK]
+          constraints: [nonempty-records-require-deliveryReceipt,empty-records-forbid-deliveryReceipt-and-nextCursor,pull-does-not-advance-checkpoint,host-retained-workspace-and-exact-current-membership-required,only-source-bound-matching-workspace-rows-are-returned,unmapped-or-contradictory-workspace-row-makes-page-UNAVAILABLE-with-no-partial-results-or-progress,receipt-binds-tenant-principal-workspace-operationScope-membershipRevision-fixed-group-feedRevision-checkpointVersion-contiguous-workspace-positions-and-event-fingerprints,first-ACK-starts-at-workspace-retained-floor-when-checkpoint-is-uninitialized,subsequent-ACK-range-starts-immediately-after-current-workspace-nativePosition,later-cursor-page-cannot-be-ACKed-while-earlier-workspace-position-is-unacknowledged,omitted-request-cursor-starts-after-workspace-checkpoint-or-at-retained-floor-before-first-ACK,old-membership-revision-cursor-is-RESET_REQUIRED,old-membership-revision-receipt-conflicts-without-ACK]
         MediaLifecycleCheckpoint.v1:
           type: object
           additionalProperties: false
@@ -723,10 +741,10 @@ ownerEventContracts:
             authorityRef: { type: string, meaning: exact-current-PXD-261-PolicyDecisionRecord.decisionId-for-this-request }
             consumerGroup: { const: media.lifecycle.v1 }
             version: { type: integer, minimum: 0 }
-            nativePosition: { type: integer, minimum: 0, meaning: 0-before-first-ACK-otherwise-last-acknowledged-position }
+            nativePosition: { type: integer, minimum: 0, meaning: 0-before-first-ACK-otherwise-last-acknowledged-position-in-the-trusted-workspace/family-feed }
             cursor: { type: opaque-signed-cursor, optional: true, meaning: absent-before-first-ACK; otherwise-resumes-after-last-acknowledged-position }
-          consumerKey: [trustedTenant, verifiedPrincipal]
-          groupRule: one-fixed-group-is-bound-to-each-tenant-and-verified-principal; same-principal-workers-share-progress; callers-cannot-select-or-override-a-group
+          consumerKey: [trustedTenant, verifiedPrincipal, retainedWorkspace]
+          groupRule: one-fixed-group-is-bound-to-each-tenant/principal/workspace; workers-sharing-that-trust-tuple-share-progress; callers-cannot-select-or-override-a-group-or-consumer-identity
         LifecycleCheckpointAck.v1:
           type: object
           additionalProperties: false
@@ -1770,7 +1788,7 @@ ownerEventContracts:
     eventVersion: 1.1.0
     producer:
       identity: MediaRuntime#startJob terminal publication
-      sourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L3704-L3711
+      sourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L8808-L8817
       ownerRule: Only the exact persisted state transition listed by this contract may publish; transaction receipt/outbox append precedes dispatch.
     aggregate:
       aggregateType: processing-job
@@ -1914,7 +1932,7 @@ ownerEventContracts:
     eventVersion: 1.0.0
     producer:
       identity: MediaRuntime#startJob terminal publication
-      sourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L3704-L3711
+      sourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L8808-L8817
       ownerRule: Only the exact persisted state transition listed by this contract may publish; transaction receipt/outbox append precedes dispatch.
     aggregate:
       aggregateType: processing-job

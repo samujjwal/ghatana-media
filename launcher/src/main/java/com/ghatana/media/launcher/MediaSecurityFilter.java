@@ -280,15 +280,18 @@ public final class MediaSecurityFilter implements HttpHandler {
     static final class VerifiedOidcBearer {
         private final String token;
         private final VerifiedIdentity identity;
+        private final Long identityEpoch;
 
-        private VerifiedOidcBearer(String token, VerifiedIdentity identity) {
+        private VerifiedOidcBearer(String token, VerifiedIdentity identity, Long identityEpoch) {
             this.token = java.util.Objects.requireNonNull(token, "token");
             this.identity = java.util.Objects.requireNonNull(identity, "identity");
+            this.identityEpoch = identityEpoch;
             if (!identity.idpVerified()) throw new IllegalArgumentException("OIDC identity required");
         }
 
         String token() { return token; }
         VerifiedIdentity identity() { return identity; }
+        Long identityEpoch() { return identityEpoch; }
 
         @Override public String toString() { return "VerifiedOidcBearer[token=redacted, identity=" + identity + "]"; }
     }
@@ -337,7 +340,8 @@ public final class MediaSecurityFilter implements HttpHandler {
         replaceHint(exchange, "X-Principal-Id", identity.principalId());
         exchange.setAttribute(AUTHENTICATED_PRINCIPAL_ATTRIBUTE, identity.toAuthenticatedPrincipal());
         exchange.setAttribute(VERIFIED_IDENTITY_ATTRIBUTE, identity);
-        exchange.setAttribute(VERIFIED_OIDC_BEARER_ATTRIBUTE, new VerifiedOidcBearer(token, identity));
+        exchange.setAttribute(VERIFIED_OIDC_BEARER_ATTRIBUTE,
+                new VerifiedOidcBearer(token, identity, result.identityEpoch()));
         exchange.getRequestHeaders().remove(SecurityFilterSupport.HEADER_AUTHORIZATION);
         // Admission is complete; the shared-secret support filter must not re-verify an identity-provider token.
         delegate.handle(exchange);

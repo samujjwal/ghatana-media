@@ -6,6 +6,9 @@ import java.util.Optional;
 public interface IdentityContinuationGateway {
     boolean isEnabled();
 
+    Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> resolveMembership(
+            AuthGatewayClient.WorkspaceMembershipResolveRequest request, String bearerToken, String tenantId);
+
     Optional<AuthGatewayClient.ContinuationChallenge> createContinuation(
             AuthGatewayClient.ContinuationCreateRequest request);
 

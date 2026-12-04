@@ -8262,10 +8262,11 @@ individualOperationContracts:
       sourceBounds: J-01 requires showing only authorized projects in the selected
         workspace and returning to that project context. PDP-0 assigns
         tenant/workspace ownership policy to Media and identity/delegation
-        mechanics to Shared/identity owners. Sources do not establish a deployed
-        listing route, pagination behavior, or membership service; the bounded
-        query shape is a Media owner definition under prospective PXD-054, not
-        an implementation or provider claim.
+        mechanics to Shared/identity owners. This bounded owner definition binds
+        the query to current Shared membership and verified host identity while
+        preserving the client request shape. It does not establish a deployed
+        listing route, membership service, implementation, provider, independent
+        qualification, or runtime admission.
       requestFields:
         - trustedTenantId
         - trustedPrincipalId
@@ -8275,11 +8276,29 @@ individualOperationContracts:
       contractVersion: 1
       operationKind: QUERY
       resourceScope: currently-authorized-projects-within-one-tenant-and-selected-workspace
-      requestIdentity: tenantId-principalId-workspaceId-and-opaque-pageToken
+      requestIdentity: tenantId-principalId-workspaceId-current-identity-membership-and-opaque-pageToken
       actionIntentRefs: []
       authority:
         trustedContext: tenantId-and-principalId-come-from-the-admitted-host-identity-contract
         workspace: require-current-authorized-workspace-context-before-query
+        identity:
+          issuer: verified-host-OIDC-access-token
+          identityEpoch: host-derived-from-the-verified-access-token-iat-claim-as-Unix-seconds; missing-or-future-iat-denies-before-query
+          delegationRef: media.delegation.none.v1-for-this-direct-user-operation; caller-or-role-claims-never-grant-or-substitute-delegation
+        retainedWorkspace:
+          source: exact-workspaceId-selected-by-the-user-and-bound-to-the-continuation-create-request
+          requestMatch: request.workspaceId-must-equal-the-host-retained-workspaceId
+          sharedResponse: never-derive-workspaceId-from-the-Shared-continuation-response
+        sharedMembership:
+          decision: require-current-Shared-ALLOW-for-exactly-media.operation-slice.list-projects.v1
+          evidenceFields: [ membershipRevision, grantedScopes, checkedAt, membershipExpiresAt ]
+          binding: bind-current-membership-to-host-tenantId-principalId-retained-workspaceId-and-exact-requested-scope
+          validity: require-nonempty-membershipRevision-and-grantedScopes-containing-the-exact-requested-scope; checkedAt-must-be-valid-and-not-future; membershipExpiresAt-must-be-valid-and-future-at-query-time
+          grantUse: consume-only-media.operation-slice.list-projects.v1-even-if-Shared-reports-additional-grants
+          everyPage: re-resolve-current-membership-before-reading-each-page-and-before-releasing-rows; continuation-requires-the-same-membershipRevision-bound-into-the-page-token
+          continuationLifetime: continuation-expiry-applies-only-to-the-initial-handoff-and-does-not-gate-a-later-page-when-direct-current-membership-still-allows-this-operation
+          deniedOrChanged: revocation-or-membershipRevision-change-on-a-continuation-denies-before-any-rows-are-returned
+          unavailableOrUnknown: return-UNKNOWN_OBSERVATION-with-no-records-or-nextPageToken
         visibility: return-only-projects-that-current-project-policy-authorizes-for-this-principal-at-observation-time
         ownerRefs:
           - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
@@ -8294,8 +8313,11 @@ individualOperationContracts:
         - observedAt
         - nextPageToken
       resultSemantics:
-        pageToken: opaque-and-bound-to-the-same-tenant-principal-workspace-and-query;
-          invalid-or-reused-out-of-scope-token-is-rejected
+        pageToken: Opaque and bound to the same query fingerprint and exact
+          snapshot, plus the full trust tuple
+          [tenantId, principalId, workspaceId, identityEpoch, delegationRef,
+          requestedScope, membershipRevision]; invalid or reused out-of-scope
+          token is rejected
         freshness: snapshot-or-observation-time-is-explicit; a
           page-is-not-a-live-currentness-guarantee
         visibility: only-authorized-project-summaries-are-returned; no
@@ -8354,12 +8376,25 @@ individualOperationContracts:
         trustedContext:
           tenantId: host-attested; supplied out-of-band; never request body
           principalId: host-attested; supplied out-of-band; never request body
+          workspaceId: exact host-retained workspace from the continuation create request; request workspaceId must match; never read it from the Shared response
+          identityEpoch: host-derived from verified OIDC access-token iat as Unix seconds; missing or future iat is denied before query
+          delegationRef: host-attested media.delegation.none.v1 for this direct-user operation; caller identity or role claims never grant authority
+          membership: direct current Shared ALLOW only for media.operation-slice.list-projects.v1, bound to host tenantId, principalId, retained workspaceId, membershipRevision, grantedScopes, checkedAt, and membershipExpiresAt; continuation receipt or expiry is not required for a page
         queryIdentity:
-          fingerprint: Server-computed SHA-256 over the validated exact workspaceId,
-            optional pageToken, trusted tenantId and principalId.
-          pageTokenBinding: Token is opaque, scope-bound to
-            tenant/principal/workspace/query fingerprint and the exact snapshot;
-            reject a token with any mismatch or expired snapshot.
+          fingerprint: Server-computed SHA-256 over the canonical tuple
+            [tenantId, principalId, workspaceId, identityEpoch, delegationRef,
+            requestedScope, membershipRevision]. For this operation the exact
+            query is workspaceId. Re-resolve and validate membership
+            checkedAt and membershipExpiresAt on every page, but exclude those
+            refreshed timestamps from the stable fingerprint. The opaque
+            pageToken is a cursor, not a query field, and is not recursively
+            hashed into its own fingerprint.
+          pageTokenBinding: Opaque token binds the query fingerprint, exact
+            snapshot, cursor, and full trusted tuple including membershipRevision.
+            On every continuation, recompute the fingerprint from current host
+            identity, retained workspace, exact scope, and freshly resolved
+            membership. Reject any tuple, revision, or query mismatch or expired
+            snapshot.
         resultSchema:
           oneOf:
             - type: object
@@ -8473,6 +8508,7 @@ individualOperationContracts:
               - [ trustedContext.tenantId, resultSchema.tenantId ]
               - [ trustedContext.principalId, resultSchema.principalId ]
               - [ request.workspaceId, resultSchema.workspaceId ]
+              - [ trustedContext.workspaceId, resultSchema.workspaceId ]
               - [ serverComputedQueryFingerprint, resultSchema.queryFingerprint ]
           - id: media.operation-binding.list-projects-record-workspace
             when: OBSERVED
@@ -8480,13 +8516,21 @@ individualOperationContracts:
           - id: media.operation-binding.list-projects-page-snapshot
             when: nextPageToken-present
             requiredEqualities:
-              - request.pageToken-snapshotRef-queryFingerprint-tenantId-principalId-workspaceId
+              - request.pageToken-snapshotRef-queryFingerprint-tenantId-principalId-workspaceId-identityEpoch-delegationRef-requestedScope-membershipRevision
         snapshotSemantics: All pages in one query traverse one authorized visibility
           snapshot identified by snapshotRef; this is a point-in-time query
           result, not a live-currentness claim. A new query requires a new
           snapshot.
         negativeCases:
           - missing-trusted-tenant-or-principal
+          - missing-or-future-verified-OIDC-iat
+          - caller-supplied-or-role-claim-delegation
+          - request-workspace-does-not-match-host-retained-continuation-workspace
+          - workspace-derived-from-Shared-response
+          - missing-denied-expired-future-or-wrong-scope-Shared-membership
+          - membership-revision-changed-on-page-continuation
+          - membership-not-reresolved-before-each-page
+          - unavailable-or-unknown-membership-authority-with-records-or-page-token
           - caller-body-tenant-or-principal-override
           - unauthorized-workspace
           - cross-tenant-or-cross-principal-page-token

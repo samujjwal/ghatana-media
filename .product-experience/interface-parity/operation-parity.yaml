@@ -20591,7 +20591,7 @@ typedRuntimeLifecycleEventDispositions:
       eventVersion: 1.0.0
       sourceRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/records/7
       producerIdentity: MediaRuntime#startJob terminal publication
-      producerSourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L3704-L3711
+      producerSourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L8808-L8817
       aggregateType: processing-job
       delivery: at-least-once; consumer must deduplicate
       ordering: strictly-increasing aggregateVersion; consumers reject stale or
@@ -20612,7 +20612,7 @@ typedRuntimeLifecycleEventDispositions:
       eventVersion: 1.0.0
       sourceRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/records/8
       producerIdentity: MediaRuntime#startJob terminal publication
-      producerSourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L3704-L3711
+      producerSourceRef: launcher/src/main/java/com/ghatana/media/launcher/MediaRuntime.java#L8808-L8817
       aggregateType: processing-job
       delivery: at-least-once; consumer must deduplicate
       ordering: strictly-increasing aggregateVersion; consumers reject stale or

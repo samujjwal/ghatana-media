@@ -72,6 +72,7 @@ dependencies {
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.assertj.core)
     testImplementation(libs.mockito.junit.jupiter)
+    testImplementation(libs.nimbus.jose.jwt)
 
     testRuntimeOnly(libs.junit.platform.launcher)
 }

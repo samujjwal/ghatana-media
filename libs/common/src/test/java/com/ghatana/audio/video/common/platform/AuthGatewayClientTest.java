@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AuthGatewayClientTest {
 
@@ -27,6 +28,16 @@ class AuthGatewayClientTest {
         AtomicReference<String> completeTenant = new AtomicReference<>();
         AtomicReference<String> readAuthorization = new AtomicReference<>();
         AtomicReference<String> readTenant = new AtomicReference<>();
+        AtomicReference<String> resolveBody = new AtomicReference<>();
+        AtomicReference<String> resolveAuthorization = new AtomicReference<>();
+        AtomicReference<String> resolveTenant = new AtomicReference<>();
+        AtomicReference<String> resolveRequestCacheControl = new AtomicReference<>();
+        AtomicReference<String> resolveResponseCacheControl = new AtomicReference<>("no-store");
+        AtomicReference<String> resolveResponseBody = new AtomicReference<>("{\"decision\":\"ALLOWED\","
+                + "\"membershipRevision\":\"revision-8\","
+                + "\"grantedScopes\":[\"media.operation-slice.list-projects.v1\"],"
+                + "\"checkedAt\":\"" + now + "\",\"membershipExpiresAt\":\""
+                + now.plusSeconds(60) + "\"}");
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/api/v1/auth/continuations", exchange -> {
             if ("POST".equals(exchange.getRequestMethod())
@@ -49,6 +60,13 @@ class AuthGatewayClientTest {
             readTenant.set(exchange.getRequestHeaders().getFirst("X-Tenant-ID"));
             respond(exchange, 200, allowedOutcome(continuationId, requestId, now.plusSeconds(1)));
         });
+        server.createContext("/api/v1/auth/membership/resolve", exchange -> {
+            resolveBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            resolveAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            resolveTenant.set(exchange.getRequestHeaders().getFirst("X-Tenant-ID"));
+            resolveRequestCacheControl.set(exchange.getRequestHeaders().getFirst("Cache-Control"));
+            respond(exchange, 200, resolveResponseBody.get(), resolveResponseCacheControl.get());
+        });
         server.start();
         try {
             String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
@@ -57,10 +75,18 @@ class AuthGatewayClientTest {
             var create = new AuthGatewayClient.ContinuationCreateRequest(requestId, nonce, "workspace-a",
                     java.util.List.of("media.operation-slice.list-projects.v1"),
                     "media.return.first-use.project-list.v1");
+            var resolve = new AuthGatewayClient.WorkspaceMembershipResolveRequest("workspace-a",
+                    java.util.List.of("media.operation-slice.list-projects.v1"));
+            assertThatThrownBy(() -> new AuthGatewayClient.WorkspaceMembershipResolveRequest("workspace-a",
+                    java.util.List.of())).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> new AuthGatewayClient.WorkspaceMembershipResolveRequest("workspace-a",
+                    java.util.stream.IntStream.range(0, 17).mapToObj(i -> "scope." + i).toList()))
+                    .isInstanceOf(IllegalArgumentException.class);
 
             var challenge = client.createContinuation(create);
             var completion = client.completeContinuation(continuationId, requestId, nonce, "signed-user-token", "tenant-a");
             var readback = client.readContinuation(continuationId, "signed-user-token", "tenant-a");
+            var resolvedMembership = client.resolveMembership(resolve, "signed-user-token", "tenant-a");
 
             assertThat(client.isEnabled()).isTrue();
             assertThat(challenge).isPresent();
@@ -69,6 +95,14 @@ class AuthGatewayClientTest {
             assertThat(completion.orElseThrow().decision()).isEqualTo(AuthGatewayClient.MembershipDecision.ALLOWED);
             assertThat(readback).isPresent();
             assertThat(readback.orElseThrow().checkedAt()).isEqualTo(now.plusSeconds(1));
+            assertThat(resolvedMembership).isPresent();
+            assertThat(resolvedMembership.orElseThrow().decision()).isEqualTo(AuthGatewayClient.MembershipDecision.ALLOWED);
+            assertThat(resolvedMembership.orElseThrow().membershipRevision()).isEqualTo("revision-8");
+            assertThat(resolveBody.get()).isEqualTo("{\"workspaceId\":\"workspace-a\","
+                    + "\"requestedScopes\":[\"media.operation-slice.list-projects.v1\"]}");
+            assertThat(resolveAuthorization.get()).isEqualTo("Bearer signed-user-token");
+            assertThat(resolveTenant.get()).isEqualTo("tenant-a");
+            assertThat(resolveRequestCacheControl.get()).isEqualTo("no-store");
             assertThat(createBody.get()).contains("\"workspaceId\":\"workspace-a\"")
                     .contains("\"requestedScopes\":[\"media.operation-slice.list-projects.v1\"]")
                     .doesNotContain("principalId", "tenantId");
@@ -77,6 +111,46 @@ class AuthGatewayClientTest {
             assertThat(readAuthorization.get()).isEqualTo("Bearer signed-user-token");
             assertThat(completeTenant.get()).isEqualTo("tenant-a");
             assertThat(readTenant.get()).isEqualTo("tenant-a");
+
+            resolveResponseBody.set("{\"decision\":\"DENIED\"}");
+            assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a").orElseThrow().decision())
+                    .isEqualTo(AuthGatewayClient.MembershipDecision.DENIED);
+            for (String nonAllow : java.util.List.of("UNAVAILABLE", "UNKNOWN")) {
+                resolveResponseBody.set("{\"decision\":\"" + nonAllow + "\"}");
+                assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a").orElseThrow().decision())
+                        .isEqualTo(AuthGatewayClient.MembershipDecision.valueOf(nonAllow));
+            }
+            resolveResponseBody.set("{\"decision\":\"DENIED\",\"membershipRevision\":\"hidden\"}");
+            assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a")).isEmpty();
+            resolveResponseBody.set("{\"decision\":\"ALLOWED\",\"membershipRevision\":\"rev\","
+                    + "\"grantedScopes\":[\"media.operation-slice.list-projects.v1\","
+                    + "\"media.operation-slice.mutate-projects.v1\"],\"checkedAt\":\"" + now
+                    + "\",\"membershipExpiresAt\":\"" + now.plusSeconds(60) + "\"}");
+            var supersetMembership = client.resolveMembership(resolve, "signed-user-token", "tenant-a");
+            assertThat(supersetMembership).isPresent();
+            assertThat(supersetMembership.orElseThrow().grantedScopes())
+                    .containsExactly("media.operation-slice.list-projects.v1");
+            resolveResponseBody.set("{\"decision\":\"ALLOWED\",\"membershipRevision\":\"rev\","
+                    + "\"grantedScopes\":[\"media.operation-slice.mutate-projects.v1\"],"
+                    + "\"checkedAt\":\"" + now + "\",\"membershipExpiresAt\":\""
+                    + now.plusSeconds(60) + "\"}");
+            assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a"))
+                    .as("ALLOWED response missing the requested list-projects scope")
+                    .isEmpty();
+            resolveResponseBody.set("{\"decision\":\"ALLOWED\",\"membershipRevision\":\"rev\","
+                    + "\"grantedScopes\":[\"media.operation-slice.list-projects.v1\"],"
+                    + "\"checkedAt\":\"" + now + "\",\"membershipExpiresAt\":\""
+                    + now.plusSeconds(60) + "\",\"receiptId\":\"forbidden\"}");
+            assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a")).isEmpty();
+            resolveResponseBody.set("{\"decision\":\"ALLOWED\",\"membershipRevision\":\"rev\","
+                    + "\"grantedScopes\":[\"media.operation-slice.list-projects.v1\"],"
+                    + "\"checkedAt\":\"" + now + "\",\"membershipExpiresAt\":\""
+                    + now.plusSeconds(60) + "\"}");
+            resolveResponseCacheControl.set("private, max-age=1");
+            assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a")).isEmpty();
+            resolveResponseCacheControl.set("no-store");
+            resolveResponseBody.set("x".repeat(32 * 1024 + 1));
+            assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a")).isEmpty();
         } finally {
             server.stop(0);
         }
@@ -152,9 +226,14 @@ class AuthGatewayClientTest {
     }
 
     private static void respond(com.sun.net.httpserver.HttpExchange exchange, int status, String body) throws IOException {
+        respond(exchange, status, body, "no-store");
+    }
+
+    private static void respond(com.sun.net.httpserver.HttpExchange exchange, int status, String body,
+                                String cacheControl) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.getResponseHeaders().set("Cache-Control", cacheControl);
         exchange.sendResponseHeaders(status, bytes.length);
         exchange.getResponseBody().write(bytes);
         exchange.close();

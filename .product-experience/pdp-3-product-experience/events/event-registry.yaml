@@ -5,6 +5,7 @@ sources:
   - .product-experience/pdp-2-design-interface-system/events/conventions.yaml
   - .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/deliveryProtocol/eventPlaneDependency
   - .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor
+  - .product-experience/decision-log.md#PXD-295
   - libs/audio-video-client/src/index.ts
   - runtime-contracts/src/main/java/com/ghatana/media/runtime/MediaLifecycleEvent.java
 populations:
@@ -93,6 +94,7 @@ sourceDefinedRuntimeBindings:
     negativeCases: [job.requestId-used-as-cancellationRequestId,duplicate-intent-on-same-key-replay,terminal-finality-inferred-from-request,malformed-cancelOwnedJob-event-emitted,direct-best-effort-publication]
 sourceDefinedNativeDelivery:
   decisionRef: .product-experience/decision-log.md#PXD-268
+  workspaceVisibilityDecisionRef: .product-experience/decision-log.md#PXD-295
   contractRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor
   eventFamilyMapRef: .product-experience/pdp-1-domain-data/events.yaml#ownerEventContracts/standaloneDeliverySuccessor/eventFamilyMap
   status: owner-defined-native-family-and-transaction-map; implementation-and-runtime-acceptance-open
@@ -111,18 +113,22 @@ publicV1NativeFeedCrosswalk:
   aggregateNames: explicit mapping processing-job->job and stream-session->stream; each payload aggregate ID equals aggregateId and reuses the public event.aggregateRef alias.
   identifiers: event/tenant/principal/correlation/causation use existing purpose-separated r1 redaction; attemptId, cancellationRequestId, artifactVersionId, and outputVersionRefs use attempt, cancellation-request, artifact-version, and output-version purposes. Failed/cancelled data omits attemptId only when P1 confirms no persisted attempt; completed requires it. Output aliases derive from exact attempt-scoped canonical artifact-version references. Optional contentDigest is omitted.
   identity: principalRef is the persisted canonical aggregate owner; correlationRef is the persisted origin correlation. Missing legacy source fields are typed unavailable and cannot be skipped.
-  state: V043 receipt/tenant cursor and published_at retain Event Plane meaning; tenant-family nativePosition, local delivery receipt, the fixed media.lifecycle.v1 checkpoint keyed by tenant/principal, and V048 effect receipt are separate state.
-  terminalReadback: terminal events are nonfinal notifications; exact current job-read authorization and tenant-scoped aggregate-ref lookup return canonical terminal state/version only.
-  authorization: each pull, checkpoint read/write, and terminal readback requires current exact PolicyEngine ALLOW under PXD-261; route token permission is additional ingress only.
+  state: V043 receipt/tenant cursor and published_at retain Event Plane meaning; workspace/family nativePosition, local delivery receipt, the fixed media.lifecycle.v1 checkpoint keyed by tenant/principal/workspace, and V048 effect receipt are separate state.
+  workspaceVisibility: the HTTP host supplies the exact retained workspace; Shared membership must be ALLOW for the one exact operation scope and current on every page/checkpoint/readback. Return only rows with immutable canonical-owner workspace mapping equal to that workspace; other-workspace rows are never exposed. Missing or contradictory mapping blocks the page as UNAVAILABLE without records, receipt, cursor, or progress. No inference or backfill.
+  terminalReadback: terminal events are nonfinal notifications; exact current workspace membership and job-read authorization precede alias/store lookup; return canonical terminal state/version only when the persisted job mapping matches the retained workspace.
+  authorization: each pull, checkpoint read/write, and terminal readback requires both current exact Shared membership and current exact PolicyEngine ALLOW under PXD-261, bound to the same tenant/principal/workspace/membershipRevision/operation/target; route token permission is additional ingress only. authorityRef remains the PolicyDecisionRecord decisionId, not membershipRevision.
   admission: source definition only; no native feed, consumer effect, route admission, or runtime qualification is claimed.
   operations:
     feed: { id: media.http.listMediaLifecycleEvents, method: GET, path: /api/v1/lifecycle-events, permission: media:event:read }
     checkpointRead: { id: media.http.getMediaLifecycleCheckpoint, method: GET, path: /api/v1/lifecycle-events/checkpoint, permission: media:event:read }
     checkpointAck: { id: media.http.acknowledgeMediaLifecycleEvents, method: PUT, path: /api/v1/lifecycle-events/checkpoint, permission: media:event:checkpoint }
     terminalReadback: { id: media.http.getMediaJobByLifecycleRef, method: GET, path: "/api/v1/jobs/by-lifecycle-ref/{aggregateRef}", permission: media:job:read }
-  consumerScope: one-fixed-media.lifecycle.v1-group-keyed-by-verified-tenant-and-principal; same-principal-workers-share-progress; no-caller-selected-group-consumer-or-tenant-identity
-  checkpointRules: pull-never-advances; receipt-binds-tenant-principal-fixed-group-feed-revision-checkpointVersion-and-contiguous-positions/fingerprints; first-uninitialized-ACK-may-start-at-retained-floor; later-ranges-start-immediately-after-current-nativePosition; stale-regressing-or-skipped-ACK-conflicts; same-receipt-replay-is-idempotent
-  cursorRules: opaque-tenant-principal-query-and-feed-revision-bound; 15-minute-expiry; reuse-replays-the-page; retention-floor-or-expiry-returns-RESET_REQUIRED
+  consumerScope: one-fixed-media.lifecycle.v1-group-keyed-by-verified-tenant/principal/exact-retained-workspace; same-trust-tuple-workers-share-progress; no-caller-selected-group-consumer-tenant-or-workspace
+  operationScopes: { feed: media.operation.lifecycle-events.read.v1, checkpointRead: media.operation.lifecycle-events.checkpoint.read.v1, checkpointAck: media.operation.lifecycle-events.checkpoint.ack.v1, terminalReadback: media.operation.job.lifecycle-ref.read.v1 }
+  membershipFreshness: before-each-operation-require-ALLOW/exact-granted-scope/nonblank-revision/checkedAt-no-older-than-30s-or-more-than-5s-future/expiry-after-operation; extra-grants-are-ignored
+  checkpointRules: pull-never-advances; receipt-binds-tenant-principal-workspace-operationScope-membershipRevision-fixed-group-feedRevision-checkpointVersion-and-contiguous-workspace-positions/fingerprints; first-uninitialized-ACK-may-start-at-workspace-retained-floor; later-ranges-start-immediately-after-workspace-nativePosition; stale-regressing-skipped-or-old-revision-ACK-conflicts-without-progress; same-receipt-replay-is-idempotent; a-fresh-authorized-read-after-revision-change-may-reissue-a-cursor-from-last-ACKed-position
+  cursorRules: opaque-tenant-principal-workspace-operationScope-membershipRevision-query-and-feedRevision-bound; checkedAt-is-revalidated-but-not-fingerprinted; 15-minute-expiry; reuse-replays-the-page; expired/below-floor/old-membership-revision-returns-RESET_REQUIRED
+  negativeCases: [caller-supplied-workspace-or-membership,extra-scope-widening,tenant-wide-or-cross-workspace-row,missing-workspace-mapping-inferred-or-backfilled,unmapped-row-skipped-before-ACK,stale-membership-revision-reuses-cursor-or-receipt,membership-revision-used-as-authorityRef]
 events:
   - id: media.event.ai-voice:process:complete
     eventName: "ai-voice:process:complete"

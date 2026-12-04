@@ -7,6 +7,7 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import tools.jackson.core.type.TypeReference;
@@ -74,7 +75,9 @@ final class MediaDevMasterRuntime {
             .enable(tools.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).build();
     private static final List<String> LINEAGE_KEYS = List.of("stemSchema", "masterSchema", "scope", "kind", "generatorSpec",
             "generatorSpecSha256", "generator", "format", "specSha256", "stems", "sources", "parent", "siblings", "target",
-            "measurement", "rightsDecision", "engine", "claims");
+            "measurement", "rightsDecision", "engine", "claims", "sourceClockId",
+            "sourceClockMappingEvidenceRef", "sourceClockTicksPerSecond", "sourceDurationTicks",
+            "sourceClockEvidenceRef", "sourceClockEvidence");
 
     /** A typed refusal with an HTTP status; carries no request content or process output. */
     static final class MasterRefusedException extends RuntimeException {
@@ -435,6 +438,7 @@ final class MediaDevMasterRuntime {
                                        Map<String, Loaded> loaded, int frames, String specSha, String fingerprint) {
         List<MediaDevMasterDsp.Placed> placed = new ArrayList<>();
         List<Map<String, Object>> stemLineage = new ArrayList<>();
+        List<MediaDevSourceClockEvidence.GeneratorSource> generatedSources = new ArrayList<>();
         for (int i = 0; i < request.placements().size(); i++) {
             MediaDevMasterSpec.Placement p = request.placements().get(i);
             Loaded stem = loaded.get(key(p));
@@ -444,9 +448,15 @@ final class MediaDevMasterRuntime {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("index", i);
             entry.putAll(MediaDevDubSupport.ref(stem.resolved().artifact()));
+            entry.put("canonicalRef", MediaArtifactVersionReference.from(stem.resolved().artifact()).canonicalRef());
             entry.put("origin", stem.resolved().generated() ? "ORIGINAL_PROCEDURAL_SYNTHESIS" : "UPLOADED_WITH_PROCESSING_RIGHTS");
             if (stem.resolved().generated()) {
-                entry.put("generatorSpec", stem.resolved().generator().canonical());
+                Map<String, Object> generatorSpec = stem.resolved().generator().canonical();
+                String generatorSpecSha256 = MediaDevProjectRenderRuntime.sha256Hex(json(generatorSpec));
+                entry.put("generatorSpec", generatorSpec);
+                entry.put("generatorSpecSha256", generatorSpecSha256);
+                generatedSources.add(new MediaDevSourceClockEvidence.GeneratorSource(
+                        stem.resolved().artifact(), stem.resolved().generator()));
             } else {
                 Map<String, Object> admission = new LinkedHashMap<>();
                 admission.put("scope", "PROCESSING");
@@ -478,6 +488,7 @@ final class MediaDevMasterRuntime {
         for (Loaded stem : loaded.values()) {
             if (seen.put(stem.resolved().artifact().artifactId() + "@" + stem.resolved().artifact().versionId(), true) != null) continue;
             Map<String, Object> ref = MediaDevDubSupport.ref(stem.resolved().artifact());
+            ref.put("canonicalRef", MediaArtifactVersionReference.from(stem.resolved().artifact()).canonicalRef());
             ref.put("origin", stem.resolved().generated() ? "ORIGINAL_PROCEDURAL_SYNTHESIS" : "UPLOADED_WITH_PROCESSING_RIGHTS");
             sources.add(ref);
             if (parent == null || (!stem.resolved().generated() && "ORIGINAL_PROCEDURAL_SYNTHESIS".equals(parent.get("origin")))) parent = ref;
@@ -529,6 +540,10 @@ final class MediaDevMasterRuntime {
                 + "perceptual-quality, approval or production claim";
         String wavSha = MediaDevProjectRenderRuntime.sha256Hex(wav);
         String flacSha = MediaDevProjectRenderRuntime.sha256Hex(flac);
+        Map<String, Object> sourceClockEvidence = MediaDevSourceClockEvidence.create(
+                wavSha, wav.length, frames, generatedSources);
+        String sourceClockId = MediaDevSourceClockEvidence.clockId(sourceClockEvidence);
+        String sourceClockEvidenceRef = MediaDevSourceClockEvidence.evidenceRef(sourceClockEvidence);
 
         Map<String, Object> shared = new LinkedHashMap<>();
         shared.put("masterSchema", SCHEMA_MASTER);
@@ -546,6 +561,11 @@ final class MediaDevMasterRuntime {
 
         Map<String, Object> wavLineage = new LinkedHashMap<>(shared);
         wavLineage.put("kind", KIND_WAV);
+        wavLineage.put("sourceClockId", sourceClockId);
+        wavLineage.put("sourceClockMappingEvidenceRef", sourceClockEvidenceRef);
+        wavLineage.put("sourceClockTicksPerSecond", MediaDevSourceClockEvidence.PCM_RATE_HZ);
+        wavLineage.put("sourceDurationTicks", frames);
+        wavLineage.put("sourceClockEvidenceRef", sourceClockEvidenceRef);
         MediaArtifact wavArtifact = registerOne(tenantId, principalId, keyBase + ":wav", wav, "audio/wav", "master.wav", wavLineage);
         Map<String, Object> flacLineage = new LinkedHashMap<>(shared);
         flacLineage.put("kind", KIND_FLAC);
@@ -563,15 +583,21 @@ final class MediaDevMasterRuntime {
         document.put("measurement", measurement);
         document.put("outputs", Map.of(
                 "wav", Map.of("artifactId", wavArtifact.artifactId(), "artifactVersionId", wavArtifact.versionId(),
+                        "canonicalRef", MediaArtifactVersionReference.from(wavArtifact).canonicalRef(),
                         "sha256", wavSha, "bytes", wav.length, "contentType", "audio/wav"),
                 "flac", Map.of("artifactId", flacArtifact.artifactId(), "artifactVersionId", flacArtifact.versionId(),
                         "sha256", flacSha, "bytes", flac.length, "contentType", "audio/flac",
                         "verification", "decoded by FFmpeg and compared sample for sample with the WAV: identical")));
+        Map<String, Object> clockReceipt = new LinkedHashMap<>(sourceClockEvidence);
+        clockReceipt.put("source", MediaDevSourceClockEvidence.artifactRef(wavArtifact));
+        document.put("sourceClockEvidence", Map.copyOf(clockReceipt));
         document.put("rightsDecision", rightsDecision);
         document.put("engine", engine);
         document.put("claims", claims);
         Map<String, Object> reportLineage = new LinkedHashMap<>(shared);
         reportLineage.put("kind", KIND_REPORT);
+        reportLineage.put("sourceClockEvidence", Map.copyOf(clockReceipt));
+        reportLineage.put("sourceClockEvidenceRef", sourceClockEvidenceRef);
         reportLineage.put("siblings", Map.of("wav", MediaDevDubSupport.ref(wavArtifact), "flac", MediaDevDubSupport.ref(flacArtifact)));
         MediaArtifact report = registerOne(tenantId, principalId, keyBase + ":report", json(document),
                 "application/json", "master-report.json", reportLineage);

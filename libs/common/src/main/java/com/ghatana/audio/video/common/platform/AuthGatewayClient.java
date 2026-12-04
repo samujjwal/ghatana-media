@@ -78,6 +78,42 @@ public final class AuthGatewayClient implements IdentityContinuationGateway {
 
     public enum ContinuationState { PENDING, COMPLETED, EXPIRED, UNKNOWN }
 
+    /** Exact direct membership query; caller identity is derived from the authenticated bearer. */
+    public record WorkspaceMembershipResolveRequest(String workspaceId, List<String> requestedScopes) {
+        public WorkspaceMembershipResolveRequest {
+            if (!bounded(workspaceId, 128) || requestedScopes == null || requestedScopes.isEmpty()
+                    || requestedScopes.size() > 16 || !uniqueValidScopes(requestedScopes)) {
+                throw new IllegalArgumentException("Invalid workspace membership resolve request");
+            }
+            requestedScopes = List.copyOf(requestedScopes);
+        }
+    }
+
+    /** Current membership result with no continuation, replay, receipt, or return-target fields. */
+    public record WorkspaceMembershipResolutionOutcome(
+            MembershipDecision decision,
+            String membershipRevision,
+            List<String> grantedScopes,
+            Instant checkedAt,
+            Instant membershipExpiresAt) {
+        public WorkspaceMembershipResolutionOutcome {
+            if (decision == null || grantedScopes == null || !uniqueValidScopes(grantedScopes)) {
+                throw new IllegalArgumentException("Invalid workspace membership resolution outcome");
+            }
+            grantedScopes = List.copyOf(grantedScopes);
+            if (decision == MembershipDecision.ALLOWED) {
+                if (!bounded(membershipRevision, 256) || grantedScopes.isEmpty()
+                        || checkedAt == null || membershipExpiresAt == null
+                        || !membershipExpiresAt.isAfter(checkedAt)) {
+                    throw new IllegalArgumentException("Incomplete ALLOWED workspace membership result");
+                }
+            } else if (membershipRevision != null || !grantedScopes.isEmpty()
+                    || checkedAt != null || membershipExpiresAt != null) {
+                throw new IllegalArgumentException("Non-ALLOWED result contains membership evidence");
+            }
+        }
+    }
+
     public record ContinuationCreateRequest(
             String requestId,
             String nonce,
@@ -333,6 +369,40 @@ public final class AuthGatewayClient implements IdentityContinuationGateway {
         }
     }
 
+    @Override
+    public Optional<WorkspaceMembershipResolutionOutcome> resolveMembership(
+            WorkspaceMembershipResolveRequest membershipRequest, String bearerToken, String tenantId) {
+        if (!enabled || membershipRequest == null || !usableToken(bearerToken) || !bounded(tenantId, 255)) {
+            return Optional.empty();
+        }
+        try {
+            ObjectNode body = JSON_MAPPER.createObjectNode();
+            body.put("workspaceId", membershipRequest.workspaceId());
+            ArrayNode scopes = body.putArray("requestedScopes");
+            membershipRequest.requestedScopes().forEach(scopes::add);
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/v1/auth/membership/resolve"))
+                    .header("Authorization", "Bearer " + bearerToken)
+                    .header("X-Tenant-ID", tenantId)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .header("Cache-Control", "no-store")
+                    .timeout(Duration.ofSeconds(3))
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(JSON_MAPPER.writeValueAsBytes(body)))
+                    .build();
+            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream stream = response.body()) {
+                if (response.statusCode() != 200 || !isNoStore(response)) return Optional.empty();
+                return parseMembershipResolution(
+                        readBounded(stream, MAX_CONTINUATION_RESPONSE_BYTES), membershipRequest);
+            }
+        } catch (IOException | InterruptedException | RuntimeException failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            LOG.warn("Auth Gateway membership resolution unavailable ({})", failure.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
     private Optional<ContinuationOutcome> sendOutcome(HttpRequest request)
             throws IOException, InterruptedException {
         HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
@@ -391,6 +461,50 @@ public final class AuthGatewayClient implements IdentityContinuationGateway {
         } catch (IllegalArgumentException malformed) {
             return Optional.empty();
         }
+    }
+
+    private static Optional<WorkspaceMembershipResolutionOutcome> parseMembershipResolution(
+            byte[] json, WorkspaceMembershipResolveRequest request) {
+        JsonNode root = parseObject(json, MAX_CONTINUATION_RESPONSE_BYTES);
+        if (root == null) return Optional.empty();
+        try {
+            String decisionValue = textField(root.get("decision"));
+            if (decisionValue == null) return Optional.empty();
+            MembershipDecision decision = MembershipDecision.valueOf(decisionValue);
+            if (decision != MembershipDecision.ALLOWED) {
+                if (!hasExactFields(root, Set.of("decision"))) return Optional.empty();
+                return Optional.of(new WorkspaceMembershipResolutionOutcome(
+                        decision, null, List.of(), null, null));
+            }
+            if (!hasExactFields(root, Set.of("decision", "membershipRevision", "grantedScopes", "checkedAt",
+                    "membershipExpiresAt"))) return Optional.empty();
+            JsonNode scopesNode = root.get("grantedScopes");
+            if (scopesNode == null || !scopesNode.isArray()) return Optional.empty();
+            List<String> grantedScopes = new ArrayList<>();
+            for (JsonNode scope : scopesNode) {
+                if (!scope.isTextual()) return Optional.empty();
+                grantedScopes.add(scope.textValue());
+            }
+            if (!uniqueValidScopes(grantedScopes)
+                    || !grantedScopes.containsAll(request.requestedScopes())) {
+                return Optional.empty();
+            }
+            List<String> consumedScopes = grantedScopes.stream()
+                    .filter(request.requestedScopes()::contains)
+                    .toList();
+            return Optional.of(new WorkspaceMembershipResolutionOutcome(
+                    decision, textField(root.get("membershipRevision")), consumedScopes,
+                    instantField(root.get("checkedAt")), instantField(root.get("membershipExpiresAt"))));
+        } catch (IllegalArgumentException malformed) {
+            return Optional.empty();
+        }
+    }
+
+    private static boolean hasExactFields(JsonNode object, Set<String> expected) {
+        if (!object.isObject()) return false;
+        Set<String> actual = new HashSet<>();
+        object.properties().forEach(property -> actual.add(property.getKey()));
+        return actual.equals(expected);
     }
 
     private static JsonNode parseObject(byte[] json, int maxBytes) {
