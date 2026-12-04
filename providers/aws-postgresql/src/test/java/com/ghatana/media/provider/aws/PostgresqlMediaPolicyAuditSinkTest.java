@@ -41,6 +41,22 @@ class PostgresqlMediaPolicyAuditSinkTest {
             DockerImageName.parse("localstack/localstack:3.8")).withServices("s3");
 
     @Test
+    void auditReadinessRecognizesTheZeroPaddedV070MigrationVersion() throws Exception {
+        try (Fixture fixture = openFixture()) {
+            try (Connection connection = fixture.state().connection();
+                 var migration = connection.prepareStatement(
+                         "SELECT version FROM flyway_schema_history "
+                                 + "WHERE script='V070__media_policy_decision_audit.sql' AND success=TRUE");
+                 ResultSet history = migration.executeQuery()) {
+                assertThat(history.next()).isTrue();
+                assertThat(history.getString("version")).isEqualTo("070");
+                assertThat(history.next()).isFalse();
+            }
+            assertThat(fixture.sink().auditReady()).isTrue();
+        }
+    }
+
+    @Test
     void durableReadbackAndIdenticalDecisionIdReplayKeepOneReceipt() throws Exception {
         try (Fixture fixture = openFixture()) {
             PolicyDecisionRecord decision = decision("audit-replay-1", PolicyDecisionOutcome.ALLOW,

@@ -118,7 +118,8 @@ class MediaHttpDeclaredRouteParityTest {
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
                 new LocalMediaRuntimeSupport.FileArtifactStore(root), observedJobs,
                 new LocalMediaRuntimeSupport.StreamStore(), null,
-                List.of(new InertProvider(providerEffects)), List.of());
+                List.of(new InertProvider(providerEffects)),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
         try {
             String candidate = pxd291TranscodeCandidate();
             MediaCanonicalJobSubmitRequest.parseTranscode(candidate.getBytes(StandardCharsets.UTF_8));

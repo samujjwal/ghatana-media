@@ -375,8 +375,9 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
         if (!configured()) return false;
         try (Connection connection = dataSource.getConnection();
              PreparedStatement migration = connection.prepareStatement(
-                     "SELECT 1 FROM flyway_schema_history "
-                             + "WHERE version='70' AND script='V070__media_policy_decision_audit.sql' AND success=TRUE");
+                    "SELECT 1 FROM flyway_schema_history "
+                            + "WHERE version IN ('70', '070') "
+                            + "AND script='V070__media_policy_decision_audit.sql' AND success=TRUE");
              var migrationResult = migration.executeQuery()) {
             if (!migrationResult.next()) return false;
             try (PreparedStatement audit = connection.prepareStatement(

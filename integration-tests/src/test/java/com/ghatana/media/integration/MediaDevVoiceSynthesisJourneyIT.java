@@ -61,6 +61,7 @@ class MediaDevVoiceSynthesisJourneyIT {
         Path log = Files.createTempFile("media-dev-voice-process-", ".log");
         String bucket = "media-dev-voice-" + tag + "-" + run.substring(0, 12);
         String schema = "media_dev_voice_" + tag + "_" + run.substring(0, 12);
+        String tenant = "tenant-dev-voice-" + run;
         try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
         installDescriptors(services);
         String childClasspath = System.getProperty("media.child.classpath", "");
@@ -71,8 +72,33 @@ class MediaDevVoiceSynthesisJourneyIT {
         environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
         environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
         environment.putAll(speech);
+        installReadinessOnlyPolicySnapshot(services, environment, tenant, run);
         return new Host(port, services, log, services + java.io.File.pathSeparator + childClasspath, environment,
-                "tenant-dev-voice-" + run, "test-principal-owner-" + run, "test-principal-confirmer-" + run, bucket, schema);
+                tenant, "test-principal-owner-" + run, "test-principal-confirmer-" + run, bucket, schema);
+    }
+
+    private static void installReadinessOnlyPolicySnapshot(
+            Path services, Map<String, String> environment, String tenant, String run) throws Exception {
+        // This per-test fixture supplies readiness only: it authorizes zero Shared actions and is not product/owner policy.
+        // Its only rule denies an unused sentinel operation for this synthetic tenant; the snapshot contains no ALLOW.
+        byte[] snapshot = JSON.writeValueAsBytes(Map.of(
+                "schemaVersion", "media.policy-snapshot.v1",
+                "source", "j04-test-readiness-fixture",
+                "version", "j04-test-deny-only-" + run,
+                "rules", List.of(Map.of(
+                        "id", "j04-readiness-deny-sentinel",
+                        "name", "J-04 readiness-only sentinel denial",
+                        "priority", 1,
+                        "applicableActionClasses", List.of("CALL_EXTERNAL"),
+                        "applicableCriticalities", List.of("HIGH"),
+                        "tenantScopes", List.of(tenant),
+                        "decision", "DENY",
+                        "conditions", Map.of("operation", "J04_NO_SHARED_ACTIONS_SENTINEL"),
+                        "enabled", true))));
+        Path snapshotPath = services.resolve("media-dev-policy-snapshot.json");
+        Files.write(snapshotPath, snapshot, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        environment.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshotPath.toAbsolutePath().toString());
+        environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(snapshot));
     }
 
     private static void cleanup(Host host, Process launcher) throws Exception {
@@ -128,7 +154,11 @@ class MediaDevVoiceSynthesisJourneyIT {
                     "(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
                     "[REDACTED_JWT]");
             int maxChars = 12_000;
-            if (output.length() > maxChars) output = output.substring(0, maxChars) + "\n[LOG TRUNCATED]";
+            String truncationMarker = "\n[LOG TRUNCATED: BEGINNING OMITTED]\n";
+            if (output.length() > maxChars) {
+                int retainedChars = maxChars - truncationMarker.length();
+                output = truncationMarker + output.substring(output.length() - retainedChars);
+            }
             return output.isBlank() ? "[empty launcher log]" : output;
         } catch (Exception unavailable) {
             return "[launcher log unavailable: " + unavailable.getClass().getSimpleName() + "]";

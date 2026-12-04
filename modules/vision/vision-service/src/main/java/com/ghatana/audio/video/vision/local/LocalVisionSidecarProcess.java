@@ -42,6 +42,9 @@ public final class LocalVisionSidecarProcess implements AutoCloseable {
 
     public String token() { return token; }
 
+    /** Package-private process observation for the focused sidecar lifecycle integration test. */
+    ProcessHandle processHandleForTesting() { return process.toHandle(); }
+
     /** Builds a client with the given per-call timeout. */
     public LocalVisionSidecarClient client(Duration timeout) {
         return new LocalVisionSidecarClient(base, token, timeout);
