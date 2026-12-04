@@ -93,6 +93,24 @@ class MediaDevResumableIntakeIT {
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
 
+            // The public upload route must enforce the write ceiling before it creates durable state. This exercises
+            // the actual HTTP/launcher/PostgreSQL path without allocating or sending a multi-gigabyte body.
+            Map<String, Object> oversizedRequest = new HashMap<>(beginBody(
+                    tenant, owner, "over-limit.wav", "audio/wav", new byte[] {0}));
+            oversizedRequest.put("expectedSizeBytes",
+                    com.ghatana.media.runtime.MediaRuntimeContracts.MAX_ARTIFACT_SIZE_BYTES + 1);
+            int uploadsBeforeLimitCheck = countRows(tenant, "media_upload_sessions", "principal_id", owner);
+            HttpResponse<String> oversized = beginRequest(
+                    port, tenant, token, "over-limit-" + run, oversizedRequest);
+            assertThat(oversized.statusCode()).as(oversized.body()).isEqualTo(400);
+            assertThat(code(oversized)).isEqualTo("INVALID_REQUEST");
+            assertThat(countRows(tenant, "media_upload_sessions", "principal_id", owner))
+                    .as("an oversized declared upload creates no session")
+                    .isEqualTo(uploadsBeforeLimitCheck);
+            assertThat(countRows(tenant, "media_artifacts", "principal_id", owner)).isZero();
+            assertThat(countRows(tenant, "media_processing_jobs", "tenant_id", tenant)).isZero();
+            assertThat(countRows(tenant, "media_processing_attempts", "tenant_id", tenant)).isZero();
+
             // ================= 1. a real few-MB MP4 uploaded in chunks, SIGKILL mid-upload =================
             byte[] mp4 = generateMp4(work, "clip.mp4", 440, 8);
             assertThat(mp4.length).as("a real few-MB MP4").isBetween(2_000_000, 12_000_000);
@@ -484,13 +502,18 @@ class MediaDevResumableIntakeIT {
     }
 
     private String beginRaw(int port, String tenant, String token, String key, Map<String, Object> body) throws Exception {
-        HttpResponse<String> begun = HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/artifacts/uploads"))
+        HttpResponse<String> begun = beginRequest(port, tenant, token, key, body);
+        assertThat(begun.statusCode()).as(begun.body()).isEqualTo(201);
+        return JSON.readTree(begun.body()).path("uploadId").asString();
+    }
+
+    private HttpResponse<String> beginRequest(int port, String tenant, String token, String key,
+                                               Map<String, Object> body) throws Exception {
+        return HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/artifacts/uploads"))
                 .header("Authorization", "Bearer " + token).header("X-Tenant-Id", tenant)
                 .header("Idempotency-Key", "intake-" + key).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body), StandardCharsets.UTF_8)).build(),
                 HttpResponse.BodyHandlers.ofString());
-        assertThat(begun.statusCode()).as(begun.body()).isEqualTo(201);
-        return JSON.readTree(begun.body()).path("uploadId").asString();
     }
 
     private static HttpResponse<String> putRaw(int port, String tenant, String token, String uploadId, int index,

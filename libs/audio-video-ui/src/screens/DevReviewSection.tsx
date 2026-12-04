@@ -159,15 +159,25 @@ export function DevReviewSection({ outputs, locked, newRequestId, projectId, hea
     event.preventDefault();
     if (!review || busy || commentText.trim() === "") return;
     const attempt = attemptFor(commentAttempt, `${review.reviewCaseId}|${review.caseRevision}|${disposition}|${commentText}`);
+    const expectedCaseRevision = review.caseRevision;
     setPending("comment"); setReviewOutcome(null);
     setReviewMessage("Recording comment…");
     try {
       const response = await outputs.addReviewComment(review.reviewCaseId, {
-        requestId: attempt.requestId, expectedCaseRevision: review.caseRevision, text: commentText, disposition,
+        requestId: attempt.requestId, expectedCaseRevision, text: commentText, disposition,
       });
       if (response.status !== 200 && response.status !== 201) throw new DevOutputsHostError("INVALID_RESPONSE", response.status, "Unexpected status.");
-      const receipt = parseReviewReceipt(response.body, review.reviewCaseId);
+      const receipt = parseReviewReceipt(response.body, review.reviewCaseId, attempt.requestId);
       const view = await readCase(review.reviewCaseId);
+      const savedComment = view.records.find((record) => record.appendRecordId === receipt.appendRecordId);
+      if ((!receipt.replayed && receipt.caseRevision !== expectedCaseRevision + 1)
+        || view.caseRevision < receipt.caseRevision
+        || view.subjectReference !== review.subjectReference || view.subjectKind !== review.subjectKind
+        || savedComment?.kind !== "COMMENT" || savedComment.requestId !== attempt.requestId
+        || savedComment.caseRevision !== receipt.caseRevision || savedComment.text !== commentText
+        || savedComment.disposition !== disposition) {
+        throw new DevOutputsHostError("OUTCOME_UNKNOWN", response.status, "Exact review comment readback is unavailable.");
+      }
       setReview(view); commentAttempt.current = null; setCommentText("");
       setReviewMessage(`${receipt.replayed ? "Replayed (HTTP 200): comment already recorded" : "Recorded comment (HTTP 201)"} at case revision ${receipt.caseRevision}; subject is ${receipt.currentness}.`);
     } catch (error) {

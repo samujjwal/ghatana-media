@@ -51,6 +51,10 @@ const decisionRecord = (requestId: string, reason: string, caseRevision = 1): Re
   decision: "ACCEPT", reason, currentness: "CURRENT", recordedAs: "DEV_ASSIGNED_REVIEWER_ACCEPT",
   scope: "APPROVAL", principalId: "reviewer-1",
 });
+const commentRecord = (requestId: string, text: string, caseRevision = 1): Record<string, unknown> => ({
+  appendRecordId: `comment-${caseRevision}`, requestId, caseRevision, kind: "COMMENT", text,
+  disposition: "OPEN", currentness: "CURRENT",
+});
 const assignmentReceipt = (over: Record<string, unknown> = {}): unknown => ({
   schema: "x", reviewCaseId: "devreview.1", assignment: assignment(), replayed: false, establishesApproval: false, humanReviewApproval: false, scope: "DEV_ONLY", ...over,
 });
@@ -286,7 +290,13 @@ describe("DevProjectOutputsPanel review", () => {
 
   it("adds a comment with a stable request identity, then records a confirmed decision that stays non-approval", async () => {
     const port = fakePort(); await openCase(port);
-    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 1 })));
+    let commentRequestId = "";
+    port.addReviewComment.mockImplementation((_case, request) => {
+      commentRequestId = request.requestId;
+      return ok(201, receipt({ requestId: commentRequestId, appendRecordId: "comment-1", caseRevision: 1 }));
+    });
+    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 1,
+      records: [commentRecord(commentRequestId, "Tighten the cut")] })));
     fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "Tighten the cut" } });
     click("Add comment");
     await waitFor(() => expect(status("review-status")).toContain("Recorded comment (HTTP 201)"));
@@ -311,6 +321,34 @@ describe("DevProjectOutputsPanel review", () => {
     const caseView = screen.getByRole("article", { name: /Review case/u }).textContent ?? "";
     expect(caseView).toContain("DEV_ONLY_ACCEPT_CURRENT");
     expect(caseView).toContain("establishesApproval=false");
+  });
+
+  it("keeps a comment outcome unknown until the exact request and appended record read back", async () => {
+    const port = fakePort(); await openCase(port);
+    let commentRequestId = "";
+    port.addReviewComment.mockImplementation((_case, request) => {
+      commentRequestId ||= request.requestId;
+      if (request.requestId !== commentRequestId) throw new Error("A retry changed request identity.");
+      const attempt = port.addReviewComment.mock.calls.length;
+      return attempt === 1
+        ? ok(201, receipt({ requestId: "other-request", appendRecordId: "comment-1", caseRevision: 1 }))
+        : ok(200, receipt({ requestId: request.requestId, appendRecordId: "comment-1", caseRevision: 1, replayed: true }));
+    });
+    port.getReview.mockImplementationOnce(() => ok(200, reviewBody({ caseRevision: 1, records: [] })))
+      .mockImplementationOnce(() => ok(200, reviewBody({ caseRevision: 1,
+        records: [commentRecord(commentRequestId, "Tighten the cut")] })));
+    fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "Tighten the cut" } });
+    click("Add comment");
+    await waitFor(() => expect(status("review-status")).toContain("INVALID_RESPONSE"));
+    expect(port.getReview).not.toHaveBeenCalled();
+
+    click("Add comment");
+    await waitFor(() => expect(status("review-status")).toContain("OUTCOME_UNKNOWN"));
+    click("Add comment");
+    await waitFor(() => expect(status("review-status")).toContain("Replayed (HTTP 200): comment already recorded"));
+    expect(port.addReviewComment).toHaveBeenCalledTimes(3);
+    expect(port.addReviewComment.mock.calls[1]).toEqual(port.addReviewComment.mock.calls[0]);
+    expect(port.addReviewComment.mock.calls[2]).toEqual(port.addReviewComment.mock.calls[0]);
   });
 
   it("shows replayed decisions as replays, not a new decision", async () => {
@@ -877,7 +915,13 @@ describe("DevProjectOutputsPanel reviewer assignment", () => {
     expect(screen.queryByRole("button", { name: "Assign reviewer" })).toBeNull();
     expect((screen.getByLabelText("Scope") as HTMLSelectElement).disabled).toBe(false);
     fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "From the reviewer" } });
-    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 1 })));
+    let requestId = "";
+    port.addReviewComment.mockImplementation((_case, request) => {
+      requestId = request.requestId;
+      return ok(201, receipt({ requestId, appendRecordId: "comment-1", caseRevision: 1 }));
+    });
+    port.getReview.mockImplementation(() => ok(200, reviewBody({ caseRevision: 1,
+      records: [commentRecord(requestId, "From the reviewer")] })));
     click("Add comment");
     await waitFor(() => expect(status("review-status")).toContain("Recorded comment"));
   });

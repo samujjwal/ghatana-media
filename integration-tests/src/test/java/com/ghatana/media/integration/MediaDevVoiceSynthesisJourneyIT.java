@@ -102,6 +102,39 @@ class MediaDevVoiceSynthesisJourneyIT {
         return JSON.readTree(response.body()).path("error").path("code").asString();
     }
 
+    /** Includes only a bounded, sanitized child log in a startup assertion; cleanup always removes the raw file. */
+    private static String sanitizedLauncherLog(Path log, Map<String, String> childEnvironment) {
+        try {
+            String output = Files.readString(log);
+            Map<String, String> allEnvironment = new HashMap<>(System.getenv());
+            allEnvironment.putAll(childEnvironment);
+            for (Map.Entry<String, String> entry : allEnvironment.entrySet()) {
+                String key = entry.getKey();
+                String value = entry.getValue();
+                if (key.matches("(?i).*(PASSWORD|SECRET|TOKEN|ACCESS|CREDENTIAL|PRIVATE|API[_-]?KEY).*")
+                        && value != null && value.length() >= 4) {
+                    output = output.replace(value, "[REDACTED]");
+                }
+            }
+            output = output.replaceAll("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]+", "$1[REDACTED]");
+            output = output.replaceAll(
+                    "(?i)(\\\"?[-\\w]*(?:password|secret|token|access[_-]?key|authorization|credential|api[_-]?key|private[_-]?key)[-\\w]*\\\"?\\s*[:=]\\s*\\\"?)[^\\s,\\\"'}]+",
+                    "$1[REDACTED]");
+            output = output.replaceAll("(?i)(://[^/@\\s:]+:)[^/@\\s]+(@)", "$1[REDACTED]$2");
+            output = output.replaceAll(
+                    "(?i)([?&](?:password|passwd|pwd|secret|token|access[_-]?key|client[_-]?secret)=)[^&\\s#\\\"']+",
+                    "$1[REDACTED]");
+            output = output.replaceAll(
+                    "(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
+                    "[REDACTED_JWT]");
+            int maxChars = 12_000;
+            if (output.length() > maxChars) output = output.substring(0, maxChars) + "\n[LOG TRUNCATED]";
+            return output.isBlank() ? "[empty launcher log]" : output;
+        } catch (Exception unavailable) {
+            return "[launcher log unavailable: " + unavailable.getClass().getSimpleName() + "]";
+        }
+    }
+
     @Test
     void stockVoiceAudioPersistsWhileProjectRenderFailsClosedWithoutWorkspaceSourceAuthority() throws Exception {
         Map<String, String> speech = kokoroEnvironment(modelRoot());
@@ -110,7 +143,12 @@ class MediaDevVoiceSynthesisJourneyIT {
         Process launcher = null;
         try {
             launcher = startLauncher(host.classpath(), host.environment(), host.log());
-            awaitReady(launcher, host.port());
+            try {
+                awaitReady(launcher, host.port());
+            } catch (AssertionError startupFailure) {
+                throw new AssertionError("MediaLauncher startup failed; sanitized child log follows:\n"
+                        + sanitizedLauncherLog(host.log(), host.environment()), startupFailure);
+            }
             int port = host.port();
             String owner = host.owner();
             String token = devToken(host, owner);

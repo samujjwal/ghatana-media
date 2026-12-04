@@ -1,0 +1,197 @@
+package com.ghatana.media.launcher;
+
+import com.ghatana.audio.video.common.platform.AuthGatewayClient;
+import com.ghatana.audio.video.common.platform.IdentityContinuationGateway;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
+
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import com.sun.net.httpserver.HttpExchange;
+
+/**
+ * Request-scoped Shared membership check for the PXD-293 first-use project-list destination.
+ * The result is membership evidence only; Media still performs its own project/read policy checks.
+ */
+final class MediaSharedWorkspaceMembership {
+    static final String RETURN_TARGET = "media.return.first-use.project-list.v1";
+    static final String LIST_PROJECTS_SCOPE = "media.operation-slice.list-projects.v1";
+    private static final Duration MAX_CHECK_AGE = Duration.ofSeconds(30);
+    private static final Duration ALLOWED_CLOCK_SKEW = Duration.ofSeconds(5);
+    private static final Duration MIN_CONTINUATION_LIFETIME = Duration.ofSeconds(30);
+    private static final Duration MAX_CONTINUATION_LIFETIME = Duration.ofSeconds(300);
+
+    private final IdentityContinuationGateway gateway;
+    private final Clock clock;
+    private final SecureRandom random;
+
+    MediaSharedWorkspaceMembership(IdentityContinuationGateway gateway, Clock clock) {
+        this(gateway, clock, new SecureRandom());
+    }
+
+    MediaSharedWorkspaceMembership(IdentityContinuationGateway gateway, Clock clock, SecureRandom random) {
+        this.gateway = Objects.requireNonNull(gateway, "gateway");
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.random = Objects.requireNonNull(random, "random");
+    }
+
+    Optional<CurrentWorkspaceMembership> checkSelectedWorkspace(
+            HttpExchange exchange, String selectedWorkspaceId) {
+        MediaSecurityFilter.VerifiedOidcBearer credential = exchange == null
+                ? null : MediaSecurityFilter.verifiedOidcBearer(exchange);
+        if (!gateway.isEnabled() || credential == null || !validWorkspace(selectedWorkspaceId)) {
+            return Optional.empty();
+        }
+        VerifiedIdentity identity = credential.identity();
+        if (identity.assurance() != AssuranceSource.OIDC_VERIFIED || identity.tenantId().isBlank()
+                || credential.token().isBlank()) {
+            return Optional.empty();
+        }
+
+        Instant startedAt = clock.instant();
+        byte[] nonceBytes = new byte[32];
+        random.nextBytes(nonceBytes);
+        String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(nonceBytes);
+        String requestId = UUID.randomUUID().toString();
+        AuthGatewayClient.ContinuationCreateRequest request;
+        try {
+            request = new AuthGatewayClient.ContinuationCreateRequest(requestId, nonce, selectedWorkspaceId,
+                    List.of(LIST_PROJECTS_SCOPE), RETURN_TARGET);
+        } catch (IllegalArgumentException invalid) {
+            return Optional.empty();
+        }
+
+        Optional<AuthGatewayClient.ContinuationChallenge> challengeResult = gateway.createContinuation(request);
+        if (challengeResult.isEmpty()) return Optional.empty();
+        AuthGatewayClient.ContinuationChallenge challenge = challengeResult.orElseThrow();
+        Instant now = clock.instant();
+        if (!requestId.equals(challenge.requestId()) || !RETURN_TARGET.equals(challenge.returnTargetRef())
+                || challenge.state() != AuthGatewayClient.ContinuationState.PENDING
+                || !challenge.expiresAt().isAfter(now)
+                || challenge.expiresAt().isBefore(startedAt.plus(MIN_CONTINUATION_LIFETIME)
+                        .minus(ALLOWED_CLOCK_SKEW))
+                || challenge.expiresAt().isAfter(startedAt.plus(MAX_CONTINUATION_LIFETIME)
+                        .plus(ALLOWED_CLOCK_SKEW))) {
+            return Optional.empty();
+        }
+
+        Optional<AuthGatewayClient.ContinuationOutcome> completed = gateway.completeContinuation(
+                challenge.continuationId(), requestId, nonce, credential.token(), identity.tenantId());
+        if (completed.isPresent()) {
+            AuthGatewayClient.ContinuationOutcome completion = completed.orElseThrow();
+            if (!matchesChallenge(completion, challenge, requestId)) return Optional.empty();
+            if (completion.decision() == AuthGatewayClient.MembershipDecision.ALLOWED
+                    && !matchesAllowed(completion, challenge, requestId, startedAt)) return Optional.empty();
+        }
+
+        Instant readStartedAt = clock.instant();
+        Optional<AuthGatewayClient.ContinuationOutcome> readback = gateway.readContinuation(
+                challenge.continuationId(), credential.token(), identity.tenantId());
+        if (readback.isEmpty() || !matchesAllowed(readback.orElseThrow(), challenge, requestId, readStartedAt)
+                || (completed.isPresent() && completed.orElseThrow().receiptId() != null
+                && !Objects.equals(completed.orElseThrow().receiptId(), readback.orElseThrow().receiptId()))) {
+            return Optional.empty();
+        }
+
+        AuthGatewayClient.ContinuationOutcome current = readback.orElseThrow();
+        return Optional.of(new CurrentWorkspaceMembership(identity.tenantId(), identity.principalId(),
+                selectedWorkspaceId, RETURN_TARGET, LIST_PROJECTS_SCOPE, current.receiptId(),
+                current.membershipRevision(), current.checkedAt(), current.membershipExpiresAt(), clock));
+    }
+
+    private boolean matchesAllowed(
+            AuthGatewayClient.ContinuationOutcome outcome,
+            AuthGatewayClient.ContinuationChallenge challenge,
+            String requestId,
+            Instant minimumCheckTime) {
+        Instant now = clock.instant();
+        return matchesChallenge(outcome, challenge, requestId)
+                && outcome.completionState() == AuthGatewayClient.ContinuationState.COMPLETED
+                && outcome.decision() == AuthGatewayClient.MembershipDecision.ALLOWED
+                && outcome.grantedScopes().contains(LIST_PROJECTS_SCOPE)
+                && outcome.receiptId() != null && !outcome.receiptId().isBlank()
+                && outcome.membershipRevision() != null && !outcome.membershipRevision().isBlank()
+                && outcome.checkedAt() != null
+                && !outcome.checkedAt().isBefore(minimumCheckTime.minus(ALLOWED_CLOCK_SKEW))
+                && !outcome.checkedAt().isAfter(now.plus(ALLOWED_CLOCK_SKEW))
+                && !outcome.checkedAt().plus(MAX_CHECK_AGE).isBefore(now)
+                && outcome.membershipExpiresAt() != null && outcome.membershipExpiresAt().isAfter(now)
+                && outcome.continuationExpiresAt().isAfter(now)
+                && challenge.expiresAt().isAfter(now);
+    }
+
+    private static boolean matchesChallenge(AuthGatewayClient.ContinuationOutcome outcome,
+            AuthGatewayClient.ContinuationChallenge challenge, String requestId) {
+        return challenge.continuationId().equals(outcome.continuationId())
+                && requestId.equals(outcome.requestId())
+                && RETURN_TARGET.equals(outcome.returnTargetRef());
+    }
+
+    private static boolean validWorkspace(String workspaceId) {
+        return workspaceId != null && !workspaceId.isBlank() && workspaceId.equals(workspaceId.strip())
+                && workspaceId.length() <= 128 && workspaceId.chars().noneMatch(Character::isISOControl);
+    }
+
+    /** One-shot evidence bound to the exact identity, workspace, return target and operation scope. */
+    static final class CurrentWorkspaceMembership {
+        private final String tenantId;
+        private final String principalId;
+        private final String workspaceId;
+        private final String returnTargetRef;
+        private final String operationScope;
+        private final String receiptId;
+        private final String membershipRevision;
+        private final Instant checkedAt;
+        private final Instant membershipExpiresAt;
+        private final Clock clock;
+        private final AtomicBoolean consumed = new AtomicBoolean();
+
+        private CurrentWorkspaceMembership(
+                String tenantId, String principalId, String workspaceId, String returnTargetRef,
+                String operationScope, String receiptId, String membershipRevision, Instant checkedAt,
+                Instant membershipExpiresAt, Clock clock) {
+            this.tenantId = tenantId;
+            this.principalId = principalId;
+            this.workspaceId = workspaceId;
+            this.returnTargetRef = returnTargetRef;
+            this.operationScope = operationScope;
+            this.receiptId = receiptId;
+            this.membershipRevision = membershipRevision;
+            this.checkedAt = checkedAt;
+            this.membershipExpiresAt = membershipExpiresAt;
+            this.clock = clock;
+        }
+
+        boolean consumeForProjectList(VerifiedIdentity identity, String selectedWorkspaceId) {
+            if (!consumed.compareAndSet(false, true) || identity == null) return false;
+            Instant now = clock.instant();
+            return identity.assurance() == AssuranceSource.OIDC_VERIFIED
+                    && tenantId.equals(identity.tenantId()) && principalId.equals(identity.principalId())
+                    && workspaceId.equals(selectedWorkspaceId)
+                    && RETURN_TARGET.equals(returnTargetRef) && LIST_PROJECTS_SCOPE.equals(operationScope)
+                    && checkedAt != null && !checkedAt.isAfter(now.plus(ALLOWED_CLOCK_SKEW))
+                    && !checkedAt.plus(MAX_CHECK_AGE).isBefore(now) && membershipExpiresAt.isAfter(now)
+                    && receiptId != null && !receiptId.isBlank()
+                    && membershipRevision != null && !membershipRevision.isBlank();
+        }
+
+        String workspaceId() { return workspaceId; }
+        String operationScope() { return operationScope; }
+        String membershipRevision() { return membershipRevision; }
+        Instant checkedAt() { return checkedAt; }
+        String receiptId() { return receiptId; }
+
+        @Override public String toString() {
+            return "CurrentWorkspaceMembership[workspaceId=" + workspaceId + ", operationScope="
+                    + operationScope + ", decision=ALLOWED, evidence=redacted]";
+        }
+    }
+}

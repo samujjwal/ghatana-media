@@ -826,6 +826,39 @@ class FfmpegMultitrackRendererTest {
     }
 
     @Test
+    void rejectsPcmWavWithInconsistentFrameLayout() throws Exception {
+        requireTools();
+        List<byte[]> malformed = new ArrayList<>();
+
+        byte[] incorrectByteRate = wav();
+        ByteBuffer.wrap(incorrectByteRate).order(ByteOrder.LITTLE_ENDIAN).putInt(28, 96_001);
+        malformed.add(incorrectByteRate);
+
+        byte[] incorrectBlockAlign = wav();
+        ByteBuffer.wrap(incorrectBlockAlign).order(ByteOrder.LITTLE_ENDIAN).putShort(32, (short) 4);
+        malformed.add(incorrectBlockAlign);
+
+        byte[] partialSampleFrame = Arrays.copyOf(wav(), 44 + 48_000 * 2 + 2);
+        ByteBuffer.wrap(partialSampleFrame).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(4, partialSampleFrame.length - 8)
+                .putInt(40, 48_000 * 2 + 1);
+        malformed.add(partialSampleFrame);
+
+        for (byte[] audio : malformed) {
+            Fixture fixture = new Fixture();
+            fixture.video("v", t(0, 1), t(0, 1), t(1, 5), List.of(t(0, 1)), List.of(png(64, 48, RED)));
+            fixture.audio("a", t(0, 1), t(1, 5), audio);
+
+            var result = renderer().render(fixture.plan(), fixture, out(), null);
+
+            assertThat(result.outcome()).isEqualTo(Outcome.FAILED);
+            assertThat(result.reason()).isEqualTo(Reason.SOURCE_INVALID);
+            assertThat(out()).isEmptyDirectory();
+            assertTempEmpty();
+        }
+    }
+
+    @Test
     void existingOutputIsNeverOverwritten() throws Exception {
         requireTools();
         Fixture f = standard(false, false);

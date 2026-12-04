@@ -970,14 +970,24 @@ public final class FfmpegMultitrackRenderer implements MultitrackRenderPlanner.C
                 int tag = b.getShort(body) & 0xFFFF;
                 channels = b.getShort(body + 2) & 0xFFFF;
                 rate = b.getInt(body + 4);
+                long byteRate = b.getInt(body + 8) & 0xFFFFFFFFL;
+                int blockAlign = b.getShort(body + 12) & 0xFFFF;
                 int bits = b.getShort(body + 14) & 0xFFFF;
                 if (tag != 1 || bits != 16 || channels < 1 || channels > 2 || rate < 8000) {
                     throw new IllegalArgumentException("only 16-bit PCM mono/stereo is supported");
                 }
+                int expectedBlockAlign = channels * Short.BYTES;
+                long expectedByteRate = (long) rate * expectedBlockAlign;
+                if (blockAlign != expectedBlockAlign || expectedByteRate > 0xFFFFFFFFL
+                        || byteRate != expectedByteRate) {
+                    throw new IllegalArgumentException("inconsistent PCM byte rate or block alignment");
+                }
             } else if (id == 0x61746164) { // "data"
                 if (rate < 0) throw new IllegalArgumentException("data before fmt");
                 if (body + size > data.length) throw new IllegalArgumentException("truncated data chunk");
-                long frames = size / (2L * channels);
+                long blockAlign = 2L * channels;
+                if (size % blockAlign != 0) throw new IllegalArgumentException("partial PCM sample frame");
+                long frames = size / blockAlign;
                 if (frames == 0) throw new IllegalArgumentException("empty audio");
                 return new WavInfo(rate, channels, frames);
             }

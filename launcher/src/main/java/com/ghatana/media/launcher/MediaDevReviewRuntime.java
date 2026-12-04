@@ -5,11 +5,14 @@ import com.ghatana.media.production.review.ManagedReviewStore;
 import com.ghatana.media.production.review.ReviewAssignmentStore;
 import com.ghatana.media.production.review.ReviewAssignmentStore.*;
 import com.ghatana.media.production.review.ReviewContracts.*;
+import com.ghatana.media.production.review.ReviewContracts.ReviewUnavailableException;
 import com.ghatana.media.production.review.VersionedReviewEngine;
 import com.ghatana.media.runtime.MediaArtifactVersionLedgerContracts.Removal;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectAccessDeniedException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 
 import java.nio.charset.StandardCharsets;
@@ -78,6 +81,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
     private final ThreadLocal<Boolean> storeReplay = new ThreadLocal<>();
     private final ThreadLocal<ReviewScope> decisionScope = new ThreadLocal<>();
     private final ThreadLocal<AssuranceSource> decisionAssurance = new ThreadLocal<>();
+    private final ThreadLocal<ProducingProjectRevision> projectBackedDecision = new ThreadLocal<>();
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile MediaDevIntakeRuntime lineages;
 
@@ -145,6 +149,7 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
         ExactVersionRef subject = new ExactVersionRef(kind, objectId, versionId);
         // Exact-subject existence and owner scope are verified before any case row is written.
         String current = currentMaterial(tenantId, principalId, subject);
+        if (current == null || current.isBlank()) throw new ReviewUnavailableException();
         boolean superseded = false;
         if (kind == SubjectKind.ARTIFACT_VERSION && !current.equals(subject.reference())) {
             // Not the artifact's own live version: unknown. The artifact's own version but not the lineage head:
@@ -350,6 +355,14 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
         Resolved resolved = resolve(actor, reviewCase, payload instanceof DecisionRecord, decisionScope.get());
         AppendRequest request = new AppendRequest(reviewCase, expectedRevision, resolved.authorityVersion(), requestId,
                 new Confirmation(payload.operationId(), reviewCase.exactTargetRef(), confirmed), payload);
+        ProducingProjectRevision producing = payload instanceof DecisionRecord
+                ? producingProjectRevisionForDecision(tenantId, resolved.ownerPrincipalId(), reviewCase)
+                : null;
+        if (payload instanceof DecisionRecord && isCanonicalRecorderOutput(tenantId, resolved.ownerPrincipalId(), reviewCase)
+                && producing == null) {
+            throw new ReviewUnavailableException();
+        }
+        projectBackedDecision.set(producing);
         storeReplay.remove();
         try {
             MediaDevIntakeRuntime lineage = lineages;
@@ -359,10 +372,14 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
                             reviewCase.reviewSubjectRef().objectId(), reviewCase.reviewSubjectRef().versionId(),
                             () -> engine.append(actor, request))
                     : engine.append(actor, request);
+            if (producing != null) {
+                receipt = observeProjectBackedReceipt(actor, reviewCase, resolved, payload.operationId(), producing, receipt);
+            }
             // No store append means the engine reconciled a committed stale decision receipt: a replay.
             Boolean fromStore = storeReplay.get();
             return new AppendOutcome(receipt, fromStore == null || fromStore);
         } finally {
+            projectBackedDecision.remove();
             storeReplay.remove();
         }
     }
@@ -401,6 +418,15 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
                     .orElseThrow(SubjectNotFoundException::new);
             ExactVersionRef own = new ExactVersionRef(SubjectKind.ARTIFACT_VERSION, artifact.artifactId(),
                     artifact.versionId());
+            if (MediaRuntime.isRecorderOutput(artifact)) {
+                ProducingProjectRevision producing = producingProjectRevision(tenantId, principalId, artifact)
+                        .orElse(null);
+                if (producing == null) return null;
+                String head = projects.currentRevision(tenantId, principalId, producing.projectId()).revisionId();
+                if (!head.equals(producing.revisionId())) {
+                    return new ExactVersionRef(SubjectKind.PROJECT_REVISION, producing.projectId(), head).reference();
+                }
+            }
             ArtifactSupersession external = supersession;
             if (external != null && own.reference().equals(subject.reference())) {
                 Optional<String> replacement = external.supersededBy(tenantId, principalId, artifact);
@@ -418,7 +444,91 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
             return own.reference();
         } catch (ProjectNotFoundException | ProjectAccessDeniedException hidden) {
             throw new SubjectNotFoundException();
+        } catch (RuntimeException unavailable) {
+            return null;
         }
+    }
+
+    private boolean isCanonicalRecorderOutput(String tenantId, String ownerPrincipalId, ReviewCaseRef reviewCase) {
+        ExactVersionRef subject = reviewCase.reviewSubjectRef();
+        if (subject.kind() != SubjectKind.ARTIFACT_VERSION) return false;
+        return exactArtifact(tenantId, ownerPrincipalId, subject).filter(MediaRuntime::isRecorderOutput).isPresent();
+    }
+
+    private ProducingProjectRevision producingProjectRevisionForDecision(
+            String tenantId, String ownerPrincipalId, ReviewCaseRef reviewCase) {
+        ExactVersionRef subject = reviewCase.reviewSubjectRef();
+        if (subject.kind() != SubjectKind.ARTIFACT_VERSION) return null;
+        MediaArtifact artifact = exactArtifact(tenantId, ownerPrincipalId, subject).orElse(null);
+        if (artifact == null || !MediaRuntime.isRecorderOutput(artifact)) return null;
+        return producingProjectRevision(tenantId, ownerPrincipalId, artifact).orElse(null);
+    }
+
+    private Optional<MediaArtifact> exactArtifact(String tenantId, String principalId, ExactVersionRef subject) {
+        return runtime.artifact(tenantId, principalId,
+                new MediaArtifactVersionReference(subject.objectId(), subject.versionId()));
+    }
+
+    private Optional<ProducingProjectRevision> producingProjectRevision(
+            String tenantId, String ownerPrincipalId, MediaArtifact artifact) {
+        try {
+            var owner = new AuthenticatedPrincipal(tenantId, ownerPrincipalId, clock.instant());
+            var output = MediaArtifactVersionReference.from(artifact);
+            return runtime.readRecorderOutputProducingRevision(output, owner)
+                    .map(revision -> new ProducingProjectRevision(revision.tenantId(),
+                            new ExactVersionRef(SubjectKind.ARTIFACT_VERSION, artifact.artifactId(), artifact.versionId()),
+                            revision.projectId(), revision.revisionId()));
+        } catch (RuntimeException unavailable) {
+            return Optional.empty();
+        }
+    }
+
+    private AppendReceipt observeProjectBackedReceipt(Actor actor, ReviewCaseRef reviewCase, Resolved originalAuthority,
+                                                       String operationId, ProducingProjectRevision producing,
+                                                       AppendReceipt receipt) {
+        reauthorizeProjectBackedDisclosure(actor, reviewCase, originalAuthority, operationId, producing);
+        Currentness projectCurrentness;
+        try {
+            projectCurrentness = store.observeProjectBackedHead(actor, reviewCase, producing);
+        } catch (RuntimeException unavailable) {
+            throw new ReviewUnavailableException();
+        }
+        if (projectCurrentness == Currentness.UNKNOWN) throw new ReviewUnavailableException();
+        AuthorizationDecision disclosure =
+                reauthorizeProjectBackedDisclosure(actor, reviewCase, originalAuthority, operationId, producing);
+        Currentness materialCurrentness = disclosure.currentnessFor(reviewCase.reviewSubjectRef());
+        Currentness currentness = mergeCurrentness(projectCurrentness, materialCurrentness);
+        if (currentness == Currentness.UNKNOWN) throw new ReviewUnavailableException();
+        return new AppendReceipt(receipt.requestId(), receipt.reviewCaseId(), receipt.reviewSubjectRef(),
+                receipt.appendRecordId(), receipt.caseRevision(), currentness, false, clock.instant());
+    }
+
+    private AuthorizationDecision reauthorizeProjectBackedDisclosure(
+            Actor actor, ReviewCaseRef reviewCase, Resolved originalAuthority, String operationId,
+            ProducingProjectRevision producing) {
+        AuthorizationDecision current = authorize(actor, reviewCase, operationId, clock.instant());
+        if (current.status() != AuthorizationStatus.ALLOW || !current.tenantId().equals(actor.tenantId())
+                || !current.principalId().equals(actor.principalId())
+                || !current.reviewCaseId().equals(reviewCase.reviewCaseId())
+                || !current.exactTargetRef().equals(reviewCase.exactTargetRef())
+                || !current.authorityVersion().equals(originalAuthority.authorityVersion())
+                || !current.validUntil().isAfter(clock.instant())
+                || current.currentnessFor(reviewCase.reviewSubjectRef()) == Currentness.UNKNOWN
+                || !producing.equals(producingProjectRevisionForDecision(
+                        actor.tenantId(), originalAuthority.ownerPrincipalId(), reviewCase))) {
+            throw new ReviewUnavailableException();
+        }
+        return current;
+    }
+
+    private static Currentness mergeCurrentness(Currentness projectCurrentness, Currentness materialCurrentness) {
+        if (projectCurrentness == Currentness.STALE || materialCurrentness == Currentness.STALE) {
+            return Currentness.STALE;
+        }
+        if (projectCurrentness == Currentness.UNKNOWN || materialCurrentness == Currentness.UNKNOWN) {
+            return Currentness.UNKNOWN;
+        }
+        return Currentness.CURRENT;
     }
 
     /** The exact artifact version exists but a later version of its lineage supersedes it; nothing was opened. */
@@ -704,8 +814,12 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
         @Override public StoreAppendResult appendWithReplayAndLazyId(Actor actor, ReviewCaseRef reviewCase,
                 long expectedCaseRevision, String requestId, String fingerprint, Supplier<String> appendRecordId,
                 String authorityVersion, Payload payload, Instant createdAt) {
-            StoreAppendResult result = delegate.appendWithReplayAndLazyId(actor, reviewCase, expectedCaseRevision,
-                    requestId, fingerprint, appendRecordId, authorityVersion, payload, createdAt);
+            ProducingProjectRevision producing = projectBackedDecision.get();
+            StoreAppendResult result = producing != null && payload instanceof DecisionRecord
+                    ? store.appendProjectBackedDecision(actor, reviewCase, expectedCaseRevision, requestId,
+                            fingerprint, appendRecordId, authorityVersion, (DecisionRecord) payload, createdAt, producing)
+                    : delegate.appendWithReplayAndLazyId(actor, reviewCase, expectedCaseRevision, requestId,
+                            fingerprint, appendRecordId, authorityVersion, payload, createdAt);
             if (result != null) storeReplay.set(result.idempotentReplay());
             return result;
         }

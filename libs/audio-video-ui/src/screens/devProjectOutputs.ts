@@ -261,6 +261,7 @@ export interface ReviewView {
 }
 export interface ReviewReceipt {
   readonly reviewCaseId: string;
+  readonly requestId: string;
   readonly caseRevision: number;
   readonly currentness: Currentness;
   readonly replayed: boolean;
@@ -358,16 +359,16 @@ export function parseReviewView(raw: unknown): ReviewView {
     note: str(raw.note) ?? "" };
 }
 
-export function parseReviewReceipt(raw: unknown, reviewCaseId: string, requestId?: string): ReviewReceipt {
+export function parseReviewReceipt(raw: unknown, reviewCaseId: string, requestId: string): ReviewReceipt {
   if (!isRecord(raw) || raw.scope !== "DEV_ONLY" || raw.establishesApproval !== false) {
     throw new Error("Review receipt is not a DEV_ONLY non-approval receipt.");
   }
   const caseRevision = nonNegInt(raw.caseRevision); const appendRecordId = str(raw.appendRecordId);
-  if (raw.reviewCaseId !== reviewCaseId || (requestId !== undefined && raw.requestId !== requestId)
+  if (raw.reviewCaseId !== reviewCaseId || raw.requestId !== requestId
     || caseRevision === null || !appendRecordId || typeof raw.replayed !== "boolean") {
     throw new Error("Review receipt does not match the review case.");
   }
-  return { reviewCaseId, caseRevision, currentness: currentnessOf(raw.currentness), replayed: raw.replayed,
+  return { reviewCaseId, requestId, caseRevision, currentness: currentnessOf(raw.currentness), replayed: raw.replayed,
     establishesApproval: false, appendRecordId };
 }
 

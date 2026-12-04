@@ -40,6 +40,8 @@ public final class MediaSecurityFilter implements HttpHandler {
             MediaSecurityFilter.class.getName() + ".devOnlyPermissions";
     static final String VERIFIED_IDENTITY_ATTRIBUTE =
             MediaSecurityFilter.class.getName() + ".verifiedIdentity";
+    private static final String VERIFIED_OIDC_BEARER_ATTRIBUTE =
+            MediaSecurityFilter.class.getName() + ".verifiedOidcBearer";
     private static final Set<String> PUBLIC_PATHS = Set.of(
             "/health", "/health/live", "/health/ready", "/health/startup",
             "/ready", "/metrics", "/info", "/api/v1/health");
@@ -269,6 +271,28 @@ public final class MediaSecurityFilter implements HttpHandler {
         return exchange.getAttribute(VERIFIED_IDENTITY_ATTRIBUTE) instanceof VerifiedIdentity identity ? identity : null;
     }
 
+    /** Request-scoped bearer capability, present only after this filter verifies OIDC signature, issuer, audience and tenant. */
+    static VerifiedOidcBearer verifiedOidcBearer(HttpExchange exchange) {
+        return exchange.getAttribute(VERIFIED_OIDC_BEARER_ATTRIBUTE) instanceof VerifiedOidcBearer bearer
+                ? bearer : null;
+    }
+
+    static final class VerifiedOidcBearer {
+        private final String token;
+        private final VerifiedIdentity identity;
+
+        private VerifiedOidcBearer(String token, VerifiedIdentity identity) {
+            this.token = java.util.Objects.requireNonNull(token, "token");
+            this.identity = java.util.Objects.requireNonNull(identity, "identity");
+            if (!identity.idpVerified()) throw new IllegalArgumentException("OIDC identity required");
+        }
+
+        String token() { return token; }
+        VerifiedIdentity identity() { return identity; }
+
+        @Override public String toString() { return "VerifiedOidcBearer[token=redacted, identity=" + identity + "]"; }
+    }
+
     private static String nonIdpIssuer(AssuranceSource assurance) {
         return switch (assurance) {
             case DEV_ISSUED -> DEV_ONLY_ISSUER;
@@ -313,6 +337,8 @@ public final class MediaSecurityFilter implements HttpHandler {
         replaceHint(exchange, "X-Principal-Id", identity.principalId());
         exchange.setAttribute(AUTHENTICATED_PRINCIPAL_ATTRIBUTE, identity.toAuthenticatedPrincipal());
         exchange.setAttribute(VERIFIED_IDENTITY_ATTRIBUTE, identity);
+        exchange.setAttribute(VERIFIED_OIDC_BEARER_ATTRIBUTE, new VerifiedOidcBearer(token, identity));
+        exchange.getRequestHeaders().remove(SecurityFilterSupport.HEADER_AUTHORIZATION);
         // Admission is complete; the shared-secret support filter must not re-verify an identity-provider token.
         delegate.handle(exchange);
     }

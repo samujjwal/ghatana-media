@@ -1,5 +1,7 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.audio.video.common.platform.AuthGatewayClient;
+import com.ghatana.audio.video.common.platform.IdentityContinuationGateway;
 import com.ghatana.media.launcher.oidc.OidcAccessTokenVerifier;
 import com.ghatana.media.launcher.oidc.OidcConfig;
 import com.ghatana.media.launcher.oidc.OidcJwksCache;
@@ -29,6 +31,8 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.time.Instant;
+import java.util.Optional;
 
 import static com.ghatana.media.launcher.oidc.OidcTestSupport.AUDIENCE;
 import static com.ghatana.media.launcher.oidc.OidcTestSupport.ISSUER;
@@ -122,7 +126,8 @@ class MediaSecurityFilterOidcTest {
     @Test
     void productionAdmitsAValidOidcTokenAndBindsTenantAndPrincipalFromClaimsNotHeaders() throws Exception {
         HttpHandler delegate = mock(HttpHandler.class);
-        HttpExchange exchange = exchange("GET", "/api/v1/jobs", bearer(token(claims().build())));
+        String bearerToken = token(claims().build());
+        HttpExchange exchange = exchange("GET", "/api/v1/jobs", bearer(bearerToken));
 
         production(delegate).handle(exchange);
 
@@ -139,7 +144,250 @@ class MediaSecurityFilterOidcTest {
         assertThat(identity.issuer()).isEqualTo(ISSUER);
         assertThat(seen.getValue().getRequestHeaders().getFirst("X-Tenant-Id")).isEqualTo("tenant-a");
         assertThat(seen.getValue().getRequestHeaders().getFirst("X-Principal-Id")).isEqualTo(principal.principalId());
+        assertThat(seen.getValue().getRequestHeaders().getFirst("Authorization")).isNull();
         assertThat(MediaSecurityFilter.isDevOnlyIdentity(seen.getValue())).isFalse();
+        var credential = MediaSecurityFilter.verifiedOidcBearer(seen.getValue());
+        assertThat(credential).isNotNull();
+        assertThat(credential.token()).isEqualTo(bearerToken);
+        assertThat(credential.identity()).isEqualTo(identity);
+        assertThat(credential.toString()).doesNotContain(bearerToken);
+    }
+
+    @Test
+    void sharedWorkspaceMembershipUsesOnlyOidcContextAndBindsExactWorkspaceAndScope() throws Exception {
+        HttpHandler delegate = mock(HttpHandler.class);
+        String bearerToken = token(claims().build());
+        HttpExchange exchange = exchange("GET", "/api/v1/jobs", bearer(bearerToken));
+        production(delegate).handle(exchange);
+        ArgumentCaptor<HttpExchange> seen = ArgumentCaptor.forClass(HttpExchange.class);
+        verify(delegate).handle(seen.capture());
+        HttpExchange authenticatedExchange = seen.getValue();
+        var identity = MediaSecurityFilter.verifiedIdentity(authenticatedExchange);
+        var gateway = new AllowedMembershipGateway(clock, "workspace-selected");
+        var membership = new MediaSharedWorkspaceMembership(gateway, clock);
+
+        var context = membership.checkSelectedWorkspace(authenticatedExchange, "workspace-selected");
+
+        assertThat(context).isPresent();
+        assertThat(gateway.createRequest.get().workspaceId()).isEqualTo("workspace-selected");
+        assertThat(gateway.createRequest.get().requestedScopes())
+                .containsExactly(MediaSharedWorkspaceMembership.LIST_PROJECTS_SCOPE);
+        assertThat(gateway.createRequest.get().returnTargetRef())
+                .isEqualTo(MediaSharedWorkspaceMembership.RETURN_TARGET);
+        assertThat(gateway.completedBearer).isEqualTo(bearerToken);
+        assertThat(gateway.readBearer).isEqualTo(bearerToken);
+        assertThat(gateway.completedTenant).isEqualTo(identity.tenantId());
+        assertThat(gateway.readTenant).isEqualTo(identity.tenantId());
+        var bound = context.orElseThrow();
+        assertThat(bound.workspaceId()).isEqualTo("workspace-selected");
+        assertThat(bound.operationScope()).isEqualTo(MediaSharedWorkspaceMembership.LIST_PROJECTS_SCOPE);
+        assertThat(bound.consumeForProjectList(identity, "workspace-selected")).isTrue();
+        assertThat(bound.consumeForProjectList(identity, "workspace-selected")).isFalse();
+        var mismatchedWorkspace = new MediaSharedWorkspaceMembership(
+                new AllowedMembershipGateway(clock, "workspace-selected"), clock)
+                .checkSelectedWorkspace(authenticatedExchange, "workspace-selected").orElseThrow();
+        assertThat(mismatchedWorkspace.consumeForProjectList(identity, "workspace-substituted")).isFalse();
+    }
+
+    @Test
+    void sharedWorkspaceMembershipFailsClosedOnNonOidcOrNonCurrentOutcome() throws Exception {
+        HttpHandler delegate = mock(HttpHandler.class);
+        HttpExchange viaDev = exchange("GET", "/dev/v1/context", Map.of(
+                "Authorization", "Bearer " + devToken("dev-user")));
+        dev(delegate).handle(viaDev);
+        ArgumentCaptor<HttpExchange> seen = ArgumentCaptor.forClass(HttpExchange.class);
+        verify(delegate).handle(seen.capture());
+        AllowedMembershipGateway gateway = new AllowedMembershipGateway(clock, "workspace-selected");
+        assertThat(new MediaSharedWorkspaceMembership(gateway, clock)
+                .checkSelectedWorkspace(seen.getValue(), "workspace-selected")).isEmpty();
+        assertThat(gateway.createRequest.get()).isNull();
+
+        HttpHandler oidcDelegate = mock(HttpHandler.class);
+        String bearerToken = token(claims().build());
+        HttpExchange oidc = exchange("GET", "/api/v1/jobs", bearer(bearerToken));
+        production(oidcDelegate).handle(oidc);
+        ArgumentCaptor<HttpExchange> oidcSeen = ArgumentCaptor.forClass(HttpExchange.class);
+        verify(oidcDelegate).handle(oidcSeen.capture());
+        HttpExchange verifiedOidcExchange = oidcSeen.getValue();
+        var stale = new AllowedMembershipGateway(clock, "workspace-selected") {
+            @Override AuthGatewayClient.ContinuationOutcome readOutcome() {
+                return outcome(clock.instant().minusSeconds(31), AuthGatewayClient.MembershipDecision.ALLOWED,
+                        List.of(MediaSharedWorkspaceMembership.LIST_PROJECTS_SCOPE));
+            }
+        };
+        assertThat(new MediaSharedWorkspaceMembership(stale, clock)
+                .checkSelectedWorkspace(verifiedOidcExchange, "workspace-selected")).isEmpty();
+    }
+
+    @Test
+    void sharedWorkspaceMembershipReconcilesAmbiguousCompletionByReadingSameContinuation() throws Exception {
+        HttpHandler delegate = mock(HttpHandler.class);
+        String bearerToken = token(claims().build());
+        HttpExchange exchange = exchange("GET", "/api/v1/jobs", bearer(bearerToken));
+        production(delegate).handle(exchange);
+        ArgumentCaptor<HttpExchange> seen = ArgumentCaptor.forClass(HttpExchange.class);
+        verify(delegate).handle(seen.capture());
+        AllowedMembershipGateway ambiguous = new AllowedMembershipGateway(clock, "workspace-selected") {
+            @Override public Optional<AuthGatewayClient.ContinuationOutcome> completeContinuation(
+                    String id, String requestId, String nonce, String bearer, String tenant) {
+                this.completedBearer = bearer;
+                this.completedTenant = tenant;
+                return Optional.empty();
+            }
+        };
+
+        var context = new MediaSharedWorkspaceMembership(ambiguous, clock)
+                .checkSelectedWorkspace(seen.getValue(), "workspace-selected");
+
+        assertThat(context).isPresent();
+        assertThat(ambiguous.readBearer).isEqualTo(bearerToken);
+        assertThat(ambiguous.readTenant).isEqualTo("tenant-a");
+        assertThat(context.orElseThrow().membershipRevision()).isEqualTo("revision-7");
+    }
+
+    @Test
+    void sharedWorkspaceMembershipRejectsOutOfRangeChallengeAndReadbackWithoutRequestedScope() throws Exception {
+        HttpHandler delegate = mock(HttpHandler.class);
+        HttpExchange exchange = exchange("GET", "/api/v1/jobs", bearer(token(claims().build())));
+        production(delegate).handle(exchange);
+        ArgumentCaptor<HttpExchange> seen = ArgumentCaptor.forClass(HttpExchange.class);
+        verify(delegate).handle(seen.capture());
+
+        AllowedMembershipGateway tooLong = new AllowedMembershipGateway(clock, "workspace-selected") {
+            @Override public Optional<AuthGatewayClient.ContinuationChallenge> createContinuation(
+                    AuthGatewayClient.ContinuationCreateRequest request) {
+                createRequest.set(request);
+                this.requestId = request.requestId();
+                return Optional.of(new AuthGatewayClient.ContinuationChallenge("continuation-123456789",
+                        request.requestId(), request.returnTargetRef(), AuthGatewayClient.ContinuationState.PENDING,
+                        clock.instant().plusSeconds(360)));
+            }
+        };
+        assertThat(new MediaSharedWorkspaceMembership(tooLong, clock)
+                .checkSelectedWorkspace(seen.getValue(), "workspace-selected")).isEmpty();
+        assertThat(tooLong.completedBearer).isNull();
+
+        AllowedMembershipGateway missingScope = new AllowedMembershipGateway(clock, "workspace-selected") {
+            @Override AuthGatewayClient.ContinuationOutcome readOutcome() {
+                return outcome(clock.instant(), AuthGatewayClient.MembershipDecision.ALLOWED,
+                        List.of("media.operation-slice.mutate-projects.v1"));
+            }
+        };
+        assertThat(new MediaSharedWorkspaceMembership(missingScope, clock)
+                .checkSelectedWorkspace(seen.getValue(), "workspace-selected")).isEmpty();
+    }
+
+    @Test
+    void sharedWorkspaceMembershipEnforcesInclusiveLifetimeAndFiveSecondSkewBounds() throws Exception {
+        for (long challengeLifetimeSeconds : List.of(25, 30, 300, 305)) {
+            HttpExchange verified = verifiedOidcExchange();
+            AllowedMembershipGateway gateway = new AllowedMembershipGateway(
+                    clock, "workspace-selected", challengeLifetimeSeconds);
+            assertThat(new MediaSharedWorkspaceMembership(gateway, clock)
+                    .checkSelectedWorkspace(verified, "workspace-selected"))
+                    .as("challenge lifetime %s seconds", challengeLifetimeSeconds).isPresent();
+        }
+        for (long challengeLifetimeSeconds : List.of(24, 306)) {
+            HttpExchange verified = verifiedOidcExchange();
+            AllowedMembershipGateway gateway = new AllowedMembershipGateway(
+                    clock, "workspace-selected", challengeLifetimeSeconds);
+            assertThat(new MediaSharedWorkspaceMembership(gateway, clock)
+                    .checkSelectedWorkspace(verified, "workspace-selected"))
+                    .as("challenge lifetime %s seconds", challengeLifetimeSeconds).isEmpty();
+            assertThat(gateway.completedBearer).isNull();
+        }
+    }
+
+    @Test
+    void sharedWorkspaceMembershipRejectsReadbackForAnotherRequest() throws Exception {
+        AllowedMembershipGateway mismatched = new AllowedMembershipGateway(clock, "workspace-selected") {
+            @Override AuthGatewayClient.ContinuationOutcome readOutcome() {
+                AuthGatewayClient.ContinuationOutcome allowed = super.readOutcome();
+                return new AuthGatewayClient.ContinuationOutcome(allowed.continuationId(),
+                        allowed.requestId() + "-other", allowed.returnTargetRef(), allowed.completionState(),
+                        allowed.decision(), allowed.receiptId(), allowed.membershipRevision(), allowed.grantedScopes(),
+                        allowed.checkedAt(), allowed.membershipExpiresAt(), allowed.continuationExpiresAt());
+            }
+        };
+
+        assertThat(new MediaSharedWorkspaceMembership(mismatched, clock)
+                .checkSelectedWorkspace(verifiedOidcExchange(), "workspace-selected")).isEmpty();
+    }
+
+    private HttpExchange verifiedOidcExchange() throws Exception {
+        HttpHandler delegate = mock(HttpHandler.class);
+        production(delegate).handle(exchange("GET", "/api/v1/jobs", bearer(token(claims().build()))));
+        ArgumentCaptor<HttpExchange> seen = ArgumentCaptor.forClass(HttpExchange.class);
+        verify(delegate).handle(seen.capture());
+        return seen.getValue();
+    }
+
+    private static class AllowedMembershipGateway implements IdentityContinuationGateway {
+        final TestClock clock;
+        final String workspaceId;
+        final long challengeLifetimeSeconds;
+        final java.util.concurrent.atomic.AtomicReference<AuthGatewayClient.ContinuationCreateRequest> createRequest =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        String completedBearer;
+        String readBearer;
+        String completedTenant;
+        String readTenant;
+        private final String continuationId = "continuation-123456789";
+        String requestId;
+
+        AllowedMembershipGateway(TestClock clock, String workspaceId) {
+            this(clock, workspaceId, 120);
+        }
+
+        AllowedMembershipGateway(TestClock clock, String workspaceId, long challengeLifetimeSeconds) {
+            this.clock = clock;
+            this.workspaceId = workspaceId;
+            this.challengeLifetimeSeconds = challengeLifetimeSeconds;
+        }
+
+        @Override public boolean isEnabled() { return true; }
+
+        @Override public Optional<AuthGatewayClient.ContinuationChallenge> createContinuation(
+                AuthGatewayClient.ContinuationCreateRequest request) {
+            createRequest.set(request);
+            this.requestId = request.requestId();
+            if (!workspaceId.equals(request.workspaceId())) return Optional.empty();
+            return Optional.of(new AuthGatewayClient.ContinuationChallenge(continuationId, request.requestId(),
+                    request.returnTargetRef(), AuthGatewayClient.ContinuationState.PENDING,
+                    clock.instant().plusSeconds(challengeLifetimeSeconds)));
+        }
+
+        @Override public Optional<AuthGatewayClient.ContinuationOutcome> completeContinuation(
+                String id, String requestId, String nonce, String bearer, String tenant) {
+            this.completedBearer = bearer;
+            this.completedTenant = tenant;
+            return Optional.of(outcome(clock.instant(), AuthGatewayClient.MembershipDecision.ALLOWED,
+                    List.of(MediaSharedWorkspaceMembership.LIST_PROJECTS_SCOPE, "media.unused.extra")));
+        }
+
+        @Override public Optional<AuthGatewayClient.ContinuationOutcome> readContinuation(
+                String id, String bearer, String tenant) {
+            this.readBearer = bearer;
+            this.readTenant = tenant;
+            return Optional.of(readOutcome());
+        }
+
+        AuthGatewayClient.ContinuationOutcome readOutcome() {
+            return outcome(clock.instant(), AuthGatewayClient.MembershipDecision.ALLOWED,
+                    List.of(MediaSharedWorkspaceMembership.LIST_PROJECTS_SCOPE, "media.unused.extra"));
+        }
+
+        AuthGatewayClient.ContinuationOutcome outcome(
+                Instant checkedAt, AuthGatewayClient.MembershipDecision decision, List<String> scopes) {
+            return new AuthGatewayClient.ContinuationOutcome(continuationId, requestId,
+                    MediaSharedWorkspaceMembership.RETURN_TARGET, AuthGatewayClient.ContinuationState.COMPLETED,
+                    decision, decision == AuthGatewayClient.MembershipDecision.ALLOWED ? "receipt-1" : null,
+                    decision == AuthGatewayClient.MembershipDecision.ALLOWED ? "revision-7" : null,
+                    decision == AuthGatewayClient.MembershipDecision.ALLOWED ? scopes : List.of(),
+                    decision == AuthGatewayClient.MembershipDecision.ALLOWED ? checkedAt : null,
+                    decision == AuthGatewayClient.MembershipDecision.ALLOWED ? clock.instant().plusSeconds(60) : null,
+                    clock.instant().plusSeconds(120));
+        }
     }
 
     @Test
@@ -246,6 +494,8 @@ class MediaSecurityFilterOidcTest {
         assertThat(second.assurance()).isEqualTo(AssuranceSource.OIDC_VERIFIED);
         assertThat(second.idpVerified()).isTrue();
         assertThat(MediaSecurityFilter.isDevOnlyIdentity(seen.getAllValues().get(1))).isTrue();
+        assertThat(MediaSecurityFilter.verifiedOidcBearer(seen.getAllValues().get(0))).isNull();
+        assertThat(MediaSecurityFilter.verifiedOidcBearer(seen.getAllValues().get(1))).isNotNull();
     }
 
     @Test

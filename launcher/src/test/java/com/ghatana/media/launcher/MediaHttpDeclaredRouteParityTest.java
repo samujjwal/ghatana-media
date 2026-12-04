@@ -19,6 +19,7 @@ import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
@@ -29,6 +30,8 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -85,6 +88,80 @@ class MediaHttpDeclaredRouteParityTest {
         } finally {
             runtime.close();
         }
+    }
+
+    @Test
+    void pxd291TranscodeCandidateIsRejectedBeforeJobAttemptOutboxOrProviderEffects() throws Exception {
+        var root = Files.createTempDirectory("media-pxd291-submit-guard-");
+        var jobs = new LocalMediaRuntimeSupport.JobStore();
+        AtomicInteger jobWriteEffects = new AtomicInteger();
+        MediaJobStore observedJobs = (MediaJobStore) Proxy.newProxyInstance(
+                MediaJobStore.class.getClassLoader(),
+                new Class<?>[] {MediaJobStore.class},
+                (proxy, method, arguments) -> {
+                    if (Set.of("create", "createRenderJob", "createTranscodeJob", "update",
+                            "updateWithCancellationRequestIntent", "claim", "startAttempt", "startRenderAttempt",
+                            "activateTranscodeReservation", "markTranscodeEffectStarted", "markRenderDispatched",
+                            "recordProviderReceipt", "commitRecorderRenderFinalOutcome")
+                            .contains(method.getName())) {
+                        jobWriteEffects.incrementAndGet();
+                    }
+                    try {
+                        return method.invoke(jobs, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        AtomicInteger providerEffects = new AtomicInteger();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root), observedJobs,
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new InertProvider(providerEffects)), List.of());
+        try {
+            String candidate = pxd291TranscodeCandidate();
+            MediaCanonicalJobSubmitRequest.parseTranscode(candidate.getBytes(StandardCharsets.UTF_8));
+
+            ExchangeResult response = request(new MediaHttpHandler(runtime), "POST", "/api/v2/jobs", true,
+                    null, candidate, Map.of("Content-Type", "application/json"));
+
+            assertThat(response.status()).as(response.body()).isEqualTo(400);
+            assertThat(response.body()).contains("INVALID_REQUEST").doesNotContain("INTERNAL_ERROR");
+            assertThat(jobs.list(TENANT, 100)).isEmpty();
+            assertThat(jobWriteEffects).hasValue(0);
+            assertThat(providerEffects).hasValue(0);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    private static String pxd291TranscodeCandidate() {
+        return """
+                {
+                  "operationRef":"media.operation.job.submit.v1",
+                  "operationVersion":1,
+                  "capabilityRef":"media.deliver.transcode",
+                  "targetOperationRef":"media.operation.capability.media-deliver-transcode",
+                  "targetOperationVersion":1,
+                  "requestId":"transcode-1",
+                  "typedInputs":[
+                    {"artifactType":"accepted-media-artifact-or-composition","payload":{"kind":"accepted-media-artifact","artifactId":"source-1","versionId":"source-v1"}},
+                    {"artifactType":"requested-delivery-profile-and-destination","payload":{"profileId":"media.dev.transcode.flac-8khz-mono","profileVersion":"1"}}
+                  ],
+                  "parameters":{
+                    "destinationRef":"delivery-destination:media.dev.private-artifact-registration:1",
+                    "deliveryProfileRef":"delivery-profile:media.dev.transcode.flac-8khz-mono:1",
+                    "expectedSourceVersionRefs":["media-artifact-version:v1:c291cmNlLTE:c291cmNlLXYx"]
+                  },
+                  "profile":{"profileRef":"codec@v1","profileVersion":"v1","profileVersionRef":"codec@v1","configurationDigest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                  "fallbackPolicy":{"mode":"DENY","alternatives":[]},
+                  "deadline":{"maximumDurationMs":2000},
+                  "resourceBudget":{"maximumInputBytes":1024,"maximumOutputBytes":1024,"maximumAttempts":1,"maximumCostUnits":1},
+                  "purpose":"delivery",
+                  "purposeRef":"delivery-purpose@v1"
+                }
+                """;
     }
 
     @Test
