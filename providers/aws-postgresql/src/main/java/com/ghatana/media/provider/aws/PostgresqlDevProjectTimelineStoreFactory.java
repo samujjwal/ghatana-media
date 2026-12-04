@@ -10,6 +10,16 @@ public final class PostgresqlDevProjectTimelineStoreFactory implements MediaDevP
     @Override public String factoryId() { return "postgresql-dev-project-timeline"; }
 
     @Override public ManagedProjectTimelineStore createDevOnly(Map<String, String> environment) {
-        return new PostgresqlProjectTimelineStore(PostgresqlDevProjectTimelinePersistenceState.create(environment));
+        PostgresqlDevProjectTimelinePersistenceState state =
+                PostgresqlDevProjectTimelinePersistenceState.create(environment);
+        try {
+            PostgresqlProjectTimelineStore timelineStore = new PostgresqlProjectTimelineStore(state);
+            PostgresqlDevWorkspaceSelectionStore workspaceSelections =
+                    new PostgresqlDevWorkspaceSelectionStore(state);
+            return new PostgresqlDevManagedProjectTimelineStore(timelineStore, workspaceSelections);
+        } catch (RuntimeException failure) {
+            state.close();
+            throw failure;
+        }
     }
 }

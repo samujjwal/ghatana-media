@@ -61,6 +61,20 @@
       "visibility": "public"
     },
     {
+      "id": "PUT /api/v1/workspace-context",
+      "method": "PUT",
+      "path": "/api/v1/workspace-context",
+      "operationId": "selectAndConfirmWorkspaceContext",
+      "visibility": "authenticated"
+    },
+    {
+      "id": "GET /api/v1/projects",
+      "method": "GET",
+      "path": "/api/v1/projects",
+      "operationId": "listMediaProjects",
+      "visibility": "authenticated"
+    },
+    {
       "id": "POST /api/v1/consents",
       "method": "POST",
       "path": "/api/v1/consents",
@@ -271,6 +285,6 @@
       "checkCommand": "./gradlew :services:media:launcher:checkCommittedRouteManifestCurrent --no-build-cache",
       "comparison": "byte-for-byte-json-tree"
     },
-    "fingerprint": "sha256:aef2012e5ecb55994473063ea432fe43b575b47010e9f67ff5ac83de5121bc68"
+    "fingerprint": "sha256:6e72e95be872276bb11cd9b369cd9e659455571ce86d619ce48629913b692ee4"
   }
 }

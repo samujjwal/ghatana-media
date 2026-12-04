@@ -24,11 +24,14 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackSemanticRole;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.VideoProvenanceClass;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.VideoSourceProvenance;
+import com.ghatana.media.runtime.internal.MediaWorkspaceSelectionStore;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import tools.jackson.databind.ObjectMapper;
 
+import java.sql.Connection;
 import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.List;
@@ -91,6 +94,74 @@ class PostgresqlDevProjectTimelineStoreFactoryTest {
                     List.of(new PutClip(foreignClip)), "foreign-provenance")).isInstanceOf(IllegalArgumentException.class);
             assertThat(engine.currentRevision(actor, project)).isEqualTo(owner);
         }
+    }
+
+    @Test
+    void confirmedWorkspacePreferenceIsOwnerScopedReplaceableAndPersistsAcrossStoreRestart() throws Exception {
+        String schema = "media_dev_" + UUID.randomUUID().toString().replace("-", "");
+        Map<String, String> environment = environment(schema);
+        var factory = new PostgresqlDevProjectTimelineStoreFactory();
+        Actor owner = new Actor("tenant-workspace-context", "principal-workspace-context");
+        Actor otherPrincipal = new Actor("tenant-workspace-context", "principal-workspace-context-other");
+        Actor otherTenant = new Actor("tenant-workspace-context-other", owner.principalId());
+
+        try {
+            try (var store = factory.createDevOnly(environment)) {
+                assertThat(store).isInstanceOf(MediaWorkspaceSelectionStore.class);
+                MediaWorkspaceSelectionStore selections = (MediaWorkspaceSelectionStore) store;
+                assertThat(selections.selectedWorkspace(owner)).isEmpty();
+
+                selections.replaceConfirmedSelection(owner, "workspace-first");
+                selections.replaceConfirmedSelection(otherPrincipal, "workspace-other-principal");
+                selections.replaceConfirmedSelection(otherTenant, "workspace-other-tenant");
+                selections.replaceConfirmedSelection(owner, "workspace-latest");
+
+                assertThat(selections.selectedWorkspace(owner)).contains("workspace-latest");
+                assertThat(selections.selectedWorkspace(otherPrincipal)).contains("workspace-other-principal");
+                assertThat(selections.selectedWorkspace(otherTenant)).contains("workspace-other-tenant");
+                assertThatIllegalArgumentException().isThrownBy(
+                        () -> selections.replaceConfirmedSelection(owner, " workspace-invalid"));
+                assertThat(selections.selectedWorkspace(owner)).contains("workspace-latest");
+            }
+
+            try (var restarted = factory.createDevOnly(environment)) {
+                MediaWorkspaceSelectionStore selections = (MediaWorkspaceSelectionStore) restarted;
+                assertThat(selections.selectedWorkspace(owner)).contains("workspace-latest");
+                assertThat(selections.selectedWorkspace(otherPrincipal)).contains("workspace-other-principal");
+                assertThat(selections.selectedWorkspace(otherTenant)).contains("workspace-other-tenant");
+            }
+
+            try (Connection connection = DriverManager.getConnection(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var columns = connection.prepareStatement("""
+                         SELECT column_name FROM information_schema.columns
+                         WHERE table_schema = ? AND table_name = 'media_dev_workspace_context'
+                         ORDER BY ordinal_position
+                         """)) {
+                columns.setString(1, schema);
+                try (var rows = columns.executeQuery()) {
+                    List<String> names = new ArrayList<>();
+                    while (rows.next()) names.add(rows.getString(1));
+                    assertThat(names).containsExactly("tenant_id", "principal_id", "workspace_id");
+                }
+            }
+        } finally {
+            dropSchema(schema);
+        }
+    }
+
+    @Test
+    void workspaceSelectionStoreRejectsNonDevPersistenceState() {
+        ProjectTimelinePersistenceState nonDevState = new ProjectTimelinePersistenceState() {
+            @Override public Connection connection() { throw new AssertionError("must reject before connecting"); }
+            @Override public ObjectMapper mapper() { return null; }
+            @Override public void release() { }
+            @Override public void close() { }
+        };
+
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new PostgresqlDevWorkspaceSelectionStore(nonDevState))
+                .withMessageContaining("DEV_ONLY");
     }
 
     @Test

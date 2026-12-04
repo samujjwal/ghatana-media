@@ -80,9 +80,21 @@ class MediaHttpContractParityTest {
                 assertThat(operation.has("security") && operation.path("security").size() == 0)
                         .as("protected route %s must not override inherited OpenAPI authentication", id)
                         .isFalse();
-                assertThat(MediaRouteManifest.requiredPermission(route.method(), concretePath(route.path())))
-                        .as("protected route %s must have a runtime permission", id)
-                        .isNotBlank();
+                if (MediaRouteManifest.isSharedAuthorityRoute(route.method(), concretePath(route.path()))) {
+                    assertThat(MediaRouteManifest.requiredPermission(route.method(), concretePath(route.path())))
+                            .as("Shared-authority route %s must not invent a Media permission", id)
+                            .isNull();
+                    assertThat(operation.path("x-ghatana-security").path("requiredPermissions").isArray())
+                            .as("Shared-authority route %s declares its external authority gates", id)
+                            .isTrue();
+                    assertThat(operation.path("x-ghatana-security").path("requiredPermissions").size())
+                            .as("Shared-authority route %s has no static Media permission", id)
+                            .isZero();
+                } else {
+                    assertThat(MediaRouteManifest.requiredPermission(route.method(), concretePath(route.path())))
+                            .as("protected route %s must have a runtime permission", id)
+                            .isNotBlank();
+                }
                 assertThat(operation.path("x-ghatana-security").path("requiresAuth").asBoolean())
                         .as("protected route %s must declare authentication", id)
                         .isTrue();

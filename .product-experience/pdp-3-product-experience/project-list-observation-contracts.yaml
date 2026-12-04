@@ -21,6 +21,10 @@ records:
         - tenantId
         - principalId
         - selectedAuthorizedWorkspaceId
+        - identityEpoch
+        - delegationRef
+        - requestedScope
+        - membershipRevision
         - projectReadAuthorityRef
         - authorityObservation
         - serverComputedQueryFingerprint
@@ -28,13 +32,15 @@ records:
       bodyMaySupplyTrustedContext: false
       authorityRef: .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
       limitation: The typed host context is a definition input, not proof that an identity or policy provider admitted the caller.
+      workspaceSource: Host-retained workspace from the continuation context; request workspaceId is an assertion and must match exactly.
+      membershipSource: Direct current Shared ALLOW for exactly media.operation-slice.list-projects.v1, re-resolved before every page and before releasing rows; bind the exact current membershipRevision.
     request:
       closedFields:
         - workspaceId
         - pageToken
       workspaceIdMustEqualTrustedContext: true
-      queryFingerprint: server-computed SHA-256 from workspaceId, optional pageToken and trusted tenant/principal
-      pageToken: optional; opaque and valid only in its tenant, principal, workspace, query fingerprint and snapshot
+      queryFingerprint: server-computed SHA-256 over the canonical tuple [tenantId, principalId, workspaceId, identityEpoch, delegationRef, requestedScope, membershipRevision]; exclude pageToken cursor and refreshed membership checkedAt/expiry timestamps
+      pageToken: optional; opaque and valid only in its tenant, principal, workspace, stable trust tuple, query fingerprint and snapshot
     result:
       closedFields:
         - operationRef
@@ -65,6 +71,22 @@ records:
       maxPageTokenLength: 2048
       observationTime: canonical UTC ISO timestamp; it is not a currentness or authorization receipt
       recordWorkspaceMustEqualTrustedWorkspace: true
+      perRowProjectReadPolicy:
+        sourceRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/authority/projectReadPolicy
+        sourceOperationRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-project
+        request:
+          actionClass: READ
+          operation: media.operation-slice.inspect-project
+          targetType: MEDIA_PROJECT
+          targetId: exact-candidate-record-projectId
+          currentHeadRevisionId: exact-candidate-record-headRevisionId
+          trustedContext: exact-host-verified-tenantId-principalId-and-identityEpoch
+          attributes: exact-retained-workspaceId-current-membershipRevision-operation-targetType-targetId-and-headRevisionId
+        outcomes:
+          ALLOW: include this row only when the authoritative current decision matches the exact request and current head.
+          DENY: omit this row from the visible snapshot.
+          UNKNOWN_UNAVAILABLE_STALE_OR_MISMATCHED: abort the whole page as UNKNOWN_OBSERVATION with no records or nextPageToken.
+        observedRequires: Every candidate row has a matching current ALLOW or DENY decision; never return a partial page after an unknown decision.
       projectStateSourceRef: .product-experience/pdp-1-domain-data/states.yaml#stateMachines/media-project/stateDefinitions
       projectStateIds:
         - ACTIVE
@@ -84,8 +106,9 @@ records:
           excludes: It does not prove global absence, project nonexistence outside the authorized query, or currentness after observedAt.
       nonSuccess: UNKNOWN_OBSERVATION has no records or continuation token and produces UNKNOWN, never an empty collection conclusion.
     guards:
-      - trusted tenant, principal and selected authorized workspace are present and match the requested query scope
-      - project-read authority observation is explicitly current and allowed for this exact principal and workspace
+      - trusted tenant, principal, identity epoch, delegation, exact list-projects scope, and selected host-retained workspace are present and match the requested query scope
+      - direct current Shared ALLOW for exactly media.operation-slice.list-projects.v1 is re-resolved before every page and before releasing rows
+      - every candidate row receives a separate current inspect-project READ decision for MEDIA_PROJECT and its exact projectId and headRevisionId
       - returned query status, timestamps and every project summary satisfy the closed result shape
     effects:
       dispatch: NONE from the observation oracle; the canonical QUERY is defined separately and runtime remains unadmitted
@@ -94,6 +117,9 @@ records:
       retry: Re-observation is a new scoped QUERY; command replay is not applicable
     negativeCases:
       - missing or mismatched trusted tenant, principal, workspace or project-read authority
+      - Shared membership is not current, does not grant the exact list-projects scope, changes membershipRevision, or is not re-resolved before a page
+      - project row is released without a separate current inspect-project READ decision for MEDIA_PROJECT and its exact current head
+      - unknown, unavailable, stale, or mismatched per-row project-read decision returns any page rows or continuation token
       - caller body attempts to supply or override trusted context
       - unknown result field, invalid timestamp, foreign workspace row, or malformed project identity
       - non-SUCCESS response carrying rows or a continuation token

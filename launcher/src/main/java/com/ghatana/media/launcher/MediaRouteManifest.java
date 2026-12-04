@@ -31,6 +31,10 @@ public final class MediaRouteManifest {
             new RouteEntry("GET", "/metrics", RouteCategory.METRICS, true, "Runtime metrics"),
             new RouteEntry("GET", "/info", RouteCategory.INFO, true, "Runtime information"),
             new RouteEntry("GET", "/api/v1/health", RouteCategory.HEALTH, true, "Versioned health"),
+            new RouteEntry("PUT", "/api/v1/workspace-context", RouteCategory.APPLICATION, false,
+                    "Confirm and retain the selected Shared workspace preference"),
+            new RouteEntry("GET", "/api/v1/projects", RouteCategory.APPLICATION, false,
+                    "Observe current policy-authorized project summaries"),
             new RouteEntry("POST", "/api/v1/consents", RouteCategory.APPLICATION, false, "Grant principal-owned Media consent"),
             new RouteEntry("GET", "/api/v1/consents", RouteCategory.APPLICATION, false, "List principal-owned Media consents"),
             new RouteEntry("GET", "/api/v1/consents/{consentId}", RouteCategory.APPLICATION, false, "Read principal-owned Media consent"),
@@ -66,7 +70,7 @@ public final class MediaRouteManifest {
     public static boolean isKnownPath(String path) { return RouteManifestSupport.isKnownPath(CANONICAL_ROUTES, path); }
     public static int routeCount() { return RouteManifestSupport.routeCount(CANONICAL_ROUTES); }
 
-    /** Returns the canonical permission for one protected route, or {@code null} for unknown routes. */
+    /** Returns the canonical permission for a permission-gated route, or {@code null} for other routes. */
     public static String requiredPermission(String method, String path) {
         if ("POST".equals(method) && "/api/v1/consents".equals(path)) return "media:consent:create";
         if ("GET".equals(method) && path.matches("^/api/v1/consents(?:/[^/]+)?$")) return "media:consent:read";
@@ -92,6 +96,12 @@ public final class MediaRouteManifest {
         if ("POST".equals(method) && "/api/v1/caption-versions".equals(path)) return "media:caption-version:write";
         if ("GET".equals(method) && path.matches("^/api/v1/caption-versions(?:/[^/]+)?$")) return "media:caption-version:read";
         return null;
+    }
+
+    /** These exact routes use verified OIDC plus current Shared membership and Media project policy. */
+    static boolean isSharedAuthorityRoute(String method, String path) {
+        return ("PUT".equals(method) && "/api/v1/workspace-context".equals(path))
+                || ("GET".equals(method) && "/api/v1/projects".equals(path));
     }
 
     public static Map<String, Object> toManifest() { return RouteManifestSupport.toManifest(SERVICE_ID, SERVICE_VERSION, CANONICAL_ROUTES); }

@@ -3732,7 +3732,7 @@ records:
   journeyRecoveryRef: .product-experience/pdp-0-product-truth/journey-catalog.yaml#journeys/@id=J-01/recovery
   stepRef: .product-experience/pdp-3-product-experience/journey-contracts/first-use-and-project-creation.yaml#/steps/1
   ordinal: 2
-  viewRef: media.view.resume-work
+  viewRef: media.view.find-projects
   stepIntent: resume authorized work or begin a project with a clear first-use state
   purposeClass: READ_ONLY_QUERY
   capabilityPurposeClass: null

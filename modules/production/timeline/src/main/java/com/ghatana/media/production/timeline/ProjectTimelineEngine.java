@@ -9,6 +9,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -22,20 +25,28 @@ public final class ProjectTimelineEngine {
     private static final String PROJECT_UPDATE_OPERATION = "media.operation.capability.media-project-update";
     private static final String PROJECT_RESTORE_OPERATION = "media.operation.capability.media-project-restore";
     private static final String PROJECT_LIST_OPERATION = "media.operation-slice.list-projects";
+    private static final Duration MEMBERSHIP_MAX_CHECK_AGE = Duration.ofSeconds(30);
+    private static final Duration MEMBERSHIP_ALLOWED_CLOCK_SKEW = Duration.ofSeconds(5);
     private static final String REVISION_SCOPE_MISMATCH =
             "project timeline store returned a revision outside the requested identity scope";
     private static final String PROJECT_SCOPE_MISMATCH =
             "project timeline store returned a project outside the requested identity scope";
     private final ProjectTimelineStore store;
     private final Supplier<String> ids;
+    private final Clock clock;
 
     public ProjectTimelineEngine(ProjectTimelineStore store) {
-        this(store, () -> java.util.UUID.randomUUID().toString());
+        this(store, () -> java.util.UUID.randomUUID().toString(), Clock.systemUTC());
     }
 
     public ProjectTimelineEngine(ProjectTimelineStore store, Supplier<String> ids) {
+        this(store, ids, Clock.systemUTC());
+    }
+
+    public ProjectTimelineEngine(ProjectTimelineStore store, Supplier<String> ids, Clock clock) {
         this.store = Objects.requireNonNull(store, "store");
         this.ids = Objects.requireNonNull(ids, "ids");
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     public Created createProject(Actor actor, String workspaceId, String title, String requestId) {
@@ -123,6 +134,72 @@ public final class ProjectTimelineEngine {
             return new ProjectListUnknown(PROJECT_LIST_OPERATION, "UNKNOWN_OBSERVATION", "QUERY_UNAVAILABLE");
         }
         return observed;
+    }
+
+    /**
+     * Canonical PXD-294 query entrypoint. The caller supplies a freshly resolved host identity and membership
+     * context on every page; this entrypoint keeps the stable trust tuple in the fingerprint while the opaque
+     * page token remains a separate cursor. The DEV_ONLY route continues to use the legacy overload above.
+     */
+    public ProjectListResult listProjects(CanonicalProjectListContext context, String pageToken) {
+        if (context == null
+                || !CanonicalProjectListContext.DIRECT_DELEGATION_REF.equals(context.delegationRef())
+                || !CanonicalProjectListContext.LIST_PROJECTS_SCOPE.equals(context.requestedScope())) {
+            return new ProjectListUnknown(PROJECT_LIST_OPERATION, "UNKNOWN_OBSERVATION", "AUTHORITY_UNAVAILABLE");
+        }
+        if (pageToken != null && !pageToken.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,2047}")) {
+            return new ProjectListUnknown(PROJECT_LIST_OPERATION, "UNKNOWN_OBSERVATION", "PAGE_TOKEN_INVALID");
+        }
+        Instant now = clock.instant();
+        if (context.membershipCheckedAt().isAfter(now.plus(MEMBERSHIP_ALLOWED_CLOCK_SKEW))
+                || context.membershipCheckedAt().isBefore(now.minus(MEMBERSHIP_MAX_CHECK_AGE))
+                || !context.membershipExpiresAt().isAfter(now)) {
+            return new ProjectListUnknown(PROJECT_LIST_OPERATION, "UNKNOWN_OBSERVATION", "AUTHORITY_UNAVAILABLE");
+        }
+
+        String fingerprint = canonicalProjectListFingerprint(context);
+        String nextTokenCandidate = nextId();
+        ProjectListQuery query = new ProjectListQuery(context.actor(), context.workspaceId(), pageToken, fingerprint,
+                nextTokenCandidate, fingerprint);
+        ProjectListResult result;
+        try {
+            result = store.listProjects(query);
+        } catch (RuntimeException unavailable) {
+            return new ProjectListUnknown(PROJECT_LIST_OPERATION, "UNKNOWN_OBSERVATION", "QUERY_UNAVAILABLE");
+        }
+        if (result instanceof ProjectListUnknown unknown) {
+            if (!PROJECT_LIST_OPERATION.equals(unknown.operationRef())
+                    || !"UNKNOWN_OBSERVATION".equals(unknown.outcome())) {
+                return new ProjectListUnknown(PROJECT_LIST_OPERATION, "UNKNOWN_OBSERVATION", "QUERY_UNAVAILABLE");
+            }
+            return unknown;
+        }
+        if (!(result instanceof ProjectListObserved observed)
+                || !PROJECT_LIST_OPERATION.equals(observed.operationRef())
+                || !"OBSERVED".equals(observed.outcome())
+                || !context.tenantId().equals(observed.tenantId())
+                || !context.principalId().equals(observed.principalId())
+                || !context.workspaceId().equals(observed.workspaceId())
+                || !fingerprint.equals(observed.queryFingerprint())
+                || observed.records().stream().anyMatch(record -> !context.workspaceId().equals(record.workspaceId()))) {
+            return new ProjectListUnknown(PROJECT_LIST_OPERATION, "UNKNOWN_OBSERVATION", "QUERY_UNAVAILABLE");
+        }
+        return observed;
+    }
+
+    /** Stable SHA-256 over the PXD-294 trust tuple; cursor and refreshed membership times are excluded. */
+    public static String canonicalProjectListFingerprint(CanonicalProjectListContext context) {
+        Objects.requireNonNull(context, "context");
+        StringBuilder canonical = new StringBuilder();
+        appendField(canonical, "7");
+        appendField(canonical, context.tenantId());
+        appendField(canonical, context.principalId());
+        appendField(canonical, context.workspaceId());
+        appendField(canonical, Long.toString(context.identityEpoch()));
+        appendField(canonical, context.delegationRef());
+        appendField(canonical, context.requestedScope());
+        appendField(canonical, context.membershipRevision());
+        return "sha256:" + digest(canonical);
     }
 
     /** SHA-256 over the exact request tuple in a length-delimited canonical order. */

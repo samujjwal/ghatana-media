@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -50,6 +52,104 @@ class ProjectTimelineEngineTest {
         assertThat(engine.listProjects(OWNER, "workspace-list", "tampered-token"))
                 .isEqualTo(new ProjectListUnknown("media.operation-slice.list-projects", "UNKNOWN_OBSERVATION",
                         "PAGE_TOKEN_INVALID"));
+    }
+
+    @Test
+    void canonicalProjectListFingerprintIgnoresCursorAndRefreshedMembershipTimesButBindsEveryTrustField() {
+        Instant checkedAt = Instant.parse("2026-12-04T12:00:00Z");
+        CanonicalProjectListContext base = canonicalListContext("tenant-a", "principal-a", "workspace-a", 100,
+                CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                CanonicalProjectListContext.LIST_PROJECTS_SCOPE, "membership-1", checkedAt,
+                checkedAt.plusSeconds(300));
+        String fingerprint = ProjectTimelineEngine.canonicalProjectListFingerprint(base);
+
+        CanonicalProjectListContext refreshed = canonicalListContext("tenant-a", "principal-a", "workspace-a", 100,
+                CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                CanonicalProjectListContext.LIST_PROJECTS_SCOPE, "membership-1", checkedAt.plusSeconds(10),
+                checkedAt.plusSeconds(310));
+        assertThat(ProjectTimelineEngine.canonicalProjectListFingerprint(refreshed)).isEqualTo(fingerprint);
+
+        for (CanonicalProjectListContext changed : changedCanonicalListContexts(base)) {
+            assertThat(ProjectTimelineEngine.canonicalProjectListFingerprint(changed))
+                    .isNotEqualTo(fingerprint);
+        }
+    }
+
+    @Test
+    void canonicalProjectListPagesKeepOneFingerprintAcrossCursorAndMembershipCheckRefresh() {
+        InMemoryProjectTimelineStore store = new InMemoryProjectTimelineStore();
+        Instant checkedAt = Instant.parse("2026-12-04T12:00:00Z");
+        Instant now = checkedAt.plusSeconds(10);
+        ProjectTimelineEngine engine = canonicalProjectListEngine(store, now);
+        CanonicalProjectListContext context = canonicalListContext("tenant-a", "principal-a", "workspace-list",
+                100, CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                CanonicalProjectListContext.LIST_PROJECTS_SCOPE, "membership-page-1", checkedAt,
+                checkedAt.plusSeconds(300));
+        for (int index = 0; index < 51; index++) {
+            engine.createProject(context.actor(), context.workspaceId(), "Canonical project " + index,
+                    "canonical-list-create-" + index);
+        }
+
+        ProjectListObserved first = (ProjectListObserved) engine.listProjects(context, null);
+        CanonicalProjectListContext refreshed = canonicalListContext("tenant-a", "principal-a", "workspace-list",
+                100, CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                CanonicalProjectListContext.LIST_PROJECTS_SCOPE, "membership-page-1", checkedAt.plusSeconds(5),
+                checkedAt.plusSeconds(305));
+        ProjectListObserved second = (ProjectListObserved) engine.listProjects(refreshed, first.nextPageToken());
+
+        assertThat(first.records()).hasSize(50);
+        assertThat(second.records()).hasSize(1);
+        assertThat(second.snapshotRef()).isEqualTo(first.snapshotRef());
+        assertThat(second.queryFingerprint()).isEqualTo(first.queryFingerprint());
+        assertThat(first.records()).doesNotContain(second.records().getFirst());
+    }
+
+    @Test
+    void canonicalProjectListCursorRejectsEveryChangedTrustTupleFieldWithoutRowsOrToken() {
+        InMemoryProjectTimelineStore store = new InMemoryProjectTimelineStore();
+        Instant checkedAt = Instant.parse("2026-12-04T12:00:00Z");
+        Instant now = checkedAt.plusSeconds(10);
+        ProjectTimelineEngine engine = canonicalProjectListEngine(store, now);
+        CanonicalProjectListContext context = canonicalListContext("tenant-a", "principal-a", "workspace-list",
+                100, CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                CanonicalProjectListContext.LIST_PROJECTS_SCOPE, "membership-cursor-1", checkedAt,
+                checkedAt.plusSeconds(300));
+        for (int index = 0; index < 51; index++) {
+            engine.createProject(context.actor(), context.workspaceId(), "Cursor project " + index,
+                    "canonical-cursor-create-" + index);
+        }
+        ProjectListObserved first = (ProjectListObserved) engine.listProjects(context, null);
+        for (CanonicalProjectListContext changed : changedCanonicalListContexts(context)) {
+            ProjectListResult result = engine.listProjects(changed, first.nextPageToken());
+            assertThat(result).isInstanceOf(ProjectListUnknown.class);
+            assertThat(((ProjectListUnknown) result).reason())
+                    .isIn("PAGE_TOKEN_INVALID", "AUTHORITY_UNAVAILABLE");
+        }
+    }
+
+    @Test
+    void canonicalProjectListRejectsStaleFutureOrExpiredMembershipEvidence() {
+        Instant now = Instant.parse("2026-12-04T12:00:10Z");
+        ProjectTimelineEngine engine = canonicalProjectListEngine(new InMemoryProjectTimelineStore(), now);
+        List<CanonicalProjectListContext> invalidEvidence = List.of(
+                canonicalListContext("tenant-a", "principal-a", "workspace-a", 100,
+                        CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                        CanonicalProjectListContext.LIST_PROJECTS_SCOPE, "membership-stale",
+                        now.minusSeconds(31), now.plusSeconds(300)),
+                canonicalListContext("tenant-a", "principal-a", "workspace-a", 100,
+                        CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                        CanonicalProjectListContext.LIST_PROJECTS_SCOPE, "membership-future",
+                        now.plusSeconds(6), now.plusSeconds(300)),
+                canonicalListContext("tenant-a", "principal-a", "workspace-a", 100,
+                        CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                        CanonicalProjectListContext.LIST_PROJECTS_SCOPE, "membership-expired",
+                        now.minusSeconds(1), now));
+
+        for (CanonicalProjectListContext context : invalidEvidence) {
+            assertThat(engine.listProjects(context, null))
+                    .isEqualTo(new ProjectListUnknown("media.operation-slice.list-projects",
+                            "UNKNOWN_OBSERVATION", "AUTHORITY_UNAVAILABLE"));
+        }
     }
 
     @Test
@@ -1077,6 +1177,46 @@ class ProjectTimelineEngineTest {
     private static ProjectTimelineEngine engine() {
         AtomicInteger id = new AtomicInteger();
         return new ProjectTimelineEngine(new InMemoryProjectTimelineStore(), () -> "id-" + id.incrementAndGet());
+    }
+
+    private static CanonicalProjectListContext canonicalListContext(
+            String tenantId, String principalId, String workspaceId, long identityEpoch,
+            String delegationRef, String requestedScope, String membershipRevision,
+            Instant checkedAt, Instant membershipExpiresAt) {
+        return new CanonicalProjectListContext(tenantId, principalId, workspaceId, identityEpoch,
+                delegationRef, requestedScope, membershipRevision, checkedAt, membershipExpiresAt);
+    }
+
+    private static List<CanonicalProjectListContext> changedCanonicalListContexts(
+            CanonicalProjectListContext context) {
+        return List.of(
+                canonicalListContext("tenant-other", context.principalId(), context.workspaceId(),
+                        context.identityEpoch(), context.delegationRef(), context.requestedScope(),
+                        context.membershipRevision(), context.membershipCheckedAt(), context.membershipExpiresAt()),
+                canonicalListContext(context.tenantId(), "principal-other", context.workspaceId(),
+                        context.identityEpoch(), context.delegationRef(), context.requestedScope(),
+                        context.membershipRevision(), context.membershipCheckedAt(), context.membershipExpiresAt()),
+                canonicalListContext(context.tenantId(), context.principalId(), "workspace-other",
+                        context.identityEpoch(), context.delegationRef(), context.requestedScope(),
+                        context.membershipRevision(), context.membershipCheckedAt(), context.membershipExpiresAt()),
+                canonicalListContext(context.tenantId(), context.principalId(), context.workspaceId(),
+                        context.identityEpoch() + 1, context.delegationRef(), context.requestedScope(),
+                        context.membershipRevision(), context.membershipCheckedAt(), context.membershipExpiresAt()),
+                canonicalListContext(context.tenantId(), context.principalId(), context.workspaceId(),
+                        context.identityEpoch(), "media.delegation.other.v1", context.requestedScope(),
+                        context.membershipRevision(), context.membershipCheckedAt(), context.membershipExpiresAt()),
+                canonicalListContext(context.tenantId(), context.principalId(), context.workspaceId(),
+                        context.identityEpoch(), context.delegationRef(), "media.operation-slice.inspect-project.v1",
+                        context.membershipRevision(), context.membershipCheckedAt(), context.membershipExpiresAt()),
+                canonicalListContext(context.tenantId(), context.principalId(), context.workspaceId(),
+                        context.identityEpoch(), context.delegationRef(), context.requestedScope(),
+                        context.membershipRevision() + "-changed", context.membershipCheckedAt(),
+                        context.membershipExpiresAt()));
+    }
+
+    private static ProjectTimelineEngine canonicalProjectListEngine(ProjectTimelineStore store, Instant now) {
+        return new ProjectTimelineEngine(store, () -> java.util.UUID.randomUUID().toString(),
+                java.time.Clock.fixed(now, ZoneOffset.UTC));
     }
 
     private static Revision createTimeline(ProjectTimelineEngine engine, Created created, String timelineId) {

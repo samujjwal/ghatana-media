@@ -101,7 +101,19 @@ ownerDefinedPdp10AuthorityScopes:
     tenantRef: host-attested tenant identity; never caller body
     principalRef: host-attested principal identity; never caller body
     delegationRef: host-attested, current delegation; caller role labels are not grants
-    workspaceRef: host-authorized workspace context; caller selector cannot widen scope
+    workspaceRef: host-retained selection preference used only as a query selector; it is not membership or authorization and caller selection cannot widen scope
+    workspaceSelectionPreference:
+      owner: Media
+      adapter: PUT /api/v1/workspace-context for media.action.select-identity-confirmed-workspace; this is an external Shared handoff adapter and not a Media domain operation
+      sourceDecisionRef: .product-experience/decision-log.md#PXD-293
+      rowKey: [verifiedTenantId, verifiedPrincipalId]
+      storedValue: exactUserSelectedWorkspaceId
+      storage: one latest preference row in Media's existing PostgreSQL authority; survives process restart
+      updateRule: atomically replace the prior preference only after the same exact workspace selection is correlated with a fresh current Shared ALLOWED continuation readback for the fixed return target and sole list-projects scope
+      concurrency: the last confirmed write for a row key wins; a request from an older session with a different workspace assertion must reselect
+      failedSelection: DENIED, UNKNOWN, UNAVAILABLE, mismatched, stale, or unpersisted results leave the prior row unchanged and return no selection success
+      nonAuthority: every list page re-resolves current Shared membership and current Media project-read policy; preference alone permits no lookup, disclosure, mutation, or effect
+      forbiddenStoredData: [bearer, nonce, continuationId, receiptId, membershipRevision, requestedScope]
     requiredObservation: Current trusted identity owner observation bound to the request, identity epoch and exact tenant, principal, delegation and workspace tuple.
     callerClaimsNeverAuthority: [tenantId, principalId, role, delegation, workspaceAuthority, consentBoolean, ownerLabel]
     unknownOrMismatched: DENY before lookup or effect; do not fall back to global scope

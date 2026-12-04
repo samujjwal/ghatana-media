@@ -45,16 +45,21 @@ final class MediaSharedWorkspaceMembership {
 
     Optional<CurrentWorkspaceMembership> checkSelectedWorkspace(
             HttpExchange exchange, String selectedWorkspaceId) {
+        SelectionCheckResult result = checkSelectedWorkspaceResult(exchange, selectedWorkspaceId);
+        return result instanceof SelectionAllowed allowed ? Optional.of(allowed.membership()) : Optional.empty();
+    }
+
+    SelectionCheckResult checkSelectedWorkspaceResult(HttpExchange exchange, String selectedWorkspaceId) {
         MediaSecurityFilter.VerifiedOidcBearer credential = exchange == null
                 ? null : MediaSecurityFilter.verifiedOidcBearer(exchange);
         if (!gateway.isEnabled() || credential == null || credential.identityEpoch() == null
                 || !validWorkspace(selectedWorkspaceId)) {
-            return Optional.empty();
+            return new SelectionUnavailable();
         }
         VerifiedIdentity identity = credential.identity();
         if (identity.assurance() != AssuranceSource.OIDC_VERIFIED || identity.tenantId().isBlank()
                 || credential.token().isBlank()) {
-            return Optional.empty();
+            return new SelectionUnavailable();
         }
 
         Instant startedAt = clock.instant();
@@ -67,11 +72,13 @@ final class MediaSharedWorkspaceMembership {
             request = new AuthGatewayClient.ContinuationCreateRequest(requestId, nonce, selectedWorkspaceId,
                     List.of(LIST_PROJECTS_SCOPE), RETURN_TARGET);
         } catch (IllegalArgumentException invalid) {
-            return Optional.empty();
+            return new SelectionUnavailable();
         }
 
-        Optional<AuthGatewayClient.ContinuationChallenge> challengeResult = gateway.createContinuation(request);
-        if (challengeResult.isEmpty()) return Optional.empty();
+        final Optional<AuthGatewayClient.ContinuationChallenge> challengeResult;
+        try { challengeResult = gateway.createContinuation(request); }
+        catch (RuntimeException unavailable) { return new SelectionUnavailable(); }
+        if (challengeResult.isEmpty()) return new SelectionUnavailable();
         AuthGatewayClient.ContinuationChallenge challenge = challengeResult.orElseThrow();
         Instant now = clock.instant();
         if (!requestId.equals(challenge.requestId()) || !RETURN_TARGET.equals(challenge.returnTargetRef())
@@ -81,29 +88,47 @@ final class MediaSharedWorkspaceMembership {
                         .minus(ALLOWED_CLOCK_SKEW))
                 || challenge.expiresAt().isAfter(startedAt.plus(MAX_CONTINUATION_LIFETIME)
                         .plus(ALLOWED_CLOCK_SKEW))) {
-            return Optional.empty();
+            return new SelectionUnavailable();
         }
 
-        Optional<AuthGatewayClient.ContinuationOutcome> completed = gateway.completeContinuation(
-                challenge.continuationId(), requestId, nonce, credential.token(), identity.tenantId());
+        final Optional<AuthGatewayClient.ContinuationOutcome> completed;
+        try {
+            completed = gateway.completeContinuation(
+                    challenge.continuationId(), requestId, nonce, credential.token(), identity.tenantId());
+        } catch (RuntimeException unavailable) { return new SelectionUnavailable(); }
         if (completed.isPresent()) {
             AuthGatewayClient.ContinuationOutcome completion = completed.orElseThrow();
-            if (!matchesChallenge(completion, challenge, requestId)) return Optional.empty();
+            if (!matchesChallenge(completion, challenge, requestId)) return new SelectionUnavailable();
             if (completion.decision() == AuthGatewayClient.MembershipDecision.ALLOWED
-                    && !matchesAllowed(completion, challenge, requestId, startedAt)) return Optional.empty();
+                    && !matchesAllowed(completion, challenge, requestId, startedAt)) return new SelectionUnavailable();
         }
 
         Instant readStartedAt = clock.instant();
-        Optional<AuthGatewayClient.ContinuationOutcome> readback = gateway.readContinuation(
-                challenge.continuationId(), credential.token(), identity.tenantId());
-        if (readback.isEmpty() || !matchesAllowed(readback.orElseThrow(), challenge, requestId, readStartedAt)
-                || (completed.isPresent() && completed.orElseThrow().receiptId() != null
-                && !Objects.equals(completed.orElseThrow().receiptId(), readback.orElseThrow().receiptId()))) {
-            return Optional.empty();
-        }
-
+        final Optional<AuthGatewayClient.ContinuationOutcome> readback;
+        try {
+            readback = gateway.readContinuation(challenge.continuationId(), credential.token(), identity.tenantId());
+        } catch (RuntimeException unavailable) { return new SelectionUnavailable(); }
+        if (readback.isEmpty()) return new SelectionUnavailable();
         AuthGatewayClient.ContinuationOutcome current = readback.orElseThrow();
-        return Optional.of(new CurrentWorkspaceMembership(identity.tenantId(), identity.principalId(),
+        if (!matchesChallenge(current, challenge, requestId)
+                || (completed.isPresent() && completed.orElseThrow().receiptId() != null
+                && !Objects.equals(completed.orElseThrow().receiptId(), current.receiptId()))) {
+            return new SelectionUnavailable();
+        }
+        if (current.decision() == AuthGatewayClient.MembershipDecision.DENIED) {
+            boolean completionAgrees = completed.isEmpty()
+                    || completed.orElseThrow().decision() == AuthGatewayClient.MembershipDecision.DENIED;
+            return completionAgrees && matchesDenied(current, challenge, requestId)
+                    ? new SelectionDenied() : new SelectionUnavailable();
+        }
+        if (current.decision() != AuthGatewayClient.MembershipDecision.ALLOWED
+                || !matchesAllowed(current, challenge, requestId, readStartedAt)
+                || (completed.isPresent()
+                && completed.orElseThrow().completionState() == AuthGatewayClient.ContinuationState.COMPLETED
+                && completed.orElseThrow().decision() != AuthGatewayClient.MembershipDecision.ALLOWED)) {
+            return new SelectionUnavailable();
+        }
+        return new SelectionAllowed(new CurrentWorkspaceMembership(identity.tenantId(), identity.principalId(),
                 credential.identityEpoch(), selectedWorkspaceId, RETURN_TARGET, LIST_PROJECTS_SCOPE, current.receiptId(),
                 current.membershipRevision(), current.checkedAt(), current.membershipExpiresAt(), clock));
     }
@@ -111,16 +136,22 @@ final class MediaSharedWorkspaceMembership {
     /** Resolves current membership directly when an existing continuation has expired or was discarded. */
     Optional<ResolvedWorkspaceMembership> resolveCurrentSelectedWorkspace(
             HttpExchange exchange, String selectedWorkspaceId) {
+        DirectResolutionResult result = resolveCurrentSelectedWorkspaceResult(exchange, selectedWorkspaceId);
+        return result instanceof DirectResolutionAllowed allowed ? Optional.of(allowed.membership()) : Optional.empty();
+    }
+
+    DirectResolutionResult resolveCurrentSelectedWorkspaceResult(
+            HttpExchange exchange, String selectedWorkspaceId) {
         MediaSecurityFilter.VerifiedOidcBearer credential = exchange == null
                 ? null : MediaSecurityFilter.verifiedOidcBearer(exchange);
         if (!gateway.isEnabled() || credential == null || credential.identityEpoch() == null
                 || !validWorkspace(selectedWorkspaceId)) {
-            return Optional.empty();
+            return new DirectResolutionUnavailable();
         }
         VerifiedIdentity identity = credential.identity();
         if (identity.assurance() != AssuranceSource.OIDC_VERIFIED || identity.tenantId().isBlank()
                 || identity.principalId().isBlank() || credential.token().isBlank()) {
-            return Optional.empty();
+            return new DirectResolutionUnavailable();
         }
 
         Instant startedAt = clock.instant();
@@ -129,12 +160,17 @@ final class MediaSharedWorkspaceMembership {
             request = new AuthGatewayClient.WorkspaceMembershipResolveRequest(
                     selectedWorkspaceId, List.of(LIST_PROJECTS_SCOPE));
         } catch (IllegalArgumentException invalid) {
-            return Optional.empty();
+            return new DirectResolutionUnavailable();
         }
-        Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> result = gateway.resolveMembership(
-                request, credential.token(), identity.tenantId());
-        if (result.isEmpty()) return Optional.empty();
+        final Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> result;
+        try {
+            result = gateway.resolveMembership(request, credential.token(), identity.tenantId());
+        } catch (RuntimeException unavailable) { return new DirectResolutionUnavailable(); }
+        if (result.isEmpty()) return new DirectResolutionUnavailable();
         AuthGatewayClient.WorkspaceMembershipResolutionOutcome outcome = result.orElseThrow();
+        if (outcome.decision() == AuthGatewayClient.MembershipDecision.DENIED) {
+            return new DirectResolutionDenied();
+        }
         Instant now = clock.instant();
         if (outcome.decision() != AuthGatewayClient.MembershipDecision.ALLOWED
                 || !outcome.grantedScopes().containsAll(request.requestedScopes())
@@ -144,9 +180,9 @@ final class MediaSharedWorkspaceMembership {
                 || outcome.checkedAt().isAfter(now.plus(ALLOWED_CLOCK_SKEW))
                 || outcome.checkedAt().plus(MAX_CHECK_AGE).isBefore(now)
                 || outcome.membershipExpiresAt() == null || !outcome.membershipExpiresAt().isAfter(now)) {
-            return Optional.empty();
+            return new DirectResolutionUnavailable();
         }
-        return Optional.of(new ResolvedWorkspaceMembership(identity.tenantId(), identity.principalId(),
+        return new DirectResolutionAllowed(new ResolvedWorkspaceMembership(identity.tenantId(), identity.principalId(),
                 credential.identityEpoch(), selectedWorkspaceId, LIST_PROJECTS_SCOPE,
                 outcome.membershipRevision(), outcome.checkedAt(),
                 outcome.membershipExpiresAt(), clock));
@@ -173,6 +209,17 @@ final class MediaSharedWorkspaceMembership {
                 && challenge.expiresAt().isAfter(now);
     }
 
+    private boolean matchesDenied(AuthGatewayClient.ContinuationOutcome outcome,
+            AuthGatewayClient.ContinuationChallenge challenge, String requestId) {
+        Instant now = clock.instant();
+        return matchesChallenge(outcome, challenge, requestId)
+                && outcome.completionState() == AuthGatewayClient.ContinuationState.COMPLETED
+                && outcome.decision() == AuthGatewayClient.MembershipDecision.DENIED
+                && outcome.receiptId() != null && !outcome.receiptId().isBlank()
+                && outcome.continuationExpiresAt().isAfter(now)
+                && challenge.expiresAt().isAfter(now);
+    }
+
     private static boolean matchesChallenge(AuthGatewayClient.ContinuationOutcome outcome,
             AuthGatewayClient.ContinuationChallenge challenge, String requestId) {
         return challenge.continuationId().equals(outcome.continuationId())
@@ -184,6 +231,17 @@ final class MediaSharedWorkspaceMembership {
         return workspaceId != null && !workspaceId.isBlank() && workspaceId.equals(workspaceId.strip())
                 && workspaceId.length() <= 128 && workspaceId.chars().noneMatch(Character::isISOControl);
     }
+
+    sealed interface SelectionCheckResult permits SelectionAllowed, SelectionDenied, SelectionUnavailable { }
+    record SelectionAllowed(CurrentWorkspaceMembership membership) implements SelectionCheckResult { }
+    record SelectionDenied() implements SelectionCheckResult { }
+    record SelectionUnavailable() implements SelectionCheckResult { }
+
+    sealed interface DirectResolutionResult permits DirectResolutionAllowed, DirectResolutionDenied,
+            DirectResolutionUnavailable { }
+    record DirectResolutionAllowed(ResolvedWorkspaceMembership membership) implements DirectResolutionResult { }
+    record DirectResolutionDenied() implements DirectResolutionResult { }
+    record DirectResolutionUnavailable() implements DirectResolutionResult { }
 
     /** One-shot evidence bound to the exact identity, workspace, return target and operation scope. */
     static final class CurrentWorkspaceMembership {
@@ -236,6 +294,7 @@ final class MediaSharedWorkspaceMembership {
         String membershipRevision() { return membershipRevision; }
         Long identityEpoch() { return identityEpoch; }
         Instant checkedAt() { return checkedAt; }
+        Instant membershipExpiresAt() { return membershipExpiresAt; }
         String receiptId() { return receiptId; }
 
         @Override public String toString() {
@@ -289,6 +348,7 @@ final class MediaSharedWorkspaceMembership {
         String membershipRevision() { return membershipRevision; }
         Long identityEpoch() { return identityEpoch; }
         Instant checkedAt() { return checkedAt; }
+        Instant membershipExpiresAt() { return membershipExpiresAt; }
 
         @Override public String toString() {
             return "ResolvedWorkspaceMembership[workspaceId=" + workspaceId + ", operationScope="

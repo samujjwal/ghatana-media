@@ -1,8 +1,8 @@
 schemaVersion: media.api-conventions.v1
 owner: ghatana-media-product-api
 authority: Proposed Media product API semantics; Shared owns generic transport and language-neutral contracts. This directory is not an accepted API contract.
-sourceRefs: [.product-experience/pdp-0-product-truth/glossary.yaml, .product-experience/pdp-0-product-truth/dependency-contracts.yaml, .product-experience/pdp-3-product-experience/api-experience-mapping.yaml, .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml]
-scopeStatus: proposal-only; wire routes, schemas, operation bindings, and runtime behavior remain owner-unbound
+sourceRefs: [.product-experience/pdp-0-product-truth/glossary.yaml, .product-experience/pdp-0-product-truth/dependency-contracts.yaml, .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects, .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/identityScope, .product-experience/pdp-3-product-experience/api-experience-mapping.yaml, .product-experience/pdp-2-design-interface-system/api/http-canonical-adapters.yaml, .product-experience/decision-log.md#PXD-293]
+scopeStatus: proposal-only; owner-defined workspace-context selection adapter and list-projects v1 HTTP bindings are source-only; other operation bindings, runtime behavior, and acceptance remain open
 acceptance: {criteria: [API operations map to canonical Media intents and domain contracts, no API shape asserts an unqualified capability, errors and finality remain explicit], status: pending-API-owner-review}
 verification: {method: Trace each operation to Product Truth and validate wire examples against the eventual OpenAPI contract, status: not-run}
 principles:
@@ -43,6 +43,157 @@ ownerDefinedProjectionRules:
     requiredEvidence: [exact-owner-contract-version, generated-or-checked-sdk-fixture-source-binding, actual-transport-test-source, valid-request-response-cases, invalid-request-authority-and-finality-cases, observed-test-result]
     negativeCases: [route-or-status-invented-in-generated-client, schema-validation-only-reported-as-transport-test, fixture-roundtrip-reported-as-runtime-parity, missing-transport-test-marked-passing]
     scopeStatus: OWNER_DEFINED_API_VERIFICATION_REQUIREMENT; this rule does not assert that the current runtime or transport test has passed.
+ownerDefinedProjectListHttpBinding:
+  id: media.api.http.list-projects.v1
+  authority: Media technical-owner transport definition for the existing owner-defined PDP-1 query; it changes no operation semantics and establishes no PDP-1 acceptance.
+  sourceRefs:
+    - .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/ownerWireSchema
+    - .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/authority
+    - .product-experience/decision-log.md#PXD-293
+    - .product-experience/decision-log.md#PXD-294
+    - .product-experience/pdp-2-design-interface-system/api/auth.yaml
+    - .product-experience/pdp-2-design-interface-system/api/errors.yaml
+  operationRef: media.operation-slice.list-projects
+  operationVersion: 1
+  sdkProjection:
+    canonicalMethodName: listProjects
+    request: workspaceId-required-and-pageToken-optional; same-closed-P1-query-shape
+    result: same-OBSERVED-or-UNKNOWN_OBSERVATION-schema-as-HTTP
+    implementationState: NOT_IMPLEMENTED
+    runtimeAdmission: NOT_ADMITTED
+  transport:
+    method: GET
+    path: /api/v1/projects
+    operationId: listMediaProjects
+    requestBody: none
+    queryParameters:
+      additionalParameters: reject
+      duplicates: reject
+      workspaceId:
+        required: true
+        schemaSource: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/ownerWireSchema/requestSchema/properties/workspaceId
+        rule: Caller value is only an assertion; require exact equality with the host-retained continuation workspace.
+      pageToken:
+        required: false
+        schemaSource: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/ownerWireSchema/requestSchema/properties/pageToken
+        rule: Opaque cursor only; never decode, widen, or treat possession as authority.
+  identityAndAuthorization:
+    securityScheme: bearerAuth
+    bearerMeaning: Require a valid verified OIDC bearer at the admitted host boundary; derive principalId and identityEpoch from verified identity/token context.
+    identityEpoch: Host-derived from verified bearer iat as Unix seconds; missing or future iat denies before query.
+    delegationRef: Host-attested media.delegation.none.v1 for this direct-user operation; caller identity and role claims do not establish delegation.
+    tenant: Require X-Tenant-Id to match the verified host tenant; the header is a tenant match assertion, not an authority source.
+    principal: No caller principal parameter or principal header; never trust caller-supplied principal or role claims.
+    workspace: Resolve only from the latest exact user-selected preference persisted after a correlated Shared continuation returns fresh current ALLOWED; key by verified tenantId and principalId. This preference is non-authoritative. The request workspaceId must match; never derive it from a Shared response, and re-resolve current membership on every page.
+    sharedMembership:
+      requiredScope: media.operation-slice.list-projects.v1
+      check: Require current Shared ALLOW and exact granted scope before each page read and before releasing rows; re-resolve every page and bind the same membershipRevision into continuation tokens.
+      unknownOrUnavailable: Return the P1 UNKNOWN_OBSERVATION shape without records or nextPageToken.
+    projectReadPolicy: Separately evaluate current Media inspect-project policy for each candidate row before including it; Shared membership alone does not authorize project disclosure.
+  queryAndPagination:
+    stableFingerprintSource: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/ownerWireSchema/queryIdentity/fingerprint
+    stableTrustTuple: [tenantId, principalId, workspaceId, identityEpoch, delegationRef, requestedScope, membershipRevision]
+    exclusions: [pageToken-cursor, refreshed-membership-checkedAt, refreshed-membership-expiry]
+    snapshotAndCursorSource: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/ownerWireSchema/queryIdentity/pageTokenBinding
+    pageSize: no-client-page-size-or-total-count; preserve the P1 maximum records array bound only.
+  responses:
+    200:
+      source: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/ownerWireSchema/resultSchema
+      schema: oneOf-OBSERVED-or-UNKNOWN_OBSERVATION
+      unknownReasons: [AUTHORITY_UNAVAILABLE, SNAPSHOT_UNAVAILABLE, PAGE_TOKEN_INVALID, QUERY_UNAVAILABLE]
+      unknownRule: No records and no nextPageToken.
+    400: { problem: INVALID_REQUEST, retryable: false, envelope: contracts/openapi/media.yaml#/components/responses/Error }
+    401: { condition: missing-or-invalid-bearer, retryable: false, envelope: contracts/openapi/media.yaml#/components/responses/Error }
+    403: { problem: ACCESS_DENIED, retryable: false, envelope: contracts/openapi/media.yaml#/components/responses/Error }
+    503:
+      problem: UNAVAILABLE
+      condition: only-when-a-typed-UNKNOWN_OBSERVATION-cannot-be-produced
+      retryable: true
+      envelope: contracts/openapi/media.yaml#/components/responses/Error
+  cacheAndDiagnostics:
+    responseCacheControl: private, no-store
+    redactRequestValuesFromLogsAndTraces: [workspaceId, pageToken]
+    credentialRule: Never accept bearer credentials in query strings; redact credentials from diagnostics.
+  negativeAcceptance:
+    - missing-invalid-or-expired-bearer-or-tenant-header-mismatch
+    - missing-future-or-invalid-verified-OIDC-iat
+    - caller-principal-or-role-claim-used-as-authority
+    - request-workspace-does-not-match-host-retained-continuation-workspace
+    - workspace-derived-from-Shared-response
+    - missing-denied-expired-wrong-scope-or-revision-changed-Shared-membership
+    - Shared-membership-not-reresolved-before-every-page
+    - inspect-project-policy-denies-or-is-unknown-before-row-release
+    - changed-trust-tuple-query-or-snapshot-with-old-pageToken
+    - unknown-or-unavailable-authority-with-records-or-nextPageToken
+    - workspaceId-or-pageToken-written-to-logs-or-traces
+    - response-cacheable-by-browser-proxy-or-shared-cache
+  implementationState: NOT_IMPLEMENTED
+  runtimeAdmission: NOT_ADMITTED
+  independentPdp1Review: OPEN
+  acceptanceEffect: none
+  scopeStatus: OWNER_DEFINED_PDP2_INTERFACE_DEFINITION_ONLY; transport implementation, SDK implementation, runtime admission, and independent acceptance remain open.
+ownerDefinedWorkspaceContextHttpBinding:
+  id: media.api.http.workspace-context-selection.v1
+  authority: Media technical-owner transport definition for the existing J-01 external Shared identity handoff; it persists only a non-authoritative selection preference and introduces no Media domain operation or domain mutation.
+  sourceRefs:
+    - .product-experience/decision-log.md#PXD-293
+    - .product-experience/pdp-1-domain-data/authority.yaml#ownerDefinedPdp10AuthorityScopes/identityScope/workspaceSelectionPreference
+    - .product-experience/pdp-3-product-experience/handoff-bindings.yaml#handoffs/@id=media.handoff.identity/mediaOwnerDefinition
+    - .product-experience/pdp-3-product-experience/journey-contracts/first-use-and-project-creation.yaml#/steps/0
+    - .product-experience/pdp-2-design-interface-system/api/auth.yaml
+    - .product-experience/pdp-2-design-interface-system/api/errors.yaml
+  actionRef: media.action.select-identity-confirmed-workspace
+  domainOperationRef: null
+  actionDisposition: EXTERNAL_SHARED_IDENTITY_HANDOFF; NO_MEDIA_DOMAIN_MUTATION
+  transport:
+    method: PUT
+    path: /api/v1/workspace-context
+    operationId: selectAndConfirmWorkspaceContext
+    requestBody:
+      mediaType: application/json
+      closedFields: [workspaceId]
+      workspaceId: exact opaque reference selected by the user; no tenant, principal, scope, return target, route, URL, credential, or other field is accepted
+  identityAndSelection:
+    securityScheme: bearerAuth
+    bearerMeaning: Verify the OIDC bearer at the host boundary; principalId and verified tenantId come only from that identity.
+    tenant: Require X-Tenant-Id to match the verified tenant; the header is a compare-only assertion.
+    returnTarget: Construct the fixed allowlisted media.return.first-use.project-list.v1 mapping to media.view.find-projects; never accept a caller return target or URL.
+    requestedScopes: [media.operation-slice.list-projects.v1]
+    continuation: Host-generated requestId and nonce; correlate the exact workspaceId, original challenge, verified principal/tenant, fixed target, sole scope, and fresh readback. The Shared result never supplies workspaceId.
+    successCondition: Persist only after exact fresh current ALLOWED continuation readback for the original selection and requested scope.
+  persistedSelectionPreference:
+    owner: Media existing PostgreSQL authority
+    key: [verifiedTenantId, verifiedPrincipalId]
+    value: exactWorkspaceId
+    cardinality: one latest row per key; survives process restart
+    update: atomic replacement after confirmed ALLOWED; last confirmed write for the key wins
+    reselect: a later confirmed selection replaces the prior workspace; requests from older sessions with a different workspace assertion fail the list equality check and must reselect
+    nonAuthority: preference only; never membership, authorization, or cached policy evidence
+    excludedData: [bearer, nonce, continuationId, receiptId, membershipRevision, requestedScope]
+    failure: denial, stale/mismatched evidence, UNKNOWN, UNAVAILABLE, or persistence failure leaves the prior preference unchanged and never returns success
+  result:
+    204: Return only after the exact selection preference is durably stored; empty body and private no-store.
+    400: INVALID_REQUEST for malformed JSON, extra fields, or invalid workspaceId; no preference mutation.
+    401: UNAUTHENTICATED for missing or invalid bearer; no preference mutation.
+    403: ACCESS_DENIED for tenant mismatch or current Shared membership denial; no preference mutation and no stored-value disclosure.
+    503: UNAVAILABLE when current Shared ALLOW cannot be established or the preference cannot be persisted; no preference mutation on known failure, and no success claim for ambiguous persistence.
+  cacheAndDiagnostics:
+    responseCacheControl: private, no-store
+    redactRequestValuesFromLogsAndTraces: [workspaceId]
+    credentialRule: Never accept bearer credentials in the request body or query string; never persist credential or continuation evidence.
+  negativeAcceptance:
+    - missing-invalid-or-expired-bearer-or-tenant-header-mismatch
+    - principal-or-tenant-supplied-by-caller
+    - missing-invalid-or-extra-request-body-field
+    - arbitrary-return-target-url-path-or-scope
+    - Shared-denied-unknown-unavailable-stale-expired-or-mismatched-continuation
+    - preference-updated-before-exact-fresh-ALLOWED-readback
+    - failed-selection-overwrites-prior-confirmed-preference
+    - bearer-nonce-continuation-receipt-membershipRevision-or-scope-persisted-in-preference
+    - list-request-uses-preference-as-membership-or-authorization
+  runtimeAdmission: NOT_ADMITTED
+  acceptanceEffect: none
+  scopeStatus: OWNER_DEFINED_PDP2_HOST_ADAPTER_DEFINITION_ONLY; transport implementation, persistence adapter, runtime admission, and independent acceptance remain open.
 ownerDefinedExecutionBoundary:
   id: media.api.product-execution-and-tools-development-boundary.v1
   sourceRefs: [.product-experience/pdp-0-product-truth/reuse-decisions.yaml#mediaArchitectureRules/genericMechanicsBoundary]
@@ -103,6 +254,10 @@ normativeRuleRecords:
   - id: media.p2.rule.api-contract-generation-and-transport-verification.v1
     ruleRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#/ownerDefinedProjectionRules/@id=media.api.contract-generation-and-transport-verification.v1
     sourceAuthority: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#authorityAndProjection
+    acceptanceEffect: none
+  - id: media.p2.rule.api-list-projects-http-binding.v1
+    ruleRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedProjectListHttpBinding
+    sourceAuthority: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/ownerWireSchema
     acceptanceEffect: none
   - id: media.p2.rule.api-product-execution-and-tools-development-boundary.v1
     ruleRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedExecutionBoundary

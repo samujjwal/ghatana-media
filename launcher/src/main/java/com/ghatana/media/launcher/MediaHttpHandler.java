@@ -3,6 +3,7 @@ package com.ghatana.media.launcher;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
+import com.ghatana.audio.video.common.platform.AuthGatewayClient;
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
 import com.ghatana.media.runtime.MediaConsentAdministration;
 import com.ghatana.media.runtime.MediaMetadataSanitizer;
@@ -47,6 +48,8 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectListObserved;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectListUnknown;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectListResult;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.CanonicalProjectListContext;
+import com.ghatana.media.runtime.internal.MediaWorkspaceSelectionStore;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddScene;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.AddTrack;
 import com.ghatana.media.production.timeline.ProjectTimelineEngine.Edit;
@@ -122,6 +125,9 @@ public final class MediaHttpHandler implements HttpHandler {
     private final MediaConsentAdministration consentAdministration;
     private final MediaCaptionRuntime captions;
     private final MediaDevProjectTimelineRuntime devProjectTimeline;
+    private MediaSharedWorkspaceMembership sharedWorkspaceMembership;
+    private MediaSharedProjectListPolicy sharedProjectListPolicy;
+    private java.time.Clock canonicalProjectListClock;
     private final MediaDevProjectRenderRuntime devProjectRender;
     private final MediaDevReviewRoutes devReview;
     private MediaDevDeliveryRoutes devDelivery;
@@ -228,9 +234,23 @@ public final class MediaHttpHandler implements HttpHandler {
         this.consentAdministration = consentAdministration;
         this.captions = captions;
         this.devProjectTimeline = devProjectTimeline;
+        this.canonicalProjectListClock = java.time.Clock.systemUTC();
+        this.sharedWorkspaceMembership = new MediaSharedWorkspaceMembership(
+                AuthGatewayClient.getInstance(), canonicalProjectListClock);
+        this.sharedProjectListPolicy = new MediaSharedProjectListPolicy(
+                runtime.sharedPolicyRuntime(), canonicalProjectListClock);
         this.devStoryboardSceneGraphs = devProjectTimeline == null ? null
                 : new MediaDevStoryboardSceneGraphRoutes(runtime, devProjectTimeline);
         this.devProjectRender = devProjectRender;
+    }
+
+    /** Package-private authority seam for focused canonical project-list route tests. */
+    MediaHttpHandler withCanonicalProjectListAuthorities(
+            MediaSharedWorkspaceMembership membership, MediaSharedProjectListPolicy policy, java.time.Clock clock) {
+        this.sharedWorkspaceMembership = java.util.Objects.requireNonNull(membership, "membership");
+        this.sharedProjectListPolicy = java.util.Objects.requireNonNull(policy, "policy");
+        this.canonicalProjectListClock = java.util.Objects.requireNonNull(clock, "clock");
+        return this;
     }
 
     /** Overrides the DEV_ONLY artifact content read ceiling (default from MEDIA_DEV_ARTIFACT_CONTENT_MAX_BYTES). */
@@ -423,6 +443,16 @@ public final class MediaHttpHandler implements HttpHandler {
             }
             String tenantId = authenticated.tenantId();
             String principalId = authenticated.principalId();
+
+            if (MediaRouteManifest.isSharedAuthorityRoute(method, path)) {
+                privateNoStore(exchange);
+                if ("PUT".equals(method)) {
+                    selectWorkspaceContext(exchange);
+                } else {
+                    listCanonicalProjects(exchange);
+                }
+                return;
+            }
 
             if (path.startsWith("/dev/v1/")) {
                 devOnlyRoutes(exchange, path, method, tenantId, principalId);
@@ -2469,6 +2499,207 @@ public final class MediaHttpHandler implements HttpHandler {
         return new ProjectListQueryParameters(workspaceId, pageToken);
     }
 
+    private void selectWorkspaceContext(HttpExchange exchange) throws IOException {
+        WorkspaceRequestIdentity requestIdentity = workspaceRequestIdentity(exchange);
+        if (requestIdentity == null) {
+            error(exchange, 401, "UNAUTHENTICATED", "A verified OIDC bearer with a current identity epoch is required");
+            return;
+        }
+        rejectQuery(exchange);
+        requireJsonRequest(exchange);
+        Map<String, Object> body;
+        try {
+            body = mapper.readValue(boundedBody(exchange, runtime.config().maximumBodyBytes()),
+                    new TypeReference<>() { });
+        } catch (Exception invalid) {
+            throw new IllegalArgumentException("Workspace selection request body is invalid", invalid);
+        }
+        if (body == null) throw new IllegalArgumentException("Workspace selection request body is required");
+        requireExactKeys(body, Set.of("workspaceId"), "workspace selection request");
+        String workspaceId = com.ghatana.media.runtime.MediaProjectTimelineContracts
+                .requireSelectedWorkspaceId(requiredString(body.get("workspaceId"), "workspaceId"));
+
+        Optional<MediaWorkspaceSelectionStore> selectionStore = workspaceSelectionStore();
+        if (selectionStore.isEmpty()) {
+            error(exchange, 503, "UNAVAILABLE", "Workspace selection preference storage is unavailable");
+            return;
+        }
+        MediaSharedWorkspaceMembership.SelectionCheckResult check;
+        try {
+            check = sharedWorkspaceMembership.checkSelectedWorkspaceResult(exchange, workspaceId);
+        } catch (RuntimeException unavailable) {
+            error(exchange, 503, "UNAVAILABLE", "Current Shared workspace membership could not be established");
+            return;
+        }
+        if (check instanceof MediaSharedWorkspaceMembership.SelectionDenied) {
+            runtime.recordDeniedRequest();
+            error(exchange, 403, "ACCESS_DENIED", "Shared denied the selected workspace");
+            return;
+        }
+        if (!(check instanceof MediaSharedWorkspaceMembership.SelectionAllowed allowed)) {
+            error(exchange, 503, "UNAVAILABLE", "Current Shared workspace membership could not be established");
+            return;
+        }
+        if (!allowed.membership().consumeForProjectList(
+                requestIdentity.identity(), workspaceId, requestIdentity.identityEpoch())) {
+            error(exchange, 503, "UNAVAILABLE", "Current Shared workspace membership could not be established");
+            return;
+        }
+        try {
+            selectionStore.orElseThrow().replaceConfirmedSelection(
+                    new com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor(
+                            requestIdentity.identity().tenantId(), requestIdentity.identity().principalId()),
+                    workspaceId);
+        } catch (RuntimeException unavailable) {
+            error(exchange, 503, "UNAVAILABLE", "Workspace selection preference could not be persisted");
+            return;
+        }
+        exchange.getResponseHeaders().set("Cache-Control", "private, no-store");
+        exchange.sendResponseHeaders(204, -1);
+        exchange.close();
+    }
+
+    private void listCanonicalProjects(HttpExchange exchange) throws IOException {
+        WorkspaceRequestIdentity requestIdentity = workspaceRequestIdentity(exchange);
+        if (requestIdentity == null) {
+            error(exchange, 401, "UNAUTHENTICATED", "A verified OIDC bearer with a current identity epoch is required");
+            return;
+        }
+        rejectRequestBody(exchange);
+        ProjectListQueryParameters query = projectListQuery(exchange);
+        Optional<MediaWorkspaceSelectionStore> selectionStore = workspaceSelectionStore();
+        if (selectionStore.isEmpty()) {
+            json(exchange, 200, projectListView(projectListUnknown("AUTHORITY_UNAVAILABLE")));
+            return;
+        }
+
+        final com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor actor;
+        final Optional<String> selectedWorkspace;
+        try {
+            actor = new com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor(
+                    requestIdentity.identity().tenantId(), requestIdentity.identity().principalId());
+            selectedWorkspace = selectionStore.orElseThrow().selectedWorkspace(actor);
+        } catch (RuntimeException unavailable) {
+            json(exchange, 200, projectListView(projectListUnknown("QUERY_UNAVAILABLE")));
+            return;
+        }
+        if (selectedWorkspace == null || selectedWorkspace.isEmpty()) {
+            json(exchange, 200, projectListView(projectListUnknown("AUTHORITY_UNAVAILABLE")));
+            return;
+        }
+        if (!selectedWorkspace.orElseThrow().equals(query.workspaceId())) {
+            runtime.recordDeniedRequest();
+            error(exchange, 403, "ACCESS_DENIED", "Workspace assertion does not match the retained selection");
+            return;
+        }
+
+        MediaSharedWorkspaceMembership.DirectResolutionResult resolution;
+        try {
+            resolution = sharedWorkspaceMembership.resolveCurrentSelectedWorkspaceResult(
+                    exchange, selectedWorkspace.orElseThrow());
+        } catch (RuntimeException unavailable) {
+            json(exchange, 200, projectListView(projectListUnknown("AUTHORITY_UNAVAILABLE")));
+            return;
+        }
+        if (resolution instanceof MediaSharedWorkspaceMembership.DirectResolutionDenied) {
+            runtime.recordDeniedRequest();
+            error(exchange, 403, "ACCESS_DENIED", "Shared denied current workspace membership");
+            return;
+        }
+        if (!(resolution instanceof MediaSharedWorkspaceMembership.DirectResolutionAllowed allowed)) {
+            json(exchange, 200, projectListView(projectListUnknown("AUTHORITY_UNAVAILABLE")));
+            return;
+        }
+        if (!allowed.membership().consumeForProjectList(requestIdentity.identity(),
+                selectedWorkspace.orElseThrow(), requestIdentity.identityEpoch())) {
+            json(exchange, 200, projectListView(projectListUnknown("AUTHORITY_UNAVAILABLE")));
+            return;
+        }
+
+        ProjectListResult result;
+        try {
+            CanonicalProjectListContext context = new CanonicalProjectListContext(
+                    requestIdentity.identity().tenantId(), requestIdentity.identity().principalId(),
+                    selectedWorkspace.orElseThrow(), requestIdentity.identityEpoch(),
+                    CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                    MediaSharedWorkspaceMembership.LIST_PROJECTS_SCOPE,
+                    allowed.membership().membershipRevision(), allowed.membership().checkedAt(),
+                    allowed.membership().membershipExpiresAt());
+            if (devProjectTimeline == null) {
+                result = projectListUnknown("AUTHORITY_UNAVAILABLE");
+            } else {
+                result = devProjectTimeline.listCanonicalProjects(context, query.pageToken());
+            }
+        } catch (RuntimeException unavailable) {
+            result = projectListUnknown("QUERY_UNAVAILABLE");
+        }
+        if (result instanceof ProjectListUnknown) {
+            json(exchange, 200, projectListView(result));
+            return;
+        }
+        ProjectListResult authorized = sharedProjectListPolicy.authorizePage(
+                requestIdentity.identity(), requestIdentity.identityEpoch(),
+                new CanonicalProjectListContext(requestIdentity.identity().tenantId(),
+                        requestIdentity.identity().principalId(), selectedWorkspace.orElseThrow(),
+                        requestIdentity.identityEpoch(), CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                        MediaSharedWorkspaceMembership.LIST_PROJECTS_SCOPE,
+                        allowed.membership().membershipRevision(), allowed.membership().checkedAt(),
+                        allowed.membership().membershipExpiresAt()), result);
+        json(exchange, 200, projectListView(authorized));
+    }
+
+    private Optional<MediaWorkspaceSelectionStore> workspaceSelectionStore() {
+        if (devProjectTimeline == null) return Optional.empty();
+        try { return devProjectTimeline.workspaceSelectionStore(); }
+        catch (RuntimeException unavailable) { return Optional.empty(); }
+    }
+
+    private static WorkspaceRequestIdentity workspaceRequestIdentity(HttpExchange exchange) {
+        MediaSecurityFilter.VerifiedOidcBearer credential = MediaSecurityFilter.verifiedOidcBearer(exchange);
+        var identity = MediaSecurityFilter.verifiedIdentity(exchange);
+        if (credential == null || identity == null || !identity.idpVerified()
+                || credential.identityEpoch() == null || credential.identityEpoch() < 0
+                || !identity.equals(credential.identity())) return null;
+        List<String> tenantHeaders = exchange.getRequestHeaders().get("X-Tenant-Id");
+        if (tenantHeaders == null || tenantHeaders.size() != 1
+                || !identity.tenantId().equals(tenantHeaders.getFirst())) return null;
+        return new WorkspaceRequestIdentity(identity, credential.identityEpoch());
+    }
+
+    private static void requireJsonRequest(HttpExchange exchange) {
+        List<String> contentTypes = exchange.getRequestHeaders().get("Content-Type");
+        if (contentTypes == null || contentTypes.size() != 1 || contentTypes.getFirst() == null) {
+            throw new IllegalArgumentException("Content-Type must be application/json");
+        }
+        String mediaType = contentTypes.getFirst().split(";", 2)[0].trim();
+        if (!"application/json".equalsIgnoreCase(mediaType)) {
+            throw new IllegalArgumentException("Content-Type must be application/json");
+        }
+    }
+
+    private static void rejectRequestBody(HttpExchange exchange) {
+        List<String> contentLengths = exchange.getRequestHeaders().get("Content-Length");
+        if (contentLengths != null && (contentLengths.size() != 1
+                || !"0".equals(contentLengths.getFirst()))) {
+            throw new IllegalArgumentException("project-list request must not contain a body");
+        }
+        if (exchange.getRequestHeaders().getFirst("Transfer-Encoding") != null) {
+            throw new IllegalArgumentException("project-list request must not contain a body");
+        }
+    }
+
+    private static ProjectListUnknown projectListUnknown(String reason) {
+        return new ProjectListUnknown("media.operation-slice.list-projects", "UNKNOWN_OBSERVATION", reason);
+    }
+
+    private static void privateNoStore(HttpExchange exchange) {
+        exchange.getResponseHeaders().set("Cache-Control", "private, no-store");
+    }
+
+    private record WorkspaceRequestIdentity(
+            com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity identity,
+            Long identityEpoch) { }
+
     private static Object projectListView(ProjectListResult result) {
         if (result instanceof ProjectListUnknown unknown) {
             return Map.of("operationRef", unknown.operationRef(), "outcome", unknown.outcome(),
@@ -2844,7 +3075,9 @@ public final class MediaHttpHandler implements HttpHandler {
     private void json(HttpExchange exchange, int status, Object body) throws IOException {
         byte[] bytes = mapper.writeValueAsBytes(body);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        if (!"private, no-store".equals(exchange.getResponseHeaders().getFirst("Cache-Control"))) {
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        }
         exchange.sendResponseHeaders(status, bytes.length);
         try (var output = exchange.getResponseBody()) { output.write(bytes); }
     }

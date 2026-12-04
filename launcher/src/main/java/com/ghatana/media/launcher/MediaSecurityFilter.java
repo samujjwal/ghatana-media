@@ -110,6 +110,10 @@ public final class MediaSecurityFilter implements HttpHandler {
             // The JDK HttpServer exposes request headers as UnmodifiableHeaders, so identity
             // hints can only be scrubbed on a mutable copy — the delegate sees the wrapper.
             exchange = new MutableRequestHeadersExchange(exchange);
+            if (MediaRouteManifest.isSharedAuthorityRoute(
+                    exchange.getRequestMethod(), exchange.getRequestURI().getPath())) {
+                exchange.getResponseHeaders().set("Cache-Control", "private, no-store");
+            }
             if (PUBLIC_PATHS.contains(exchange.getRequestURI().getPath())) {
                 delegate.handle(exchange);
                 return;
@@ -322,13 +326,20 @@ public final class MediaSecurityFilter implements HttpHandler {
             return;
         }
         VerifiedIdentity identity = result.identity();
+        boolean sharedAuthorityRoute = MediaRouteManifest.isSharedAuthorityRoute(
+                exchange.getRequestMethod(), exchange.getRequestURI().getPath());
+        if (sharedAuthorityRoute && !matchesVerifiedTenantAssertion(exchange, identity.tenantId())) {
+            SecurityFilterSupport.sendError(exchange, 403, "ACCESS_DENIED",
+                    "X-Tenant-Id must match the verified OIDC tenant");
+            return;
+        }
         String required = requiredPermission(exchange.getRequestMethod(), exchange.getRequestURI().getPath(), devRoutes);
-        if (required == null || !result.permissions().contains(required)) {
+        if (!sharedAuthorityRoute && (required == null || !result.permissions().contains(required))) {
             if (devRoutes) sendDevOnlyPermissionDenied(exchange);
             else SecurityFilterSupport.sendError(exchange, 403, "FORBIDDEN", "Access denied");
             return;
         }
-        if (devRoutes) {
+        if (devRoutes && !sharedAuthorityRoute) {
             exchange.setAttribute(DEV_ONLY_AUTHENTICATED_ATTRIBUTE, Boolean.TRUE);
             exchange.setAttribute(DEV_ONLY_PERMISSIONS_ATTRIBUTE, Set.of(
                     "media:artifact:create", "media:artifact:write", "media:artifact:read",
@@ -345,6 +356,11 @@ public final class MediaSecurityFilter implements HttpHandler {
         exchange.getRequestHeaders().remove(SecurityFilterSupport.HEADER_AUTHORIZATION);
         // Admission is complete; the shared-secret support filter must not re-verify an identity-provider token.
         delegate.handle(exchange);
+    }
+
+    private static boolean matchesVerifiedTenantAssertion(HttpExchange exchange, String verifiedTenantId) {
+        java.util.List<String> values = exchange.getRequestHeaders().get(SecurityFilterSupport.HEADER_TENANT_ID);
+        return values != null && values.size() == 1 && verifiedTenantId.equals(values.getFirst());
     }
 
     static boolean isDevOnlyIdentity(HttpExchange exchange) {

@@ -1,0 +1,42 @@
+schemaVersion: media.protocol-operation-contract.v1
+operationId: media.http.selectAndConfirmWorkspaceContext
+protocolIdentity:
+  protocol: HTTP
+  method: PUT
+  path: /api/v1/workspace-context
+  operationId: selectAndConfirmWorkspaceContext
+sourceContract: contracts/openapi/media.yaml
+sourceContractDisposition: implementation-or-projection-observation; not-declared-canonical-wire-authority
+routeManifestObservation:
+  source: config/route-manifest.json
+  routeId: PUT /api/v1/workspace-context
+  identityMatch: exact-method-path-operationId
+parameters:
+  refs:
+  - '#/components/parameters/TenantHeader'
+request:
+  schemaRefs:
+  - mediaType: application/json
+    ref: '#/paths/~1api~1v1~1workspace-context/put/requestBody/content/application~1json/schema'
+response:
+  responseRefsByStatus: {}
+  schemaRefsByStatus:
+    '400':
+    - '#/components/schemas/ErrorEnvelope'
+    '401':
+    - '#/components/schemas/ErrorEnvelope'
+    '403':
+    - '#/components/schemas/ErrorEnvelope'
+    '503':
+    - '#/components/schemas/ErrorEnvelope'
+pdp1SemanticBinding:
+  logicalOperationRef: null
+  bindingStatus: PXD-293-host-adapter-for-existing-action; no-Media-domain-operation
+  semanticAuthority: PXD-293 and linked PDP-2/J-01 definitions; source-only and pending phase acceptance
+  ownerDecisionRef: .product-experience/decision-log.md#PXD-293
+  ownerReview: pending
+contractStatus: proposal-only; owner-review-pending
+nonClaims:
+- Media-domain-operation-or-domain-mutation
+- authentication-or-Shared-membership-authority
+- project-read-authorization

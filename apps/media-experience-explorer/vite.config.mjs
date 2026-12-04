@@ -88,6 +88,70 @@ function artifactProxyGuardPlugin() {
   };
 }
 
+function j01HostRouteProxyGuardPlugin() {
+  return {
+    name: "media-j01-host-route-proxy-guard",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const method = request.method ?? "";
+        const rawUrl = request.url ?? "/";
+        const path = rawUrl.split("?", 1)[0];
+        if (path === "/api/v1/workspace-context") {
+          if (!isExactJ01WorkspaceSelection(method, rawUrl)) return j01ProxyNotFound(response);
+          return next();
+        }
+        if (path.startsWith("/api/v1/workspace-context")) return j01ProxyNotFound(response);
+        if (path === "/api/v1/projects") {
+          if (!isExactJ01ProjectListRead(method, rawUrl)) return j01ProxyNotFound(response);
+          return next();
+        }
+        if (path.startsWith("/api/v1/projects")) return j01ProxyNotFound(response);
+        return next();
+      });
+    },
+  };
+}
+
+function j01ProxyNotFound(response) {
+  response.statusCode = 404;
+  response.setHeader("Content-Type", "application/json; charset=utf-8");
+  response.setHeader("Cache-Control", "no-store");
+  response.end(JSON.stringify({ error: { code: "NOT_FOUND", message: "This local page forwards only the exact J-01 host routes." } }));
+}
+
+export function isExactJ01WorkspaceSelection(method, rawUrl) {
+  return method === "PUT" && rawUrl === "/api/v1/workspace-context";
+}
+
+export function isExactJ01ProjectListRead(method, rawUrl) {
+  if (method !== "GET" || rawUrl.includes("#")) return false;
+  const question = rawUrl.indexOf("?");
+  const path = question < 0 ? rawUrl : rawUrl.slice(0, question);
+  if (path !== "/api/v1/projects") return false;
+  const rawQuery = question < 0 ? "" : rawUrl.slice(question + 1);
+  if (!rawQuery) return false;
+  const values = new Map();
+  for (const component of rawQuery.split("&")) {
+    const separator = component.indexOf("=");
+    if (separator < 1) return false;
+    let key;
+    let value;
+    try {
+      key = decodeURIComponent(component.slice(0, separator).replaceAll("+", " "));
+      value = decodeURIComponent(component.slice(separator + 1).replaceAll("+", " "));
+    } catch {
+      return false;
+    }
+    if (values.has(key) || (key !== "workspaceId" && key !== "pageToken")) return false;
+    values.set(key, value);
+  }
+  const workspaceId = values.get("workspaceId");
+  const pageToken = values.get("pageToken");
+  return values.size >= 1 && values.size <= 2
+    && typeof workspaceId === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(workspaceId)
+    && (pageToken === undefined || /^[A-Za-z0-9][A-Za-z0-9._:-]{0,2047}$/u.test(pageToken));
+}
+
 function isSafeCanonicalJobReadPath(url) {
   const match = /^\/api\/v1\/jobs\/([^/?#]+)$/u.exec(url);
   if (!match) return false;
@@ -130,7 +194,7 @@ const previewContentSecurityPolicy = contentSecurityPolicy.replace(
 export default {
   root: appRoot,
   base: "./",
-  plugins: [artifactProxyGuardPlugin(), specificationSourcePlugin()],
+  plugins: [j01HostRouteProxyGuardPlugin(), artifactProxyGuardPlugin(), specificationSourcePlugin()],
   resolve: {
     alias: {
       "@ghatana/media-experience-simulation": resolve(appRoot, "../../libs/media-experience-simulation/src/index.ts"),
@@ -214,6 +278,17 @@ export default {
         },
       },
       "/api/v1/jobs": {
+        target: `http://127.0.0.1:${devProjectTimelineProxyPort}`,
+        changeOrigin: false,
+        secure: false,
+      },
+      // The J-01 first-use adapter forwards only its two source-defined host routes to this loopback Media host.
+      "/api/v1/workspace-context": {
+        target: `http://127.0.0.1:${devProjectTimelineProxyPort}`,
+        changeOrigin: false,
+        secure: false,
+      },
+      "/api/v1/projects": {
         target: `http://127.0.0.1:${devProjectTimelineProxyPort}`,
         changeOrigin: false,
         secure: false,

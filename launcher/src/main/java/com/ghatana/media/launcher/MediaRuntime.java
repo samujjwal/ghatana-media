@@ -6072,6 +6072,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     public MediaRuntimeConfig config() { return config; }
 
+    /** Internal access for the source-defined canonical project-list route; absent means fail closed. */
+    MediaSharedPolicyRuntime sharedPolicyRuntime() { return sharedPolicyRuntime; }
+
     /** Typed seam supplied to modality server compositions; it is this runtime, not a shadow store. */
     public MediaProcessingRuntimePort modalityPort() { return this; }
 

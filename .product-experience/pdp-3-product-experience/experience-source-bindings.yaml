@@ -361,7 +361,7 @@ j01StepBindings:
       transitionDisposition: NOT_APPLICABLE_WITH_REASON
       transitionReason: External identity/context handoff; no Media domain state changes.
     - stepId: J01-2
-      screenRef: media.view.resume-work
+      screenRef: media.view.find-projects
       actorRefs: [media.creator, media.editor]
       operationRef: media.operation-slice.list-projects
       domainObjectRefs: [media.domain.project]

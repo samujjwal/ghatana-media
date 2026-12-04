@@ -1,5 +1,16 @@
 import "./dev-project-timeline-react";
 import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, readOidcConfig } from "./oidc-login";
+import {
+  J01_RETURN_TARGET,
+  J01FirstUseClient,
+  applyJ01ProjectPage,
+  consumeJ01ReturnTarget,
+  EMPTY_J01_PAGE,
+  preserveJ01ReturnTarget,
+  readOidcIdentityAssertion,
+  type J01AccessSession,
+  type J01PageState,
+} from "./j01-first-use-client";
 import { openCreatedProjectWorkspace, openExistingProject } from "./dev-open-project";
 import { createDevProjectOutputsClient } from "./dev-project-outputs-client";
 import type { DevProjectOutputsPort } from "@audio-video/ui/screens";
@@ -56,6 +67,16 @@ const connectForm = byId<HTMLFormElement>("connect-form");
 const connectButton = connectForm.querySelector<HTMLButtonElement>("button[type=submit]");
 const forgetButton = byId<HTMLButtonElement>("forget-token");
 const oidcButton = byId<HTMLButtonElement>("oidc-login");
+const j01OidcButton = byId<HTMLButtonElement>("j01-oidc-login");
+const j01WorkspaceForm = byId<HTMLFormElement>("j01-workspace-form");
+const j01WorkspaceIdInput = byId<HTMLInputElement>("j01-workspace-id");
+const j01ConfirmButton = byId<HTMLButtonElement>("j01-confirm-workspace");
+const j01Status = byId<HTMLParagraphElement>("j01-status");
+const j01ProjectsPanel = byId<HTMLElement>("j01-projects-panel");
+const j01ProjectsStatus = byId<HTMLParagraphElement>("j01-projects-status");
+const j01ProjectsList = byId<HTMLUListElement>("j01-projects");
+const j01RefreshButton = byId<HTMLButtonElement>("j01-refresh-projects");
+const j01LoadMoreButton = byId<HTMLButtonElement>("j01-load-more");
 const projectForm = byId<HTMLFormElement>("project-form");
 const projectTitleInput = byId<HTMLInputElement>("project-title");
 const createProjectButton = byId<HTMLButtonElement>("create-project");
@@ -89,6 +110,12 @@ let projectListObservedAt: string | null = null;
 let projectListNextPageToken: string | null = null;
 let projectListBusy = false;
 let projectListGeneration = 0;
+let j01Session: J01AccessSession | null = null;
+let j01Client = new J01FirstUseClient(() => j01Session);
+let j01WorkspaceId: string | null = null;
+let j01PageState: J01PageState = EMPTY_J01_PAGE;
+let j01Busy = false;
+let j01Generation = 0;
 
 hostChip.textContent = origin;
 
@@ -192,6 +219,7 @@ const oidcConfig = (() => {
 })();
 if (oidcConfig) {
   oidcButton.hidden = false;
+  j01OidcButton.hidden = false;
   byId<HTMLParagraphElement>("oidc-help").hidden = false;
   oidcButton.addEventListener("click", async () => {
     oidcButton.disabled = true;
@@ -199,15 +227,178 @@ if (oidcConfig) {
     try { window.location.assign(await beginLogin(oidcConfig, browserDeps())); }
     catch (error) { oidcButton.disabled = false; announce(errorMessage(error), "error"); }
   });
+  j01OidcButton.addEventListener("click", async () => {
+    j01OidcButton.disabled = true;
+    j01Status.textContent = "Saving the allowlisted project-list destination and redirecting to sign-in…";
+    try {
+      preserveJ01ReturnTarget(browserDeps().storage);
+      window.location.assign(await beginLogin(oidcConfig, browserDeps()));
+    } catch (error) {
+      try { consumeJ01ReturnTarget(browserDeps().storage); } catch { /* discard an invalid return target */ }
+      j01OidcButton.disabled = false;
+      j01Status.textContent = "UNKNOWN: sign-in could not be started. No workspace was selected.";
+      announce(errorMessage(error), "error");
+    }
+  });
   if (isCallback(window.location.search)) {
     const search = window.location.search;
     // The authorization response is single-use: remove it from the address bar and history immediately.
     window.history.replaceState(null, "", window.location.pathname);
     completeLogin(oidcConfig, search, browserDeps())
-      .then((session) => connectWithToken(session.accessToken))
+      .then((session) => {
+        let destination: typeof J01_RETURN_TARGET | null;
+        try { destination = consumeJ01ReturnTarget(browserDeps().storage); }
+        catch {
+          j01Status.textContent = "UNKNOWN: the saved return destination was not allowed. No host request was sent.";
+          return;
+        }
+        if (destination === J01_RETURN_TARGET) {
+          startJ01Session(session);
+          return;
+        }
+        return connectWithToken(session.accessToken);
+      })
       .catch((error) => announce(error instanceof OidcLoginError ? error.message : errorMessage(error), "error"));
   }
 }
+
+function clearJ01ProjectList(message: string, outcome: "UNKNOWN" | "DENIED" = "UNKNOWN"): void {
+  j01Generation += 1;
+  j01Busy = false;
+  j01PageState = outcome === "DENIED"
+    ? { ...EMPTY_J01_PAGE, outcome: "DENIED", reason: "ACCESS_DENIED" }
+    : EMPTY_J01_PAGE;
+  j01ProjectsList.replaceChildren();
+  j01ProjectsStatus.textContent = message;
+  updateJ01Controls();
+}
+
+function updateJ01Controls(): void {
+  const ready = j01Session !== null && j01WorkspaceId !== null;
+  j01ConfirmButton.disabled = j01Busy || j01Session === null;
+  j01RefreshButton.disabled = j01Busy || !ready;
+  j01LoadMoreButton.hidden = j01PageState.nextPageToken === null;
+  j01LoadMoreButton.disabled = j01Busy || !ready || j01PageState.nextPageToken === null;
+}
+
+function renderJ01ProjectList(): void {
+  j01ProjectsList.replaceChildren();
+  for (const project of j01PageState.records) {
+    const item = document.createElement("li");
+    item.textContent = `${project.title} · ${project.projectState} · ${project.projectId} · Head ${project.headRevisionId}`;
+    j01ProjectsList.append(item);
+  }
+}
+
+function startJ01Session(session: { accessToken: string; expiresAtMs: number }): void {
+  const identity = readOidcIdentityAssertion(session.accessToken);
+  if (!identity) {
+    j01Session = null;
+    j01WorkspaceForm.hidden = true;
+    j01OidcButton.hidden = false;
+    j01Status.textContent = "UNKNOWN: The signed-in token has no usable tenant and principal assertion. No host request was sent.";
+    clearJ01ProjectList("No current project observation.");
+    return;
+  }
+  j01Session = { ...identity, accessToken: session.accessToken, expiresAtMs: session.expiresAtMs };
+  j01WorkspaceId = null;
+  j01PageState = EMPTY_J01_PAGE;
+  j01ProjectsPanel.hidden = true;
+  j01WorkspaceIdInput.value = "";
+  j01WorkspaceForm.hidden = false;
+  j01OidcButton.hidden = true;
+  forgetButton.disabled = false;
+  j01Status.textContent = "Signed in. Select a workspace explicitly; no workspace has been confirmed yet.";
+  clearJ01ProjectList("No current project observation.");
+  j01WorkspaceIdInput.focus();
+}
+
+async function loadJ01Projects(reset: boolean): Promise<void> {
+  const activeSession = j01Session;
+  const activeWorkspaceId = j01WorkspaceId;
+  if (!activeSession || !activeWorkspaceId || j01Busy) return;
+  const pageToken = reset ? undefined : j01PageState.nextPageToken ?? undefined;
+  if (!reset && !pageToken) return;
+  if (reset) {
+    j01Generation += 1;
+    j01PageState = EMPTY_J01_PAGE;
+  }
+  const generation = j01Generation;
+  // Hide the previous observation while the host re-checks current membership and row policy.
+  j01ProjectsList.replaceChildren();
+  j01ProjectsStatus.textContent = reset
+    ? "Checking current workspace membership and project access…"
+    : "Checking the next page against current access…";
+  j01Busy = true;
+  updateJ01Controls();
+  try {
+    const page = await j01Client.listProjects(activeWorkspaceId, pageToken);
+    if (generation !== j01Generation || j01Session !== activeSession || j01WorkspaceId !== activeWorkspaceId) return;
+    j01PageState = applyJ01ProjectPage(j01PageState, page, {
+      tenantId: activeSession.tenantId,
+      principalId: activeSession.principalId,
+      workspaceId: activeWorkspaceId,
+    }, reset);
+    if (j01PageState.outcome === "DENIED") {
+      j01ProjectsStatus.textContent = "DENIED: current access to this project list was refused. No rows or page token are shown.";
+    } else if (j01PageState.outcome === "UNKNOWN") {
+      j01ProjectsStatus.textContent = `UNKNOWN: a current project-list page could not be confirmed (${j01PageState.reason ?? "QUERY_UNAVAILABLE"}). No rows or page token are shown.`;
+    } else {
+      renderJ01ProjectList();
+      j01ProjectsStatus.textContent = j01PageState.records.length === 0
+        ? `Current observation ${j01PageState.snapshotRef} returned no project rows.`
+        : `Current observation ${j01PageState.snapshotRef} contains ${j01PageState.records.length} project rows.`;
+    }
+  } catch {
+    if (generation !== j01Generation || j01Session !== activeSession || j01WorkspaceId !== activeWorkspaceId) return;
+    clearJ01ProjectList("UNKNOWN: the current project-list page could not be confirmed. No rows or page token are shown.");
+  } finally {
+    if (generation === j01Generation && j01Session === activeSession && j01WorkspaceId === activeWorkspaceId) {
+      j01Busy = false;
+      updateJ01Controls();
+    }
+  }
+}
+
+j01WorkspaceForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const activeSession = j01Session;
+  if (!activeSession || j01Busy) return;
+  const requestedWorkspaceId = j01WorkspaceIdInput.value;
+  j01WorkspaceId = null;
+  j01ProjectsPanel.hidden = true;
+  clearJ01ProjectList("No current project observation.");
+  j01Busy = true;
+  j01ConfirmButton.disabled = true;
+  j01Status.textContent = "Confirming the explicitly selected workspace with the host…";
+  try {
+    await j01Client.confirmWorkspaceSelection(requestedWorkspaceId);
+    if (j01Session !== activeSession) return;
+    j01WorkspaceId = requestedWorkspaceId;
+    j01ProjectsPanel.hidden = false;
+    j01Status.textContent = "The host confirmed and retained this workspace preference. Current access is checked again on every project-list page.";
+    window.location.hash = "find-projects";
+    j01Busy = false;
+    updateJ01Controls();
+    await loadJ01Projects(true);
+  } catch (error) {
+    if (j01Session !== activeSession) return;
+    const outcome = typeof error === "object" && error !== null && "outcome" in error && error.outcome === "DENIED" ? "DENIED" : "UNKNOWN";
+    j01Status.textContent = outcome === "DENIED"
+      ? "DENIED: the host refused this workspace selection. Selection is not confirmed; no project data is shown."
+      : "UNKNOWN: the host did not confirm this workspace selection. No navigation or project query was made.";
+    clearJ01ProjectList(outcome === "DENIED"
+      ? "DENIED: no current project observation.": "UNKNOWN: no current project observation.", outcome);
+  } finally {
+    if (j01Session === activeSession) {
+      j01Busy = false;
+      updateJ01Controls();
+    }
+  }
+});
+
+j01RefreshButton.addEventListener("click", () => { void loadJ01Projects(true); });
+j01LoadMoreButton.addEventListener("click", () => { void loadJ01Projects(false); });
 
 forgetButton.addEventListener("click", () => {
   bearerToken = null;
@@ -215,6 +406,16 @@ forgetButton.addEventListener("click", () => {
   context = null;
   lastCreateRequest = null;
   unresolvedProjectCreate = false;
+  j01Session = null;
+  j01WorkspaceId = null;
+  j01WorkspaceForm.hidden = true;
+  j01ProjectsPanel.hidden = true;
+  j01OidcButton.hidden = oidcConfig === null;
+  j01OidcButton.disabled = false;
+  j01Busy = false;
+  clearJ01ProjectList("Sign in to select a workspace.");
+  j01Status.textContent = "Sign in to select a workspace.";
+  if (window.location.hash === "#find-projects") window.history.replaceState(null, "", window.location.pathname);
   clearObservedProjectList("Connect to the local host to observe projects.");
   openProjectIdInput.value = "";
   workspaceRoot.dispatchEvent(new CustomEvent<WorkspaceDetail | null>("media-dev-project-timeline", { detail: null }));

@@ -27,7 +27,7 @@ class MediaRouteManifestTest {
         @Test
         @DisplayName("manifest has expected number of routes")
         void manifestHasExpectedRouteCount() {
-            assertThat(MediaRouteManifest.routeCount()).isEqualTo(30);
+            assertThat(MediaRouteManifest.routeCount()).isEqualTo(38);
         }
 
         @Test
@@ -60,12 +60,12 @@ class MediaRouteManifestTest {
             var manifest = MediaRouteManifest.toManifest();
             assertThat(manifest.get("service")).isEqualTo("media");
             assertThat(manifest.get("version")).isEqualTo("1.3.0");
-            assertThat(manifest.get("totalRoutes")).isEqualTo(30);
+            assertThat(manifest.get("totalRoutes")).isEqualTo(38);
             assertThat(manifest.get("routes")).isInstanceOf(java.util.List.class);
         }
 
         @Test
-        @DisplayName("every protected route resolves one canonical permission and public routes resolve none")
+        @DisplayName("permission-gated routes resolve one permission while Shared-authority routes use their own gates")
         void everyProtectedRouteHasCanonicalPermission() {
             assertThat(MediaRouteManifest.all()).allSatisfy(route -> {
                 String concretePath = route.path()
@@ -79,6 +79,8 @@ class MediaRouteManifestTest {
                         .replace("{captionVersionId}", "capv-a");
                 String permission = MediaRouteManifest.requiredPermission(route.method(), concretePath);
                 if (route.publicAccess()) {
+                    assertThat(permission).as(route.method() + " " + route.path()).isNull();
+                } else if (MediaRouteManifest.isSharedAuthorityRoute(route.method(), concretePath)) {
                     assertThat(permission).as(route.method() + " " + route.path()).isNull();
                 } else {
                     assertThat(permission)

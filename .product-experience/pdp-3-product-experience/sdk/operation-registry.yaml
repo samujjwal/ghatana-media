@@ -24,6 +24,31 @@ reconciliation:
   canonicalProjection: libs/audio-video-client/src/canonical-routes.ts
   legacyCompatibilityProjection: libs/audio-video-client/src/operations.ts
   removalGate: consumer-migration-and-wire-parity-review
+ownerDefinedProductOperations:
+  - id: media.sdk.listProjects
+    method: listProjects
+    visibility: public
+    operationRef: media.operation-slice.list-projects
+    operationVersion: 1
+    transport:
+      httpOperationId: listMediaProjects
+      method: GET
+      path: /api/v1/projects
+      requestBody: none
+      queryParameters:
+        required: [workspaceId]
+        optional: [pageToken]
+        closed: true
+    requestSourceRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/ownerWireSchema/requestSchema
+    resultSourceRef: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/ownerWireSchema/resultSchema
+    definitionSourceRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedProjectListHttpBinding
+    decisionRefs:
+      - .product-experience/decision-log.md#PXD-293
+      - .product-experience/decision-log.md#PXD-294
+    implementationStatus: NOT_IMPLEMENTED
+    runtimeAdmission: NOT_ADMITTED
+    sourcePopulationEffect: definition-only; excluded from the 33-method TypeScript source census until implemented and observed.
+    separationRule: The DEV_ONLY /dev/v1/projects route and its client remain separate and are not a binding or implementation of this product operation.
 methods:
   - id: media.sdk.getStatus
     method: getStatus

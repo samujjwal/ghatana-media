@@ -1,0 +1,46 @@
+schemaVersion: media.protocol-operation-contract.v1
+operationId: media.http.listMediaProjects
+protocolIdentity:
+  protocol: HTTP
+  method: GET
+  path: /api/v1/projects
+  operationId: listMediaProjects
+sourceContract: contracts/openapi/media.yaml
+sourceContractDisposition: implementation-or-projection-observation; not-declared-canonical-wire-authority
+routeManifestObservation:
+  source: config/route-manifest.json
+  routeId: GET /api/v1/projects
+  identityMatch: exact-method-path-operationId
+parameters:
+  refs:
+  - '#/components/parameters/TenantHeader'
+request:
+  schemaRefs: []
+response:
+  responseRefsByStatus:
+    '400': '#/components/responses/ProjectListInvalidRequest'
+    '401': '#/components/responses/ProjectListUnauthenticated'
+    '403': '#/components/responses/ProjectListAccessDenied'
+    '503': '#/components/responses/ProjectListUnavailable'
+  schemaRefsByStatus:
+    '200':
+    - '#/components/schemas/MediaProjectListResult'
+    '400':
+    - '#/components/schemas/ErrorEnvelope'
+    '401':
+    - '#/components/schemas/ErrorEnvelope'
+    '403':
+    - '#/components/schemas/ErrorEnvelope'
+    '503':
+    - '#/components/schemas/ErrorEnvelope'
+pdp1SemanticBinding:
+  logicalOperationRef: media.operation-slice.list-projects
+  bindingStatus: PXD-294-source-bound-existing-PDP-1-query; independent-phase-review-open; runtime-admission-NOT_ADMITTED
+  semanticAuthority: PDP-1 operation proposal remains intended semantic authority only after phase acceptance
+  ownerDecisionRef: .product-experience/decision-log.md#PXD-294
+  ownerReview: independent-phase-review-open
+contractStatus: proposal-only; owner-review-pending
+nonClaims:
+- project-existence-outside-authorized-query-scope
+- membership-authority-from-retained-workspace-preference
+- runtime-admission-or-production-qualification

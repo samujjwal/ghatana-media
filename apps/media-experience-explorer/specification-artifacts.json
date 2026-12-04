@@ -1302,6 +1302,13 @@
     "title": "ListMediaLifecycleEvents"
   },
   {
+    "artifactId": "ART-P3-API-OPERATION-LIST-MEDIA-PROJECTS-YAML",
+    "authorityClass": "PRODUCT_EXPERIENCE_AUTHORITY",
+    "phase": "PDP-3",
+    "path": ".product-experience/pdp-3-product-experience/api/operations/listMediaProjects.yaml",
+    "title": "ListMediaProjects"
+  },
+  {
     "artifactId": "ART-MEDIA-38C9537B69DBDE662590",
     "authorityClass": "PRODUCT_EXPERIENCE_AUTHORITY",
     "phase": "PDP-3",
@@ -1321,6 +1328,13 @@
     "phase": "PDP-3",
     "path": ".product-experience/pdp-3-product-experience/api/operations/revokeMediaConsent.yaml",
     "title": "RevokeMediaConsent"
+  },
+  {
+    "artifactId": "ART-P3-API-OPERATION-SELECT-WORKSPACE-CONTEXT-YAML",
+    "authorityClass": "PRODUCT_EXPERIENCE_AUTHORITY",
+    "phase": "PDP-3",
+    "path": ".product-experience/pdp-3-product-experience/api/operations/selectAndConfirmWorkspaceContext.yaml",
+    "title": "SelectAndConfirmWorkspaceContext"
   },
   {
     "artifactId": "ART-MEDIA-207A3708CF34448EE544",

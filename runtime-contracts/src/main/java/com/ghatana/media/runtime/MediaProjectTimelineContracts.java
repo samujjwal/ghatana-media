@@ -1,6 +1,7 @@
 package com.ghatana.media.runtime;
 
 import java.math.BigInteger;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
@@ -348,6 +349,42 @@ public final class MediaProjectTimelineContracts {
             tenantId = requiredOpaqueId(tenantId, "tenantId");
             principalId = requiredOpaqueId(principalId, "principalId");
         }
+    }
+
+    /**
+     * Host-resolved identity and membership binding for the canonical PXD-294 project-list query.
+     * The host must validate check time and expiry on each page before constructing or using this value;
+     * those refreshed observation times are intentionally excluded from the stable query fingerprint.
+     */
+    public record CanonicalProjectListContext(
+            String tenantId,
+            String principalId,
+            String workspaceId,
+            long identityEpoch,
+            String delegationRef,
+            String requestedScope,
+            String membershipRevision,
+            Instant membershipCheckedAt,
+            Instant membershipExpiresAt) {
+        public static final String DIRECT_DELEGATION_REF = "media.delegation.none.v1";
+        public static final String LIST_PROJECTS_SCOPE = "media.operation-slice.list-projects.v1";
+
+        public CanonicalProjectListContext {
+            tenantId = requiredOpaqueId(tenantId, "tenantId");
+            principalId = requiredOpaqueId(principalId, "principalId");
+            workspaceId = requireSelectedWorkspaceId(workspaceId);
+            if (identityEpoch < 0) throw new IllegalArgumentException("identityEpoch must not be negative");
+            delegationRef = required(delegationRef, "delegationRef");
+            requestedScope = required(requestedScope, "requestedScope");
+            membershipRevision = required(membershipRevision, "membershipRevision");
+            membershipCheckedAt = Objects.requireNonNull(membershipCheckedAt, "membershipCheckedAt");
+            membershipExpiresAt = Objects.requireNonNull(membershipExpiresAt, "membershipExpiresAt");
+            if (!membershipExpiresAt.isAfter(membershipCheckedAt)) {
+                throw new IllegalArgumentException("membershipExpiresAt must be after membershipCheckedAt");
+            }
+        }
+
+        public Actor actor() { return new Actor(tenantId, principalId); }
     }
 
     public record Project(String tenantId, String projectId, String workspaceId, String ownerPrincipalId,

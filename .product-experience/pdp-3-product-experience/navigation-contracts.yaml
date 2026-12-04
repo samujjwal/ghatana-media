@@ -28,6 +28,10 @@ additionalJourneyFlows:
     entryPoints:
       - from: media.view.authenticate-and-select-context
         handoffRef: media.handoff.identity
+        when: PXD-293 continuation has a current Shared ALLOW for exactly media.operation-slice.list-projects.v1
+        next: media.view.find-projects
+      - from: media.view.authenticate-and-select-context
+        handoffRef: media.handoff.identity
         next: media.view.resume-work
       - from: media.view.resume-work
         label: Find or create a project
@@ -41,6 +45,8 @@ additionalJourneyFlows:
     rules:
       - Preserve the requested destination and non-sensitive intent draft across the identity handoff.
       - Do not show protected project data before the current workspace decision is confirmed.
+      - For PXD-293 first use, enter find-projects only after a current Shared ALLOW for exactly media.operation-slice.list-projects.v1; denial, unknown, or unavailable authority stays in the recoverable access state without project rows or a page token.
+      - Keep resume-work as a distinct ordinary navigation destination; its route to find-projects does not establish authorization.
       - An uncertain project-create result returns to the same request for reconciliation; it does not enable blind duplicate creation.
   - journeyRef: J-20
     intentRef: media.intent.resolve-job

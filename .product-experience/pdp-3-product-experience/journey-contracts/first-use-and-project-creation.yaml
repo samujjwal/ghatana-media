@@ -113,6 +113,22 @@ steps:
     actionRef: media.action.select-identity-confirmed-workspace
     screenContractRef: screen-contracts/authenticate-and-select-context.yaml
     handoff: media.handoff.identity
+    hostAdapterBindingRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedWorkspaceContextHttpBinding
+    hostAdapterBinding:
+      method: PUT
+      path: /api/v1/workspace-context
+      actionRef: media.action.select-identity-confirmed-workspace
+      canonicalOperationRef: null
+      requestBody: exactly-workspaceId-selected-by-the-user
+      trustedIdentity: principal-from-verified-OIDC-bearer-and-tenant-from-the-same-identity; X-Tenant-Id-must-match
+      sharedMapping:
+        returnTargetRef: media.return.first-use.project-list.v1
+        requestedScopeRef: .product-experience/pdp-2-design-interface-system/api/conventions.yaml#ownerDefinedProjectListHttpBinding/sharedMembership/requiredScope
+      persistence: after-correlated-fresh-current-Shared-ALLOWED-readback-only; latest-workspaceId-preference-keyed-by-verified-tenantId-and-principalId-in-Medias-existing-PostgreSQL-authority
+      preferenceBoundary: durable-selector-only; not-membership-or-authorization; persist-no-bearer-nonce-continuationId-receiptId-membershipRevision-or-scope
+      reselection: later-confirmed-selection-replaces-prior; older-session-request-with-different-workspaceId-must-reselect
+      failure: denial-unknown-unavailable-mismatch-staleness-or-persistence-failure-does-not-overwrite-prior-preference-or-return-selection-success
+      successResponse: 204-no-content-only-after-preference-commit
     result: current-principal-and-authorized-workspace-are-resolved-or-a-recoverable-access-state-is-shown
     surfaceRefs:
       - media.surface.web
@@ -129,15 +145,18 @@ steps:
       sourceRef: media.handoff.identity
       proposal: Anonymous navigation preserves the allowlisted destination without
         starting a workspace continuation. After sign-in and explicit workspace
-        selection, the proposed Shared consumer binding requires current membership
-        before proceeding or returns a recoverable identity/access state.
+            selection, PUT /api/v1/workspace-context runs the configured Shared consumer
+            binding. Media persists the exact selected workspace only after current
+            ALLOWED readback; the saved value remains a preference and every project-list
+            page performs fresh Shared membership and Media project-read checks.
     failure:
       status: source-defined; runtime-admission-pending
       scope: step-specific-fail-closed
       sourceRef: media.handoff.identity
       proposal: If identity or workspace authority is absent, denied, stale, or unavailable, preserve the
-        return destination and do not query protected project data; Media does not collect
-        credentials or infer a principal from actor labels.
+            return destination and do not report selection success or query protected project
+            data. A prior confirmed selection is not overwritten. Media does not collect
+            credentials or infer a principal from actor labels.
     degradedBehavior: Preserve last observation as stale/unknown; keep protected data hidden when
       identity or authorization cannot be confirmed.
     recovery:
@@ -435,8 +454,8 @@ steps:
       - media.scenario.identity-required
       - media.scenario.workspace-access-denied
     capabilityRefs: []
-  - view: media.view.resume-work
-    screenContractRef: screen-contracts/resume-work.yaml
+  - view: media.view.find-projects
+    screenContractRef: screen-contracts/find-projects.yaml
     result: authorized-projects-or-a-purposeful-first-use-state-are-shown;
       no-cross-tenant-project-data-is-visible
     surfaceRefs:
@@ -561,7 +580,7 @@ steps:
       runtimeAdmission: NOT_ADMITTED
       decisionRef: .product-experience/decision-log.md#PXD-119
       ordinal: 2
-      viewRef: media.view.resume-work
+      viewRef: media.view.find-projects
       ownerDefinitionDecisionRef: .product-experience/decision-log.md#PXD-119
       stepSourceFacts:
         intent: null

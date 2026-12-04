@@ -12,8 +12,10 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Project;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.CanonicalProjectListContext;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectListResult;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectListUnknown;
+import com.ghatana.media.runtime.internal.MediaWorkspaceSelectionStore;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -103,6 +105,23 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
                     "AUTHORITY_UNAVAILABLE");
         }
         return engine.listProjects(actor, authorizedWorkspace, pageToken);
+    }
+
+    /** Canonical host query; the caller must supply freshly resolved Shared membership on every page. */
+    ProjectListResult listCanonicalProjects(CanonicalProjectListContext context, String pageToken) {
+        ensureOpen();
+        if (context == null || !(store instanceof MediaWorkspaceSelectionStore)) {
+            return new ProjectListUnknown("media.operation-slice.list-projects", "UNKNOWN_OBSERVATION",
+                    "AUTHORITY_UNAVAILABLE");
+        }
+        return engine.listProjects(context, pageToken);
+    }
+
+    /** The selection SPI is unavailable on non-DEV store implementations. */
+    java.util.Optional<MediaWorkspaceSelectionStore> workspaceSelectionStore() {
+        ensureOpen();
+        return store instanceof MediaWorkspaceSelectionStore selectionStore
+                ? java.util.Optional.of(selectionStore) : java.util.Optional.empty();
     }
 
     public Revision currentRevision(String tenantId, String principalId, String projectId) {

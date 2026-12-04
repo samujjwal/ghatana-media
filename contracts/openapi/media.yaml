@@ -18,6 +18,7 @@ tags:
   - name: Uploads
   - name: Artifacts
   - name: Jobs
+  - name: Projects
   - name: Streams
   - name: Providers
 paths:
@@ -769,6 +770,165 @@ paths:
           requiredPermissions: [],
         }
       x-ghatana-governance: { requiresPolicy: false, requiresAudit: false }
+  /api/v1/workspace-context:
+    put:
+      tags: [Projects]
+      operationId: selectAndConfirmWorkspaceContext
+      summary: Confirm and retain the selected workspace preference
+      description: >-
+        Host adapter for the existing external Shared identity handoff action. The closed body
+        contains only the exact workspaceId selected by the user. The host derives principal
+        and tenant from a verified OIDC bearer, requires X-Tenant-Id to match that tenant,
+        and constructs only the configured media.return.first-use.project-list.v1 target
+        and media.operation-slice.list-projects.v1 scope. Return 204 only after a fresh
+        current ALLOWED continuation readback is correlated with the exact selection and the
+        latest workspace preference is stored in Media's PostgreSQL authority. The preference
+        is not membership, authorization, or cached policy evidence; no bearer, nonce,
+        continuation, receipt, membership revision, or scope is retained. A failed or unknown
+        handoff leaves the previous preference unchanged.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [workspaceId]
+              properties:
+                workspaceId:
+                  type: string
+                  format: opaque-id
+                  pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                  minLength: 1
+                  maxLength: 128
+      responses:
+        "204":
+          description: Exact workspace selection was confirmed by Shared and durably stored as the latest non-authoritative preference.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+        "400":
+          description: INVALID_REQUEST; malformed or non-closed body; no preference mutation.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "401":
+          description: UNAUTHENTICATED; missing or invalid bearer; no preference mutation.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: ACCESS_DENIED; tenant mismatch or Shared denied the exact current membership; no preference mutation or stored-value disclosure.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: UNAVAILABLE; current Shared ALLOW or durable preference persistence could not be established; no selection success is claimed.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+      x-ghatana-routeId: PUT /api/v1/workspace-context
+      x-ghatana-operationId: selectAndConfirmWorkspaceContext
+      x-ghatana-source-actionRef: media.action.select-identity-confirmed-workspace
+      x-ghatana-source-decisionRef: .product-experience/decision-log.md#PXD-293
+      x-ghatana-domain-operationRef: null
+      x-ghatana-security:
+        {
+          sensitivity: SENSITIVE,
+          requiresAuth: true,
+          requiresTenant: true,
+          requiredPermissions: [],
+        }
+      x-ghatana-data-handling:
+        cacheControl: "private, no-store"
+        redactBodyFields: [workspaceId]
+  /api/v1/projects:
+    get:
+      tags: [Projects]
+      operationId: listMediaProjects
+      summary: Observe one authorized project page
+      description: >-
+        Returns only project summaries permitted by the current project-read policy in the
+        verified tenant, principal, and host-retained workspace. X-Tenant-Id must match
+        the tenant derived from the verified bearer; it is not an authority source.
+        workspaceId is only an assertion and must equal the latest exact workspace
+        preference retained by the host for the verified tenant and principal after a
+        successful Shared handoff. A missing preference returns typed UNKNOWN_OBSERVATION;
+        a mismatching assertion returns ACCESS_DENIED. Neither returns rows or a token.
+        Shared membership is re-resolved for the exact list-projects scope on every page.
+        Unknown or unavailable authority returns the
+        typed UNKNOWN_OBSERVATION variant with no records or continuation token. Reject
+        duplicate or unsupported query parameters; the query has no request body.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantHeader"
+        - name: workspaceId
+          in: query
+          required: true
+          description: Exact host-retained selected workspace preference assertion; never an authority source.
+          schema:
+            type: string
+            format: opaque-id
+            pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+            minLength: 1
+            maxLength: 128
+        - name: pageToken
+          in: query
+          required: false
+          description: Opaque continuation cursor; preserve exactly and never treat possession as permission.
+          schema:
+            type: string
+            format: opaque-id
+            pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+            minLength: 1
+            maxLength: 2048
+      responses:
+        "200":
+          description: >-
+            Either one observed page or a typed unknown observation. UNKNOWN_OBSERVATION
+            never contains records or nextPageToken.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaProjectListResult" }
+        "400": { $ref: "#/components/responses/ProjectListInvalidRequest" }
+        "401": { $ref: "#/components/responses/ProjectListUnauthenticated" }
+        "403": { $ref: "#/components/responses/ProjectListAccessDenied" }
+        "503": { $ref: "#/components/responses/ProjectListUnavailable" }
+      x-ghatana-source-schema-ref: .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.list-projects/ownerWireSchema
+      x-ghatana-routeId: GET /api/v1/projects
+      x-ghatana-operationId: listMediaProjects
+      x-ghatana-source-operationRef: media.operation-slice.list-projects
+      x-ghatana-security:
+        {
+          sensitivity: SENSITIVE,
+          requiresAuth: true,
+          requiresTenant: true,
+          requiredPermissions: [],
+        }
+      x-ghatana-governance: { requiresPolicy: true }
+      x-ghatana-data-handling:
+        cacheControl: "private, no-store"
+        redactQueryParameters: [workspaceId, pageToken]
   /api/v1/lifecycle-events:
     get:
       tags: [Events]
@@ -1464,6 +1624,13 @@ components:
         type: string
         minLength: 1
         maxLength: 255
+  headers:
+    PrivateNoStore:
+      required: true
+      description: Prevent browser, proxy, and shared-cache storage of identity-scoped project observations.
+      schema:
+        type: string
+        const: "private, no-store"
   schemas:
     MediaPublicLifecycleEvent:
       type: object
@@ -2815,6 +2982,139 @@ components:
         acceptedSequence: { type: integer, format: int64, minimum: 0 }
         bufferedBytes: { type: integer, format: int64, minimum: 0 }
         backpressured: { type: boolean }
+    MediaProjectListRecord:
+      type: object
+      additionalProperties: false
+      required: [projectId, workspaceId, title, projectState, headRevisionId]
+      properties:
+        projectId:
+          type: string
+          format: opaque-id
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+          minLength: 1
+          maxLength: 128
+        workspaceId:
+          type: string
+          format: opaque-id
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+          minLength: 1
+          maxLength: 128
+        title: { type: string, minLength: 1, maxLength: 255 }
+        projectState: { type: string, minLength: 1, maxLength: 64 }
+        headRevisionId:
+          type: string
+          format: opaque-version-id
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:+-]*$"
+          minLength: 1
+          maxLength: 128
+    MediaProjectListObserved:
+      type: object
+      additionalProperties: false
+      required: [operationRef, outcome, tenantId, principalId, workspaceId, queryFingerprint, snapshotRef, observedAt, records, nextPageToken]
+      properties:
+        operationRef: { const: media.operation-slice.list-projects }
+        outcome: { const: OBSERVED }
+        tenantId:
+          type: string
+          format: opaque-id
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+          minLength: 1
+          maxLength: 128
+        principalId:
+          type: string
+          format: opaque-id
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+          minLength: 1
+          maxLength: 128
+        workspaceId:
+          type: string
+          format: opaque-id
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+          minLength: 1
+          maxLength: 128
+        queryFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
+        snapshotRef:
+          type: string
+          format: opaque-id
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+          minLength: 1
+          maxLength: 256
+        observedAt: { type: string, format: date-time }
+        records:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/MediaProjectListRecord" }
+        nextPageToken: { type: [string, "null"], maxLength: 2048 }
+    MediaProjectListUnknownObservation:
+      type: object
+      additionalProperties: false
+      required: [operationRef, outcome, reason]
+      properties:
+        operationRef: { const: media.operation-slice.list-projects }
+        outcome: { const: UNKNOWN_OBSERVATION }
+        reason:
+          type: string
+          enum: [AUTHORITY_UNAVAILABLE, SNAPSHOT_UNAVAILABLE, PAGE_TOKEN_INVALID, QUERY_UNAVAILABLE]
+    MediaProjectListResult:
+      oneOf:
+        - $ref: "#/components/schemas/MediaProjectListObserved"
+        - $ref: "#/components/schemas/MediaProjectListUnknownObservation"
+    MediaProjectListInvalidRequestError:
+      allOf:
+        - $ref: "#/components/schemas/ErrorEnvelope"
+        - type: object
+          required: [error]
+          properties:
+            error:
+              allOf:
+                - $ref: "#/components/schemas/PlatformError"
+                - type: object
+                  required: [code, retryable]
+                  properties:
+                    code: { const: INVALID_REQUEST }
+                    retryable: { const: false }
+    MediaProjectListUnauthenticatedError:
+      allOf:
+        - $ref: "#/components/schemas/ErrorEnvelope"
+        - type: object
+          required: [error]
+          properties:
+            error:
+              allOf:
+                - $ref: "#/components/schemas/PlatformError"
+                - type: object
+                  required: [code, retryable]
+                  properties:
+                    code: { const: UNAUTHENTICATED }
+                    retryable: { const: false }
+    MediaProjectListAccessDeniedError:
+      allOf:
+        - $ref: "#/components/schemas/ErrorEnvelope"
+        - type: object
+          required: [error]
+          properties:
+            error:
+              allOf:
+                - $ref: "#/components/schemas/PlatformError"
+                - type: object
+                  required: [code, retryable]
+                  properties:
+                    code: { const: ACCESS_DENIED }
+                    retryable: { const: false }
+    MediaProjectListUnavailableError:
+      allOf:
+        - $ref: "#/components/schemas/ErrorEnvelope"
+        - type: object
+          required: [error]
+          properties:
+            error:
+              allOf:
+                - $ref: "#/components/schemas/PlatformError"
+                - type: object
+                  required: [code, retryable]
+                  properties:
+                    code: { const: UNAVAILABLE }
+                    retryable: { const: true }
     ErrorEnvelope:
       $ref: "#/components/schemas/PlatformErrorEnvelope"
     PlatformError:
@@ -2965,6 +3265,40 @@ components:
               { schema: { $ref: "#/components/schemas/ErrorEnvelope" } },
           },
       }
+    ProjectListInvalidRequest:
+      description: INVALID_REQUEST; non-retryable request validation failure.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/MediaProjectListInvalidRequestError" }
+    ProjectListUnauthenticated:
+      description: UNAUTHENTICATED; missing or invalid bearer; non-retryable.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/MediaProjectListUnauthenticatedError" }
+    ProjectListAccessDenied:
+      description: ACCESS_DENIED; current authority denied; non-retryable.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/MediaProjectListAccessDeniedError" }
+    ProjectListUnavailable:
+      description: >-
+        UNAVAILABLE only when the typed UNKNOWN_OBSERVATION response cannot be produced;
+        this is the only retryable error for this operation.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/MediaProjectListUnavailableError" }
 x-ghatana-contract-versions:
   api: 1.0.0
   event: 1.0.0

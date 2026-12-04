@@ -4,6 +4,7 @@ import static com.ghatana.media.runtime.MediaProjectTimelineContracts.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -22,6 +23,38 @@ class MediaProjectTimelineContractsTest {
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("projectState");
         }
+    }
+
+    @Test
+    void canonicalProjectListContextCarriesExactIdentityMembershipAndObservationTimes() {
+        Instant checkedAt = Instant.parse("2026-12-04T12:00:00Z");
+        CanonicalProjectListContext context = new CanonicalProjectListContext(
+                "tenant-1", "principal-1", "workspace-1", 1_796_486_400L,
+                CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                CanonicalProjectListContext.LIST_PROJECTS_SCOPE, "membership-revision-7",
+                checkedAt, checkedAt.plusSeconds(300));
+
+        assertThat(context.actor()).isEqualTo(new Actor("tenant-1", "principal-1"));
+        assertThat(context.workspaceId()).isEqualTo("workspace-1");
+        assertThat(context.membershipRevision()).isEqualTo("membership-revision-7");
+        assertThatThrownBy(() -> new CanonicalProjectListContext(
+                "tenant-1", "principal-1", "workspace-1", -1,
+                CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                CanonicalProjectListContext.LIST_PROJECTS_SCOPE, "membership-revision-7",
+                checkedAt, checkedAt.plusSeconds(300)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("identityEpoch");
+        assertThatThrownBy(() -> new CanonicalProjectListContext(
+                "tenant-1", "principal-1", "workspace-1", 1,
+                CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                CanonicalProjectListContext.LIST_PROJECTS_SCOPE, " ",
+                checkedAt, checkedAt.plusSeconds(300)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("membershipRevision");
+        assertThatThrownBy(() -> new CanonicalProjectListContext(
+                "tenant-1", "principal-1", "workspace-1", 1,
+                CanonicalProjectListContext.DIRECT_DELEGATION_REF,
+                CanonicalProjectListContext.LIST_PROJECTS_SCOPE, "membership-revision-7",
+                checkedAt, checkedAt))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("membershipExpiresAt");
     }
 
     @Test

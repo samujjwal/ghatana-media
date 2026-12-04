@@ -46,6 +46,27 @@
         <dl id="context-fields" class="context-grid" hidden></dl>
       </section>
 
+      <section class="panel" aria-labelledby="j01-first-use-heading">
+        <div class="section-heading">
+          <div><p class="step">J-01 · First use</p><h2 id="j01-first-use-heading">Select a workspace and find projects</h2></div>
+        </div>
+        <p class="help">This development integration uses the source-defined workspace-context and project-list host routes. Runtime admission is NOT_ADMITTED. Sign-in does not select a workspace; enter an exact workspace ID and wait for the host's 204 confirmation.</p>
+        <button id="j01-oidc-login" class="button primary" type="button" hidden>Sign in to find projects</button>
+        <form id="j01-workspace-form" class="form-grid" hidden>
+          <label for="j01-workspace-id">Workspace ID</label>
+          <input id="j01-workspace-id" name="workspaceId" required autocomplete="off" autocapitalize="off" spellcheck="false" pattern="[A-Za-z0-9][A-Za-z0-9._:-]{0,127}" aria-describedby="j01-workspace-help" />
+          <p id="j01-workspace-help" class="help">Use the exact workspace ID you selected through your organization. This page does not enumerate workspaces; the host checks current access.</p>
+          <div class="button-row"><button id="j01-confirm-workspace" class="button primary" type="submit">Confirm workspace and find projects</button></div>
+        </form>
+        <p id="j01-status" class="status" role="status" aria-live="polite">Sign in to select a workspace.</p>
+        <section id="j01-projects-panel" aria-labelledby="j01-projects-heading" hidden>
+          <div class="section-heading"><h3 id="j01-projects-heading"><span id="find-projects">Find projects</span></h3></div>
+          <div class="button-row"><button id="j01-refresh-projects" class="button secondary" type="button" disabled>Refresh project list</button><button id="j01-load-more" class="button secondary" type="button" hidden disabled>Load next page</button></div>
+          <p id="j01-projects-status" class="status" role="status" aria-live="polite">No current project observation.</p>
+          <ul id="j01-projects" class="project-list" aria-label="Current authorized projects"></ul>
+        </section>
+      </section>
+
       <section class="panel" aria-labelledby="find-projects-heading">
         <div class="section-heading"><div><p class="step">02 · Browse</p><h2 id="find-projects-heading">Find projects</h2></div></div>
         <p class="help">The host returns metadata from a point-in-time snapshot in your selected DEV_ONLY owner workspace. Search filters only project rows already observed in this snapshot; load more pages to extend what has been observed.</p>

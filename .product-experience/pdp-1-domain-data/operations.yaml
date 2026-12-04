@@ -8286,8 +8286,13 @@ individualOperationContracts:
           identityEpoch: host-derived-from-the-verified-access-token-iat-claim-as-Unix-seconds; missing-or-future-iat-denies-before-query
           delegationRef: media.delegation.none.v1-for-this-direct-user-operation; caller-or-role-claims-never-grant-or-substitute-delegation
         retainedWorkspace:
-          source: exact-workspaceId-selected-by-the-user-and-bound-to-the-continuation-create-request
-          requestMatch: request.workspaceId-must-equal-the-host-retained-workspaceId
+          source: latest-exact-user-selected-workspaceId-preference-keyed-by-host-verified-tenantId-and-principalId-in-Medias-existing-PostgreSQL-authority; it is written only after the correlated-PXD-293-Shared-continuation-returns-a-fresh-current-ALLOWED-result
+          adapter: PUT-/api/v1/workspace-context-for-media.action.select-identity-confirmed-workspace; no-new-Media-domain-operation
+          storedFields: [verifiedTenantId, verifiedPrincipalId, exactWorkspaceId]
+          replacement: one-row-per-tenantId-principalId; the-last-confirmed-workspace-selection-atomically-replaces-the-prior-value-and-survives-process-restart
+          preferenceOnly: not-membership-not-authorization-and-not-a-cached-policy-decision; stores-no-bearer-nonce-continuationId-receiptId-membershipRevision-or-scope
+          failedSelection: denied-unknown-unavailable-mismatched-stale-or-unpersisted-selection-does-not-mutate-the-prior-row
+          requestMatch: request.workspaceId-must-equal-the-host-retained-preference; a-missing-preference-returns-UNKNOWN_OBSERVATION-with-no-records-or-nextPageToken-and-a-mismatch-returns-ACCESS_DENIED-with-no-records-or-nextPageToken
           sharedResponse: never-derive-workspaceId-from-the-Shared-continuation-response
         sharedMembership:
           decision: require-current-Shared-ALLOW-for-exactly-media.operation-slice.list-projects.v1
@@ -8299,10 +8304,42 @@ individualOperationContracts:
           continuationLifetime: continuation-expiry-applies-only-to-the-initial-handoff-and-does-not-gate-a-later-page-when-direct-current-membership-still-allows-this-operation
           deniedOrChanged: revocation-or-membershipRevision-change-on-a-continuation-denies-before-any-rows-are-returned
           unavailableOrUnknown: return-UNKNOWN_OBSERVATION-with-no-records-or-nextPageToken
-        visibility: return-only-projects-that-current-project-policy-authorizes-for-this-principal-at-observation-time
+        projectReadPolicy:
+          sourceOperationRef: media.operation-slice.inspect-project
+          decision: require-current-authoritative-Media-PolicyEngine-ALLOW-for-each-candidate-project-row
+          request:
+            actionClass: READ
+            operation: media.operation-slice.inspect-project
+            targetType: MEDIA_PROJECT
+            targetTypeDefinition: Media-owner-defined-canonical-PolicyEngine-target-type-for-media.domain.project
+            targetId: exact-candidate-record-projectId
+            trustedContext:
+              tenantId: exact-host-verified-tenantId
+              principalId: exact-host-verified-principalId
+              identityEpoch: exact-host-derived-verified-OIDC-access-token-iat-as-Unix-seconds
+            attributes:
+              actorPrincipalId: exact-host-verified-principalId
+              identityEpoch: exact-host-derived-verified-OIDC-access-token-iat-as-Unix-seconds
+              workspaceId: exact-host-retained-selected-workspaceId
+              membershipRevision: exact-current-Shared-membershipRevision-for-this-page
+              operation: media.operation-slice.inspect-project
+              policyTargetType: MEDIA_PROJECT
+              policyTargetId: exact-candidate-record-projectId
+              headRevisionId: exact-candidate-record-headRevisionId
+            requestMatch: PolicyDecisionRecord-context-must-match-the-complete-request-including-trusted-tenantId-principalId-actionClass-targetType-targetId-and-every-attribute
+            currentHead: require-the-policy-decision-to-bind-the-exact-current-headRevisionId-returned-for-this-project-row-at-page-observation-time; stale-or-mismatched-head-aborts-the-page
+          outcomes:
+            ALLOW: include-the-project-row-only-when-the-decision-is-authoritative-current-unexpired-and-matches-the-exact-request-and-head
+            DENY: omit-that-project-row-from-the-authorized-visibility-snapshot
+            UNKNOWN_UNAVAILABLE_STALE_OR_MISMATCHED: abort-the-whole-page-as-UNKNOWN_OBSERVATION-with-no-records-or-nextPageToken
+          pageAggregation: OBSERVED-is-valid-only-when-every-candidate-row-has-a-matching-current-ALLOW-or-DENY;-never-return-a-partial-page-after-an-unknown-decision
+        visibility: return-only-projects-that-the-current-exact-project-read-policy-authorizes-for-this-principal-at-page-observation-time
         ownerRefs:
           - .product-experience/pdp-1-domain-data/authority.yaml#ownership.identityAuthenticationAndDelegation
           - .product-experience/pdp-0-product-truth/policy-authority-model.yaml#productPolicy
+          - .product-experience/pdp-1-domain-data/operations.yaml#individualOperationContracts/records/@id=media.operation-slice.inspect-project
+          - .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.project
+          - .product-experience/pdp-1-domain-data/domain-objects.yaml#media.domain.project-revision
         deploymentStatus: identity-delegation-and-project-policy-provider-bindings-not-established
       resultFields:
         - projectId
