@@ -3108,6 +3108,11 @@ public final class MediaRuntimeContracts {
                 String tenantId, String principalId, String artifactId, String artifactVersionId) {
             return Optional.empty();
         }
+        /** Reads immutable owner workspace by the legacy digest selector accepted by the generic processing request. */
+        default Optional<String> lifecycleWorkspaceId(
+                String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion) {
+            return Optional.empty();
+        }
         /**
          * Resolve the current artifact row for an exact opaque artifact version reference. This is identity/version
          * resolution only: it does not authorize rights, consent, or disclosure, and it must not read artifact bytes.
