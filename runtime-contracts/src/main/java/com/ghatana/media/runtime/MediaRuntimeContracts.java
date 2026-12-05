@@ -3108,9 +3108,10 @@ public final class MediaRuntimeContracts {
                 String tenantId, String principalId, String artifactId, String artifactVersionId) {
             return Optional.empty();
         }
-        /** Reads immutable owner workspace by the legacy digest selector accepted by the generic processing request. */
+        /** Reads immutable owner workspace by the legacy digest selector accepted by generic processing. */
         default Optional<String> lifecycleWorkspaceId(
                 String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion) {
+            java.util.Objects.requireNonNull(expectedVersion, "expectedVersion");
             return Optional.empty();
         }
         /**

@@ -665,6 +665,10 @@ public final class MediaHttpHandler implements HttpHandler {
             error(exchange, 404, "NOT_FOUND", "Route not found");
         } catch (MediaCapabilityNotAdmittedException failure) {
             admissionFailure(exchange, failure);
+        } catch (WorkspaceProducerAuthorityDeniedException denied) {
+            runtime.recordDeniedRequest();
+            error(exchange, 403, "WORKSPACE_ACCESS_DENIED",
+                    "Current workspace membership does not authorize this operation");
         } catch (WorkspaceProducerAuthorityUnavailableException unavailable) {
             error(exchange, 503, "WORKSPACE_AUTHORITY_UNAVAILABLE",
                     "Current workspace authorization and canonical source ownership are unavailable");
@@ -1203,8 +1207,17 @@ public final class MediaHttpHandler implements HttpHandler {
                 if (body == null) throw new IllegalArgumentException("project create request is required");
                 requireExactKeys(body, Set.of("selectedAuthorizedWorkspaceId", "title", "requestId"),
                         "project create request");
+                String requestedWorkspace = requiredString(
+                        body.get("selectedAuthorizedWorkspaceId"), "selectedAuthorizedWorkspaceId");
+                String selectedWorkspace = selectedWorkspacePreference(tenantId, principalId);
+                if (selectedWorkspace == null) throw new WorkspaceProducerAuthorityUnavailableException();
+                if (!selectedWorkspace.equals(requestedWorkspace)) {
+                    throw new WorkspaceProducerAuthorityDeniedException();
+                }
+                requireCurrentWorkspaceProducerAuthority(
+                        exchange, selectedWorkspace, MediaSharedWorkspaceMembership.CREATE_PROJECT_SCOPE);
                 var created = devProjectTimeline.createProject(tenantId, principalId,
-                        requiredString(body.get("selectedAuthorizedWorkspaceId"), "selectedAuthorizedWorkspaceId"),
+                        selectedWorkspace,
                         requiredString(body.get("title"), "title"), requiredString(body.get("requestId"), "requestId"));
                 json(exchange, created.createdNow() ? 201 : 200, Map.of(
                         "project", created.project(),
@@ -1544,10 +1557,11 @@ public final class MediaHttpHandler implements HttpHandler {
                 MediaMetadataSanitizer.sanitize(request.metadata()));
         String idempotencyKey = requiredHeader(exchange, "Idempotency-Key");
         String originCorrelationId = optionalCorrelationHeader(exchange);
-        requireWorkspaceProducerAuthority();
+        String workspaceId = requireSelectedWorkspaceProducerAuthority(
+                exchange, tenantId, principalId, MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
         json(exchange, 201, UploadSessionObservation.from(
                 runtime.beginUpload(sanitized, idempotencyKey, authenticatedPrincipal(exchange), originCorrelationId,
-                        null)));
+                        workspaceId)));
     }
 
     private void appendChunk(
@@ -1558,6 +1572,10 @@ public final class MediaHttpHandler implements HttpHandler {
             error(exchange, 404, "UPLOAD_NOT_FOUND", "Upload session not found");
             return;
         }
+        String ownerWorkspace = runtime.uploadWorkspaceId(tenantId, principalId, uploadId)
+                .orElseThrow(WorkspaceProducerAuthorityUnavailableException::new);
+        requireCurrentWorkspaceProducerAuthority(
+                exchange, ownerWorkspace, MediaSharedWorkspaceMembership.APPEND_UPLOAD_CHUNK_SCOPE);
         byte[] chunk = boundedBody(exchange, runtime.config().maximumChunkBytes());
         // Optional per-chunk integrity: a client that declares the chunk SHA-256 gets a typed refusal, and nothing is
         // appended, when the bytes that arrived are not the bytes it hashed (corruption in transit).
@@ -1585,6 +1603,10 @@ public final class MediaHttpHandler implements HttpHandler {
             error(exchange, 404, "UPLOAD_NOT_FOUND", "Upload session not found");
             return;
         }
+        String ownerWorkspace = runtime.uploadWorkspaceId(tenantId, principalId, uploadId)
+                .orElseThrow(WorkspaceProducerAuthorityUnavailableException::new);
+        requireCurrentWorkspaceProducerAuthority(
+                exchange, ownerWorkspace, MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
         json(exchange, 201, ArtifactResponse.from(
                 runtime.completeUpload(authenticatedPrincipal(exchange), uploadId)));
     }
@@ -1626,8 +1648,22 @@ public final class MediaHttpHandler implements HttpHandler {
         if (!principalId.equals(request.principalId())) {
             throw new SecurityException("Job principal does not match authenticated principal");
         }
-        requireWorkspaceProducerAuthority();
-        ProcessingJob submitted = runtime.submit(request, authenticatedPrincipal(exchange), null);
+        String workspaceId;
+        if (request.jobType() == JobType.RENDER) {
+            workspaceId = requireSelectedWorkspaceProducerAuthority(
+                    exchange, tenantId, principalId, MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE);
+        } else {
+            MediaArtifact source = request.requestedArtifactVersion()
+                    .map(version -> runtime.artifact(tenantId, principalId, request.artifactId(), version))
+                    .orElseGet(() -> runtime.artifact(tenantId, principalId, request.artifactId()))
+                    .orElseThrow(() -> new IllegalArgumentException("Media artifact not found or source version is stale"));
+            String sourceWorkspace = runtime.artifactWorkspaceId(
+                            tenantId, principalId, source.artifactId(), source.versionId())
+                    .orElseThrow(WorkspaceProducerAuthorityUnavailableException::new);
+            workspaceId = requireCurrentWorkspaceProducerAuthority(
+                    exchange, sourceWorkspace, MediaSharedWorkspaceMembership.SUBMIT_JOB_SCOPE);
+        }
+        ProcessingJob submitted = runtime.submit(request, authenticatedPrincipal(exchange), workspaceId);
         operationStatusHeaders(exchange, "/api/v1/jobs/" + submitted.jobId());
         json(exchange, 202, runtime.projectJobView(submitted));
     }
@@ -1644,9 +1680,15 @@ public final class MediaHttpHandler implements HttpHandler {
             // every other body must still satisfy the exact submit-render envelope.
         }
         if (transcode != null) {
-            requireWorkspaceProducerAuthority();
+            MediaArtifact source = runtime.artifact(tenantId, principal.principalId(), transcode.inputs().source())
+                    .orElseThrow(() -> new IllegalArgumentException("The exact authenticated source version is unavailable"));
+            String sourceWorkspace = runtime.artifactWorkspaceId(
+                            tenantId, principal.principalId(), source.artifactId(), source.versionId())
+                    .orElseThrow(WorkspaceProducerAuthorityUnavailableException::new);
+            String workspaceId = requireCurrentWorkspaceProducerAuthority(
+                    exchange, sourceWorkspace, MediaSharedWorkspaceMembership.CANONICAL_JOB_SUBMIT_SCOPE);
             Map<String, Object> response = runtime.submitCanonicalTranscodeJob(
-                    transcode, principal, null);
+                    transcode, principal, workspaceId);
             int status = switch (response.get("outcome") instanceof String outcome ? outcome : "") {
                 case "REQUEST_ACKNOWLEDGED" -> 202;
                 case "UNKNOWN_OUTCOME" -> 503;
@@ -2199,8 +2241,9 @@ public final class MediaHttpHandler implements HttpHandler {
                 request.leaseDuration(),
                 MediaMetadataSanitizer.sanitize(request.metadata()),
                 request.governanceContext());
-        requireWorkspaceProducerAuthority();
-        var registration = runtime.openStream(sanitized, authenticatedPrincipal(exchange), null);
+        String workspaceId = requireSelectedWorkspaceProducerAuthority(
+                exchange, tenantId, principalId, MediaSharedWorkspaceMembership.OPEN_STREAM_SCOPE);
+        var registration = runtime.openStream(sanitized, authenticatedPrincipal(exchange), workspaceId);
         json(exchange, 201, new StreamSessionRegistrationView(
                 streamSessionView(registration.session()), registration.connectionToken()));
     }
@@ -2753,16 +2796,54 @@ public final class MediaHttpHandler implements HttpHandler {
         catch (RuntimeException unavailable) { return Optional.empty(); }
     }
 
+    /** Resolves the selected target through Shared before creating a new workspace-owned resource. */
+    private String requireSelectedWorkspaceProducerAuthority(
+            HttpExchange exchange, String tenantId, String principalId, String operationScope) {
+        String selectedWorkspace = selectedWorkspacePreference(tenantId, principalId);
+        if (selectedWorkspace == null) throw new WorkspaceProducerAuthorityUnavailableException();
+        return requireCurrentWorkspaceProducerAuthority(exchange, selectedWorkspace, operationScope);
+    }
+
     /**
-     * A retained workspace is a user preference only. The current HTTP contracts do not define a matching Shared
-     * producer-operation scope or an owner readback for the source/target workspace, so it cannot authorize or
-     * attribute upload, generic job, transcode, or stream creation.
+     * Membership evidence is resolved against a server-derived workspace target. For existing resources, callers
+     * must supply the immutable PostgreSQL owner readback; for new resources, callers supply the host-retained target
+     * and this method independently asks Shared for current operation-specific membership.
      */
-    private static void requireWorkspaceProducerAuthority() {
-        throw new WorkspaceProducerAuthorityUnavailableException();
+    private String requireCurrentWorkspaceProducerAuthority(
+            HttpExchange exchange, String workspaceId, String operationScope) {
+        if (workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        WorkspaceRequestIdentity requestIdentity = workspaceRequestIdentity(exchange);
+        if (requestIdentity == null || sharedWorkspaceMembership == null) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        final MediaSharedWorkspaceMembership.DirectResolutionResult resolution;
+        try {
+            resolution = sharedWorkspaceMembership.resolveCurrentSelectedWorkspaceResult(
+                    exchange, workspaceId, operationScope);
+        } catch (RuntimeException unavailable) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        if (resolution instanceof MediaSharedWorkspaceMembership.DirectResolutionDenied) {
+            throw new WorkspaceProducerAuthorityDeniedException();
+        }
+        if (!(resolution instanceof MediaSharedWorkspaceMembership.DirectResolutionAllowed allowed)) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        MediaSharedWorkspaceMembership.ResolvedWorkspaceMembership membership = allowed.membership();
+        if (!membership.consumeForOperation(
+                requestIdentity.identity(), workspaceId, requestIdentity.identityEpoch(), operationScope)) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        return membership.workspaceId();
     }
 
     private static final class WorkspaceProducerAuthorityUnavailableException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    private static final class WorkspaceProducerAuthorityDeniedException extends RuntimeException {
         private static final long serialVersionUID = 1L;
     }
 

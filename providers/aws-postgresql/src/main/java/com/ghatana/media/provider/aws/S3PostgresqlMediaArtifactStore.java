@@ -1419,6 +1419,33 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     @Override
+    public Optional<String> lifecycleWorkspaceId(
+            String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion) {
+        ensureOpen();
+        require(tenantId, "tenantId");
+        require(principalId, "principalId");
+        require(artifactId, "artifactId");
+        java.util.Objects.requireNonNull(expectedVersion, "expectedVersion");
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT workspace_id FROM media_artifacts "
+                             + "WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND sha256=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, principalId);
+            query.setString(3, artifactId);
+            query.setString(4, expectedVersion.value().substring("sha256:".length()));
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) return Optional.empty();
+                String workspaceId = row.getString(1);
+                if (row.next()) throw new SQLException("Media digest-selected owner attribution is ambiguous");
+                return workspaceId == null || workspaceId.isBlank() ? Optional.empty() : Optional.of(workspaceId);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read digest-selected Media artifact owner workspace", failure);
+        }
+    }
+
+    @Override
     public MediaArtifact registerDerived(MediaArtifact derivedArtifact, ArtifactLineage lineage) {
         ensureOpen();
         java.util.Objects.requireNonNull(derivedArtifact, "derivedArtifact");

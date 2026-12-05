@@ -1027,6 +1027,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(this::recorderOutputPublished);
     }
 
+    /** Reads the authenticated owner's exact digest-selected immutable source version. */
+    public Optional<MediaArtifact> artifact(
+            String tenantId, String principalId, String artifactId, ArtifactVersion expectedVersion) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        java.util.Objects.requireNonNull(expectedVersion, "expectedVersion");
+        return artifactStore.artifact(tenantId, artifactId, expectedVersion)
+                .filter(value -> value.principalId().equals(principalId))
+                .filter(this::recorderOutputPublished);
+    }
+
     /** Reads immutable workspace attribution for one exact artifact version and authenticated principal. */
     public Optional<String> artifactWorkspaceId(
             String tenantId, String principalId, String artifactId, String artifactVersionId) {
@@ -1034,6 +1045,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         requirePrincipal(principalId);
         return artifactStore.lifecycleWorkspaceId(tenantId, principalId, artifactId, artifactVersionId);
     }
+
 
     private boolean recorderOutputPublished(MediaArtifact artifact) {
         if (!isRecorderOutput(artifact)) return true;
