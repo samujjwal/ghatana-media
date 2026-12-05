@@ -697,6 +697,7 @@ class MediaDevOidcFirstUseJourneyIT {
         env.put("MEDIA_RUNTIME_ENABLED", "true");
         env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
         env.put("MEDIA_PROFILE", "dev");
+        env.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
         env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
         env.put("MEDIA_DEV_RENDER_FFMPEG", System.getenv().getOrDefault("MEDIA_FFMPEG", "/usr/bin/ffmpeg"));

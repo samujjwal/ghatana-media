@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Standalone Media Runtime service launcher.
@@ -197,9 +198,7 @@ public final class MediaLauncher {
                     consentAdministration == null ? "not-configured" : consentAdministration.administrationId(),
                     captions == null ? "not-configured" : "ready",
                     devProjectTimeline == null ? "disabled" : "DEV_ONLY-ready");
-            ServiceLauncherSupport.startHttpService(
-                    "Media", config.httpPort(), new MediaSecurityFilter(
-                            new MediaHttpHandler(runtime,
+            MediaHttpHandler mediaHandler = new MediaHttpHandler(runtime,
                                     consentAdministration == null ? null : consentAdministration.administration(),
                                     captions, finalDevProjectTimeline, finalDevReview,
                                     finalDevProjectTimeline == null ? null : new MediaDevCreativeOutputRuntime(runtime)).withDevDelivery(finalDevDelivery).withDevRights(finalDevRights)
@@ -255,8 +254,10 @@ public final class MediaLauncher {
                                                         MediaDevVisionTrackingRuntime.compose(runtime, devVision, environment,
                                                                 finalDevLedger));
                                             }).orElse(null))
-                                    .withDevProviderCatalog(environment),
-                            config.profile()));
+                                    .withDevProviderCatalog(environment);
+            requireStartupReadiness(runtime);
+            ServiceLauncherSupport.startHttpService(
+                    "Media", config.httpPort(), new MediaSecurityFilter(mediaHandler, config.profile()));
         } catch (RuntimeException failure) {
             if (devSpeech != null) {
                 try { devSpeech.close(); }
@@ -313,6 +314,16 @@ public final class MediaLauncher {
             try { runtime.close(); }
             catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
             throw failure;
+        }
+    }
+
+    static void requireStartupReadiness(MediaRuntime runtime) {
+        Objects.requireNonNull(runtime, "runtime");
+        boolean ready = runtime.config().isolatedDevelopmentExecution()
+                ? runtime.coreExecutionReady() : runtime.fullProductReady();
+        if (!ready) {
+            throw new IllegalStateException("Media Runtime dependencies are not ready: "
+                    + runtime.readinessSnapshot());
         }
     }
 

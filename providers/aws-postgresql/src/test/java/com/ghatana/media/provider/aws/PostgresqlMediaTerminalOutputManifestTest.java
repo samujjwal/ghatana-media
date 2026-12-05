@@ -16,6 +16,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptObservatio
 import com.ghatana.media.runtime.MediaRuntimeContracts.SttSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
 import org.junit.jupiter.api.Test;
 import org.flywaydb.core.Flyway;
@@ -151,8 +152,9 @@ class PostgresqlMediaTerminalOutputManifestTest {
             MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
             try {
                 String aggregateRef = state.lifecycleIdentifierRedactor().redact("aggregate", completed.jobId());
-                var scope = new MediaNativeLifecycleFeedContracts.Scope(new AuthenticatedPrincipal(
-                        withOutput.tenantId(), withOutput.principalId(), Instant.now()));
+                var scope = testLifecycleScope(withOutput.tenantId(), withOutput.principalId(),
+                        workspaceForTenant(withOutput.tenantId()),
+                        MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK);
                 try (MediaNativeLifecycleFeedContracts.Store feed =
                              new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
                     assertThat(feed.readTerminalJob(scope, aggregateRef, completed.jobId()).transcodeResult())
@@ -604,7 +606,10 @@ class PostgresqlMediaTerminalOutputManifestTest {
         var snapshot = transcodeSnapshot(accepted, sourceVersion, "private-destination@v1");
         var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
                 "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("acceptance-observation:test"));
-        store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted));
+        String workspaceId = workspaceForTenant(tenant);
+        store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted),
+                workspaceId);
+        assertThat(store.lifecycleWorkspaceId(tenant, accepted.jobId())).contains(workspaceId);
         var lease = store.activateTranscodeReservation(accepted, snapshot, reservation,
                 transcodeDispatchAuthority(accepted, 1, "activation"), "worker-" + suffix,
                 Instant.now().plusSeconds(60));
@@ -653,8 +658,9 @@ class PostgresqlMediaTerminalOutputManifestTest {
         MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
         try {
             String aggregateRef = state.lifecycleIdentifierRedactor().redact("aggregate", fixture.jobId());
-            var scope = new MediaNativeLifecycleFeedContracts.Scope(new AuthenticatedPrincipal(
-                    fixture.tenantId(), fixture.principalId(), Instant.now()));
+            var scope = testLifecycleScope(fixture.tenantId(), fixture.principalId(),
+                    workspaceForTenant(fixture.tenantId()),
+                    MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK);
             try (MediaNativeLifecycleFeedContracts.Store feed =
                          new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
                 assertThat(feed.readTerminalJob(scope, aggregateRef, fixture.jobId()).transcodeResult())
@@ -745,8 +751,9 @@ class PostgresqlMediaTerminalOutputManifestTest {
             MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
             try {
                 String aggregateRef = state.lifecycleIdentifierRedactor().redact("aggregate", fixture.jobId());
-                var scope = new MediaNativeLifecycleFeedContracts.Scope(new AuthenticatedPrincipal(
-                        fixture.tenantId(), fixture.principalId(), Instant.now()));
+                var scope = testLifecycleScope(fixture.tenantId(), fixture.principalId(),
+                        workspaceForTenant(fixture.tenantId()),
+                        MediaNativeLifecycleFeedContracts.Operation.FEED_READ);
                 try (MediaNativeLifecycleFeedContracts.Store feed =
                              new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
                     var page = feed.pull(scope, 10, "");
@@ -770,7 +777,10 @@ class PostgresqlMediaTerminalOutputManifestTest {
                             .doesNotContain(fixture.tenantId(), fixture.principalId(), fixture.jobId(), attemptId,
                                     "transcodeResult", "inlineResult");
 
-                    var readback = feed.readTerminalJob(scope, aggregateRef, fixture.jobId());
+                    var readbackScope = testLifecycleScope(fixture.tenantId(), fixture.principalId(),
+                            workspaceForTenant(fixture.tenantId()),
+                            MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK);
+                    var readback = feed.readTerminalJob(readbackScope, aggregateRef, fixture.jobId());
                     assertThat(readback.jobState()).isEqualTo("COMPLETED");
                     assertThat(readback.aggregateVersion()).isEqualTo(persisted.version());
                     assertThat(readback.terminal()).isTrue();
@@ -1382,7 +1392,8 @@ class PostgresqlMediaTerminalOutputManifestTest {
             var snapshot = transcodeSnapshot(accepted, sourceVersion, "private-destination@v1");
             var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
                     "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("acceptance-observation:test"));
-            store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted));
+        store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted),
+                workspaceForTenant(tenant));
 
             var authority = transcodeDispatchAuthority(accepted, 1, "activation");
             JobLease acquired;
@@ -1509,10 +1520,27 @@ class PostgresqlMediaTerminalOutputManifestTest {
     }
 
     private static MediaLifecycleEvent acceptedEventFor(ProcessingJob job) {
+        String operationRef = job.jobType() == JobType.TRANSCODE
+                && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                ? MediaTranscodeSubmissionSnapshot.OPERATION_REF
+                : "media.operation-slice.submit-job";
         return new MediaLifecycleEvent("media:media.job.accepted:" + job.jobId() + ":" + job.version(),
                 "media.job.accepted", job.tenantId(), job.principalId(), "correlation-" + job.jobId(),
                 job.requestId(), "processing-job", job.jobId(), job.version(), "INTERNAL", job.createdAt(),
-                Map.of("jobId", job.jobId(), "operationRef", "media.operation-slice.submit-job", "admissionState", "ACCEPTED"));
+                Map.of("jobId", job.jobId(), "operationRef", operationRef, "admissionState", "ACCEPTED"));
+    }
+
+    private static String workspaceForTenant(String tenantId) {
+        return "workspace-" + tenantId;
+    }
+
+    private static MediaNativeLifecycleFeedContracts.Scope testLifecycleScope(
+            String tenant, String principal, String workspace,
+            MediaNativeLifecycleFeedContracts.Operation operation) {
+        Instant now = Instant.now();
+        return new MediaNativeLifecycleFeedContracts.Scope(
+                new AuthenticatedPrincipal(tenant, principal, now, AssuranceSource.OIDC_VERIFIED),
+                3L, workspace, operation.membershipScope(), "membership-revision-1", now, now.plusSeconds(3600));
     }
 
     @Test
@@ -1971,8 +1999,12 @@ class PostgresqlMediaTerminalOutputManifestTest {
                 ? new SttSubmissionSnapshot(SttSubmissionSnapshot.VERSION, "glossary:en:v3", false) : null;
         MultimodalOperationSnapshot multimodalSnapshot = jobType == JobType.MULTIMODAL
                 ? multimodalSnapshot(suffix, sourceArtifactId, sourceSha) : null;
-        if (includeAcceptedOrigin) store.create(job, "", sttSnapshot, multimodalSnapshot, acceptedEvent);
-        else store.create(job, "", sttSnapshot, multimodalSnapshot);
+        String workspaceId = workspaceForTenant(tenant);
+        if (includeAcceptedOrigin) {
+            store.create(job, "", sttSnapshot, multimodalSnapshot, acceptedEvent, workspaceId);
+        } else {
+            store.create(job, "", sttSnapshot, multimodalSnapshot, null, workspaceId);
+        }
         return new Fixture(tenant, principal, jobId, requestId, sourceArtifactId, job, null, null, null, sourceSha);
     }
 

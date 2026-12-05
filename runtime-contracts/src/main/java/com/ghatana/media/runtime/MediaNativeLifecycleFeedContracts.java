@@ -10,14 +10,23 @@ public final class MediaNativeLifecycleFeedContracts {
     private MediaNativeLifecycleFeedContracts() { }
 
     public enum Operation {
-        FEED_READ("media.http.listMediaLifecycleEvents"),
-        CHECKPOINT_READ("media.http.getMediaLifecycleCheckpoint"),
-        CHECKPOINT_ACK("media.http.acknowledgeMediaLifecycleEvents"),
-        TERMINAL_JOB_READBACK("media.http.getMediaJobByLifecycleRef");
+        FEED_READ("media.http.listMediaLifecycleEvents", "media.operation.lifecycle-events.read.v1"),
+        CHECKPOINT_READ("media.http.getMediaLifecycleCheckpoint",
+                "media.operation.lifecycle-events.checkpoint.read.v1"),
+        CHECKPOINT_ACK("media.http.acknowledgeMediaLifecycleEvents",
+                "media.operation.lifecycle-events.checkpoint.ack.v1"),
+        TERMINAL_JOB_READBACK("media.http.getMediaJobByLifecycleRef",
+                "media.operation.job.lifecycle-ref.read.v1");
 
         private final String operationId;
-        Operation(String operationId) { this.operationId = operationId; }
+        private final String membershipScope;
+        Operation(String operationId, String membershipScope) {
+            this.operationId = operationId;
+            this.membershipScope = membershipScope;
+        }
         public String operationId() { return operationId; }
+        /** Shared workspace-membership scope fixed by the server for this lifecycle endpoint. */
+        public String membershipScope() { return membershipScope; }
     }
 
     public enum AuthorizationStatus { ALLOW, DENY, UNAVAILABLE }
@@ -35,11 +44,50 @@ public final class MediaNativeLifecycleFeedContracts {
         }
     }
 
-    /** The principal is populated only by the authenticated host filter. */
-    public record Scope(MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal) {
-        public Scope { Objects.requireNonNull(principal, "principal"); }
+    /**
+     * Request scope assembled by the authenticated HTTP host from its retained workspace selection and a current
+     * Shared membership resolution. The principal-only compatibility constructor carries no authorization evidence.
+     */
+    public record Scope(
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal,
+            Long identityEpoch,
+            String workspaceId,
+            String operationScope,
+            String membershipRevision,
+            Instant checkedAt,
+            Instant membershipExpiresAt) {
+        public Scope {
+            Objects.requireNonNull(principal, "principal");
+            if (identityEpoch != null && identityEpoch < 0) {
+                throw new IllegalArgumentException("identityEpoch must not be negative");
+            }
+            workspaceId = optional(workspaceId, "workspaceId");
+            operationScope = optional(operationScope, "operationScope");
+            membershipRevision = optional(membershipRevision, "membershipRevision");
+        }
+
+        /** Missing workspace evidence is preserved as unavailable and can never authorize lifecycle access. */
+        public Scope(MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal) {
+            this(principal, null, "", "", "", null, null);
+        }
+
         public String tenantId() { return principal.tenantId(); }
         public String principalId() { return principal.principalId(); }
+
+        public boolean hasWorkspaceEvidence() {
+            return principal.idpVerified() && identityEpoch != null && identityEpoch >= 0
+                    && !workspaceId.isBlank() && !operationScope.isBlank() && !membershipRevision.isBlank()
+                    && checkedAt != null && membershipExpiresAt != null;
+        }
+
+        public boolean hasCurrentMembership(Operation operation, Instant now) {
+            Objects.requireNonNull(operation, "operation");
+            Objects.requireNonNull(now, "now");
+            return hasWorkspaceEvidence() && operation.membershipScope().equals(operationScope)
+                    && !checkedAt.isAfter(now.plusSeconds(5))
+                    && !checkedAt.plusSeconds(30).isBefore(now)
+                    && membershipExpiresAt.isAfter(now);
+        }
     }
 
     public record FeedRecord(long nativePosition, MediaNativeLifecycleFeedRecord record) {
@@ -114,7 +162,10 @@ public final class MediaNativeLifecycleFeedContracts {
 
     public interface Policy {
         AuthorizationDecision authorize(Operation operation, Scope scope, String targetScope);
+        /** Policy engine configuration and health only; this does not grant a request. */
         default boolean ready() { return true; }
+        /** Whether the trusted workspace/membership authorization dependency is available. */
+        default boolean workspaceAuthorizationReady() { return false; }
     }
 
     public interface Store extends AutoCloseable {

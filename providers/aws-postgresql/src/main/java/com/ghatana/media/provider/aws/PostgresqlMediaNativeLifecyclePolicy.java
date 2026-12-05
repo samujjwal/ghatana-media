@@ -45,7 +45,7 @@ public final class PostgresqlMediaNativeLifecyclePolicy
     PostgresqlMediaNativeLifecyclePolicy(
             PolicyEngine policyEngine, String policyVersion, boolean workspaceScopeAvailable) {
         if (policyEngine != null) {
-            policyBinding.set(new PolicyBinding(policyEngine, policyVersion, !workspaceScopeAvailable));
+            policyBinding.set(new PolicyBinding(policyEngine, policyVersion, workspaceScopeAvailable));
         }
     }
 
@@ -56,6 +56,8 @@ public final class PostgresqlMediaNativeLifecyclePolicy
             throw new IllegalArgumentException("exact policyVersion is required");
         }
         if (!engine.isOpen()) throw new IllegalStateException("Shared policy engine must be open before injection");
+        // The host performs current Shared membership resolution and supplies its immutable evidence
+        // in Scope. This adapter can consume that evidence but never creates it.
         if (!policyBinding.compareAndSet(null, new PolicyBinding(engine, policyVersion, true))) {
             throw new IllegalStateException("Shared policy engine configuration is one-shot");
         }
@@ -72,15 +74,21 @@ public final class PostgresqlMediaNativeLifecyclePolicy
             return unavailable();
         }
         PolicyBinding binding = policyBinding.get();
-        if (!ready(binding)) return unavailable();
+        if (!ready(binding) || !workspaceAuthorizationReady(binding)) return unavailable();
         AuthenticatedPrincipal authenticated = scope.principal();
+        if (!scope.hasWorkspaceEvidence()) return unavailable();
+        if (!operation.membershipScope().equals(scope.operationScope())) {
+            return new MediaNativeLifecycleFeedContracts.AuthorizationDecision(
+                    MediaNativeLifecycleFeedContracts.AuthorizationStatus.DENY, "");
+        }
+        if (!scope.hasCurrentMembership(operation, Instant.now())) return unavailable();
         PolicyEvaluationRequest evaluation;
         try {
-            evaluation = request(operation, authenticated, targetScope, binding.policyVersion());
+            evaluation = request(operation, authenticated, scope, targetScope, binding.policyVersion());
         } catch (RuntimeException invalidContext) {
             return unavailable();
         }
-        if (binding.requireWorkspaceScope() && !hasWorkspaceScope(evaluation)) return unavailable();
+        if (!hasWorkspaceScope(evaluation)) return unavailable();
         PolicyDecisionRecord decision = evaluate(binding.engine(), evaluation);
         if (decision == null) return unavailable();
         if (decision.outcome() == PolicyDecisionOutcome.DENY) {
@@ -95,6 +103,7 @@ public final class PostgresqlMediaNativeLifecyclePolicy
     private PolicyEvaluationRequest request(
             MediaNativeLifecycleFeedContracts.Operation operation,
             AuthenticatedPrincipal authenticated,
+            MediaNativeLifecycleFeedContracts.Scope scope,
             String targetScope,
             String policyVersion) {
         String correlationId = UUID.randomUUID().toString();
@@ -115,12 +124,18 @@ public final class PostgresqlMediaNativeLifecyclePolicy
                 .targetId(targetScope)
                 .criticality("HIGH")
                 .reversibility("REVERSIBLE")
-                .attributes(Map.of(
-                        "actorPrincipalId", authenticated.principalId(),
-                        "operation", operation.operationId(),
-                        "policyTargetType", targetType,
-                        "policyTargetId", targetScope,
-                        "targetScope", targetScope))
+                .attributes(Map.ofEntries(
+                        Map.entry("actorPrincipalId", authenticated.principalId()),
+                        Map.entry("identityEpoch", Long.toString(scope.identityEpoch())),
+                        Map.entry("workspaceId", scope.workspaceId()),
+                        Map.entry("operationScope", scope.operationScope()),
+                        Map.entry("membershipRevision", scope.membershipRevision()),
+                        Map.entry("checkedAt", scope.checkedAt().toString()),
+                        Map.entry("membershipExpiresAt", scope.membershipExpiresAt().toString()),
+                        Map.entry("operation", operation.operationId()),
+                        Map.entry("policyTargetType", targetType),
+                        Map.entry("policyTargetId", targetScope),
+                        Map.entry("targetScope", targetScope)))
                 .correlationId(correlationId)
                 .verifiedContext(VerifiedPolicyContext.from(principal, correlationId));
         if (policyVersion != null) builder.policyVersion(policyVersion);
@@ -170,16 +185,31 @@ public final class PostgresqlMediaNativeLifecyclePolicy
         return ready(policyBinding.get());
     }
 
+    @Override
+    public boolean workspaceAuthorizationReady() {
+        return workspaceAuthorizationReady(policyBinding.get());
+    }
+
     private static boolean ready(PolicyBinding binding) {
-        if (binding == null || binding.requireWorkspaceScope()) return false;
+        if (binding == null) return false;
         try { return binding.engine().isOpen(); }
         catch (RuntimeException unavailable) { return false; }
     }
 
-    private static boolean hasWorkspaceScope(PolicyEvaluationRequest request) {
-        Object workspace = request.attributes().get("workspaceId");
-        return workspace instanceof String value && !value.isBlank();
+    private static boolean workspaceAuthorizationReady(PolicyBinding binding) {
+        return binding != null && binding.workspaceAuthorizationAvailable() && ready(binding);
     }
 
-    private record PolicyBinding(PolicyEngine engine, String policyVersion, boolean requireWorkspaceScope) { }
+    private static boolean hasWorkspaceScope(PolicyEvaluationRequest request) {
+        Object workspace = request.attributes().get("workspaceId");
+        Object revision = request.attributes().get("membershipRevision");
+        Object operation = request.attributes().get("operationScope");
+        Object epoch = request.attributes().get("identityEpoch");
+        return workspace instanceof String value && !value.isBlank()
+                && revision instanceof String revisionValue && !revisionValue.isBlank()
+                && operation instanceof String operationValue && !operationValue.isBlank()
+                && epoch instanceof String epochValue && epochValue.matches("0|[1-9][0-9]*");
+    }
+
+    private record PolicyBinding(PolicyEngine engine, String policyVersion, boolean workspaceAuthorizationAvailable) { }
 }

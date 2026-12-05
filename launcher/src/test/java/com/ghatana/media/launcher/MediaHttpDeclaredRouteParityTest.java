@@ -1,5 +1,12 @@
 package com.ghatana.media.launcher;
 
+import com.ghatana.audio.video.common.platform.AuthGatewayClient;
+import com.ghatana.audio.video.common.platform.IdentityContinuationGateway;
+import com.ghatana.media.launcher.oidc.OidcAccessTokenVerifier;
+import com.ghatana.media.launcher.oidc.OidcConfig;
+import com.ghatana.media.launcher.oidc.OidcJwksCache;
+import com.ghatana.media.launcher.oidc.OidcTestSupport;
+import com.ghatana.media.launcher.oidc.OidcTestSupport.FakeIdp;
 import com.ghatana.media.runtime.MediaConsentAdministration;
 import com.ghatana.media.runtime.MediaCaptionContracts.MediaCaptionStore;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.AuthorizationDecision;
@@ -23,9 +30,13 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
+import com.ghatana.media.runtime.ManagedProjectTimelineStore;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jwt.JWTClaimsSet;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
@@ -44,6 +55,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -166,76 +178,40 @@ class MediaHttpDeclaredRouteParityTest {
     }
 
     @Test
-    void nativeLifecycleSuccessRoutesUseVerifiedHostIdentityAndExactPolicyTargets() throws Exception {
+    void nativeLifecycleOperationsStayUnavailableUntilTrustedWorkspaceContextIsBound() throws Exception {
         NativeLifecycleFixture fixture = nativeLifecycleFixture(AuthorizationStatus.ALLOW);
         try {
             HttpHandler handler = new MediaSecurityFilter(
                     new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
             String token = signedJwt(nativeLifecyclePermissions());
-            int readyCallsBeforeRequests = fixture.store().readyCalls();
-            Map<String, String> forgedIdentityHeaders = Map.of(
-                    "X-Tenant-Id", TENANT,
-                    "X-Principal-Id", "forged-principal");
-
             ExchangeResult feed = request(handler, "GET", "/api/v1/lifecycle-events?limit=7",
-                    false, token, "", forgedIdentityHeaders);
+                    false, token, "", Map.of());
             ExchangeResult checkpoint = request(handler, "GET", "/api/v1/lifecycle-events/checkpoint",
-                    false, token, "", forgedIdentityHeaders);
+                    false, token, "", Map.of());
             ExchangeResult ack = request(handler, "PUT", "/api/v1/lifecycle-events/checkpoint",
                     false, token, "{\"expectedVersion\":0,\"deliveryReceipt\":\"page-receipt\"}",
-                    Map.of("Content-Type", "application/json", "X-Tenant-Id", TENANT,
-                            "X-Principal-Id", "forged-principal"));
+                    Map.of("Content-Type", "application/json"));
             ExchangeResult terminal = request(handler, "GET",
                     "/api/v1/jobs/by-lifecycle-ref/" + NativeLifecycleFixture.AGGREGATE_ALIAS,
-                    false, token, "", forgedIdentityHeaders);
+                    false, token, "", Map.of());
 
-            assertThat(feed.status()).isEqualTo(200);
-            assertThat(feed.body())
-                    .contains("\"authorityRef\":\"decision-feed_read\"")
-                    .contains("\"recordVersion\":1")
-                    .contains("\"eventType\":\"media.stream.opened\"")
-                    .contains("\"aggregateType\":\"stream\"")
-                    .contains("\"aggregateRef\":\"" + NativeLifecycleFixture.AGGREGATE_ALIAS + "\"")
-                    .contains("\"streamSessionId\":\"" + NativeLifecycleFixture.AGGREGATE_ALIAS + "\"")
-                    .contains("\"streamKind\":\"VIDEO\"")
-                    .contains("\"streamState\":\"OPEN\"");
-            assertThat(checkpoint.status()).isEqualTo(200);
-            assertThat(checkpoint.body()).contains("\"authorityRef\":\"decision-checkpoint_read\"");
-            assertThat(ack.status()).isEqualTo(200);
-            assertThat(ack.body()).contains("\"authorityRef\":\"decision-checkpoint_ack\"");
-            assertThat(terminal.status()).isEqualTo(200);
-            assertThat(terminal.body())
-                    .contains("\"authorityRef\":\"decision-terminal_job_readback\"")
-                    .contains("\"aggregateRef\":\"" + NativeLifecycleFixture.AGGREGATE_ALIAS + "\"")
-                    .contains("\"jobState\":\"COMPLETED\"")
-                    .contains("\"aggregateVersion\":7")
-                    .contains("\"terminal\":true")
-                    .doesNotContain(NativeLifecycleFixture.CANONICAL_JOB_ID);
-
-            assertThat(fixture.policy().observations()).containsExactly(
-                    new AuthorizationObservation(Operation.FEED_READ, TENANT, PRINCIPAL, "media.lifecycle.v1"),
-                    new AuthorizationObservation(Operation.CHECKPOINT_READ, TENANT, PRINCIPAL, "media.lifecycle.v1"),
-                    new AuthorizationObservation(Operation.CHECKPOINT_ACK, TENANT, PRINCIPAL, "media.lifecycle.v1"),
-                    new AuthorizationObservation(Operation.TERMINAL_JOB_READBACK, TENANT, PRINCIPAL,
-                            NativeLifecycleFixture.AGGREGATE_ALIAS));
-            assertThat(fixture.store().scopes()).allSatisfy(scope -> {
-                assertThat(scope.tenantId()).isEqualTo(TENANT);
-                assertThat(scope.principalId()).isEqualTo(PRINCIPAL);
-            });
-            assertThat(fixture.store().pulledLimit()).isEqualTo(7);
-            assertThat(fixture.store().acknowledged()).isEqualTo(
-                    new CheckpointAck(0, "page-receipt"));
-            assertThat(fixture.store().readyCalls()).isEqualTo(readyCallsBeforeRequests + 7);
-            assertThat(fixture.store().resolvedAlias()).isEqualTo(NativeLifecycleFixture.AGGREGATE_ALIAS);
-            assertThat(fixture.store().readbackJobId()).isEqualTo(NativeLifecycleFixture.CANONICAL_JOB_ID);
-            assertThat(fixture.trace().indexOf("policy.FEED_READ:media.lifecycle.v1:ALLOW"))
-                    .isLessThan(fixture.trace().indexOf("store.pull"));
-            assertThat(fixture.trace()).containsSubsequence(
-                    "policy.FEED_READ:media.lifecycle.v1:ALLOW", "store.pull",
-                    "policy.CHECKPOINT_READ:media.lifecycle.v1:ALLOW", "store.readCheckpoint",
-                    "policy.CHECKPOINT_ACK:media.lifecycle.v1:ALLOW", "store.acknowledge",
-                    "policy.TERMINAL_JOB_READBACK:" + NativeLifecycleFixture.AGGREGATE_ALIAS + ":ALLOW",
-                    "store.ready", "store.resolve", "store.readTerminalJob");
+            assertThat(List.of(feed, checkpoint, ack, terminal))
+                    .allSatisfy(result -> {
+                        assertThat(result.status()).isEqualTo(503);
+                        assertThat(result.body()).contains("UNAVAILABLE");
+                    });
+            @SuppressWarnings("unchecked")
+            Map<String, Object> components = (Map<String, Object>) fixture.runtime()
+                    .readinessSnapshot().get("components");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> nativeLifecycle = (Map<String, Object>) components.get("nativeLifecycle");
+            assertThat(nativeLifecycle).containsEntry("workspaceAuthorizationReady", false);
+            assertThat(fixture.policy().observations()).isEmpty();
+            assertThat(fixture.store().operations()).isEmpty();
+            assertThat(fixture.store().readTerminalJobCalls()).isZero();
+            assertThat(fixture.store().acknowledgeCalls()).isZero();
+            assertThat(fixture.store().pullCalls()).isZero();
+            assertThat(fixture.store().readCheckpointCalls()).isZero();
         } finally {
             fixture.runtime().close();
         }
@@ -272,14 +248,14 @@ class MediaHttpDeclaredRouteParityTest {
             String path = "/api/v1/lifecycle-events?limit=100&cursor=";
             String encodedCursor = "%41".repeat(16_384);
             ExchangeResult accepted = request(handler, "GET", path + encodedCursor, false, token, "", Map.of());
-            assertThat(accepted.status()).as(accepted.body()).isEqualTo(200);
-            assertThat(fixture.store().pulledCursor).isEqualTo("A".repeat(16_384));
+            assertThat(accepted.status()).as(accepted.body()).isEqualTo(503);
+            assertThat(accepted.body()).contains("UNAVAILABLE");
 
             ExchangeResult rejected = request(handler, "GET", path + encodedCursor + "%41", false, token, "", Map.of());
             assertThat(rejected.status()).as(rejected.body()).isEqualTo(400);
             assertThat(rejected.body()).contains("INVALID_REQUEST");
-            assertThat(fixture.store().pullCalls()).isEqualTo(1);
-            assertThat(fixture.policy().observations()).hasSize(1);
+            assertThat(fixture.store().pullCalls()).isZero();
+            assertThat(fixture.policy().observations()).isEmpty();
         } finally {
             fixture.runtime().close();
         }
@@ -309,21 +285,30 @@ class MediaHttpDeclaredRouteParityTest {
 
     @Test
     void nativeLifecycleDenyAndUnavailablePolicyNeverReadOrAdvanceFeedState() throws Exception {
+        RSAKey oidcKey = OidcTestSupport.rsa("media-native-lifecycle-route");
+        OidcAccessTokenVerifier oidcVerifier = nativeLifecycleOidcVerifier(oidcKey);
+        String token = signedOidcJwt(nativeLifecyclePermissions(), oidcKey);
         for (AuthorizationStatus status : List.of(AuthorizationStatus.DENY, AuthorizationStatus.UNAVAILABLE)) {
             NativeLifecycleFixture fixture = nativeLifecycleFixture(status);
+            MediaDevProjectTimelineRuntime projectRuntime = nativeLifecycleWorkspaceRuntime();
             try {
                 HttpHandler handler = new MediaSecurityFilter(
-                        new MediaHttpHandler(fixture.runtime()), "production", jwtEnvironment(), CLOCK);
-                String token = signedJwt(nativeLifecyclePermissions());
+                        new MediaHttpHandler(fixture.runtime(), null, null, projectRuntime,
+                                (MediaDevProjectRenderRuntime) null)
+                                .withCanonicalProjectListAuthorities(
+                                        new MediaSharedWorkspaceMembership(new LifecycleAllowedGateway(CLOCK), CLOCK),
+                                        new MediaSharedProjectListPolicy(null, CLOCK), CLOCK),
+                        "production", jwtEnvironment(), CLOCK, oidcVerifier);
                 Map<String, String> forgedIdentityHeaders = Map.of(
                         "X-Tenant-Id", TENANT,
                         "X-Principal-Id", "forged-principal");
                 int expectedStatus = status == AuthorizationStatus.DENY ? 403 : 503;
 
                 int readyCallsBeforeTerminal = fixture.store().readyCalls();
-                assertThat(request(handler, "GET",
+                ExchangeResult terminal = request(handler, "GET",
                         "/api/v1/jobs/by-lifecycle-ref/" + NativeLifecycleFixture.AGGREGATE_ALIAS,
-                        false, token, "", forgedIdentityHeaders).status()).isEqualTo(expectedStatus);
+                        false, token, "", forgedIdentityHeaders);
+                assertThat(terminal.status()).as("terminal response: %s", terminal.body()).isEqualTo(expectedStatus);
                 assertThat(fixture.store().readyCalls()).isEqualTo(readyCallsBeforeTerminal);
                 assertThat(fixture.store().operations()).isEmpty();
                 assertThat(fixture.store().resolvedAlias()).isNull();
@@ -340,11 +325,12 @@ class MediaHttpDeclaredRouteParityTest {
                         .status()).isEqualTo(expectedStatus);
 
                 assertThat(fixture.policy().observations()).containsExactly(
-                        new AuthorizationObservation(Operation.TERMINAL_JOB_READBACK, TENANT, PRINCIPAL,
+                        new AuthorizationObservation(Operation.TERMINAL_JOB_READBACK, TENANT, oidcPrincipalId(),
                                 NativeLifecycleFixture.AGGREGATE_ALIAS),
-                        new AuthorizationObservation(Operation.FEED_READ, TENANT, PRINCIPAL, "media.lifecycle.v1"),
-                        new AuthorizationObservation(Operation.CHECKPOINT_READ, TENANT, PRINCIPAL, "media.lifecycle.v1"),
-                        new AuthorizationObservation(Operation.CHECKPOINT_ACK, TENANT, PRINCIPAL, "media.lifecycle.v1"));
+                        new AuthorizationObservation(Operation.FEED_READ, TENANT, oidcPrincipalId(), "media.lifecycle.v1"),
+                        new AuthorizationObservation(Operation.CHECKPOINT_READ, TENANT, oidcPrincipalId(), "media.lifecycle.v1"),
+                        new AuthorizationObservation(Operation.CHECKPOINT_ACK, TENANT, oidcPrincipalId(), "media.lifecycle.v1"));
+                assertThat(fixture.store().readyCalls()).isEqualTo(readyCallsBeforeTerminal);
                 assertThat(fixture.store().operations()).isEmpty();
                 assertThat(fixture.store().readTerminalJobCalls()).isZero();
                 assertThat(fixture.store().acknowledgeCalls()).isZero();
@@ -353,6 +339,7 @@ class MediaHttpDeclaredRouteParityTest {
                 assertThat(fixture.store().resolvedAlias()).isNull();
                 assertThat(fixture.store().scopes()).isEmpty();
             } finally {
+                projectRuntime.close();
                 fixture.runtime().close();
             }
         }
@@ -951,8 +938,30 @@ class MediaHttpDeclaredRouteParityTest {
 
             ExchangeResult readiness = request(handler, "GET", "/health/ready", false);
             assertThat(readiness.status()).isEqualTo(503);
-            assertThat(readiness.body()).contains("NOT_READY");
+            assertThat(readiness.body()).contains("NOT_READY", "\"readinessScope\":\"FULL_PRODUCT\"");
             assertThat(readinessChecks.get()).isGreaterThan(0);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void isolatedDevelopmentReadinessProbeNamesCoreExecutionScope() throws Exception {
+        var root = Files.createTempDirectory("media-http-isolated-readiness-scope-");
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "dev", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root,
+                        0, 1, 1, false, true),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new ReadinessCountingProvider(new AtomicInteger(), false)),
+                List.of());
+        try {
+            ExchangeResult readiness = request(new MediaHttpHandler(runtime), "GET", "/health/ready", false);
+
+            assertThat(readiness.status()).isEqualTo(503);
+            assertThat(readiness.body()).contains("\"readinessScope\":\"CORE_EXECUTION\"");
         } finally {
             runtime.close();
         }
@@ -1277,7 +1286,7 @@ class MediaHttpDeclaredRouteParityTest {
         List<String> trace = new ArrayList<>();
         var store = new RecordingNativeLifecycleStore(trace);
         var policy = new RecordingNativeLifecyclePolicy(policyStatus, trace);
-        var nativeFeed = new MediaNativeLifecycleFeedService(store, policy);
+        var nativeFeed = new MediaNativeLifecycleFeedService(store, policy, CLOCK);
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
@@ -1288,6 +1297,57 @@ class MediaHttpDeclaredRouteParityTest {
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()),
                 nativeFeed);
         return new NativeLifecycleFixture(runtime, store, policy, trace);
+    }
+
+    private static MediaDevProjectTimelineRuntime nativeLifecycleWorkspaceRuntime() {
+        Actor expectedActor = new Actor(TENANT, oidcPrincipalId());
+        ManagedProjectTimelineStore store = (ManagedProjectTimelineStore) Proxy.newProxyInstance(
+                ManagedProjectTimelineStore.class.getClassLoader(),
+                new Class<?>[] {ManagedProjectTimelineStore.class,
+                        com.ghatana.media.runtime.internal.MediaWorkspaceSelectionStore.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("selectedWorkspace")) {
+                        assertThat(arguments[0]).isEqualTo(expectedActor);
+                        return Optional.of("workspace-route-lifecycle-test");
+                    }
+                    if (method.getName().equals("close")) return null;
+                    if (method.getName().equals("toString")) return "NativeLifecycleWorkspaceStore";
+                    if (method.getName().equals("hashCode")) return System.identityHashCode(proxy);
+                    if (method.getName().equals("equals")) return proxy == arguments[0];
+                    throw new AssertionError("unexpected workspace store call: " + method.getName());
+                });
+        return new MediaDevProjectTimelineRuntime(store);
+    }
+
+    private static final class LifecycleAllowedGateway implements IdentityContinuationGateway {
+        private final Clock clock;
+
+        private LifecycleAllowedGateway(Clock clock) { this.clock = clock; }
+
+        @Override public boolean isEnabled() { return true; }
+
+        @Override public Optional<AuthGatewayClient.WorkspaceMembershipResolutionOutcome> resolveMembership(
+                AuthGatewayClient.WorkspaceMembershipResolveRequest request, String bearerToken, String tenantId) {
+            Instant now = clock.instant();
+            return Optional.of(new AuthGatewayClient.WorkspaceMembershipResolutionOutcome(
+                    AuthGatewayClient.MembershipDecision.ALLOWED, "membership-route-r1",
+                    request.requestedScopes(), now, now.plusSeconds(120)));
+        }
+
+        @Override public Optional<AuthGatewayClient.ContinuationChallenge> createContinuation(
+                AuthGatewayClient.ContinuationCreateRequest request) {
+            return Optional.empty();
+        }
+
+        @Override public Optional<AuthGatewayClient.ContinuationOutcome> completeContinuation(
+                String continuationId, String requestId, String nonce, String bearerToken, String tenantId) {
+            return Optional.empty();
+        }
+
+        @Override public Optional<AuthGatewayClient.ContinuationOutcome> readContinuation(
+                String continuationId, String bearerToken, String tenantId) {
+            return Optional.empty();
+        }
     }
 
     private static MediaNativeLifecycleFeedRecord streamOpenedFeedRecord() {
@@ -1394,6 +1454,7 @@ class MediaHttpDeclaredRouteParityTest {
         String payloadJson = "{\"sub\":\"" + PRINCIPAL + "\",\"tenant_id\":\"" + TENANT
                 + "\",\"iss\":\"https://issuer.example\",\"aud\":\"ghatana-runtime\",\"exp\":"
                 + CLOCK.instant().plusSeconds(300).getEpochSecond()
+                + ",\"iat\":" + CLOCK.instant().getEpochSecond()
                 + ",\"permissions\":[" + permissionJson + "]}";
         String payload = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(payloadJson.getBytes(StandardCharsets.UTF_8));
@@ -1403,6 +1464,27 @@ class MediaHttpDeclaredRouteParityTest {
         String signature = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(mac.doFinal(signingInput.getBytes(StandardCharsets.US_ASCII)));
         return signingInput + "." + signature;
+    }
+
+    private static OidcAccessTokenVerifier nativeLifecycleOidcVerifier(RSAKey key) {
+        OidcConfig config = OidcConfig.of(
+                OidcTestSupport.ISSUER, OidcTestSupport.AUDIENCE, null);
+        return new OidcAccessTokenVerifier(config,
+                new OidcJwksCache(config, new FakeIdp(OidcTestSupport.jwks(key.toPublicJWK())), CLOCK), CLOCK);
+    }
+
+    private static String signedOidcJwt(Set<String> permissions, RSAKey key) {
+        JWTClaimsSet claims = OidcTestSupport.claims(CLOCK.instant())
+                .subject(PRINCIPAL)
+                .claim("tenant_id", TENANT)
+                .claim("realm_access", Map.of("roles", permissions.stream().sorted().toList()))
+                .build();
+        return OidcTestSupport.signRs256(key, claims);
+    }
+
+    private static String oidcPrincipalId() {
+        return com.ghatana.media.runtime.MediaVerifiedIdentityContracts.oidcPrincipalId(
+                OidcTestSupport.ISSUER, PRINCIPAL);
     }
 
     private record ExchangeResult(Integer status, String body, Headers responseHeaders) { }
@@ -1520,6 +1602,7 @@ class MediaHttpDeclaredRouteParityTest {
         }
 
         @Override public boolean ready() { return true; }
+        @Override public boolean workspaceAuthorizationReady() { return status != AuthorizationStatus.ALLOW; }
 
         List<AuthorizationObservation> observations() { return List.copyOf(observations); }
     }

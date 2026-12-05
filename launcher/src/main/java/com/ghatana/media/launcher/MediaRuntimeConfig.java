@@ -32,7 +32,8 @@ public record MediaRuntimeConfig(
         int maximumConcurrentJobsPerTenant,
         int devRenderMaxConcurrent,
         int devRenderMaxConcurrentPerTenant,
-        boolean eventPlaneEnabled) {
+        boolean eventPlaneEnabled,
+        boolean isolatedDevelopmentExecution) {
 
     /** Default global bound on concurrently executing DEV_ONLY render and creative-output operations. */
     public static final int DEFAULT_DEV_RENDER_MAX_CONCURRENT = 4;
@@ -86,6 +87,10 @@ public record MediaRuntimeConfig(
         if (productionLike && !runtimeEnabled) {
             throw new IllegalArgumentException("Production-like Media Runtime cannot be disabled");
         }
+        if (isolatedDevelopmentExecution && (!"dev".equals(profile) || productionLike)) {
+            throw new IllegalArgumentException(
+                    "MEDIA_ISOLATED_DEVELOPMENT_EXECUTION is allowed only with the dev profile");
+        }
         if (productionLike && (localStoresEnabled || localProviderEnabled)) {
             throw new IllegalArgumentException("Production-like Media Runtime cannot use local stores or provider");
         }
@@ -93,6 +98,21 @@ public record MediaRuntimeConfig(
             throw new IllegalArgumentException(
                     "MEDIA_ARTIFACT_STORE_ID and MEDIA_JOB_STORE_ID are required for production-like profiles");
         }
+    }
+
+    /** Compatibility constructor for callers that predate explicit isolated development execution. */
+    public MediaRuntimeConfig(
+            boolean runtimeEnabled, String profile, int httpPort, int maximumBodyBytes,
+            int maximumChunkBytes, long maximumArtifactBytes, Duration jobTimeout,
+            int maximumConcurrentJobs, String artifactStoreId, String jobStoreId,
+            boolean localStoresEnabled, boolean localProviderEnabled, Path localStorageRoot,
+            int maximumConcurrentJobsPerTenant, int devRenderMaxConcurrent,
+            int devRenderMaxConcurrentPerTenant, boolean eventPlaneEnabled) {
+        this(runtimeEnabled, profile, httpPort, maximumBodyBytes, maximumChunkBytes,
+                maximumArtifactBytes, jobTimeout, maximumConcurrentJobs, artifactStoreId,
+                jobStoreId, localStoresEnabled, localProviderEnabled, localStorageRoot,
+                maximumConcurrentJobsPerTenant, devRenderMaxConcurrent,
+                devRenderMaxConcurrentPerTenant, eventPlaneEnabled, false);
     }
 
     /** Compatibility constructor for callers that predate optional Event Plane configuration. */
@@ -156,7 +176,8 @@ public record MediaRuntimeConfig(
                 integer(environment, "MEDIA_DEV_RENDER_MAX_CONCURRENT", DEFAULT_DEV_RENDER_MAX_CONCURRENT),
                 integer(environment, "MEDIA_DEV_RENDER_MAX_CONCURRENT_PER_TENANT",
                         DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT),
-                eventPlaneEnabled(environment));
+                eventPlaneEnabled(environment),
+                bool(environment, "MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", false));
     }
 
     static boolean eventPlaneEnabled(Map<String, String> environment) {
@@ -182,6 +203,15 @@ public record MediaRuntimeConfig(
 
     public boolean productionLike() {
         return MediaDeploymentProfiles.productionLike(profile);
+    }
+
+    /**
+     * True only for the explicitly selected isolated development profile. This profile may serve
+     * core execution while a protected consumer capability is unavailable; it never weakens the
+     * requirements applied to production-like or other profiles.
+     */
+    public boolean isolatedDevelopmentExecution() {
+        return isolatedDevelopmentExecution && "dev".equals(profile) && !productionLike();
     }
 
     private static boolean productionLike(String profile) {

@@ -11,6 +11,14 @@ eligible providers, and configured integrations. A local run must not be
 reported as production durability, media quality, privacy-erasure, or
 availability certification.
 
+Persistent hosts always require atomic native lifecycle intents for core
+execution. Full-product readiness additionally requires the native feed store,
+healthy policy engine, and workspace authorization dependency. An isolated
+development run may opt into core execution with
+`MEDIA_ISOLATED_DEVELOPMENT_EXECUTION=true` while those protected feed
+dependencies are unavailable; the health response continues to report
+`fullProductReady=false`. Use this flag only with isolated development stores.
+
 The executable entrypoint is
 com.ghatana.media.launcher.MediaLauncher in launcher.
 Configuration is parsed by MediaRuntimeConfig and provider/store
@@ -28,6 +36,7 @@ provider state, provider clients, and gRPC transport policy — shares it.
 | Area | Configuration | Default or rule |
 | --- | --- | --- |
 | Enablement | MEDIA_RUNTIME_ENABLED | false; must be true to bind HTTP |
+| Isolated development readiness | MEDIA_ISOLATED_DEVELOPMENT_EXECUTION | false; true is accepted only with `MEDIA_RUNTIME_ENVIRONMENT=dev`; requires atomic lifecycle writers and reports full product readiness separately |
 | HTTP/body | MEDIA_HTTP_PORT, MEDIA_MAX_BODY_BYTES, MEDIA_MAX_CHUNK_BYTES | Port 8093; body 8 MiB max 32 MiB; chunk 4 MiB and no larger than body |
 | Transcription cache | `modules/infrastructure/cache` | Serialized cache entry limit 1 MiB UTF-8; service bounds outgoing serialization and rejects oversized incoming values before decode, but the cache adapter may materialize an inbound string before this check |
 | Artifact/job bounds | MEDIA_MAX_ARTIFACT_BYTES, MEDIA_JOB_TIMEOUT_MS, MEDIA_MAX_CONCURRENT_JOBS | Artifact 2 GiB maximum (deployment may configure lower); job timeout 900000 ms max 24h; concurrency 64 max 10000 |
@@ -38,7 +47,8 @@ provider state, provider clients, and gRPC transport policy — shares it.
 | Durable object store | MEDIA_S3_BUCKET, MEDIA_S3_PREFIX, MEDIA_S3_REGION, MEDIA_S3_ENDPOINT, MEDIA_S3_PATH_STYLE, MEDIA_S3_REQUEST_CHECKSUM_CALCULATION, MEDIA_S3_ACCESS_KEY_REFERENCE, MEDIA_S3_SECRET_KEY_REFERENCE | Prefix default media-runtime, region default us-east-1; use encrypted object storage and typed references |
 | Consent/admin | MEDIA_CONSENT_ADMINISTRATION_ID, MEDIA_PRIVACY_MAINTENANCE_ID, MEDIA_PRIVACY_MAINTENANCE_INTERVAL_SECONDS, MEDIA_PRIVACY_PURGE_BATCH_SIZE | Consent authority and privacy maintenance must be selected for durable operation; maintenance interval default is one day |
 | Retention | MEDIA_JOB_RETENTION_DAYS, MEDIA_STREAM_RETENTION_DAYS | Configure according to approved retention policy; maintenance must remove physical data, not only metadata |
-| Event Plane bridge | MEDIA_EVENT_PLANE_ENABLED, _URL, _STREAM_ID, _TOKEN_REFERENCE, _READ_TOKEN_REFERENCE, _TIMEOUT_MS | Optional outbound DEV_ONLY bridge; defaults off and never gates core readiness. If enabled, set separate append/read secret references and an explicit enable flag when legacy bridge settings are present. Missing configuration is NOT_CONFIGURED; observed transport failure is DEGRADED. Persistent hosts require Media's native PostgreSQL feed and policy. If explicitly enabled in a production-like profile, the bridge is NOT_ADMITTED and not production-eligible. |
+| Native lifecycle feed | PostgreSQL native store and policy providers | Persistent hosts require atomic native lifecycle writes for core execution; full-product readiness also requires the feed store, policy engine, and workspace authorization. Protected operations remain unavailable without request-scoped workspace authority. |
+| Event Plane bridge | MEDIA_EVENT_PLANE_ENABLED, _URL, _STREAM_ID, _TOKEN_REFERENCE, _READ_TOKEN_REFERENCE, _TIMEOUT_MS | Optional outbound DEV_ONLY bridge; defaults off and never gates core readiness. If enabled, set separate append/read secret references and an explicit enable flag when legacy bridge settings are present. Missing configuration is NOT_CONFIGURED; observed transport failure is DEGRADED. If explicitly enabled in a production-like profile, the bridge is NOT_ADMITTED and not production-eligible. |
 | Redaction | MEDIA_SEMANTIC_REDACTION_PROVIDER_ID | Required when a request demands semantic de-identification |
 | Auth | MEDIA_API_KEY, bootstrap API-key settings, MEDIA_JWT_HMAC_SECRET_REFERENCE, MEDIA_JWT_ISSUER, MEDIA_JWT_AUDIENCE | Business routes require tenant/principal identity and permission; use typed secret references |
 | DEV_ONLY project timeline | MEDIA_DEV_IDENTITY_ENABLED, MEDIA_PROJECT_TIMELINE_DEV_ENABLED, MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL, MEDIA_PROJECT_TIMELINE_SCHEMA, MEDIA_PROJECT_TIMELINE_POSTGRES_USER, MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE | Both flags must be true, profile exactly `dev`, loopback PostgreSQL only, isolated `media_dev_*` schema; applies only the local project migration |

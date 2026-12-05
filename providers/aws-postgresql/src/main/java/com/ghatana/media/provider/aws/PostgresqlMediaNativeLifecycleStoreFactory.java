@@ -8,6 +8,7 @@ import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.FeedPage;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.FeedRecord;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Failure;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.JobReadback;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Scope;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Store;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.StoreFactory;
@@ -44,6 +45,27 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
             "media.upload.started", "media.artifact.completed", "media.job.accepted",
             "media.job.cancelled", "media.job.cancel_requested", "media.stream.opened",
             "media.stream.closed", "media.job.completed", "media.job.failed");
+    private static final String P1_TYPE_SQL = "'media.upload.started','media.artifact.completed','media.job.accepted',"
+            + "'media.job.cancelled','media.job.cancel_requested','media.stream.opened','media.stream.closed',"
+            + "'media.job.completed','media.job.failed'";
+    private static final String OWNER_JOIN_SQL = " LEFT JOIN media_processing_jobs workspace_job "
+            + "ON o.aggregate_type IN ('processing-job','job') AND workspace_job.tenant_id=o.tenant_id "
+            + "AND workspace_job.job_id=o.aggregate_id LEFT JOIN media_upload_sessions workspace_upload "
+            + "ON o.aggregate_type='upload' AND workspace_upload.tenant_id=o.tenant_id "
+            + "AND workspace_upload.upload_id=o.aggregate_id LEFT JOIN media_artifacts workspace_artifact "
+            + "ON o.aggregate_type='artifact' AND workspace_artifact.tenant_id=o.tenant_id "
+            + "AND workspace_artifact.artifact_id=o.aggregate_id LEFT JOIN media_stream_sessions workspace_stream "
+            + "ON o.aggregate_type IN ('stream-session','stream') AND workspace_stream.tenant_id=o.tenant_id "
+            + "AND workspace_stream.session_id=o.aggregate_id ";
+    private static final String OWNER_SELECT_SQL = ",CASE WHEN o.aggregate_type IN ('processing-job','job') "
+            + "THEN workspace_job.workspace_id WHEN o.aggregate_type='upload' THEN workspace_upload.workspace_id "
+            + "WHEN o.aggregate_type='artifact' THEN workspace_artifact.workspace_id "
+            + "WHEN o.aggregate_type IN ('stream-session','stream') THEN workspace_stream.workspace_id END AS source_workspace_id,"
+            + "CASE WHEN o.aggregate_type IN ('processing-job','job') THEN workspace_job.job_id IS NOT NULL "
+            + "WHEN o.aggregate_type='upload' THEN workspace_upload.upload_id IS NOT NULL "
+            + "WHEN o.aggregate_type='artifact' THEN workspace_artifact.artifact_id IS NOT NULL "
+            + "WHEN o.aggregate_type IN ('stream-session','stream') THEN workspace_stream.session_id IS NOT NULL "
+            + "ELSE FALSE END AS source_owner_present";
 
     @Override public String factoryId() { return "postgresql-media-native-lifecycle-feed"; }
 
@@ -97,25 +119,25 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
         public FeedPage pull(Scope scope, int limit, String cursor) {
             ensureReady();
             if (limit < 1 || limit > 100) throw invalid("limit must be between 1 and 100");
-            requireScope(scope);
+            requireScope(scope, Operation.FEED_READ);
             try (Connection connection = state.connection()) {
                 CheckpointRow checkpoint = readCheckpoint(connection, scope);
-                FeedHead head = feedHead(connection, scope.tenantId());
+                FeedHead head = feedHead(connection, scope);
                 ensureCheckpointWithinHead(checkpoint, head);
-                ensureNoUnpositionedP1(connection, scope.tenantId());
+                ensureNoUnmappedP1(connection, scope.tenantId());
                 long after = checkpoint.position() == 0
                         ? Math.max(0, head.retainedFromPosition() - 1) : checkpoint.position();
                 long snapshot = head.lastPosition();
                 if (cursor != null && !cursor.isBlank()) {
                     CursorClaims claims = verify(cursor, CursorClaims.class);
-                    validateCursor(claims, scope, limit, head);
+                    validateCursor(claims, scope, Operation.FEED_READ, limit, head);
                     after = claims.after();
                     snapshot = claims.snapshot();
                 } else if (after < head.retainedFromPosition() - 1) {
                     throw reset("checkpoint is below the retained native feed floor");
                 }
                 if (after < head.retainedFromPosition() - 1) throw reset("cursor is below the retained native feed floor");
-                List<RawRecord> raw = readRows(connection, scope.tenantId(), after, snapshot, limit + 1);
+                List<RawRecord> raw = readRows(connection, scope, after, snapshot, limit + 1);
                 // The pinned head defines how many positions must be present, including the lookahead.
                 if (raw.size() != Math.min(limit + 1L, snapshot - after)) {
                     throw unavailable("native feed position gap detected");
@@ -130,7 +152,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                 List<FeedRecord> records = new ArrayList<>(raw.size());
                 List<String> fingerprints = new ArrayList<>(raw.size());
                 for (RawRecord row : raw) {
-                    MediaLifecycleEvent event = validatedEvent(scope.tenantId(), row);
+                    MediaLifecycleEvent event = validatedEvent(connection, scope, row);
                     MediaNativeLifecycleFeedRecord record = MediaNativeLifecycleFeedRecord.fromInternal(event, redactor);
                     records.add(new FeedRecord(row.position(), record));
                     fingerprints.add(sha256(row.payload()));
@@ -139,12 +161,15 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                     return new FeedPage(List.of(), checkpoint.version(), "", "");
                 }
                 String next = more ? sign(new CursorClaims(
-                        "C", scope.tenantId(), scope.principalId(), FAMILY, limit, REVISION,
-                        records.getLast().nativePosition(), snapshot, expiresAt())) : "";
+                        "C", scope.tenantId(), scope.principalId(), scope.workspaceId(), scope.operationScope(),
+                        scope.membershipRevision(), scope.identityEpoch(), FAMILY, limit, REVISION,
+                        records.getLast().nativePosition(), snapshot, expiresAt(scope))) : "";
                 String receipt = sign(new ReceiptClaims(
-                        "R", scope.tenantId(), scope.principalId(), FAMILY,
+                        "R", scope.tenantId(), scope.principalId(), scope.workspaceId(),
+                        Operation.FEED_READ.membershipScope(), Operation.CHECKPOINT_ACK.membershipScope(),
+                        scope.membershipRevision(), scope.identityEpoch(), FAMILY,
                         records.getFirst().nativePosition(), records.getLast().nativePosition(),
-                        checkpoint.version(), REVISION, expiresAt(), String.join(",", fingerprints)));
+                        checkpoint.version(), REVISION, expiresAt(scope), String.join(",", fingerprints)));
                 return new FeedPage(records, checkpoint.version(), next, receipt);
             } catch (FeedException failure) {
                 throw failure;
@@ -157,10 +182,11 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
         @Override
         public Checkpoint readCheckpoint(Scope scope) {
             ensureReady();
-            requireScope(scope);
+            requireScope(scope, Operation.CHECKPOINT_READ);
             try (Connection connection = state.connection()) {
+                ensureNoUnmappedP1(connection, scope.tenantId());
                 CheckpointRow checkpoint = readCheckpoint(connection, scope);
-                FeedHead head = feedHead(connection, scope.tenantId());
+                FeedHead head = feedHead(connection, scope);
                 ensureCheckpointWithinHead(checkpoint, head);
                 if (checkpoint.position() < head.retainedFromPosition() - 1) {
                     if (checkpoint.version() != 0 || checkpoint.position() != 0) {
@@ -168,8 +194,10 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                     }
                 }
                 String cursor = checkpoint.position() == 0 ? "" : sign(new CursorClaims(
-                        "C", scope.tenantId(), scope.principalId(), FAMILY, 50, REVISION,
-                        checkpoint.position(), head.lastPosition(), expiresAt()));
+                        "C", scope.tenantId(), scope.principalId(), scope.workspaceId(),
+                        Operation.FEED_READ.membershipScope(),
+                        scope.membershipRevision(), scope.identityEpoch(), FAMILY, 50, REVISION,
+                        checkpoint.position(), head.lastPosition(), expiresAt(scope)));
                 return new Checkpoint(FAMILY, checkpoint.version(), checkpoint.position(), cursor);
             } catch (FeedException failure) {
                 throw failure;
@@ -181,7 +209,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
         @Override
         public Checkpoint acknowledge(Scope scope, CheckpointAck ack) {
             ensureReady();
-            requireScope(scope);
+            requireScope(scope, Operation.CHECKPOINT_ACK);
             Objects.requireNonNull(ack, "ack");
             ReceiptClaims receipt = verify(ack.deliveryReceipt(), ReceiptClaims.class);
             validateReceipt(receipt, scope);
@@ -190,14 +218,14 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                 connection.setAutoCommit(false);
                 try {
                     CheckpointRow checkpoint = lockCheckpoint(connection, scope);
-                    FeedHead head = feedHead(connection, scope.tenantId());
+                    FeedHead head = feedHead(connection, scope);
                     ensureCheckpointWithinHead(checkpoint, head);
                     if (checkpoint.position() < head.retainedFromPosition() - 1) {
                         if (checkpoint.version() != 0 || checkpoint.position() != 0) {
                             throw reset("checkpoint is below the retained native feed floor");
                         }
                     }
-                    validateReceiptRows(connection, scope.tenantId(), receipt);
+                    validateReceiptRows(connection, scope, receipt);
                     long applied = appliedReceiptVersion(connection, scope, receiptHash, receipt.from(), receipt.to());
                     if (applied > 0) {
                         if (ack.expectedVersion() != receipt.checkpointVersion()) {
@@ -214,7 +242,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                     }
                     // A legacy writer can still append an unpositioned V016 P1 row after pull.
                     // Recheck inside the ACK transaction before moving this principal's cursor.
-                    ensureNoUnpositionedP1(connection, scope.tenantId());
+                    ensureNoUnmappedP1(connection, scope.tenantId());
                     if (ack.expectedVersion() != checkpoint.version()
                             || ack.expectedVersion() != receipt.checkpointVersion()) {
                         throw new FeedException(Failure.CONFLICT, "checkpoint expectedVersion is stale");
@@ -226,27 +254,34 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                     }
                     long version = Math.addExact(checkpoint.version(), 1);
                     try (PreparedStatement update = connection.prepareStatement(
-                            "UPDATE media_lifecycle_native_checkpoints SET checkpoint_version=?,native_position=?,"
-                                    + "last_receipt_hash=?,updated_at=? WHERE tenant_id=? AND principal_id=? AND family_key=?")) {
+                            "UPDATE media_lifecycle_workspace_checkpoints SET checkpoint_version=?,native_position=?,"
+                                    + "membership_revision=?,last_receipt_hash=?,updated_at=? WHERE tenant_id=? "
+                                    + "AND principal_id=? AND workspace_id=? AND family_key=?")) {
                         update.setLong(1, version);
                         update.setLong(2, receipt.to());
-                        update.setString(3, receiptHash);
-                        update.setLong(4, System.currentTimeMillis());
-                        update.setString(5, scope.tenantId());
-                        update.setString(6, scope.principalId());
-                        update.setString(7, FAMILY);
+                        update.setString(3, scope.membershipRevision());
+                        update.setString(4, receiptHash);
+                        update.setLong(5, System.currentTimeMillis());
+                        update.setString(6, scope.tenantId());
+                        update.setString(7, scope.principalId());
+                        update.setString(8, scope.workspaceId());
+                        update.setString(9, FAMILY);
                         if (update.executeUpdate() != 1) throw new SQLException("checkpoint row disappeared");
                     }
                     try (PreparedStatement insert = connection.prepareStatement(
-                            "INSERT INTO media_lifecycle_native_ack_receipts (tenant_id,principal_id,family_key,receipt_hash,"
-                                    + "from_position,to_position,applied_checkpoint_version) VALUES (?,?,?,?,?,?,?)")) {
+                            "INSERT INTO media_lifecycle_workspace_ack_receipts (tenant_id,principal_id,workspace_id,"
+                                    + "family_key,receipt_hash,membership_revision,operation_scope,from_position,to_position,"
+                                    + "applied_checkpoint_version) VALUES (?,?,?,?,?,?,?,?,?,?)")) {
                         insert.setString(1, scope.tenantId());
                         insert.setString(2, scope.principalId());
-                        insert.setString(3, FAMILY);
-                        insert.setString(4, receiptHash);
-                        insert.setLong(5, receipt.from());
-                        insert.setLong(6, receipt.to());
-                        insert.setLong(7, version);
+                        insert.setString(3, scope.workspaceId());
+                        insert.setString(4, FAMILY);
+                        insert.setString(5, receiptHash);
+                        insert.setString(6, scope.membershipRevision());
+                        insert.setString(7, scope.operationScope());
+                        insert.setLong(8, receipt.from());
+                        insert.setLong(9, receipt.to());
+                        insert.setLong(10, version);
                         insert.executeUpdate();
                     }
                     connection.commit();
@@ -266,11 +301,12 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
         @Override
         public String resolveTerminalJobPolicyTarget(Scope scope, String aggregateRef) {
             ensureReady();
-            requireScope(scope);
+            requireScope(scope, Operation.TERMINAL_JOB_READBACK);
             if (aggregateRef == null || !aggregateRef.matches("r1_[0-9a-f]{64}")) throw invalid("aggregateRef is invalid");
             try (Connection connection = state.connection()) {
-                FeedHead head = feedHead(connection, scope.tenantId());
-                ensureAliasIndexComplete(connection, scope.tenantId(), head.lastPosition());
+                FeedHead head = feedHead(connection, scope);
+                ensureNoUnmappedP1(connection, scope.tenantId());
+                ensureWorkspaceAliasIndexComplete(connection, scope, head.lastPosition());
                 String jobId = null;
                 try (PreparedStatement query = connection.prepareStatement(
                         "SELECT aggregate_id FROM media_lifecycle_native_aliases WHERE tenant_id=? "
@@ -285,11 +321,19 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                     }
                 }
                 try (PreparedStatement owner = connection.prepareStatement(
-                        "SELECT 1 FROM media_processing_jobs WHERE tenant_id=? AND job_id=?")) {
+                        "SELECT workspace_id FROM media_processing_jobs WHERE tenant_id=? AND job_id=?")) {
                     owner.setString(1, scope.tenantId()); owner.setString(2, jobId);
                     try (ResultSet row = owner.executeQuery()) {
                         if (!row.next()) throw new FeedException(Failure.NOT_FOUND,
                                 "aggregate alias is not available in this tenant");
+                        String workspaceId = row.getString(1);
+                        if (workspaceId == null || workspaceId.isBlank()) {
+                            throw unavailable("terminal job source workspace is unmapped");
+                        }
+                        if (!scope.workspaceId().equals(workspaceId)) {
+                            throw new FeedException(Failure.NOT_FOUND,
+                                    "aggregate alias is not available in this workspace");
+                        }
                     }
                 }
                 return jobId;
@@ -303,7 +347,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
         @Override
         public JobReadback readTerminalJob(Scope scope, String aggregateRef, String canonicalJobId) {
             ensureReady();
-            requireScope(scope);
+            requireScope(scope, Operation.TERMINAL_JOB_READBACK);
             if (aggregateRef == null || !aggregateRef.matches("r1_[0-9a-f]{64}")
                     || canonicalJobId == null || canonicalJobId.isBlank()) throw invalid("job readback target is invalid");
             try (Connection connection = state.connection()) {
@@ -312,7 +356,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                 String resultJson = null;
                 long version = 0;
                 try (PreparedStatement query = connection.prepareStatement(
-                        "SELECT j.job_type,j.status,j.version,j.result_json FROM media_lifecycle_native_aliases a "
+                        "SELECT j.job_type,j.status,j.version,j.result_json,j.workspace_id FROM media_lifecycle_native_aliases a "
                                 + "JOIN media_processing_jobs j ON j.tenant_id=a.tenant_id AND j.job_id=a.aggregate_id "
                                 + "WHERE a.tenant_id=? AND a.aggregate_type='job' AND a.aggregate_alias=? "
                                 + "AND a.aggregate_id=?")) {
@@ -322,6 +366,14 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                     try (ResultSet row = query.executeQuery()) {
                         if (!row.next()) throw new FeedException(Failure.NOT_FOUND,
                                 "aggregate alias is not available in this tenant");
+                        String ownerWorkspace = row.getString("workspace_id");
+                        if (ownerWorkspace == null || ownerWorkspace.isBlank()) {
+                            throw unavailable("terminal job source workspace is unmapped");
+                        }
+                        if (!scope.workspaceId().equals(ownerWorkspace)) {
+                            throw new FeedException(Failure.NOT_FOUND,
+                                    "aggregate alias is not available in this workspace");
+                        }
                         status = row.getString("status");
                         jobType = row.getString("job_type");
                         version = row.getLong("version");
@@ -455,16 +507,17 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
 
         private Checkpoint checkpoint(Scope scope, long version, long position, long snapshot) {
             String cursor = position == 0 ? "" : sign(new CursorClaims(
-                    "C", scope.tenantId(), scope.principalId(), FAMILY, 50, REVISION,
-                    position, snapshot, expiresAt()));
+                    "C", scope.tenantId(), scope.principalId(), scope.workspaceId(),
+                    Operation.FEED_READ.membershipScope(), scope.membershipRevision(), scope.identityEpoch(),
+                    FAMILY, 50, REVISION, position, snapshot, expiresAt(scope)));
             return new Checkpoint(FAMILY, version, position, cursor);
         }
 
         private CheckpointRow readCheckpoint(Connection connection, Scope scope) throws SQLException {
             try (PreparedStatement query = connection.prepareStatement(
-                    "SELECT checkpoint_version,native_position FROM media_lifecycle_native_checkpoints "
-                            + "WHERE tenant_id=? AND principal_id=? AND family_key=?")) {
-                bindScope(query, scope, 1);
+                    "SELECT checkpoint_version,native_position FROM media_lifecycle_workspace_checkpoints "
+                            + "WHERE tenant_id=? AND principal_id=? AND workspace_id=? AND family_key=?")) {
+                bindWorkspaceScope(query, scope, 1);
                 try (ResultSet row = query.executeQuery()) {
                     if (!row.next()) return new CheckpointRow(0, 0);
                     return new CheckpointRow(row.getLong(1), row.getLong(2));
@@ -474,26 +527,28 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
 
         private CheckpointRow lockCheckpoint(Connection connection, Scope scope) throws SQLException {
             try (PreparedStatement query = connection.prepareStatement(
-                    "SELECT checkpoint_version,native_position FROM media_lifecycle_native_checkpoints "
-                            + "WHERE tenant_id=? AND principal_id=? AND family_key=? FOR UPDATE")) {
-                bindScope(query, scope, 1);
+                    "SELECT checkpoint_version,native_position FROM media_lifecycle_workspace_checkpoints "
+                            + "WHERE tenant_id=? AND principal_id=? AND workspace_id=? AND family_key=? FOR UPDATE")) {
+                bindWorkspaceScope(query, scope, 1);
                 try (ResultSet row = query.executeQuery()) {
                     if (row.next()) return new CheckpointRow(row.getLong(1), row.getLong(2));
                 }
             }
             Savepoint savepoint = connection.setSavepoint();
             try (PreparedStatement insert = connection.prepareStatement(
-                    "INSERT INTO media_lifecycle_native_checkpoints (tenant_id,principal_id,family_key,"
-                            + "checkpoint_version,native_position,last_receipt_hash,updated_at) VALUES (?,?,?,0,0,'',?)")) {
-                bindScope(insert, scope, 1);
-                insert.setLong(4, System.currentTimeMillis());
+                    "INSERT INTO media_lifecycle_workspace_checkpoints (tenant_id,principal_id,workspace_id,family_key,"
+                            + "checkpoint_version,native_position,membership_revision,last_receipt_hash,updated_at) "
+                            + "VALUES (?,?,?,?,0,0,?,'',?)")) {
+                bindWorkspaceScope(insert, scope, 1);
+                insert.setString(5, scope.membershipRevision());
+                insert.setLong(6, System.currentTimeMillis());
                 insert.executeUpdate();
             } catch (SQLException concurrentCreate) {
                 connection.rollback(savepoint);
                 try (PreparedStatement query = connection.prepareStatement(
-                        "SELECT checkpoint_version,native_position FROM media_lifecycle_native_checkpoints "
-                                + "WHERE tenant_id=? AND principal_id=? AND family_key=? FOR UPDATE")) {
-                    bindScope(query, scope, 1);
+                        "SELECT checkpoint_version,native_position FROM media_lifecycle_workspace_checkpoints "
+                                + "WHERE tenant_id=? AND principal_id=? AND workspace_id=? AND family_key=? FOR UPDATE")) {
+                    bindWorkspaceScope(query, scope, 1);
                     try (ResultSet row = query.executeQuery()) {
                         if (!row.next()) throw concurrentCreate;
                         return new CheckpointRow(row.getLong(1), row.getLong(2));
@@ -508,32 +563,42 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
         private long appliedReceiptVersion(Connection connection, Scope scope, String hash, long from, long to)
                 throws SQLException {
             try (PreparedStatement query = connection.prepareStatement(
-                    "SELECT applied_checkpoint_version,from_position,to_position FROM media_lifecycle_native_ack_receipts "
-                            + "WHERE tenant_id=? AND principal_id=? AND family_key=? AND receipt_hash=?")) {
+                    "SELECT applied_checkpoint_version,from_position,to_position,membership_revision,operation_scope "
+                            + "FROM media_lifecycle_workspace_ack_receipts WHERE tenant_id=? AND principal_id=? "
+                            + "AND workspace_id=? AND family_key=? AND receipt_hash=?")) {
                 query.setString(1, scope.tenantId()); query.setString(2, scope.principalId());
-                query.setString(3, FAMILY); query.setString(4, hash);
+                query.setString(3, scope.workspaceId()); query.setString(4, FAMILY); query.setString(5, hash);
                 try (ResultSet row = query.executeQuery()) {
                     if (!row.next()) return 0;
                     if (row.getLong(2) != from || row.getLong(3) != to) throw invalid("receipt identity conflicts with its applied range");
+                    if (!scope.membershipRevision().equals(row.getString(4))
+                            || !scope.operationScope().equals(row.getString(5))) {
+                        throw new FeedException(Failure.CONFLICT, "receipt was applied under a different workspace membership revision");
+                    }
                     return row.getLong(1);
                 }
             }
         }
 
-        private void validateReceiptRows(Connection connection, String tenant, ReceiptClaims receipt) throws SQLException {
+        private void validateReceiptRows(Connection connection, Scope scope, ReceiptClaims receipt) throws SQLException {
             String[] expectedHashes = receipt.hashes().split(",", -1);
             long count = receipt.to() - receipt.from() + 1;
             if (count < 1 || count > 100 || expectedHashes.length != count) throw invalid("receipt range is invalid");
             try (PreparedStatement query = connection.prepareStatement(
-                    "SELECT native_position,payload_json,event_id,event_type FROM media_processing_lifecycle_outbox "
-                            + "WHERE tenant_id=? AND native_position>=? AND native_position<=? ORDER BY native_position")) {
-                query.setString(1, tenant); query.setLong(2, receipt.from()); query.setLong(3, receipt.to());
+                    "SELECT o.workspace_native_position AS native_position,o.workspace_id,o.workspace_family_key,"
+                            + "o.workspace_native_position,o.payload_json,o.event_id,o.event_type,o.aggregate_type,o.aggregate_id"
+                            + OWNER_SELECT_SQL + " FROM media_processing_lifecycle_outbox o" + OWNER_JOIN_SQL
+                            + "WHERE o.tenant_id=? AND o.workspace_id=? AND o.workspace_family_key=? "
+                            + "AND o.workspace_native_position>=? AND o.workspace_native_position<=? "
+                            + "ORDER BY o.workspace_native_position")) {
+                query.setString(1, scope.tenantId()); query.setString(2, scope.workspaceId());
+                query.setString(3, FAMILY); query.setLong(4, receipt.from()); query.setLong(5, receipt.to());
                 try (ResultSet rows = query.executeQuery()) {
                     long position = receipt.from();
                     int index = 0;
                     while (rows.next()) {
                         RawRecord row = rawRecord(rows);
-                        validatedEvent(tenant, row);
+                        validatedEvent(connection, scope, row);
                         if (index >= expectedHashes.length || row.position() != position++
                                 || !expectedHashes[index++].equals(sha256(row.payload()))) {
                             throw invalid("receipt does not match immutable native feed rows");
@@ -544,14 +609,19 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
             }
         }
 
-        private List<RawRecord> readRows(Connection connection, String tenant, long after, long snapshot, int limit)
+        private List<RawRecord> readRows(Connection connection, Scope scope, long after, long snapshot, int limit)
                 throws SQLException {
             List<RawRecord> records = new ArrayList<>();
             try (PreparedStatement query = connection.prepareStatement(
-                    "SELECT native_position,payload_json,event_id,event_type FROM media_processing_lifecycle_outbox "
-                            + "WHERE tenant_id=? AND native_position>? AND native_position<=? "
-                            + "ORDER BY native_position LIMIT ?")) {
-                query.setString(1, tenant); query.setLong(2, after); query.setLong(3, snapshot); query.setInt(4, limit);
+                    "SELECT o.workspace_native_position AS native_position,o.workspace_id,o.workspace_family_key,"
+                            + "o.workspace_native_position,o.payload_json,o.event_id,o.event_type,o.aggregate_type,o.aggregate_id"
+                            + OWNER_SELECT_SQL + " FROM media_processing_lifecycle_outbox o" + OWNER_JOIN_SQL
+                            + "WHERE o.tenant_id=? AND o.workspace_id=? AND o.workspace_family_key=? "
+                            + "AND o.workspace_native_position>? AND o.workspace_native_position<=? "
+                            + "ORDER BY o.workspace_native_position LIMIT ?")) {
+                query.setString(1, scope.tenantId()); query.setString(2, scope.workspaceId());
+                query.setString(3, FAMILY); query.setLong(4, after); query.setLong(5, snapshot);
+                query.setInt(6, limit);
                 try (ResultSet rows = query.executeQuery()) {
                     while (rows.next()) {
                         String type = rows.getString("event_type");
@@ -565,53 +635,65 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
 
         private static RawRecord rawRecord(ResultSet row) throws SQLException {
             return new RawRecord(row.getLong("native_position"), row.getString("payload_json"),
-                    row.getString("event_id"), row.getString("event_type"));
+                    row.getString("event_id"), row.getString("event_type"), row.getString("workspace_id"),
+                    row.getString("workspace_family_key"), row.getLong("workspace_native_position"),
+                    row.getString("aggregate_type"), row.getString("aggregate_id"),
+                    row.getString("source_workspace_id"), row.getBoolean("source_owner_present"));
         }
 
-        private MediaLifecycleEvent validatedEvent(String tenant, RawRecord row) {
+        private MediaLifecycleEvent validatedEvent(Connection connection, Scope scope, RawRecord row)
+                throws SQLException {
             MediaLifecycleEvent event = deserializeEvent(row.payload());
-            if (!tenant.equals(event.tenantId()) || !event.eventId().equals(row.eventId())
+            if (!scope.tenantId().equals(event.tenantId()) || !event.eventId().equals(row.eventId())
                     || !event.eventType().equals(row.eventType()) || !P1_TYPES.contains(row.eventType())) {
                 throw unavailable("native feed event identity does not match its outbox row");
+            }
+            if (!scope.workspaceId().equals(row.workspaceId()) || !FAMILY.equals(row.workspaceFamily())
+                    || row.workspacePosition() != row.position()
+                    || !event.aggregateType().equals(row.aggregateType())
+                    || !event.aggregateId().equals(row.aggregateId()) || !row.sourceOwnerPresent()
+                    || !scope.workspaceId().equals(row.sourceWorkspaceId())) {
+                throw unavailable("native feed workspace attribution does not match its outbox row");
             }
             return event;
         }
 
-        private FeedHead feedHead(Connection connection, String tenant) throws SQLException {
+        private FeedHead feedHead(Connection connection, Scope scope) throws SQLException {
             try (PreparedStatement query = connection.prepareStatement(
-                    "SELECT last_position,retained_from_position FROM media_lifecycle_native_heads "
-                            + "WHERE tenant_id=? AND family_key=?")) {
-                query.setString(1, tenant); query.setString(2, FAMILY);
+                    "SELECT last_position,retained_from_position FROM media_lifecycle_workspace_heads "
+                            + "WHERE tenant_id=? AND workspace_id=? AND family_key=?")) {
+                query.setString(1, scope.tenantId()); query.setString(2, scope.workspaceId());
+                query.setString(3, FAMILY);
                 try (ResultSet row = query.executeQuery()) {
                     return row.next() ? new FeedHead(row.getLong(1), row.getLong(2)) : new FeedHead(0, 1);
                 }
             }
         }
 
-        private void ensureAliasIndexComplete(Connection connection, String tenant, long nativeHead) throws SQLException {
+        private void ensureWorkspaceAliasIndexComplete(
+                Connection connection, Scope scope, long nativeHead) throws SQLException {
             long indexed = 0;
             try (PreparedStatement query = connection.prepareStatement(
-                    "SELECT indexed_through_position FROM media_lifecycle_native_alias_index_state "
-                            + "WHERE tenant_id=? AND family_key=?")) {
-                query.setString(1, tenant);
-                query.setString(2, FAMILY);
+                    "SELECT indexed_through_position FROM media_lifecycle_workspace_alias_index_state "
+                            + "WHERE tenant_id=? AND workspace_id=? AND family_key=?")) {
+                query.setString(1, scope.tenantId());
+                query.setString(2, scope.workspaceId());
+                query.setString(3, FAMILY);
                 try (ResultSet row = query.executeQuery()) {
                     if (row.next()) indexed = row.getLong(1);
                 }
             }
-            if (indexed < nativeHead) throw unavailable("tenant lifecycle alias index is incomplete");
+            if (indexed < nativeHead) throw unavailable("workspace lifecycle alias index is incomplete");
         }
 
-        private void ensureNoUnpositionedP1(Connection connection, String tenant) throws SQLException {
-            String placeholders = String.join(",", java.util.Collections.nCopies(P1_TYPES.size(), "?"));
+        private void ensureNoUnmappedP1(Connection connection, String tenant) throws SQLException {
             try (PreparedStatement query = connection.prepareStatement(
                     "SELECT 1 FROM media_processing_lifecycle_outbox WHERE tenant_id=? AND event_type IN ("
-                            + placeholders + ") AND native_position IS NULL LIMIT 1")) {
+                            + P1_TYPE_SQL + ") AND (workspace_id IS NULL "
+                            + "OR workspace_family_key IS NULL OR workspace_native_position IS NULL) LIMIT 1")) {
                 query.setString(1, tenant);
-                int index = 2;
-                for (String type : P1_TYPES) query.setString(index++, type);
                 try (ResultSet row = query.executeQuery()) {
-                    if (row.next()) throw unavailable("unmapped legacy lifecycle rows have no native position");
+                    if (row.next()) throw unavailable("legacy lifecycle row has no workspace attribution or position");
                 }
             }
         }
@@ -633,20 +715,39 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
             }
         }
 
-        private void validateCursor(CursorClaims claims, Scope scope, int limit, FeedHead head) {
+        private void validateCursor(
+                CursorClaims claims, Scope scope, Operation operation, int limit, FeedHead head) {
             if (!"C".equals(claims.kind()) || !scope.tenantId().equals(claims.tenant())
-                    || !scope.principalId().equals(claims.principal()) || !FAMILY.equals(claims.family())
+                    || !scope.principalId().equals(claims.principal())
+                    || !scope.workspaceId().equals(claims.workspace())
+                    || !operation.membershipScope().equals(claims.operationScope())
+                    || !Objects.equals(scope.identityEpoch(), claims.identityEpoch())
+                    || !FAMILY.equals(claims.family())
                     || claims.limit() != limit || !REVISION.equals(claims.revision())
                     || claims.after() < 0 || claims.snapshot() < claims.after()) throw invalid("cursor binding is invalid");
+            if (!scope.membershipRevision().equals(claims.membershipRevision())) {
+                throw reset("cursor belongs to a stale workspace membership revision");
+            }
             if (claims.expiresAt() <= System.currentTimeMillis()) throw reset("cursor expired");
             if (claims.after() < head.retainedFromPosition() - 1) throw reset("cursor is below the retained native feed floor");
+            if (claims.snapshot() > head.lastPosition()) throw reset("cursor snapshot is no longer available");
         }
 
         private void validateReceipt(ReceiptClaims receipt, Scope scope) {
             if (!"R".equals(receipt.kind()) || !scope.tenantId().equals(receipt.tenant())
-                    || !scope.principalId().equals(receipt.principal()) || !FAMILY.equals(receipt.family())
+                    || !scope.principalId().equals(receipt.principal())
+                    || !scope.workspaceId().equals(receipt.workspace())
+                    || !Operation.FEED_READ.membershipScope().equals(receipt.issuedOperationScope())
+                    || !Operation.CHECKPOINT_ACK.membershipScope().equals(receipt.operationScope())
+                    || !scope.operationScope().equals(receipt.operationScope())
+                    || !Objects.equals(scope.identityEpoch(), receipt.identityEpoch())
+                    || !FAMILY.equals(receipt.family())
                     || !REVISION.equals(receipt.revision())
                     || receipt.from() < 1 || receipt.to() < receipt.from()) throw invalid("delivery receipt binding is invalid");
+            if (!scope.membershipRevision().equals(receipt.membershipRevision())) {
+                throw new FeedException(Failure.CONFLICT,
+                        "delivery receipt belongs to a stale workspace membership revision");
+            }
             if (receipt.expiresAt() <= System.currentTimeMillis()) throw reset("delivery receipt expired");
         }
 
@@ -677,9 +778,25 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
             return mac.doFinal(payload.getBytes(StandardCharsets.US_ASCII));
         }
 
-        private long expiresAt() { return System.currentTimeMillis() + TOKEN_LIFETIME.toMillis(); }
+        private long expiresAt(Scope scope) {
+            return Math.min(System.currentTimeMillis() + TOKEN_LIFETIME.toMillis(),
+                    scope.membershipExpiresAt().toEpochMilli());
+        }
         private void ensureReady() { if (!ready()) throw unavailable("native lifecycle feed keys or PostgreSQL state unavailable"); }
-        private static void requireScope(Scope scope) { Objects.requireNonNull(scope, "scope"); }
+        private static void requireScope(Scope scope, Operation operation) {
+            Objects.requireNonNull(scope, "scope");
+            Objects.requireNonNull(operation, "operation");
+            if (!scope.hasWorkspaceEvidence()) throw unavailable("trusted workspace lifecycle scope is unavailable");
+            if (!operation.membershipScope().equals(scope.operationScope())) {
+                throw new FeedException(Failure.FORBIDDEN, "workspace lifecycle operation scope does not match");
+            }
+            Instant now = Instant.now();
+            if (scope.checkedAt().isAfter(now.plusSeconds(5))
+                    || scope.checkedAt().plusSeconds(30).isBefore(now)
+                    || !scope.membershipExpiresAt().isAfter(now)) {
+                throw unavailable("workspace lifecycle membership evidence is stale or expired");
+            }
+        }
 
         @Override public void close() {
             if (closed.compareAndSet(false, true)) {
@@ -701,9 +818,9 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
         Object value = map.get(key); if (!(value instanceof Number number)) throw new IllegalArgumentException("missing event " + key);
         return number.longValue();
     }
-    private static void bindScope(PreparedStatement statement, Scope scope, int offset) throws SQLException {
+    private static void bindWorkspaceScope(PreparedStatement statement, Scope scope, int offset) throws SQLException {
         statement.setString(offset, scope.tenantId()); statement.setString(offset + 1, scope.principalId());
-        statement.setString(offset + 2, FAMILY);
+        statement.setString(offset + 2, scope.workspaceId()); statement.setString(offset + 3, FAMILY);
     }
     private static String sha256(String value) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
@@ -718,11 +835,15 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
     }
 
     private record FeedHead(long lastPosition, long retainedFromPosition) { }
-    private record RawRecord(long position, String payload, String eventId, String eventType) { }
+    private record RawRecord(long position, String payload, String eventId, String eventType, String workspaceId,
+                             String workspaceFamily, long workspacePosition, String aggregateType, String aggregateId,
+                             String sourceWorkspaceId, boolean sourceOwnerPresent) { }
     private record CheckpointRow(long version, long position) { }
-    private record CursorClaims(String kind, String tenant, String principal, String family, int limit,
-                                String revision, long after, long snapshot, long expiresAt) { }
-    private record ReceiptClaims(String kind, String tenant, String principal, String family,
-                                 long from, long to, long checkpointVersion, String revision,
-                                 long expiresAt, String hashes) { }
+    private record CursorClaims(String kind, String tenant, String principal, String workspace,
+                                String operationScope, String membershipRevision, Long identityEpoch,
+                                String family, int limit, String revision, long after, long snapshot, long expiresAt) { }
+    private record ReceiptClaims(String kind, String tenant, String principal, String workspace,
+                                 String issuedOperationScope, String operationScope, String membershipRevision,
+                                 Long identityEpoch, String family, long from, long to, long checkpointVersion,
+                                 String revision, long expiresAt, String hashes) { }
 }

@@ -199,7 +199,25 @@ class MediaRuntimeCanonicalStreamFramePortTest {
     void canonicalSessionBindsExactSourceAndSequenceAcrossFramesReconnectAndTransition() throws Exception {
         var root = Files.createTempDirectory("media-canonical-audio-source-binding-");
         var provider = new LocalStreamingProvider();
-        var streamStore = new LocalMediaRuntimeSupport.StreamStore();
+        var backingStreamStore = new LocalMediaRuntimeSupport.StreamStore();
+        var workspaceAtOpen = new AtomicReference<String>();
+        MediaStreamSessionStore streamStore = (MediaStreamSessionStore) Proxy.newProxyInstance(
+                MediaStreamSessionStore.class.getClassLoader(),
+                new Class<?>[] {MediaStreamSessionStore.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("supportsAtomicStreamOpenedLifecycleEvent")) return true;
+                    if (method.getName().equals("createWithLifecycleIntent") && arguments.length == 4) {
+                        workspaceAtOpen.set((String) arguments[3]);
+                        return backingStreamStore.create(
+                                (com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession) arguments[0],
+                                (String) arguments[1]);
+                    }
+                    try {
+                        return method.invoke(backingStreamStore, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
         var runtime = new MediaRuntime(
                 new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
                         Duration.ofSeconds(2), 1, "", "", true, false, root),
@@ -218,8 +236,9 @@ class MediaRuntimeCanonicalStreamFramePortTest {
                     sourceRef, 7);
             var authenticated = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
                     "tenant-a", "principal-a", Instant.now());
-            var registration = runtime.openCanonicalStreamSession(canonicalRequest, authenticated);
+            var registration = runtime.openCanonicalStreamSession(canonicalRequest, authenticated, "workspace-canonical");
 
+            assertThat(workspaceAtOpen).hasValue("workspace-canonical");
             assertThat(registration.session().sourceRef()).isEqualTo(sourceRef);
             assertThat(registration.session().sequenceStart()).isEqualTo(7);
             assertThat(registration.session().lastSequence()).isEqualTo(6);
@@ -256,6 +275,38 @@ class MediaRuntimeCanonicalStreamFramePortTest {
             assertThat(reconnected.sourceRef()).isEqualTo(sourceRef);
             assertThat(reconnected.sequenceStart()).isEqualTo(7);
             assertThat(reconnected.lastSequence()).isEqualTo(7);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void canonicalSessionWithoutHostRetainedWorkspaceFailsBeforeSessionCreation() throws Exception {
+        var root = Files.createTempDirectory("media-canonical-stream-workspace-required-");
+        var provider = new LocalStreamingProvider();
+        var streamStore = new LocalMediaRuntimeSupport.StreamStore();
+        var runtime = new MediaRuntime(
+                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(2), 1, "", "", true, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root),
+                new LocalMediaRuntimeSupport.JobStore(), streamStore, null,
+                List.of(new LocalMediaRuntimeSupport.DiagnosticProcessor()), List.of(provider));
+        try {
+            var baseRequest = request(provider, "canonical-workspace-required");
+            var request = new CanonicalStreamSessionOpenRequest(
+                    new StreamSessionRequest(baseRequest.tenantId(), baseRequest.principalId(),
+                            baseRequest.correlationId(), baseRequest.streamKind(), baseRequest.providerHint(),
+                            baseRequest.maximumBufferedBytes(), baseRequest.leaseDuration(), baseRequest.metadata(),
+                            baseRequest.governanceContext(), "camera-clock-workspace-required"),
+                    "capture://camera-7/stream@v4", 0);
+            var authenticated = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    "tenant-a", "principal-a", Instant.now());
+
+            assertThatThrownBy(() -> runtime.openCanonicalStreamSession(request, authenticated))
+                    .isInstanceOfSatisfying(
+                            com.ghatana.media.runtime.MediaCapabilityNotAdmittedException.class,
+                            failure -> assertThat(failure.modality()).isEqualTo("WORKSPACE_CONTEXT"));
+            assertThat(streamStore.sessionCount()).isZero();
         } finally {
             runtime.close();
         }

@@ -25,6 +25,7 @@ class MediaRuntimeUploadStartedIntentTest {
         var backingStore = new LocalMediaRuntimeSupport.FileArtifactStore(root);
         var eventClassifications = new ArrayList<String>();
         var originCorrelations = new ArrayList<String>();
+        var workspaceAttributions = new ArrayList<String>();
         var directPublications = new AtomicInteger();
         MediaArtifactStore artifactStore = (MediaArtifactStore) Proxy.newProxyInstance(
                 MediaArtifactStore.class.getClassLoader(),
@@ -34,6 +35,7 @@ class MediaRuntimeUploadStartedIntentTest {
                     if (method.getName().equals("beginWithLifecycleIntent")) {
                         eventClassifications.add((String) arguments[2]);
                         originCorrelations.add((String) arguments[3]);
+                        workspaceAttributions.add((String) arguments[4]);
                         return backingStore.beginWithDisposition(
                                 (UploadRequest) arguments[0], (String) arguments[1]);
                     }
@@ -64,9 +66,9 @@ class MediaRuntimeUploadStartedIntentTest {
 
         try {
             var created = runtime.beginUpload(request, "upload-start-key", authenticated,
-                    "trusted-upload-correlation-a");
+                    "trusted-upload-correlation-a", "workspace-a");
             var replay = runtime.beginUpload(request, "upload-start-key", authenticated,
-                    "trusted-upload-correlation-b");
+                    "trusted-upload-correlation-b", "workspace-a");
             runtime.beginUpload(request, "upload-start-key-with-generated-correlation", authenticated);
 
             assertThat(replay.uploadId()).isEqualTo(created.uploadId());
@@ -76,6 +78,7 @@ class MediaRuntimeUploadStartedIntentTest {
                     .containsExactly("trusted-upload-correlation-a", "trusted-upload-correlation-b");
             assertThat(originCorrelations.getLast()).isNotEqualTo("upload-start-key-with-generated-correlation");
             assertThat(java.util.UUID.fromString(originCorrelations.getLast())).isNotNull();
+            assertThat(workspaceAttributions).containsExactly("workspace-a", "workspace-a", null);
             assertThat(directPublications).hasValue(0);
         } finally {
             runtime.close();

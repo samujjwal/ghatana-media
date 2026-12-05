@@ -83,6 +83,15 @@ class MediaMigrationLineageFixtureTest {
             assertThat(count(connection, "media_processing_jobs")).isEqualTo(3);
             assertThat(count(connection, "media_artifacts")).isEqualTo(1);
             assertThat(count(connection, "media_upload_sessions")).isEqualTo(1);
+            assertThat(column(connection,
+                    "SELECT workspace_id FROM media_processing_jobs WHERE job_id='job-hist-fp'")).isNull();
+            assertThat(column(connection,
+                    "SELECT workspace_id FROM media_artifacts WHERE artifact_id='art-hist'")).isNull();
+            assertThat(column(connection,
+                    "SELECT workspace_id FROM media_upload_sessions WHERE upload_id='upl-hist'")).isNull();
+            assertThat(tableExists(connection, "media_lifecycle_workspace_heads")).isTrue();
+            assertThat(tableExists(connection, "media_lifecycle_workspace_checkpoints")).isTrue();
+            assertThat(tableExists(connection, "media_lifecycle_workspace_ack_receipts")).isTrue();
 
             // Submission digest backfill: fingerprinted rows carry it forward; unevidenced
             // legacy rows stay blank so replay admission fails closed instead of guessing.
@@ -166,6 +175,37 @@ class MediaMigrationLineageFixtureTest {
             assertThat(column(connection,
                     "SELECT version_id FROM media_artifacts WHERE artifact_id='art-hist'"))
                     .isEqualTo(historicalVersionId);
+        }
+    }
+
+    @Test
+    void v073PreservesLegacyTenantPositionAndLeavesWorkspaceAttributionNull() throws Exception {
+        JdbcDataSource ds = dataSource();
+        flyway(ds, "72").migrate();
+        try (Connection connection = ds.getConnection();
+             PreparedStatement insert = connection.prepareStatement(
+                     "INSERT INTO media_processing_lifecycle_outbox "
+                             + "(event_id,tenant_id,aggregate_type,aggregate_id,aggregate_version,event_type,"
+                             + "payload_json,classification,created_at,published_at,attempts,last_error,native_position) "
+                             + "VALUES ('legacy-feed-row','legacy-tenant','processing-job','legacy-job',1,"
+                             + "'media.job.accepted','{}','INTERNAL',1700000000000,NULL,0,NULL,7)")) {
+            assertThat(insert.executeUpdate()).isEqualTo(1);
+        }
+
+        flyway(ds, null).migrate();
+        try (Connection connection = ds.getConnection()) {
+            assertThat(column(connection,
+                    "SELECT CAST(native_position AS VARCHAR) FROM media_processing_lifecycle_outbox "
+                            + "WHERE event_id='legacy-feed-row'")).isEqualTo("7");
+            assertThat(column(connection,
+                    "SELECT workspace_id FROM media_processing_lifecycle_outbox WHERE event_id='legacy-feed-row'"))
+                    .isNull();
+            assertThat(column(connection,
+                    "SELECT workspace_family_key FROM media_processing_lifecycle_outbox WHERE event_id='legacy-feed-row'"))
+                    .isNull();
+            assertThat(column(connection,
+                    "SELECT CAST(workspace_native_position AS VARCHAR) FROM media_processing_lifecycle_outbox "
+                            + "WHERE event_id='legacy-feed-row'")).isNull();
         }
     }
 

@@ -56,6 +56,11 @@ dependencies {
     testImplementation("com.ghatana.platform:testing:${providers.gradleProperty("ghatana.shared.version").get()}")
     testImplementation("com.ghatana.platform:testing-activej:${providers.gradleProperty("ghatana.shared.version").get()}")
 
+    // Task 12 starts the actual Shared Auth Gateway launcher as a child process and applies its canonical migrations.
+    testImplementation("com.ghatana.shared-services:auth-gateway:${providers.gradleProperty("ghatana.shared.version").get()}")
+    testImplementation(libs.flyway.core)
+    testImplementation(libs.flyway.postgresql)
+
     // Testcontainers: standard containers (includes core testcontainers with Docker Compose support)
     testImplementation(libs.bundles.testing.containers)
     testImplementation(libs.testcontainers.localstack)

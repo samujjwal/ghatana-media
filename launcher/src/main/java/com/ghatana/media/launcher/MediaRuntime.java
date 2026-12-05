@@ -698,10 +698,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     lifecyclePublisher, processing, streaming, lifecycleOutboxSources,
                     sourceAuthorizationAuthority, transcriptStore, Clock.systemUTC(), rightsConsentAdministration,
                     nativeLifecycleFeed, sharedPolicyRuntime, transcodeProfileAuthority);
-            if (!runtime.ready()) {
-                throw new IllegalStateException("Media Runtime dependencies are not ready: "
-                        + runtime.readinessSnapshot());
-            }
+            requireCoreExecutionReadiness(runtime);
             return runtime;
         } catch (RuntimeException failure) {
             if (runtime != null) {
@@ -760,6 +757,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private UploadSession beginUploadInternal(
             UploadRequest request, String idempotencyKey, String originCorrelationId, boolean deliveryPackage) {
+        return beginUploadInternal(request, idempotencyKey, originCorrelationId, deliveryPackage, null);
+    }
+
+    private UploadSession beginUploadInternal(
+            UploadRequest request, String idempotencyKey, String originCorrelationId,
+            boolean deliveryPackage, String workspaceId) {
         requireIdempotencyKey(idempotencyKey);
         if (idempotencyKey.startsWith("recorder-render-output:")
                 || idempotencyKey.startsWith("recorder-render-companion:")
@@ -777,11 +780,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         var begin = deliveryPackage
                 ? artifactStore.beginDeliveryPackage(
                         request, idempotencyKey, acceptedEventClassification(request.classification()),
-                        originCorrelationId)
+                        originCorrelationId, workspaceId)
                 : artifactStore.supportsAtomicUploadStartedLifecycleEvent()
                 ? artifactStore.beginWithLifecycleIntent(
                         request, idempotencyKey, acceptedEventClassification(request.classification()),
-                        originCorrelationId)
+                        originCorrelationId, workspaceId)
                 : artifactStore.beginWithDisposition(request, idempotencyKey);
         UploadSession session = begin.session();
         audit.info("MEDIA_UPLOAD_STARTED tenantId={} uploadId={} contentType={} expectedSize={} classification={}",
@@ -860,8 +863,12 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || bytes.length != request.expectedSizeBytes() || bytes.length > config.maximumArtifactBytes()) {
             throw new IllegalArgumentException("Live-session staging requires bounded, exact session output bytes");
         }
+        stream(request.tenantId(), request.principalId(), sessionId)
+                .orElseThrow(() -> new SecurityException("Live-session output has no authenticated parent session"));
+        String workspaceId = streamStore.lifecycleWorkspaceId(request.tenantId(), sessionId).orElse(null);
         var staged = artifactStore.beginLiveSessionOutput(request, idempotencyKey,
-                acceptedEventClassification(request.classification()), requireOriginCorrelationId(sessionId)).session();
+                acceptedEventClassification(request.classification()), requireOriginCorrelationId(sessionId),
+                workspaceId).session();
         if (staged.status() == UploadStatus.OPEN) {
             if (!staged.tenantId().equals(request.tenantId()) || !staged.principalId().equals(request.principalId())
                     || staged.expectedSizeBytes() != bytes.length
@@ -928,6 +935,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             UploadRequest request, String idempotencyKey,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
             String originCorrelationId) {
+        return beginUpload(request, idempotencyKey, authenticated, originCorrelationId, null);
+    }
+
+    UploadSession beginUpload(
+            UploadRequest request, String idempotencyKey,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String originCorrelationId, String workspaceId) {
         java.util.Objects.requireNonNull(authenticated, "authenticated");
         if (!authenticated.tenantId().equals(request.tenantId())
                 || !authenticated.principalId().equals(request.principalId())) {
@@ -935,7 +949,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     "Media upload request does not match the authenticated principal");
         }
         ensureOpen();
-        return beginUploadInternal(request, idempotencyKey, originCorrelationId);
+        return beginUploadInternal(request, idempotencyKey, originCorrelationId, false, workspaceId);
     }
 
     @Override
@@ -1573,6 +1587,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     Map<String, Object> submitCanonicalTranscodeJob(
             MediaCanonicalJobSubmitRequest.TranscodeRequest request,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        return submitCanonicalTranscodeJob(request, authenticated, null);
+    }
+
+    Map<String, Object> submitCanonicalTranscodeJob(
+            MediaCanonicalJobSubmitRequest.TranscodeRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String workspaceId) {
         ensureOpen();
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(authenticated, "authenticated");
@@ -1692,8 +1713,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     List.of(new ProviderDescriptor(provider.providerId(), provider.providerVersion(),
                             provider.modelVersion(JobType.TRANSCODE))), request.inputs(), request.purposeRef(),
                     request.fallbackPolicy(), request.resourceBudget(), request.maximumDurationMs(), providerProfileRef,
-                    providerProfileVersion, profileVersionRef,
-                    profileDigest, profileDecision.targetSchemaDigest()).substring("sha256:".length());
+                    providerProfileVersion, profileVersionRef, profileDigest, profileDecision.targetSchemaDigest());
             MediaTranscodeSubmissionSnapshot snapshot = new MediaTranscodeSubmissionSnapshot(
                     MediaTranscodeSubmissionSnapshot.SCHEMA_VERSION, authenticated.tenantId(),
                     authenticated.principalId(), UUID.randomUUID().toString(), requestId,
@@ -1742,11 +1762,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 String submissionDigest = sha256Hex(MediaJobRequestFingerprint.canonicalJson(
                         Map.of("requestFingerprint", requestFingerprint, "snapshot", snapshot.originalSubmissionFingerprint(),
                                 "source", request.inputs().source().canonicalRef())));
-                accepted = jobStore.createTranscodeJob(accepted, submissionDigest, snapshot, reservation, acceptedEvent);
+                accepted = jobStore.createTranscodeJob(
+                        accepted, submissionDigest, snapshot, reservation, acceptedEvent, workspaceId);
                 if (!accepted.jobId().equals(jobId)) {
                     snapshot = jobStore.findTranscodeSubmissionSnapshot(accepted.tenantId(), accepted.jobId())
                             .orElseThrow(() -> new IllegalStateException("winning transcode snapshot is unavailable"));
                 }
+            }
+            if (!canonicalTranscodeReplayWorkspaceMatches(
+                    jobStore.lifecycleWorkspaceId(accepted.tenantId(), accepted.jobId()), workspaceId)) {
+                return canonicalTranscodeRejection(requestId, "IDEMPOTENCY_CONFLICT",
+                        "requestId is already bound to a different lifecycle workspace");
             }
             if (accepted.status() == JobStatus.ACCEPTED && activeJobs.get(accepted.jobId()) == null) {
                 String acceptedJobId = accepted.jobId();
@@ -1765,17 +1791,25 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     "operationVersion", MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
                     "requestId", requestId, "observedAt", clock.instant().toString(),
                     "durableAdmissionReceipt", Map.of("jobId", accepted.jobId(),
-                            "requestFingerprint", "sha256:" + requestFingerprint,
+                            "requestFingerprint", requestFingerprint,
                             "snapshotSchemaVersion", snapshot.schemaVersion(),
                             "attemptNumber", 1));
         } catch (MediaCapabilityNotAdmittedException denied) {
             return canonicalTranscodeRejection(requestId, "NOT_ADMITTED", denied.getMessage());
         } catch (RuntimeException unavailable) {
-            audit.warn("MEDIA_CANONICAL_TRANSCODE_SUBMIT_UNKNOWN requestId={} failureType={}", requestId,
-                    unavailable.getClass().getSimpleName());
+            StackTraceElement[] trace = unavailable.getStackTrace();
+            String failureSite = trace.length == 0 ? "unknown" : trace[0].getClassName() + "." + trace[0].getMethodName();
+            audit.warn("MEDIA_CANONICAL_TRANSCODE_SUBMIT_UNKNOWN requestId={} failureType={} failureSite={}",
+                    requestId, unavailable.getClass().getSimpleName(), failureSite);
             return canonicalTranscodeUnknown(requestId,
                     "canonical transcode admission could not be durably verified");
         }
+    }
+
+    static boolean canonicalTranscodeReplayWorkspaceMatches(
+            Optional<String> persistedWorkspaceId, String currentWorkspaceId) {
+        return persistedWorkspaceId != null
+                && Objects.equals(persistedWorkspaceId.orElse(null), currentWorkspaceId);
     }
 
     private static Map<String, Object> canonicalTranscodeRejection(String requestId, String code, String message) {
@@ -1814,16 +1848,32 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             MediaTranscodeSubmissionSnapshot snapshot = jobStore.findTranscodeSubmissionSnapshot(
                             job.tenantId(), job.jobId()).orElse(null);
             ProcessingAttempt attempt = jobStore.findProcessingAttempt(job.tenantId(), job.jobId(), 1).orElse(null);
-            if (snapshot == null || attempt == null || !snapshot.tenantId().equals(job.tenantId())
-                    || !snapshot.principalId().equals(job.principalId()) || !snapshot.jobId().equals(job.jobId())
-                    || !snapshot.originalSubmitRequestId().equals(job.requestId())
-                    || !snapshot.originalSubmissionFingerprint().equals(job.requestFingerprint())
-                    || !attempt.tenantId().equals(job.tenantId()) || !attempt.jobId().equals(job.jobId())
-                    || !attempt.requestId().equals(job.requestId())
-                    || !attempt.requestFingerprint().equals(job.requestFingerprint())
-                    || attempt.executionKind() != AttemptExecutionKind.PROVIDER
-                    || (attempt.finality() != AttemptFinality.UNKNOWN && attempt.finality() != AttemptFinality.SUCCEEDED)
-                    || attempt.providerOperationId().isBlank() || attempt.providerReceiptId().isBlank()) {
+            List<String> missingAttemptBindings = new ArrayList<>();
+            if (snapshot == null) missingAttemptBindings.add("snapshot-missing");
+            else {
+                if (!snapshot.tenantId().equals(job.tenantId())) missingAttemptBindings.add("snapshot-tenant");
+                if (!snapshot.principalId().equals(job.principalId())) missingAttemptBindings.add("snapshot-principal");
+                if (!snapshot.jobId().equals(job.jobId())) missingAttemptBindings.add("snapshot-job");
+                if (!snapshot.originalSubmitRequestId().equals(job.requestId())) missingAttemptBindings.add("snapshot-request");
+                if (!snapshot.originalSubmissionFingerprint().equals(job.requestFingerprint())) {
+                    missingAttemptBindings.add("snapshot-fingerprint");
+                }
+            }
+            if (attempt == null) missingAttemptBindings.add("attempt-missing");
+            else {
+                if (!attempt.tenantId().equals(job.tenantId())) missingAttemptBindings.add("attempt-tenant");
+                if (!attempt.jobId().equals(job.jobId())) missingAttemptBindings.add("attempt-job");
+                if (!attempt.requestId().equals(job.requestId())) missingAttemptBindings.add("attempt-request");
+                if (attempt.executionKind() != AttemptExecutionKind.PROVIDER) missingAttemptBindings.add("attempt-kind");
+                if (attempt.finality() != AttemptFinality.UNKNOWN && attempt.finality() != AttemptFinality.SUCCEEDED) {
+                    missingAttemptBindings.add("attempt-finality");
+                }
+                if (attempt.providerOperationId().isBlank()) missingAttemptBindings.add("provider-operation-id");
+                if (attempt.providerReceiptId().isBlank()) missingAttemptBindings.add("provider-receipt-id");
+            }
+            if (!missingAttemptBindings.isEmpty()) {
+                audit.warn("MEDIA_TRANSCODE_RECONCILIATION_ATTEMPT_BINDING_UNAVAILABLE jobId={} checks={}",
+                        job.jobId(), String.join(",", missingAttemptBindings));
                 throw new IllegalStateException("exact accepted provider attempt is unavailable");
             }
             var command = new com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationCommand(
@@ -1941,10 +1991,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     .map(com.ghatana.media.runtime.MediaRuntimeContracts.JobAttempt::createdAt)
                     .orElseThrow(() -> new IllegalStateException("exact persisted attempt creation time is unavailable"));
             Instant packageExpiry = min(source.expiresAt(), descriptor.expiresAt(), attemptCreatedAt.plus(Duration.ofDays(7)));
-            if (!packageExpiry.isAfter(clock.instant())) {
+            Instant packageNow = clock.instant();
+            if (!packageExpiry.isAfter(packageNow)) {
                 throw new IllegalStateException("recovered output is expired");
             }
-            Duration retention = Duration.between(clock.instant(), packageExpiry);
+            Duration retention = Duration.ofMillis(Duration.between(packageNow, packageExpiry).toMillis());
+            if (retention.isZero() || retention.isNegative()) {
+                throw new IllegalStateException("recovered output has less than one millisecond of retention");
+            }
             String extension = descriptor.contentType().equals("audio/flac") ? "flac" : "bin";
             Map<String, Object> packageMetadata = Map.ofEntries(
                     Map.entry("derivation", "TRANSCODE"), Map.entry("attemptId", attemptId),
@@ -1960,7 +2014,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                             + "." + extension,
                     descriptor.contentType(), descriptor.byteCount(), descriptor.sha256(), source.classification(),
                     retention, packageMetadata, packageExpiry);
-            UploadSession upload = artifactStore.beginReconciledDeliveryPackage(uploadRequest, attemptId);
+            String workspaceId = jobStore.lifecycleWorkspaceId(job.tenantId(), job.jobId()).orElse(null);
+            UploadSession upload = artifactStore.beginReconciledDeliveryPackage(uploadRequest, attemptId, workspaceId);
             if (upload.status() == UploadStatus.OPEN) {
                 int chunkLimit = Math.max(1, config.maximumChunkBytes());
                 try (java.io.InputStream input = java.nio.file.Files.newInputStream(outputFile)) {
@@ -2028,6 +2083,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw denied;
         } catch (Exception unavailable) {
             if (existingReceipt != null) return transcodeReconciliationResponse(existingReceipt, request.jobId());
+            StackTraceElement[] trace = unavailable.getStackTrace();
+            String failureSite = trace.length == 0 ? "unknown"
+                    : trace[0].getClassName() + "." + trace[0].getMethodName() + ":" + trace[0].getLineNumber();
+            audit.warn("MEDIA_TRANSCODE_RECONCILIATION_UNKNOWN jobId={} failureType={} failureSite={}",
+                    request.jobId(), unavailable.getClass().getSimpleName(), failureSite);
             throw new IllegalStateException("recovered output could not be safely finalized", unavailable);
         } finally {
             if (outputFile != null) {
@@ -2057,7 +2117,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt receipt,
             String jobId) {
         if (!Set.of("SUCCEEDED", "UNKNOWN_OUTCOME").contains(receipt.outcome())
-                || !receipt.requestFingerprint().matches("[0-9a-f]{64}")
+                || !receipt.requestFingerprint().matches("(?:sha256:)?[0-9a-f]{64}")
                 || receipt.receiptRef().isBlank() || receipt.acceptedSnapshotRef().isBlank()
                 || !receipt.originalSubmissionFingerprint().matches("(?:sha256:)?[0-9a-f]{64}")
                 || receipt.resolvedAttemptId().isBlank() || receipt.jobVersion() < 1) {
@@ -2068,7 +2128,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         response.put("operationRef", receipt.operationRef());
         response.put("jobId", jobId);
         response.put("requestId", receipt.requestId());
-        response.put("reconciliationRequestFingerprint", "sha256:" + receipt.requestFingerprint());
+        response.put("reconciliationRequestFingerprint", receipt.requestFingerprint().startsWith("sha256:")
+                ? receipt.requestFingerprint() : "sha256:" + receipt.requestFingerprint());
         response.put("reconciliationReceiptRef", receipt.receiptRef());
         response.put("acceptedRequestSnapshotRef", receipt.acceptedSnapshotRef());
         response.put("originalSubmissionFingerprint", receipt.originalSubmissionFingerprint().startsWith("sha256:")
@@ -2171,6 +2232,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             AuthenticatedPrincipal authenticated,
             MediaDevProjectTimelineRuntime projectTimelineOwner,
             MediaDevCompositeRenderRuntime compositeRenderOwner) {
+        return submitCanonicalRenderJob(
+                request, authenticated, projectTimelineOwner, compositeRenderOwner, null);
+    }
+
+    public Map<String, Object> submitCanonicalRenderJob(
+            MediaCanonicalJobSubmitRequest request,
+            AuthenticatedPrincipal authenticated,
+            MediaDevProjectTimelineRuntime projectTimelineOwner,
+            MediaDevCompositeRenderRuntime compositeRenderOwner,
+            String workspaceId) {
         ensureOpen();
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(authenticated, "authenticated");
@@ -2363,9 +2434,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                                 "jobId", candidate.jobId(),
                                 "operationRef", "media.operation-slice.submit-job",
                                 "admissionState", "ACCEPTED"));
-                accepted = jobStore.createRenderJob(candidate, rawFingerprint, snapshot, acceptedEvent);
+                accepted = jobStore.createRenderJob(candidate, rawFingerprint, snapshot, acceptedEvent, workspaceId);
             } else {
-                accepted = jobStore.createRenderJob(candidate, rawFingerprint, snapshot);
+                accepted = jobStore.createRenderJob(candidate, rawFingerprint, snapshot, workspaceId);
             }
         } catch (RuntimeException unavailable) {
             permit.close();
@@ -4134,7 +4205,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 job.tenantId(), job.principalId(), fileName, contentType, expectedSizeBytes,
                 expectedSha256, policy.classification().name(), policy.retention(), metadata, policy.expiresAt());
         // Stage recorder outputs privately; only the joined final job commit publishes completion.
-        UploadSession session = artifactStore.begin(upload, uploadKey);
+        String workspaceId = jobStore.lifecycleWorkspaceId(job.tenantId(), job.jobId()).orElse(null);
+        UploadSession session = artifactStore.begin(upload, uploadKey, workspaceId);
         List<String> sessionMismatches = new ArrayList<>();
         if (!session.tenantId().equals(job.tenantId())) sessionMismatches.add("tenantId");
         if (!session.principalId().equals(job.principalId())) sessionMismatches.add("principalId");
@@ -4511,6 +4583,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     public ProcessingJob submit(
             ProcessingJobRequest request,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        return submit(request, authenticated, null);
+    }
+
+    ProcessingJob submit(
+            ProcessingJobRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String workspaceId) {
         ensureOpen();
         if (!authenticated.tenantId().equals(request.tenantId())
                 || !authenticated.principalId().equals(request.principalId())) {
@@ -4622,9 +4701,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                                 "operationRef", "media.operation-slice.submit-job",
                                 "admissionState", "ACCEPTED"));
                 accepted = jobStore.create(candidate, submissionDigest, sttSnapshot,
-                        multimodalSnapshot, acceptedEvent);
+                        multimodalSnapshot, acceptedEvent, workspaceId);
             } else {
-                accepted = jobStore.create(candidate, submissionDigest, sttSnapshot, multimodalSnapshot);
+                accepted = jobStore.create(
+                        candidate, submissionDigest, sttSnapshot, multimodalSnapshot, null, workspaceId);
             }
         } finally {
             workflowMetrics.stopTimer(jobSample, MediaWorkflowMetrics.Stage.JOB);
@@ -6208,19 +6288,38 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     public StreamSessionRegistration openStream(
             StreamSessionRequest request,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        return openStream(request, authenticated, (String) null);
+    }
+
+    StreamSessionRegistration openStream(
+            StreamSessionRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String workspaceId) {
         ensureOpen();
         java.util.Objects.requireNonNull(authenticated, "authenticated");
         if (!authenticated.tenantId().equals(request.tenantId())
                 || !authenticated.principalId().equals(request.principalId())) {
             throw new SecurityException("Media stream request does not match the authenticated principal");
         }
-        return openStream(request, authenticated, selectStreamingProvider(request));
+        return openStream(request, authenticated, selectStreamingProvider(request), null, 0, workspaceId);
     }
 
     /** Opens a new source-bound canonical session without changing the legacy HTTP request shape. */
+    /**
+     * Compatibility entrypoint that fails closed because it carries no host-retained workspace context.
+     * Callers that own authenticated host context must use the workspace-aware overload.
+     */
     public StreamSessionRegistration openCanonicalStreamSession(
             CanonicalStreamSessionOpenRequest canonicalRequest,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        return openCanonicalStreamSession(canonicalRequest, authenticated, null);
+    }
+
+    /** Opens a canonical stream with the workspace selected and retained by the authenticated host. */
+    StreamSessionRegistration openCanonicalStreamSession(
+            CanonicalStreamSessionOpenRequest canonicalRequest,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            String workspaceId) {
         ensureOpen();
         java.util.Objects.requireNonNull(canonicalRequest, "canonicalRequest");
         java.util.Objects.requireNonNull(authenticated, "authenticated");
@@ -6229,15 +6328,20 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 || !authenticated.principalId().equals(request.principalId())) {
             throw new SecurityException("Media stream request does not match the authenticated principal");
         }
+        if (workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) {
+            throw new MediaCapabilityNotAdmittedException(
+                    MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED, "WORKSPACE_CONTEXT",
+                    "a host-retained workspace is required to open a canonical stream");
+        }
         return openStream(request, authenticated, selectStreamingProvider(request),
-                canonicalRequest.sourceRef(), canonicalRequest.sequenceStart());
+                canonicalRequest.sourceRef(), canonicalRequest.sequenceStart(), workspaceId);
     }
 
     private StreamSessionRegistration openStream(
             StreamSessionRequest request,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
             MediaStreamingProvider provider) {
-        return openStream(request, authenticated, provider, null, 0);
+        return openStream(request, authenticated, provider, null, 0, null);
     }
 
     private StreamSessionRegistration openStream(
@@ -6246,6 +6350,16 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             MediaStreamingProvider provider,
             String sourceRef,
             long sequenceStart) {
+        return openStream(request, authenticated, provider, sourceRef, sequenceStart, null);
+    }
+
+    private StreamSessionRegistration openStream(
+            StreamSessionRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            MediaStreamingProvider provider,
+            String sourceRef,
+            long sequenceStart,
+            String workspaceId) {
         ConsentDecision consent = verifiedStreamConsent(
                 authenticated.tenantId(), authenticated.principalId(), request.governanceContext(),
                 "stream:" + request.streamKind().name(), provider);
@@ -6272,7 +6386,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         "streamState", StreamState.OPEN.name()));
         boolean atomicOpenEvent = streamStore.supportsAtomicStreamOpenedLifecycleEvent();
         StreamSession session = atomicOpenEvent
-                ? streamStore.createWithLifecycleIntent(opening, hash(token), openedEvent)
+                ? streamStore.createWithLifecycleIntent(opening, hash(token), openedEvent, workspaceId)
                 : streamStore.create(opening, hash(token));
         activeStreams.put(streamKey(authenticated.tenantId(), sessionId),
                 new StreamControl(new Cancellation(), provider, request.governanceContext(), consent));
@@ -6771,6 +6885,22 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         return readiness().ready();
     }
 
+    boolean coreExecutionReady() {
+        return readiness().coreExecutionReady();
+    }
+
+    boolean fullProductReady() {
+        return readiness().fullProductReady();
+    }
+
+    static void requireCoreExecutionReadiness(MediaRuntime runtime) {
+        java.util.Objects.requireNonNull(runtime, "runtime");
+        if (!runtime.coreExecutionReady()) {
+            throw new IllegalStateException("Media Runtime core dependencies are not ready: "
+                    + runtime.readinessSnapshot());
+        }
+    }
+
     MediaNativeLifecycleFeedService nativeLifecycleFeed() { return nativeLifecycleFeed; }
 
     boolean recorderSourcePolicyReady() {
@@ -6829,6 +6959,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         Readiness readiness = readiness();
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("status", readiness.ready() ? "UP" : "DOWN");
+        snapshot.put("coreExecutionReady", readiness.coreExecutionReady());
+        snapshot.put("fullProductReady", readiness.fullProductReady());
+        snapshot.put("fullProductStatus", readiness.fullProductReady() ? "READY" : "NOT_READY");
         snapshot.put("readiness", readiness.snapshot());
         snapshot.put("profile", config.profile());
         snapshot.put("artifactStoreId", artifactStore.storeId());
@@ -7285,21 +7418,27 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         boolean persistentHost = artifactDurable || jobDurable || streamDurable;
         boolean nativeWriteCapabilitiesReady = nativeLifecyclePersistenceCapabilitiesReady(
                 artifactDurable, jobDurable, streamDurable);
-        boolean nativeFeedReady = safeBoolean(nativeLifecycleFeed::ready);
+        boolean nativeFeedStoreReady = nativeLifecycleFeed.storeReady();
+        boolean nativePolicyEngineReady = nativeLifecycleFeed.policyEngineReady();
+        boolean workspaceAuthorizationReady = nativeLifecycleFeed.workspaceAuthorizationReady();
+        boolean nativeFeedReady = nativeLifecycleFeed.ready();
         boolean nativeLifecycleReady = !persistentHost
                 || nativeWriteCapabilitiesReady && nativeFeedReady;
         Map<String, Object> nativeLifecycleStatus = new LinkedHashMap<>();
         nativeLifecycleStatus.put("required", persistentHost);
         nativeLifecycleStatus.put("writeCapabilitiesReady", nativeWriteCapabilitiesReady);
+        nativeLifecycleStatus.put("feedStoreReady", nativeFeedStoreReady);
+        nativeLifecycleStatus.put("policyEngineReady", nativePolicyEngineReady);
+        nativeLifecycleStatus.put("workspaceAuthorizationReady", workspaceAuthorizationReady);
         nativeLifecycleStatus.put("feedAndPolicyReady", nativeFeedReady);
-        nativeLifecycleStatus.put("ready", !persistentHost || nativeLifecycleReady);
+        nativeLifecycleStatus.put("ready", nativeLifecycleReady);
         nativeLifecycleStatus.put("productionEligible", false);
         components.put("nativeLifecycle", Map.copyOf(nativeLifecycleStatus));
         if (persistentHost && !nativeWriteCapabilitiesReady) {
             reasons.add("persistent Media stores lack an existing atomic native lifecycle write capability");
         }
         if (persistentHost && !nativeFeedReady) {
-            reasons.add("persistent Media runtime requires the native lifecycle feed store and policy");
+            reasons.add("persistent Media product readiness requires the native lifecycle store, policy, and workspace authorization");
         }
 
         boolean lifecycleReady = safeReady(lifecyclePublisher::ready);
@@ -7319,10 +7458,18 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 lifecycleReady, lifecycleReady, lifecycleEligible,
                 lifecycleReady ? "" : "optional Event Plane bridge is not configured or admitted"));
 
-        boolean allReady = runtimeReady && artifactUsable && jobUsable && streamUsable
+        boolean coreExecutionReady = runtimeReady && artifactUsable && jobUsable && streamUsable
                 && processingAvailable && streamingAvailable && consentReady
-                && nativeLifecycleReady;
-        return new Readiness(allReady, components, reasons);
+                && (!persistentHost || nativeWriteCapabilitiesReady);
+        boolean fullProductReady = coreExecutionReady && nativeLifecycleReady;
+        boolean startupReady = config.isolatedDevelopmentExecution()
+                ? coreExecutionReady : fullProductReady;
+        components.put("runtimeReadiness", Map.of(
+                "mode", config.isolatedDevelopmentExecution() ? "ISOLATED_DEVELOPMENT" : "FULL_PRODUCT",
+                "coreExecutionReady", coreExecutionReady,
+                "fullProductReady", fullProductReady,
+                "startupReady", startupReady));
+        return new Readiness(startupReady, coreExecutionReady, fullProductReady, components, reasons);
     }
 
     private boolean nativeLifecyclePersistenceCapabilitiesReady(
@@ -7467,6 +7614,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
 
     private record Readiness(
             boolean ready,
+            boolean coreExecutionReady,
+            boolean fullProductReady,
             Map<String, Object> components,
             List<String> reasons) {
         private Readiness {
@@ -7477,6 +7626,8 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         private Map<String, Object> snapshot() {
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("ready", ready);
+            result.put("coreExecutionReady", coreExecutionReady);
+            result.put("fullProductReady", fullProductReady);
             result.put("components", components);
             result.put("reasons", reasons);
             return Map.copyOf(result);
@@ -8399,7 +8550,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     audio.length, sha256, source.classification(), retention, lineage);
             String idempotencyKey = "tts-output:" + sha256Hex(
                     request.tenantId() + "\u0000" + request.principalId() + "\u0000" + job.jobId());
-            UploadSession session = beginUploadInternal(upload, idempotencyKey, request.correlationId());
+            String workspaceId = jobStore.lifecycleWorkspaceId(request.tenantId(), job.jobId()).orElse(null);
+            UploadSession session = beginUploadInternal(
+                    upload, idempotencyKey, request.correlationId(), false, workspaceId);
             if (session.status() == UploadStatus.OPEN) {
                 int chunk = Math.max(1, config.maximumChunkBytes());
                 int index = 0;
@@ -8570,7 +8723,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     descriptor.contentType(), descriptor.byteCount(), descriptor.sha256(),
                     currentSource.classification(), stableRetention, lineage, absoluteExpiry);
             String idempotencyKey = "transcode-output:" + sha256Hex(attemptId);
-            UploadSession session = beginUploadInternal(upload, idempotencyKey, request.correlationId(), true);
+            String workspaceId = jobStore.lifecycleWorkspaceId(request.tenantId(), job.jobId()).orElse(null);
+            UploadSession session = beginUploadInternal(
+                    upload, idempotencyKey, request.correlationId(), true, workspaceId);
             if (!session.expiresAt().equals(absoluteExpiry)) {
                 throw new IllegalStateException("replayed output registration has a different absolute expiry");
             }

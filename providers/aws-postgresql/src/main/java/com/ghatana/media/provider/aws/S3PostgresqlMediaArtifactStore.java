@@ -151,33 +151,60 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     @Override
+    public UploadSession begin(UploadRequest request, String idempotencyKey, String workspaceId) {
+        rejectReservedOwnerUpload(idempotencyKey);
+        return beginInternal(request, idempotencyKey, null, null, false, workspaceId).session();
+    }
+
+    @Override
     public UploadBeginResult beginWithDisposition(UploadRequest request, String idempotencyKey) {
         rejectReservedOwnerUpload(idempotencyKey);
-        return beginInternal(request, idempotencyKey, null, null, false);
+        return beginInternal(request, idempotencyKey, null, null, false, null);
     }
 
     @Override
     public UploadBeginResult beginWithLifecycleIntent(
             UploadRequest request, String idempotencyKey, String eventClassification,
             String originCorrelationId) {
+        return beginWithLifecycleIntent(request, idempotencyKey, eventClassification, originCorrelationId, null);
+    }
+
+    @Override
+    public UploadBeginResult beginWithLifecycleIntent(
+            UploadRequest request, String idempotencyKey, String eventClassification,
+            String originCorrelationId, String workspaceId) {
         rejectReservedOwnerUpload(idempotencyKey);
         validateUploadLifecycle(eventClassification, originCorrelationId);
-        return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim(), false);
+        return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim(), false,
+                workspaceId);
     }
 
     @Override
     public UploadBeginResult beginDeliveryPackage(
             UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {
+        return beginDeliveryPackage(request, idempotencyKey, eventClassification, originCorrelationId, null);
+    }
+
+    @Override
+    public UploadBeginResult beginDeliveryPackage(
+            UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId,
+            String workspaceId) {
         validateUploadLifecycle(eventClassification, originCorrelationId);
         if (request.absoluteExpiresAt() == null || idempotencyKey == null
                 || !idempotencyKey.matches("transcode-output:[a-f0-9]{64}")) {
             throw new IllegalArgumentException("Exact delivery package idempotency and expiry are required");
         }
-        return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim(), true);
+        return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim(), true,
+                workspaceId);
     }
 
     @Override
     public UploadSession beginReconciledDeliveryPackage(UploadRequest request, String attemptId) {
+        return beginReconciledDeliveryPackage(request, attemptId, null);
+    }
+
+    @Override
+    public UploadSession beginReconciledDeliveryPackage(UploadRequest request, String attemptId, String workspaceId) {
         if (attemptId == null || !attemptId.matches("media-attempt-v1:[a-f0-9]{64}")
                 || !attemptId.equals(request.metadata().get("attemptId"))
                 || !"TRANSCODE".equals(request.metadata().get("derivation"))
@@ -185,7 +212,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             throw new IllegalArgumentException("Exact reconciled delivery package identity and expiry are required");
         }
         String key = "reconciliation-output:" + attemptId.substring("media-attempt-v1:".length());
-        return beginInternal(request, key, null, null, true).session();
+        return beginInternal(request, key, null, null, true, workspaceId).session();
     }
 
     @Override
@@ -230,6 +257,13 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     @Override
     public UploadBeginResult beginLiveSessionOutput(
             UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {
+        return beginLiveSessionOutput(request, idempotencyKey, eventClassification, originCorrelationId, null);
+    }
+
+    @Override
+    public UploadBeginResult beginLiveSessionOutput(
+            UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId,
+            String workspaceId) {
         var metadata = request.metadata();
         if (!(metadata.get("sessionId") instanceof String sessionId) || !sessionId.matches("ls-[0-9a-f]{24}")
                 || !"INTERNAL".equals(eventClassification) || !"INTERNAL".equals(request.classification())
@@ -251,7 +285,28 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             throw new IllegalArgumentException("Live-session output role, key, and media type must match");
         }
         validateUploadLifecycle(eventClassification, originCorrelationId);
-        return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim(), false);
+        String ownerWorkspace = liveSessionWorkspace(request.tenantId(), sessionId, workspaceId);
+        return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim(), false,
+                ownerWorkspace);
+    }
+
+    private String liveSessionWorkspace(String tenantId, String sessionId, String suppliedWorkspaceId) {
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT workspace_id FROM media_stream_sessions WHERE tenant_id=? AND session_id=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, sessionId);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) throw new IllegalArgumentException("Live-session output parent is unavailable");
+                String persisted = row.getString(1);
+                if (row.next() || !java.util.Objects.equals(persisted, suppliedWorkspaceId)) {
+                    throw new IllegalArgumentException("Live-session output workspace does not match its parent owner");
+                }
+                return persisted;
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read live-session output parent workspace", failure);
+        }
     }
 
     private static void rejectReservedOwnerUpload(String key) {
@@ -278,7 +333,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
 
     private UploadBeginResult beginInternal(
             UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId,
-            boolean deliveryPackage) {
+            boolean deliveryPackage, String workspaceId) {
         ensureOpen();
         java.util.Objects.requireNonNull(request, "request");
         require(idempotencyKey, "Idempotency-Key");
@@ -298,7 +353,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 UploadRow existing = readUploadByIdempotencyKey(
                         connection, request.tenantId(), request.principalId(), idempotencyKey, true);
                 if (existing != null) {
-                    verifyUploadReplay(connection, existing, fingerprint, deliveryPackage);
+                    verifyUploadReplay(connection, existing, fingerprint, deliveryPackage, workspaceId);
                     connection.commit();
                     return new UploadBeginResult(existing.session(), false);
                 }
@@ -316,8 +371,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                                 + "(tenant_id,upload_id,principal_id,file_name,content_type,expected_size_bytes,expected_sha256,"
                                 + "classification,retention_millis,created_at,expires_at,bytes_received,next_chunk_index,"
                                 + "status,metadata_json,artifact_id,updated_at,finalization_token,finalization_started_at,"
-                                + "idempotency_key,request_fingerprint,delivery_package_registration) "
-                                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                                + "idempotency_key,request_fingerprint,delivery_package_registration,workspace_id) "
+                                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
                     statement.setString(1, request.tenantId());
                     statement.setString(2, uploadId);
                     statement.setString(3, request.principalId());
@@ -340,6 +395,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                     statement.setString(20, idempotencyKey);
                     statement.setString(21, fingerprint);
                     statement.setBoolean(22, deliveryPackage);
+                    statement.setString(23, workspaceId);
                     statement.executeUpdate();
                 }
                 UploadRow persisted = readUpload(connection, request.tenantId(), uploadId, false);
@@ -355,7 +411,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                                     "uploadId", session.uploadId(),
                                     "expectedByteLength", session.expectedSizeBytes()));
                     PostgresqlMediaLifecycleOutboxWriter.insertIntent(
-                            connection, state.mapper(), intent, state.lifecycleIdentifierRedactor());
+                            connection, state.mapper(), intent, state.lifecycleIdentifierRedactor(), workspaceId);
                 }
                 connection.commit();
                 return new UploadBeginResult(persisted.session(), true);
@@ -363,7 +419,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 rollback(connection, failure);
                 if (failure instanceof SQLException sql && duplicateKey(sql)) {
                     return new UploadBeginResult(
-                            findConcurrentUploadReplay(request, idempotencyKey, fingerprint, deliveryPackage, sql), false);
+                            findConcurrentUploadReplay(
+                                    request, idempotencyKey, fingerprint, deliveryPackage, workspaceId, sql), false);
                 }
                 if (failure instanceof RuntimeException runtime) throw runtime;
                 throw databaseFailure("begin Media upload", (SQLException) failure);
@@ -387,13 +444,14 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
 
     private UploadSession findConcurrentUploadReplay(
             UploadRequest request, String idempotencyKey, String fingerprint, boolean deliveryPackage,
+            String workspaceId,
             SQLException conflict) {
         try (Connection connection = state.connection()) {
             connection.setAutoCommit(false);
             UploadRow existing = readUploadByIdempotencyKey(
                     connection, request.tenantId(), request.principalId(), idempotencyKey, true);
             if (existing == null) throw conflict;
-            verifyUploadReplay(connection, existing, fingerprint, deliveryPackage);
+            verifyUploadReplay(connection, existing, fingerprint, deliveryPackage, workspaceId);
             connection.commit();
             return existing.session();
         } catch (SQLException failure) {
@@ -403,12 +461,15 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     private static void verifyUploadReplay(Connection connection, UploadRow existing, String fingerprint,
-                                           boolean deliveryPackage) throws SQLException {
+                                           boolean deliveryPackage, String workspaceId) throws SQLException {
         if (existing.requestFingerprint() == null || existing.requestFingerprint().isBlank()) {
             throw new IllegalStateException("Legacy Media upload idempotency state has no request fingerprint");
         }
         if (!existing.requestFingerprint().equals(fingerprint)) {
             throw new IllegalArgumentException("Idempotency-Key was already used with a different upload request");
+        }
+        if (!java.util.Objects.equals(existing.workspaceId(), workspaceId)) {
+            throw new IllegalArgumentException("upload replay workspace does not match immutable source owner");
         }
         if (existing.deliveryPackage() == deliveryPackage) return;
         if (!deliveryPackage || absoluteExpiry(existing.metadata()) == null) {
@@ -671,7 +732,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 "image/png", request.byteLength(), request.digest(), request.classification(), Duration.ofHours(1),
                 Map.of("derivedFromRecorderCredit", request.candidateRef(), "recorderCreditFingerprint", fingerprint),
                 request.artifactExpiresAt());
-        var session = beginInternal(upload, key, null, null, false).session();
+        var session = beginInternal(upload, key, null, null, false, null).session();
         if (session.status() != UploadStatus.OPEN) {
             try (Connection read = state.connection()) {
                 requireCreditAuthorization(request, authority, currentDatabaseTime(read));
@@ -1342,7 +1403,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 }
                 validateLineage(connection, derivedArtifact, lineage, true);
                 requireUnreferencedDerivedObject(connection, derivedArtifact.objectReference());
-                insertArtifact(connection, derivedArtifact, scan);
+                String workspaceId = jobWorkspace(connection, lineage.tenantId(), lineage.jobId());
+                insertArtifact(connection, derivedArtifact, scan, "", workspaceId);
                 try (PreparedStatement lineageInsert = connection.prepareStatement(
                         "INSERT INTO media_artifact_lineage (tenant_id,derived_artifact_id,derived_version,"
                                 + "source_artifact_id,source_version,job_id,processing_profile,rights_decision_id,"
@@ -2024,7 +2086,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                 Instant.ofEpochMilli(expiresAt), artifactMetadata(current.metadata()));
         Savepoint deduplicationSavepoint = connection.setSavepoint("media_artifact_deduplication");
         try {
-            insertArtifact(connection, candidate, scan, current.registrationScope());
+            insertArtifact(connection, candidate, scan, current.registrationScope(), current.workspaceId());
             return new ArtifactRowResolution(candidate, true);
         } catch (SQLException failure) {
             if (!duplicateKey(failure)) throw failure;
@@ -2194,7 +2256,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         String sql = "SELECT principal_id,file_name,content_type,expected_size_bytes,expected_sha256,classification,"
                 + "retention_millis,created_at,expires_at,bytes_received,next_chunk_index,status,metadata_json,"
                 + "artifact_id,finalization_token,finalization_started_at,idempotency_key,request_fingerprint,scan_status,"
-                + "delivery_package_registration "
+                + "delivery_package_registration,workspace_id "
                 + "FROM media_upload_sessions "
                 + "WHERE tenant_id=? AND upload_id=?" + (lock ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -2214,7 +2276,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
                         objectMap(result.getString("metadata_json")), result.getString("artifact_id"),
                         result.getString("finalization_token"), finalizationStarted,
                         result.getString("idempotency_key"), result.getString("request_fingerprint"),
-                        result.getString("scan_status"), result.getBoolean("delivery_package_registration"));
+                        result.getString("scan_status"), result.getBoolean("delivery_package_registration"),
+                        result.getString("workspace_id"));
             }
         }
     }
@@ -2241,11 +2304,17 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     private void insertArtifact(
             Connection connection, MediaArtifact artifact, ArtifactScanDecision scan, String registrationScope)
             throws SQLException {
+        insertArtifact(connection, artifact, scan, registrationScope, null);
+    }
+
+    private void insertArtifact(
+            Connection connection, MediaArtifact artifact, ArtifactScanDecision scan, String registrationScope,
+            String workspaceId) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "INSERT INTO media_artifacts "
                         + "(tenant_id,artifact_id,principal_id,version_id,file_name,content_type,size_bytes,sha256,object_reference,"
                         + "classification,created_at,expires_at,metadata_json,scan_status,scan_policy_version,scanner_id,scanned_at,"
-                        + "registration_scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'CLEAN',?,?,?,?)")) {
+                        + "registration_scope,workspace_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'CLEAN',?,?,?,?,?)")) {
             statement.setString(1, artifact.tenantId());
             statement.setString(2, artifact.artifactId());
             statement.setString(3, artifact.principalId());
@@ -2263,7 +2332,22 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             statement.setString(15, scan.scannerId() + "/" + scan.scannerVersion());
             statement.setLong(16, scan.evaluatedAt().toEpochMilli());
             statement.setString(17, registrationScope);
+            statement.setString(18, workspaceId);
             statement.executeUpdate();
+        }
+    }
+
+    private static String jobWorkspace(Connection connection, String tenantId, String jobId) throws SQLException {
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT workspace_id FROM media_processing_jobs WHERE tenant_id=? AND job_id=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, jobId);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) throw new SQLException("derived artifact parent job is unavailable");
+                String workspaceId = row.getString(1);
+                if (row.next()) throw new SQLException("derived artifact parent job identity is ambiguous");
+                return workspaceId;
+            }
         }
     }
 
@@ -2461,7 +2545,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             long createdAt, long expiresAt, long bytesReceived, int nextChunkIndex, UploadStatus status,
             Map<String, Object> metadata, String artifactId, String finalizationToken,
             Long finalizationStartedAt, String idempotencyKey, String requestFingerprint, String scanStatus,
-            boolean deliveryPackage) {
+            boolean deliveryPackage, String workspaceId) {
         String registrationScope() {
             return deliveryPackage || idempotencyKey != null && idempotencyKey.startsWith(CREDIT_UPLOAD_PREFIX)
                     ? uploadId : "";
@@ -2476,7 +2560,7 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             return new UploadRow(tenantId, uploadId, principalId, fileName, contentType, expectedSizeBytes,
                     expectedSha256, classification, retentionMillis, createdAt, expiresAt, bytes, next,
                     status, metadata, artifactId, finalizationToken, finalizationStartedAt,
-                    idempotencyKey, requestFingerprint, scanStatus, deliveryPackage);
+                    idempotencyKey, requestFingerprint, scanStatus, deliveryPackage, workspaceId);
         }
     }
 

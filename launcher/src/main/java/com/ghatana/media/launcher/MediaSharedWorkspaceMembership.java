@@ -2,6 +2,7 @@ package com.ghatana.media.launcher;
 
 import com.ghatana.audio.video.common.platform.AuthGatewayClient;
 import com.ghatana.audio.video.common.platform.IdentityContinuationGateway;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.VerifiedIdentity;
 
@@ -41,6 +42,11 @@ final class MediaSharedWorkspaceMembership {
         this.gateway = Objects.requireNonNull(gateway, "gateway");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.random = Objects.requireNonNull(random, "random");
+    }
+
+    boolean ready() {
+        try { return gateway.isEnabled(); }
+        catch (RuntimeException unavailable) { return false; }
     }
 
     Optional<CurrentWorkspaceMembership> checkSelectedWorkspace(
@@ -142,10 +148,16 @@ final class MediaSharedWorkspaceMembership {
 
     DirectResolutionResult resolveCurrentSelectedWorkspaceResult(
             HttpExchange exchange, String selectedWorkspaceId) {
+        return resolveCurrentSelectedWorkspaceResult(exchange, selectedWorkspaceId, LIST_PROJECTS_SCOPE);
+    }
+
+    /** Resolves current membership for one server-selected operation scope and retained workspace. */
+    DirectResolutionResult resolveCurrentSelectedWorkspaceResult(
+            HttpExchange exchange, String selectedWorkspaceId, String operationScope) {
         MediaSecurityFilter.VerifiedOidcBearer credential = exchange == null
                 ? null : MediaSecurityFilter.verifiedOidcBearer(exchange);
         if (!gateway.isEnabled() || credential == null || credential.identityEpoch() == null
-                || !validWorkspace(selectedWorkspaceId)) {
+                || !validWorkspace(selectedWorkspaceId) || !supportedOperationScope(operationScope)) {
             return new DirectResolutionUnavailable();
         }
         VerifiedIdentity identity = credential.identity();
@@ -158,7 +170,7 @@ final class MediaSharedWorkspaceMembership {
         AuthGatewayClient.WorkspaceMembershipResolveRequest request;
         try {
             request = new AuthGatewayClient.WorkspaceMembershipResolveRequest(
-                    selectedWorkspaceId, List.of(LIST_PROJECTS_SCOPE));
+                    selectedWorkspaceId, List.of(operationScope));
         } catch (IllegalArgumentException invalid) {
             return new DirectResolutionUnavailable();
         }
@@ -183,9 +195,15 @@ final class MediaSharedWorkspaceMembership {
             return new DirectResolutionUnavailable();
         }
         return new DirectResolutionAllowed(new ResolvedWorkspaceMembership(identity.tenantId(), identity.principalId(),
-                credential.identityEpoch(), selectedWorkspaceId, LIST_PROJECTS_SCOPE,
+                credential.identityEpoch(), selectedWorkspaceId, operationScope,
                 outcome.membershipRevision(), outcome.checkedAt(),
                 outcome.membershipExpiresAt(), clock));
+    }
+
+    private static boolean supportedOperationScope(String operationScope) {
+        return LIST_PROJECTS_SCOPE.equals(operationScope)
+                || java.util.Arrays.stream(Operation.values())
+                        .anyMatch(operation -> operation.membershipScope().equals(operationScope));
     }
 
     private boolean matchesAllowed(
@@ -331,13 +349,18 @@ final class MediaSharedWorkspaceMembership {
         }
 
         boolean consumeForProjectList(VerifiedIdentity identity, String selectedWorkspaceId, Long identityEpoch) {
+            return consumeForOperation(identity, selectedWorkspaceId, identityEpoch, LIST_PROJECTS_SCOPE);
+        }
+
+        boolean consumeForOperation(VerifiedIdentity identity, String selectedWorkspaceId, Long identityEpoch,
+                                    String expectedOperationScope) {
             if (!consumed.compareAndSet(false, true) || identity == null || identityEpoch == null) return false;
             Instant now = clock.instant();
             return identity.assurance() == AssuranceSource.OIDC_VERIFIED
                     && tenantId.equals(identity.tenantId()) && principalId.equals(identity.principalId())
                     && this.identityEpoch.equals(identityEpoch)
                     && workspaceId.equals(selectedWorkspaceId)
-                    && LIST_PROJECTS_SCOPE.equals(operationScope)
+                    && operationScope.equals(expectedOperationScope)
                     && checkedAt != null && !checkedAt.isAfter(now.plus(ALLOWED_CLOCK_SKEW))
                     && !checkedAt.plus(MAX_CHECK_AGE).isBefore(now) && membershipExpiresAt.isAfter(now)
                     && membershipRevision != null && !membershipRevision.isBlank();

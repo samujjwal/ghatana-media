@@ -137,6 +137,99 @@ class MediaPostgresqlS3TenantIsolationTest {
     }
 
     @Test
+    void lifecycleWorkspaceFlowsFromUploadOwnerToArtifactAndOutboxWithoutChangingPayload() throws Exception {
+        String bucket = createBucketAndStoreName();
+        Map<String, String> environment = integrationEnvironment(bucket);
+        String tenant = "tenant-workspace-upload-" + UUID.randomUUID();
+        String principal = "principal-workspace-upload";
+        String workspace = "workspace-upload-" + UUID.randomUUID();
+        byte[] bytes = wav("workspace-attributed-upload".getBytes(StandardCharsets.UTF_8));
+        UploadRequest request = upload(tenant, principal, "workspace.wav", bytes, Duration.ofDays(30));
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             S3PostgresqlMediaArtifactStore store = new S3PostgresqlMediaArtifactStore()) {
+            var begun = store.beginWithLifecycleIntent(
+                    request, "workspace-upload-key", "RESTRICTED", "workspace-upload-origin", workspace);
+            assertThat(begun.created()).isTrue();
+            store.append(tenant, principal, begun.session().uploadId(), 0, bytes);
+            var completion = store.completeWithLifecycleIntent(
+                    tenant, principal, begun.session().uploadId(), "RESTRICTED");
+            String uploadId = begun.session().uploadId();
+            String artifactId = completion.artifact().artifactId();
+
+            String secondWorkspace = workspace + "-other";
+            byte[] otherBytes = wav("independent-workspace-upload".getBytes(StandardCharsets.UTF_8));
+            UploadRequest otherRequest = upload(tenant, principal, "workspace-other.wav", otherBytes,
+                    Duration.ofDays(30));
+            var otherBegun = store.beginWithLifecycleIntent(
+                    otherRequest, "workspace-other-upload-key", "RESTRICTED", "workspace-other-origin",
+                    secondWorkspace);
+            store.append(tenant, principal, otherBegun.session().uploadId(), 0, otherBytes);
+            store.completeWithLifecycleIntent(
+                    tenant, principal, otherBegun.session().uploadId(), "RESTRICTED");
+
+            try (var connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var owners = connection.prepareStatement(
+                         "SELECT workspace_id FROM media_upload_sessions WHERE tenant_id=? AND upload_id=?");
+                 var artifacts = connection.prepareStatement(
+                         "SELECT workspace_id FROM media_artifacts WHERE tenant_id=? AND artifact_id=?");
+                 var events = connection.prepareStatement(
+                         "SELECT event_type,workspace_id,workspace_family_key,workspace_native_position,native_position,payload_json "
+                                 + "FROM media_processing_lifecycle_outbox WHERE tenant_id=? "
+                                 + "ORDER BY workspace_id,workspace_native_position")) {
+                owners.setString(1, tenant);
+                owners.setString(2, uploadId);
+                try (var row = owners.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString(1)).isEqualTo(workspace);
+                }
+                artifacts.setString(1, tenant);
+                artifacts.setString(2, artifactId);
+                try (var row = artifacts.executeQuery()) {
+                    assertThat(row.next()).isTrue();
+                    assertThat(row.getString(1)).isEqualTo(workspace);
+                }
+                events.setString(1, tenant);
+                try (var rows = events.executeQuery()) {
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getString("event_type")).isEqualTo("media.upload.started");
+                    assertThat(rows.getString("workspace_id")).isEqualTo(workspace);
+                    assertThat(rows.getString("workspace_family_key")).isEqualTo("media.lifecycle.v1");
+                    assertThat(rows.getLong("workspace_native_position")).isEqualTo(1);
+                    assertThat(rows.getObject("native_position")).isNull();
+                    assertThat(rows.getString("payload_json")).doesNotContain("workspaceId", workspace);
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getString("event_type")).isEqualTo("media.artifact.completed");
+                    assertThat(rows.getString("workspace_id")).isEqualTo(workspace);
+                    assertThat(rows.getString("workspace_family_key")).isEqualTo("media.lifecycle.v1");
+                    assertThat(rows.getLong("workspace_native_position")).isEqualTo(2);
+                    assertThat(rows.getObject("native_position")).isNull();
+                    assertThat(rows.getString("payload_json")).doesNotContain("workspaceId", workspace);
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getString("event_type")).isEqualTo("media.upload.started");
+                    assertThat(rows.getString("workspace_id")).isEqualTo(secondWorkspace);
+                    assertThat(rows.getString("workspace_family_key")).isEqualTo("media.lifecycle.v1");
+                    assertThat(rows.getLong("workspace_native_position")).isEqualTo(1);
+                    assertThat(rows.getObject("native_position")).isNull();
+                    assertThat(rows.getString("payload_json")).doesNotContain("workspaceId", secondWorkspace);
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getString("event_type")).isEqualTo("media.artifact.completed");
+                    assertThat(rows.getString("workspace_id")).isEqualTo(secondWorkspace);
+                    assertThat(rows.getString("workspace_family_key")).isEqualTo("media.lifecycle.v1");
+                    assertThat(rows.getLong("workspace_native_position")).isEqualTo(2);
+                    assertThat(rows.getObject("native_position")).isNull();
+                    assertThat(rows.getString("payload_json")).doesNotContain("workspaceId", secondWorkspace);
+                    assertThat(rows.next()).isFalse();
+                }
+            }
+            assertThatThrownBy(() -> store.beginWithLifecycleIntent(
+                    request, "workspace-upload-key", "RESTRICTED", "workspace-upload-replay", "other-workspace"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("workspace does not match");
+        }
+    }
+
+    @Test
     void uploadStartedIntentAcceptsServiceMaximumAndRejectsAboveItBeforeInsert() throws Exception {
         String bucket = createBucketAndStoreName();
         Map<String, String> environment = integrationEnvironment(bucket);

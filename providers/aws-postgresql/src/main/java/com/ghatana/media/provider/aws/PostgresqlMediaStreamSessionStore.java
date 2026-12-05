@@ -53,18 +53,25 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
 
     @Override
     public StreamSession create(StreamSession session, String connectionTokenHash) {
-        return createInternal(session, connectionTokenHash, null);
+        return createInternal(session, connectionTokenHash, null, null);
     }
 
     @Override
     public StreamSession createWithLifecycleIntent(
             StreamSession session, String connectionTokenHash, MediaLifecycleEventIntent event) {
+        return createWithLifecycleIntent(session, connectionTokenHash, event, null);
+    }
+
+    @Override
+    public StreamSession createWithLifecycleIntent(
+            StreamSession session, String connectionTokenHash, MediaLifecycleEventIntent event,
+            String workspaceId) {
         validateStreamOpenedIntent(session, event);
-        return createInternal(session, connectionTokenHash, event);
+        return createInternal(session, connectionTokenHash, event, workspaceId);
     }
 
     private StreamSession createInternal(
-            StreamSession session, String connectionTokenHash, MediaLifecycleEventIntent event) {
+            StreamSession session, String connectionTokenHash, MediaLifecycleEventIntent event, String workspaceId) {
         ensureOpen();
         java.util.Objects.requireNonNull(session, "session");
         requireHash(connectionTokenHash);
@@ -90,17 +97,17 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                 session.clockDomainRef(), session.sourceRef(), session.sequenceStart()));
         try (Connection connection = state.connection()) {
             if (event == null) {
-                insertSession(connection, persistable, connectionTokenHash);
+                insertSession(connection, persistable, connectionTokenHash, workspaceId);
                 return persistable;
             }
             boolean originalAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
             try {
                 persistable = withCreatedAt(persistable, currentDatabaseTime(connection));
-                insertSession(connection, persistable, connectionTokenHash);
+                insertSession(connection, persistable, connectionTokenHash, workspaceId);
                 PostgresqlMediaLifecycleOutboxWriter.insertIntent(
                         connection, state.mapper(), event.withOccurredAt(persistable.createdAt()),
-                        state.lifecycleIdentifierRedactor());
+                        state.lifecycleIdentifierRedactor(), workspaceId);
                 connection.commit();
                 return persistable;
             } catch (SQLException | RuntimeException failure) {
@@ -123,7 +130,8 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
         }
     }
 
-    private void insertSession(Connection connection, StreamSession session, String connectionTokenHash)
+    private void insertSession(
+            Connection connection, StreamSession session, String connectionTokenHash, String workspaceId)
             throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "INSERT INTO media_stream_sessions "
@@ -133,9 +141,10 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
                         + "sequence_token_hash,acknowledgement_revision,finality,in_flight_sequence,"
                         + "in_flight_attempt_id,source_version,source_cursor,clock_domain_ref,source_pts_status,source_pts_ticks,"
                         + "source_pts_timebase_numerator,source_pts_timebase_denominator,source_pts_clock_id,"
-                        + "source_pts_unknown_reason,source_ref,sequence_start) "
-                        + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                        + "source_pts_unknown_reason,source_ref,sequence_start,workspace_id) "
+                        + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
             bindInsert(statement, session, connectionTokenHash);
+            statement.setString(35, workspaceId);
             statement.executeUpdate();
         }
     }
@@ -185,6 +194,23 @@ public final class PostgresqlMediaStreamSessionStore implements MediaStreamSessi
             return row == null ? Optional.empty() : Optional.of(row.session());
         } catch (SQLException failure) {
             throw databaseFailure("find Media stream session", failure);
+        }
+    }
+
+    @Override
+    public Optional<String> lifecycleWorkspaceId(String tenantId, String sessionId) {
+        ensureOpen();
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT workspace_id FROM media_stream_sessions WHERE tenant_id=? AND session_id=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, sessionId);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) return Optional.empty();
+                return Optional.ofNullable(row.getString(1));
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read Media stream lifecycle workspace", failure);
         }
     }
 

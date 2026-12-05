@@ -11,8 +11,10 @@ import com.ghatana.audiovideo.observability.MediaWorkflowMetrics;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
 import com.ghatana.media.runtime.MediaJobView;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts.RecorderRenderResult;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.JobStatus;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJob;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
@@ -240,6 +242,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 AuthGatewayClient.getInstance(), canonicalProjectListClock);
         this.sharedProjectListPolicy = new MediaSharedProjectListPolicy(
                 runtime.sharedPolicyRuntime(), canonicalProjectListClock);
+        refreshNativeLifecycleWorkspaceAuthorization();
         this.devStoryboardSceneGraphs = devProjectTimeline == null ? null
                 : new MediaDevStoryboardSceneGraphRoutes(runtime, devProjectTimeline);
         this.devProjectRender = devProjectRender;
@@ -251,6 +254,7 @@ public final class MediaHttpHandler implements HttpHandler {
         this.sharedWorkspaceMembership = java.util.Objects.requireNonNull(membership, "membership");
         this.sharedProjectListPolicy = java.util.Objects.requireNonNull(policy, "policy");
         this.canonicalProjectListClock = java.util.Objects.requireNonNull(clock, "clock");
+        refreshNativeLifecycleWorkspaceAuthorization();
         return this;
     }
 
@@ -435,10 +439,13 @@ public final class MediaHttpHandler implements HttpHandler {
                 return;
             }
             runtime.recordHttpRequest();
-            boolean terminalLifecycleReadback = "GET".equals(method)
-                    && LIFECYCLE_JOB_REF_PATH.matcher(path).matches();
+            boolean nativeLifecycleAuthorizationRoute = ("GET".equals(method)
+                    && ("/api/v1/lifecycle-events".equals(path)
+                    || "/api/v1/lifecycle-events/checkpoint".equals(path)))
+                    || ("PUT".equals(method) && "/api/v1/lifecycle-events/checkpoint".equals(path))
+                    || ("GET".equals(method) && LIFECYCLE_JOB_REF_PATH.matcher(path).matches());
             boolean canonicalInspectRead = "GET".equals(method) && CANONICAL_JOB_PATH.matcher(path).matches();
-            if (!terminalLifecycleReadback && !canonicalInspectRead && !runtime.ready()) {
+            if (!nativeLifecycleAuthorizationRoute && !canonicalInspectRead && !runtime.ready()) {
                 error(exchange, 503, "RUNTIME_NOT_READY", "Media Runtime is not ready");
                 return;
             }
@@ -477,7 +484,8 @@ public final class MediaHttpHandler implements HttpHandler {
                 if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
                 NativeLifecycleQuery query = nativeLifecycleQuery(exchange);
                 MediaNativeLifecycleFeedContracts.Authorized<MediaNativeLifecycleFeedContracts.FeedPage> result =
-                        runtime.nativeLifecycleFeed().pull(new MediaNativeLifecycleFeedContracts.Scope(authenticated),
+                        runtime.nativeLifecycleFeed().pull(nativeLifecycleScope(
+                                exchange, MediaNativeLifecycleFeedContracts.Operation.FEED_READ),
                                 query.limit(), query.cursor());
                 json(exchange, 200, nativeLifecyclePage(result));
                 return;
@@ -486,13 +494,13 @@ public final class MediaHttpHandler implements HttpHandler {
                 if ("GET".equals(method)) {
                     rejectQuery(exchange);
                     var result = runtime.nativeLifecycleFeed().readCheckpoint(
-                            new MediaNativeLifecycleFeedContracts.Scope(authenticated));
+                            nativeLifecycleScope(exchange, MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_READ));
                     json(exchange, 200, nativeLifecycleCheckpoint(result));
                 } else if ("PUT".equals(method)) {
                     rejectQuery(exchange);
                     Map<String, Object> body = nativeLifecycleAckBody(exchange);
                     var result = runtime.nativeLifecycleFeed().acknowledge(
-                            new MediaNativeLifecycleFeedContracts.Scope(authenticated),
+                            nativeLifecycleScope(exchange, MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_ACK),
                             new MediaNativeLifecycleFeedContracts.CheckpointAck(
                                     integral(body.get("expectedVersion"), "expectedVersion"), stringValue(body.get("deliveryReceipt"))));
                     json(exchange, 200, nativeLifecycleCheckpoint(result));
@@ -505,7 +513,8 @@ public final class MediaHttpHandler implements HttpHandler {
                 rejectQuery(exchange);
                 String ref = decodePathSegment(lifecycleJobRef.group(1));
                 var result = runtime.nativeLifecycleFeed().readTerminalJob(
-                        new MediaNativeLifecycleFeedContracts.Scope(authenticated), ref);
+                        nativeLifecycleScope(exchange,
+                                MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK), ref);
                 Map<String, Object> payload = new java.util.LinkedHashMap<>();
                 payload.put("authorityRef", result.authorityRef());
                 payload.put("aggregateRef", result.value().aggregateRef());
@@ -1533,7 +1542,8 @@ public final class MediaHttpHandler implements HttpHandler {
         String idempotencyKey = requiredHeader(exchange, "Idempotency-Key");
         String originCorrelationId = optionalCorrelationHeader(exchange);
         json(exchange, 201, UploadSessionObservation.from(
-                runtime.beginUpload(sanitized, idempotencyKey, authenticatedPrincipal(exchange), originCorrelationId)));
+                runtime.beginUpload(sanitized, idempotencyKey, authenticatedPrincipal(exchange), originCorrelationId,
+                        trustedWorkspaceId(tenantId, principalId))));
     }
 
     private void appendChunk(
@@ -1612,7 +1622,8 @@ public final class MediaHttpHandler implements HttpHandler {
         if (!principalId.equals(request.principalId())) {
             throw new SecurityException("Job principal does not match authenticated principal");
         }
-        ProcessingJob submitted = runtime.submit(request, authenticatedPrincipal(exchange));
+        ProcessingJob submitted = runtime.submit(request, authenticatedPrincipal(exchange),
+                trustedWorkspaceId(tenantId, principalId));
         operationStatusHeaders(exchange, "/api/v1/jobs/" + submitted.jobId());
         json(exchange, 202, runtime.projectJobView(submitted));
     }
@@ -1629,7 +1640,8 @@ public final class MediaHttpHandler implements HttpHandler {
             // every other body must still satisfy the exact submit-render envelope.
         }
         if (transcode != null) {
-            Map<String, Object> response = runtime.submitCanonicalTranscodeJob(transcode, principal);
+            Map<String, Object> response = runtime.submitCanonicalTranscodeJob(
+                    transcode, principal, trustedWorkspaceId(tenantId, principal.principalId()));
             int status = switch (response.get("outcome") instanceof String outcome ? outcome : "") {
                 case "REQUEST_ACKNOWLEDGED" -> 202;
                 case "UNKNOWN_OUTCOME" -> 503;
@@ -1646,7 +1658,8 @@ public final class MediaHttpHandler implements HttpHandler {
             throw new IllegalArgumentException("Canonical job request body is invalid", invalidBody);
         }
         Map<String, Object> response = runtime.submitCanonicalRenderJob(
-                request, principal, devProjectTimeline, devCompositeRuntime);
+                request, principal, devProjectTimeline, devCompositeRuntime,
+                trustedWorkspaceId(tenantId, principal.principalId()));
         if (response == null || !(response.get("outcome") instanceof String outcome)) {
             throw new IllegalStateException("Canonical job submit returned no outcome");
         }
@@ -1911,6 +1924,9 @@ public final class MediaHttpHandler implements HttpHandler {
             return Map.of("outputVersionRefs", List.of(outputRef), "recorderRenderResult", resultProjection);
         }
 
+        Map<String, Object> exactTranscodeResult = exactCompletedTranscodeResult(job);
+        if (exactTranscodeResult != null) return exactTranscodeResult;
+
         Object raw = MediaJobView.externalResult(job);
         if (raw instanceof Map<?, ?> map
                 && ("UNVALIDATED_LEGACY_RESULT".equals(map.get("disposition"))
@@ -1919,6 +1935,37 @@ public final class MediaHttpHandler implements HttpHandler {
         }
         return Map.of("disposition", "UNVALIDATED_LEGACY_RESULT",
                 "rawJsonText", MediaJobRequestFingerprint.canonicalJson(raw));
+    }
+
+    private static Map<String, Object> exactCompletedTranscodeResult(ProcessingJob job) {
+        if (job.jobType() != JobType.TRANSCODE || job.status() != JobStatus.COMPLETED
+                || !MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())) {
+            return null;
+        }
+        Map<String, Object> result = job.result();
+        if (!result.keySet().equals(Set.of("outputVersionRefs", "transcodeResult"))) return null;
+        Object rawRefs = result.get("outputVersionRefs");
+        if (!(rawRefs instanceof List<?> refs) || refs.size() != 1 || !(refs.getFirst() instanceof String outputRef)) {
+            return null;
+        }
+        try {
+            MediaArtifactVersionReference.parse(outputRef);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+        if (!(result.get("transcodeResult") instanceof Map<?, ?> transcode)
+                || !transcode.keySet().equals(Set.of("operationRef", "artifactType", "result"))
+                || !"media.deliver.transcode".equals(transcode.get("operationRef"))
+                || !"DELIVERY_PACKAGE".equals(transcode.get("artifactType"))
+                || !(transcode.get("result") instanceof Map<?, ?> delivery)
+                || !delivery.keySet().equals(Set.of("kind", "artifactVersionRef"))
+                || !"DELIVERY_PACKAGE".equals(delivery.get("kind"))
+                || !outputRef.equals(delivery.get("artifactVersionRef"))) {
+            return null;
+        }
+        return Map.of("outputVersionRefs", List.of(outputRef), "transcodeResult", Map.of(
+                "operationRef", "media.deliver.transcode", "artifactType", "DELIVERY_PACKAGE",
+                "result", Map.of("kind", "DELIVERY_PACKAGE", "artifactVersionRef", outputRef)));
     }
 
     private Map<String, Object> inspectJobStatusMapping(ProcessingJob job, boolean published) {
@@ -2147,7 +2194,8 @@ public final class MediaHttpHandler implements HttpHandler {
                 request.leaseDuration(),
                 MediaMetadataSanitizer.sanitize(request.metadata()),
                 request.governanceContext());
-        var registration = runtime.openStream(sanitized, authenticatedPrincipal(exchange));
+        var registration = runtime.openStream(sanitized, authenticatedPrincipal(exchange),
+                trustedWorkspaceId(tenantId, principalId));
         json(exchange, 201, new StreamSessionRegistrationView(
                 streamSessionView(registration.session()), registration.connectionToken()));
     }
@@ -2700,6 +2748,73 @@ public final class MediaHttpHandler implements HttpHandler {
         catch (RuntimeException unavailable) { return Optional.empty(); }
     }
 
+    /** Returns only the workspace retained by the host for this verified actor; requests never choose attribution. */
+    private String trustedWorkspaceId(String tenantId, String principalId) {
+        try {
+            var actor = new com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor(tenantId, principalId);
+            return workspaceSelectionStore().flatMap(store -> store.selectedWorkspace(actor)).orElse(null);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    /** Builds lifecycle scope only from the verified request identity, retained selection, and current Shared result. */
+    private MediaNativeLifecycleFeedContracts.Scope nativeLifecycleScope(
+            HttpExchange exchange, MediaNativeLifecycleFeedContracts.Operation operation) {
+        WorkspaceRequestIdentity requestIdentity = workspaceRequestIdentity(exchange);
+        if (requestIdentity == null) {
+            throw new FeedException(Failure.UNAVAILABLE,
+                    "verified OIDC identity and current identity epoch are required for lifecycle access");
+        }
+        final com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor actor;
+        final Optional<String> selectedWorkspace;
+        try {
+            actor = new com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor(
+                    requestIdentity.identity().tenantId(), requestIdentity.identity().principalId());
+            selectedWorkspace = workspaceSelectionStore().flatMap(store -> store.selectedWorkspace(actor));
+        } catch (RuntimeException unavailable) {
+            throw new FeedException(Failure.UNAVAILABLE,
+                    "host-retained workspace selection is unavailable", unavailable);
+        }
+        if (selectedWorkspace == null || selectedWorkspace.isEmpty()) {
+            throw new FeedException(Failure.UNAVAILABLE,
+                    "host-retained workspace selection is unavailable");
+        }
+
+        MediaSharedWorkspaceMembership.DirectResolutionResult resolution;
+        try {
+            resolution = sharedWorkspaceMembership.resolveCurrentSelectedWorkspaceResult(
+                    exchange, selectedWorkspace.orElseThrow(), operation.membershipScope());
+        } catch (RuntimeException unavailable) {
+            throw new FeedException(Failure.UNAVAILABLE,
+                    "current Shared lifecycle membership is unavailable", unavailable);
+        }
+        if (resolution instanceof MediaSharedWorkspaceMembership.DirectResolutionDenied) {
+            throw new FeedException(Failure.FORBIDDEN,
+                    "current Shared membership denies this lifecycle operation");
+        }
+        if (!(resolution instanceof MediaSharedWorkspaceMembership.DirectResolutionAllowed allowed)) {
+            throw new FeedException(Failure.UNAVAILABLE,
+                    "current Shared lifecycle membership is unavailable");
+        }
+        MediaSharedWorkspaceMembership.ResolvedWorkspaceMembership membership = allowed.membership();
+        if (!membership.consumeForOperation(requestIdentity.identity(), selectedWorkspace.orElseThrow(),
+                requestIdentity.identityEpoch(), operation.membershipScope())) {
+            throw new FeedException(Failure.UNAVAILABLE,
+                    "current Shared lifecycle membership evidence is stale or mismatched");
+        }
+        return new MediaNativeLifecycleFeedContracts.Scope(
+                requestIdentity.identity().toAuthenticatedPrincipal(), requestIdentity.identityEpoch(),
+                membership.workspaceId(), operation.membershipScope(), membership.membershipRevision(),
+                membership.checkedAt(), membership.membershipExpiresAt());
+    }
+
+    private void refreshNativeLifecycleWorkspaceAuthorization() {
+        boolean available = sharedWorkspaceMembership != null && sharedWorkspaceMembership.ready()
+                && workspaceSelectionStore().isPresent();
+        runtime.nativeLifecycleFeed().configureWorkspaceAuthorization(available);
+    }
+
     private static WorkspaceRequestIdentity workspaceRequestIdentity(HttpExchange exchange) {
         MediaSecurityFilter.VerifiedOidcBearer credential = MediaSecurityFilter.verifiedOidcBearer(exchange);
         var identity = MediaSecurityFilter.verifiedIdentity(exchange);
@@ -2831,11 +2946,18 @@ public final class MediaHttpHandler implements HttpHandler {
         }
         boolean ready = runtime.ready();
         if ("/health/ready".equals(path) || "/ready".equals(path)) {
-            json(exchange, ready ? 200 : 503, Map.of("status", ready ? "READY" : "NOT_READY"));
+            Map<String, Object> readiness = runtime.readinessSnapshot();
+            json(exchange, ready ? 200 : 503, Map.of(
+                    "status", ready ? "READY" : "NOT_READY",
+                    "readinessScope", runtime.config().isolatedDevelopmentExecution()
+                            ? "CORE_EXECUTION" : "FULL_PRODUCT",
+                    "coreExecutionReady", readiness.get("coreExecutionReady"),
+                    "fullProductReady", readiness.get("fullProductReady")));
         } else if ("/metrics".equals(path)) {
             Map<String, Object> snapshot = runtime.healthSnapshot();
             json(exchange, 200, Map.of(
                     "service", "media", "ready", ready,
+                    "fullProductReady", snapshot.get("fullProductReady"),
                     "activeJobs", snapshot.get("activeJobs"),
                     "activeStreams", snapshot.get("activeStreams")));
         }

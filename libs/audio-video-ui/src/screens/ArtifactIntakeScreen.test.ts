@@ -335,6 +335,29 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     expect(capability.client.createUploadSession).toHaveBeenCalledTimes(1);
   });
 
+  it("shows only the last server-acknowledged prefix after a later chunk becomes UNKNOWN", async () => {
+    const acknowledgedPrefix = 5 * 1024 * 1024;
+    const uploadPart = vi.fn(async (session: ArtifactUploadSession, index: number, part: Blob) => {
+      if (index !== 0) throw new Error("lost acknowledgement");
+      return uploadSession({
+        ...session,
+        bytesReceived: session.bytesReceived + part.size,
+        nextChunkIndex: session.nextChunkIndex + 1,
+      });
+    });
+    const capability = admittedCapability({ uploadPart });
+    const file = new File([new Uint8Array(acknowledgedPrefix + 1)], "large-source.wav", { type: "audio/wav" });
+    render(React.createElement(ArtifactIntakeScreen, { ...baseProps, uploadCapability: capability }));
+    fireEvent.change(screen.getByLabelText("Choose source media"), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("button", { name: "Upload selected source" }));
+
+    await screen.findByText(/Upload outcome is unknown/);
+    expect(screen.getByText(`Server-acknowledged transfer: ${acknowledgedPrefix} of ${file.size} bytes.`)).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "Server-acknowledged upload progress" })).toHaveProperty("value", acknowledgedPrefix);
+    expect(uploadPart).toHaveBeenCalledTimes(2);
+    expect(capability.client.completeUploadSession).not.toHaveBeenCalled();
+  });
+
   it("inspects the same caller-scoped upload after UNKNOWN without replaying mutations", async () => {
     const capability = admittedCapability({
       uploadPart: vi.fn(async () => { throw new Error("lost acknowledgement"); }),

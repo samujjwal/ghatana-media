@@ -58,6 +58,33 @@ class MediaRuntimeConfigValidationTest {
     }
 
     @Test
+    void onlyExplicitDevProfileEnablesIsolatedExecutionReadiness() {
+        Map<String, String> environment = localEnvironment();
+        environment.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
+        assertThat(MediaRuntimeConfig.fromEnvironment(environment).isolatedDevelopmentExecution()).isFalse();
+
+        environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
+        assertThat(MediaRuntimeConfig.fromEnvironment(environment).isolatedDevelopmentExecution()).isTrue();
+
+        environment.put("MEDIA_RUNTIME_ENVIRONMENT", "test");
+        assertThatThrownBy(() -> MediaRuntimeConfig.fromEnvironment(environment))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("allowed only with the dev profile");
+
+        environment.put("MEDIA_RUNTIME_ENVIRONMENT", "production");
+        environment.put("MEDIA_LOCAL_STORES_ENABLED", "false");
+        environment.put("MEDIA_LOCAL_PROVIDER_ENABLED", "false");
+        environment.put("MEDIA_ARTIFACT_STORE_ID", "artifact-store");
+        environment.put("MEDIA_JOB_STORE_ID", "job-store");
+        assertThatThrownBy(() -> MediaRuntimeConfig.fromEnvironment(environment))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("allowed only with the dev profile");
+
+        environment.remove("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION");
+        assertThat(MediaRuntimeConfig.fromEnvironment(environment).isolatedDevelopmentExecution()).isFalse();
+    }
+
+    @Test
     void productionLikeRuntimeCannotBeDisabled() {
         Map<String, String> environment = localEnvironment();
         environment.put("MEDIA_RUNTIME_ENVIRONMENT", "production");

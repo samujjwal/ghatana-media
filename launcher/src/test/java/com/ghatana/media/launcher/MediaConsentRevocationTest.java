@@ -80,7 +80,7 @@ class MediaConsentRevocationTest {
         try {
             assertThatThrownBy(() -> runtime.openCanonicalStreamSession(
                     canonicalRequest,
-                    new AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now())))
+                    new AuthenticatedPrincipal("tenant-a", "principal-a", Instant.now()), "workspace-a"))
                     .isInstanceOf(MediaCapabilityNotAdmittedException.class)
                     .satisfies(failure -> {
                         var denied = (MediaCapabilityNotAdmittedException) failure;

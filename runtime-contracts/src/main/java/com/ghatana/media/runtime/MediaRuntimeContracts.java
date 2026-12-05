@@ -2965,6 +2965,11 @@ public final class MediaRuntimeContracts {
             throw new UnsupportedOperationException("Selector-based recorder credit readback is unavailable");
         }
         UploadSession begin(UploadRequest request, String idempotencyKey);
+        /** Begins an upload with its immutable host-derived lifecycle workspace attribution. */
+        default UploadSession begin(UploadRequest request, String idempotencyKey, String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return begin(request, idempotencyKey);
+        }
         default UploadBeginResult beginWithDisposition(UploadRequest request, String idempotencyKey) {
             throw new UnsupportedOperationException("Atomic upload begin disposition is not supported by this store");
         }
@@ -2977,6 +2982,12 @@ public final class MediaRuntimeContracts {
         default UploadSession beginReconciledDeliveryPackage(UploadRequest request, String attemptId) {
             throw new UnsupportedOperationException("Private reconciled delivery staging is not supported");
         }
+        /** Begins reconciled output staging with its parent job's immutable lifecycle workspace. */
+        default UploadSession beginReconciledDeliveryPackage(
+                UploadRequest request, String attemptId, String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return beginReconciledDeliveryPackage(request, attemptId);
+        }
         /** Completes and privately stages one reconciled output without inserting artifact metadata. */
         default StagedTranscodePackage stageReconciledDeliveryPackage(
                 String tenantId, String principalId, String uploadId) {
@@ -2988,6 +2999,34 @@ public final class MediaRuntimeContracts {
                 String originCorrelationId) {
             throw new UnsupportedOperationException(
                     "Atomic upload-started lifecycle intent with trusted correlation is not supported by this store");
+        }
+        /** Creates the upload and its lifecycle intent with host-derived immutable workspace attribution. */
+        default UploadBeginResult beginWithLifecycleIntent(
+                UploadRequest request, String idempotencyKey, String eventClassification,
+                String originCorrelationId, String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return beginWithLifecycleIntent(request, idempotencyKey, eventClassification, originCorrelationId);
+        }
+        /** Registers an internal live-session output with its persisted parent session workspace. */
+        default UploadBeginResult beginLiveSessionOutput(
+                UploadRequest request, String idempotencyKey, String eventClassification,
+                String originCorrelationId, String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return beginLiveSessionOutput(request, idempotencyKey, eventClassification, originCorrelationId);
+        }
+        /** Registers an attempt-scoped package with its host-derived lifecycle workspace. */
+        default UploadBeginResult beginDeliveryPackage(
+                UploadRequest request, String idempotencyKey, String eventClassification,
+                String originCorrelationId, String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return beginDeliveryPackage(request, idempotencyKey, eventClassification, originCorrelationId);
+        }
+
+        private static void requireWorkspaceAttributionSupport(String workspaceId) {
+            if (workspaceId != null) {
+                throw new UnsupportedOperationException(
+                        "immutable lifecycle workspace attribution is not supported by this artifact store");
+            }
         }
         /** Whether the store commits media.upload.started with a newly inserted upload session. */
         default boolean supportsAtomicUploadStartedLifecycleEvent() { return false; }
@@ -3178,6 +3217,11 @@ public final class MediaRuntimeContracts {
         }
         /** Creates an idempotent job bound to the digest of its normalized submission and provider plan. */
         ProcessingJob create(ProcessingJob job, String submissionDigest);
+        /** Creates a job with an immutable host-derived lifecycle workspace attribution. */
+        default ProcessingJob create(ProcessingJob job, String submissionDigest, String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return create(job, submissionDigest);
+        }
         /** Persists sensitive STT request options for the internal transcript-binding path only. */
         default ProcessingJob create(ProcessingJob job, String submissionDigest, SttSubmissionSnapshot snapshot) {
             if (snapshot != null || job.jobType() == JobType.SPEECH_TO_TEXT)
@@ -3210,6 +3254,13 @@ public final class MediaRuntimeContracts {
             }
             return create(job, submissionDigest, sttSnapshot, multimodalSnapshot);
         }
+        /** Atomically creates a job, its source snapshots, accepted event, and immutable workspace attribution. */
+        default ProcessingJob create(ProcessingJob job, String submissionDigest,
+                SttSubmissionSnapshot sttSnapshot, MultimodalOperationSnapshot multimodalSnapshot,
+                MediaLifecycleEvent acceptedEvent, String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return create(job, submissionDigest, sttSnapshot, multimodalSnapshot, acceptedEvent);
+        }
         /**
          * Creates or replays the canonical RENDER job and its immutable validated submit-render snapshot.
          * Stores without render snapshot persistence fail closed; this is not a second request ledger.
@@ -3228,6 +3279,20 @@ public final class MediaRuntimeContracts {
             }
             return createRenderJob(job, submissionDigest, renderSnapshot);
         }
+        /** Atomically creates a canonical RENDER job and accepted event with workspace attribution. */
+        default ProcessingJob createRenderJob(
+                ProcessingJob job, String submissionDigest, RenderSubmissionSnapshot renderSnapshot,
+                MediaLifecycleEvent acceptedEvent, String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return createRenderJob(job, submissionDigest, renderSnapshot, acceptedEvent);
+        }
+        /** Creates/replays a RENDER job with workspace attribution when no accepted event is requested. */
+        default ProcessingJob createRenderJob(
+                ProcessingJob job, String submissionDigest, RenderSubmissionSnapshot renderSnapshot,
+                String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return createRenderJob(job, submissionDigest, renderSnapshot);
+        }
         /** Reconstructs the exact accepted submit-render request for restart and replay. */
         default Optional<RenderSubmissionSnapshot> findRenderSubmissionSnapshot(String tenantId, String jobId) {
             throw new UnsupportedOperationException("durable render submission snapshot readback is not supported");
@@ -3238,12 +3303,35 @@ public final class MediaRuntimeContracts {
                 MediaLifecycleEvent acceptedEvent) {
             throw new UnsupportedOperationException("durable transcode submission snapshot persistence is not supported");
         }
+        /** Persists typed transcode acceptance, accepted event and immutable workspace attribution atomically. */
+        default ProcessingJob createTranscodeJob(
+                ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
+                MediaLifecycleEvent acceptedEvent, String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return createTranscodeJob(job, submissionDigest, snapshot, acceptedEvent);
+        }
         /** Atomically reserves the first canonical attempt with typed transcode acceptance, without a worker lease. */
         default ProcessingJob createTranscodeJob(
                 ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
                 MediaTranscodeSubmissionSnapshot.ReservationFacts reservation, MediaLifecycleEvent acceptedEvent) {
             throw new UnsupportedOperationException("durable transcode pre-worker reservation is not supported");
         }
+        /** Atomically reserves typed transcode work with its immutable workspace attribution. */
+        default ProcessingJob createTranscodeJob(
+                ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
+                MediaTranscodeSubmissionSnapshot.ReservationFacts reservation, MediaLifecycleEvent acceptedEvent,
+                String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return createTranscodeJob(job, submissionDigest, snapshot, reservation, acceptedEvent);
+        }
+        private static void requireWorkspaceAttributionSupport(String workspaceId) {
+            if (workspaceId != null) {
+                throw new UnsupportedOperationException(
+                        "immutable lifecycle workspace attribution is not supported by this job store");
+            }
+        }
+        /** Reads the persisted immutable source-owner workspace; absent for legacy or unscoped jobs. */
+        default Optional<String> lifecycleWorkspaceId(String tenantId, String jobId) { return Optional.empty(); }
         /** Reads an accepted snapshot from the internal job owner. Legacy transcode jobs have no snapshot. */
         default Optional<MediaTranscodeSubmissionSnapshot> findTranscodeSubmissionSnapshot(String tenantId, String jobId) {
             return Optional.empty();
@@ -3595,6 +3683,23 @@ public final class MediaRuntimeContracts {
                         "Atomic stream-open lifecycle event persistence is not supported");
             }
             return create(session, connectionTokenHash);
+        }
+        /** Creates an OPEN stream and native intent with host-derived immutable workspace attribution. */
+        default StreamSession createWithLifecycleIntent(
+                StreamSession session, String connectionTokenHash, MediaLifecycleEventIntent event,
+                String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return createWithLifecycleIntent(session, connectionTokenHash, event);
+        }
+        private static void requireWorkspaceAttributionSupport(String workspaceId) {
+            if (workspaceId != null) {
+                throw new UnsupportedOperationException(
+                        "immutable lifecycle workspace attribution is not supported by this stream store");
+            }
+        }
+        /** Reads the immutable source-owner workspace; absent for legacy or unscoped streams. */
+        default java.util.Optional<String> lifecycleWorkspaceId(String tenantId, String sessionId) {
+            return java.util.Optional.empty();
         }
         /** Whether this store atomically persists the stream-open event with session creation. */
         default boolean supportsAtomicStreamOpenedLifecycleEvent() { return false; }

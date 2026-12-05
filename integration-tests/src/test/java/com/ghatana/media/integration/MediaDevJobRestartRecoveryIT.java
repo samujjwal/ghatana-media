@@ -228,7 +228,7 @@ class MediaDevJobRestartRecoveryIT {
             List<String> ownerScope = List.of("--report-artifact-id", report.path("artifactId").asString(),
                     "--report-version-id", report.path("artifactVersionId").asString(),
                     "--operation", "transcode", "--purpose", "delivery", "--region", "local",
-                    "--provider-retention", "NONE", "--expires-at", Instant.now().plusSeconds(7_200).toString(),
+                    "--provider-retention", "TRANSIENT", "--expires-at", Instant.now().plusSeconds(7_200).toString(),
                     "--correlation-id", "pxd291-source-owner-" + f.run);
             JsonNode applied = coreProvisionerResult(runCoreProvisioner(
                     f.classpath, f.environment, owner, ownerHarnessLog, "apply", ownerScope), "status");
@@ -253,14 +253,10 @@ class MediaDevJobRestartRecoveryIT {
             long sourceArtifactBaseline = artifactRows(f);
             assertThat(sourceArtifactBaseline).as("owner master artifacts are already registered").isPositive();
 
-            Path transcodePolicyFlag = f.gate.resolve("profile-rights-policy");
-            f.environment.put("MEDIA_FIXTURE_TRANSCODE_ARTIFACT_ID", source.artifactId());
-            f.environment.put("MEDIA_FIXTURE_TRANSCODE_SOURCE_VERSION", source.versionId());
-            f.environment.put("MEDIA_FIXTURE_TRANSCODE_SOURCE_SHA256", source.sha256());
+            // The test profile authority is separately bound to this exact isolated identity.
             f.environment.put("MEDIA_FIXTURE_TRANSCODE_TENANT_ID", f.tenant);
             f.environment.put("MEDIA_FIXTURE_TRANSCODE_PRINCIPAL_ID", f.principal);
-            f.environment.put("MEDIA_FIXTURE_TRANSCODE_POLICY_FLAG", transcodePolicyFlag.toString());
-            Files.writeString(transcodePolicyFlag, "ALLOW");
+            installExactTranscodePolicy(f, source, "ALLOW");
             owner = issueOidcToken(signingKey, issuer, f.tenant, subject,
                     List.of("media:artifact:create", "media:artifact:read", "media:job:create", "media:job:read",
                             "media:project:dev:write", "media:job:reconcile"));
@@ -274,6 +270,8 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(202);
             JsonNode acceptedBody = JSON.readTree(accepted.body());
             JsonNode acceptedReceipt = acceptedBody.path("durableAdmissionReceipt");
+            assertThat(acceptedReceipt.path("requestFingerprint").asString())
+                    .matches("sha256:[a-f0-9]{64}");
             String jobId = acceptedReceipt.path("jobId").asString();
             awaitReached(f, "after-commit", source);
             HttpResponse<String> duplicateSubmit = http(f, f.tenant, owner, "POST", "/api/v2/jobs",
@@ -288,12 +286,13 @@ class MediaDevJobRestartRecoveryIT {
             stop(launcher);
             launcher = null;
             // The restart observes the exact provider receipt while current source rights are temporarily denied.
-            Files.writeString(transcodePolicyFlag, "DENY");
+            installExactTranscodePolicy(f, source, "DENY");
             launcher = start(f, true);
             owner = issueOidcToken(signingKey, issuer, f.tenant, subject,
                     List.of("media:artifact:create", "media:artifact:read", "media:job:create", "media:job:read",
                             "media:job:reconcile"));
-            JsonNode unknown = awaitCanonicalTerminal(f, owner, jobId, 45);
+            // The persisted lease can outlive the first 30-second recovery pass after restart.
+            JsonNode unknown = awaitCanonicalTerminal(f, owner, jobId, 75);
             assertThat(unknown.path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
             assertThat(unknown.path("result").has("outputVersionRefs")).isFalse();
             assertThat(attemptStates(f, jobId)).containsExactly("OUTCOME_UNKNOWN");
@@ -301,7 +300,10 @@ class MediaDevJobRestartRecoveryIT {
                     .isEqualTo(sourceArtifactBaseline);
 
             // Fresh exact owner/policy rights allow manual T04/T05 readback; no provider dispatch is repeated.
-            Files.writeString(transcodePolicyFlag, "ALLOW");
+            stop(launcher);
+            launcher = null;
+            installExactTranscodePolicy(f, source, "ALLOW");
+            launcher = start(f, true);
             String reconciliationBody = JSON.writeValueAsString(Map.of(
                     "requestId", "canonical-reconcile-" + f.run,
                     "expectedJobVersion", unknown.path("version").longValue()));
@@ -1574,6 +1576,7 @@ class MediaDevJobRestartRecoveryIT {
         env.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg);
         env.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe);
         env.put("MEDIA_PROFILE", "dev");
+        env.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
         env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
         env.put("MEDIA_HTTP_PORT", Integer.toString(port));
@@ -3010,7 +3013,8 @@ class MediaDevJobRestartRecoveryIT {
         while (System.nanoTime() < deadline) {
             HttpResponse<String> response = http(f, f.tenant, token, "GET", "/api/v2/jobs/" + jobId, null);
             assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-            job = JSON.readTree(response.body());
+            JsonNode observation = JSON.readTree(response.body());
+            job = observation.path("job").isObject() ? observation.path("job") : observation;
             String status = job.path("status").asString();
             if ("COMPLETED".equals(status) || "FAILED".equals(status) || "OUTCOME_UNKNOWN".equals(status)) {
                 return job;
@@ -3205,6 +3209,43 @@ class MediaDevJobRestartRecoveryIT {
 
     private static String sha256(byte[] bytes) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    private static void installExactTranscodePolicy(Fixture f, Source source, String decision) throws Exception {
+        if (!"ALLOW".equals(decision) && !"DENY".equals(decision)) {
+            throw new IllegalArgumentException("Transcode policy fixture supports only exact ALLOW or DENY");
+        }
+        Path snapshot = f.gate.resolve("media-transcode-policy.json");
+        Map<String, Object> rule = Map.of(
+                "id", "exact-source-transcode-" + f.run,
+                "name", "Exact source transcode " + f.run,
+                "priority", 1,
+                "applicableActionClasses", List.of("CALL_EXTERNAL"),
+                "applicableCriticalities", List.of("HIGH"),
+                "tenantScopes", List.of(f.tenant),
+                "decision", decision,
+                "conditions", Map.ofEntries(
+                        Map.entry("actorPrincipalId", f.principal),
+                        Map.entry("operation", "TRANSCODE"),
+                        Map.entry("policyTargetType", "MEDIA_SOURCE_ARTIFACT"),
+                        Map.entry("policyTargetId", source.artifactId()),
+                        Map.entry("sourceVersion", source.versionId()),
+                        Map.entry("sourceSha256", source.sha256()),
+                        Map.entry("purpose", "delivery"),
+                        Map.entry("processingRegion", "local"),
+                        Map.entry("providerRetention", "TRANSIENT"),
+                        Map.entry("providerId", "local-ffmpeg-transcode"),
+                        Map.entry("providerVersion", "local-ffmpeg-transcode-v1"),
+                        Map.entry("processingBoundary", "LOCAL"),
+                        Map.entry("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT")),
+                "enabled", true);
+        Files.write(snapshot, JSON.writeValueAsBytes(Map.of(
+                "schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-fixture:canonical-pxd291-transcode",
+                "version", "media-pxd291-transcode-" + f.run + "-" + decision.toLowerCase(java.util.Locale.ROOT),
+                "rules", List.of(rule))));
+        f.environment.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshot.toAbsolutePath().toString());
+        f.environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(snapshot)));
     }
 
     /** One second of a seed-specific 16 kHz mono 16-bit sine tone, so every source has a distinct digest. */

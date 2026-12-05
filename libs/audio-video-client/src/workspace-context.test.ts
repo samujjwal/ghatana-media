@@ -3,7 +3,10 @@ import { MediaWorkspaceContextClient } from "./workspace-context.js";
 
 describe("PXD-293 workspace selection adapter", () => {
   it("sends only the exact workspace selection with the bearer and verified tenant assertion", async () => {
-    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 204 }));
+    const fetcher = vi.fn(function (this: unknown, _input: RequestInfo | URL, _init?: RequestInit) {
+      expect(this).toBe(globalThis);
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
     await new MediaWorkspaceContextClient(fetcher as unknown as typeof fetch).confirmWorkspaceSelection({ accessToken: "bearer-token", verifiedTenantId: "tenant-a", workspaceId: "workspace-a" });
     expect(fetcher).toHaveBeenCalledWith("/api/v1/workspace-context", expect.objectContaining({ method: "PUT", credentials: "omit", cache: "no-store", redirect: "error", body: JSON.stringify({ workspaceId: "workspace-a" }) }));
     const init = fetcher.mock.calls[0]?.[1];

@@ -17,6 +17,7 @@ import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Store;
 import com.ghatana.media.runtime.internal.MediaPolicyEngineAware;
 import com.ghatana.governance.PolicyEngine;
 
+import java.time.Clock;
 import java.util.Map;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
@@ -26,10 +27,17 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
     private static final String GROUP = "media.lifecycle.v1";
     private final Store store;
     private final Policy policy;
+    private final Clock clock;
+    private volatile boolean workspaceAuthorizationConfigured;
 
     MediaNativeLifecycleFeedService(Store store, Policy policy) {
+        this(store, policy, Clock.systemUTC());
+    }
+
+    MediaNativeLifecycleFeedService(Store store, Policy policy, Clock clock) {
         this.store = java.util.Objects.requireNonNull(store, "store");
         this.policy = java.util.Objects.requireNonNull(policy, "policy");
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
     }
 
     static MediaNativeLifecycleFeedService unavailable() {
@@ -102,31 +110,43 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
     Authorized<FeedPage> pull(Scope scope, int limit, String cursor) {
         String authority = authorize(Operation.FEED_READ, scope, GROUP);
         ensureStoreReady();
+        revalidate(Operation.FEED_READ, scope);
         return new Authorized<>(store.pull(scope, limit, cursor), authority);
     }
 
     Authorized<Checkpoint> readCheckpoint(Scope scope) {
         String authority = authorize(Operation.CHECKPOINT_READ, scope, GROUP);
         ensureStoreReady();
+        revalidate(Operation.CHECKPOINT_READ, scope);
         return new Authorized<>(store.readCheckpoint(scope), authority);
     }
 
     Authorized<Checkpoint> acknowledge(Scope scope, CheckpointAck ack) {
         String authority = authorize(Operation.CHECKPOINT_ACK, scope, GROUP);
         ensureStoreReady();
+        revalidate(Operation.CHECKPOINT_ACK, scope);
         return new Authorized<>(store.acknowledge(scope, ack), authority);
     }
 
     Authorized<JobReadback> readTerminalJob(Scope scope, String aggregateRef) {
         String authority = authorize(Operation.TERMINAL_JOB_READBACK, scope, aggregateRef);
         ensureStoreReady();
+        revalidate(Operation.TERMINAL_JOB_READBACK, scope);
         String canonicalJobId = store.resolveTerminalJobPolicyTarget(scope, aggregateRef);
+        revalidate(Operation.TERMINAL_JOB_READBACK, scope);
         return new Authorized<>(store.readTerminalJob(scope, aggregateRef, canonicalJobId), authority);
     }
 
     private String authorize(Operation operation, Scope scope, String target) {
-        if (policy == null || !policy.ready()) {
-            throw new FeedException(Failure.UNAVAILABLE, "authoritative Media policy is unavailable");
+        ensurePolicyAndWorkspaceAuthorizationReady();
+        if (scope == null || !scope.hasWorkspaceEvidence()) {
+            throw new FeedException(Failure.UNAVAILABLE, "current verified workspace membership is unavailable");
+        }
+        if (!operation.membershipScope().equals(scope.operationScope())) {
+            throw new FeedException(Failure.FORBIDDEN, "workspace membership does not cover this exact operation");
+        }
+        if (!scope.hasCurrentMembership(operation, clock.instant())) {
+            throw new FeedException(Failure.UNAVAILABLE, "current verified workspace membership is stale");
         }
         AuthorizationDecision decision;
         try { decision = policy.authorize(operation, scope, target); }
@@ -142,15 +162,57 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
         return decision.decisionId();
     }
 
+    /** Rechecks request evidence and policy readiness at the store-operation boundary after policy evaluation. */
+    private void revalidate(Operation operation, Scope scope) {
+        ensurePolicyAndWorkspaceAuthorizationReady();
+        if (scope == null || !scope.hasWorkspaceEvidence()) {
+            throw new FeedException(Failure.UNAVAILABLE, "current verified workspace membership is unavailable");
+        }
+        if (!operation.membershipScope().equals(scope.operationScope())) {
+            throw new FeedException(Failure.FORBIDDEN, "workspace membership does not cover this exact operation");
+        }
+        if (!scope.hasCurrentMembership(operation, clock.instant())) {
+            throw new FeedException(Failure.UNAVAILABLE, "current verified workspace membership is stale");
+        }
+    }
+
+    private void ensurePolicyAndWorkspaceAuthorizationReady() {
+        if (!policyEngineReady() || !workspaceAuthorizationReady()) {
+            throw new FeedException(Failure.UNAVAILABLE, "authoritative Media policy is unavailable");
+        }
+    }
+
     private void ensureStoreReady() {
-        if (store == null || !store.ready()) {
+        if (!storeReady()) {
             throw new FeedException(Failure.UNAVAILABLE, "native Media lifecycle feed store is unavailable");
         }
     }
 
     boolean ready() {
-        try { return store != null && store.ready() && policy != null && policy.ready(); }
+        try {
+            return storeReady() && policyEngineReady() && workspaceAuthorizationReady();
+        }
         catch (RuntimeException unavailable) { return false; }
+    }
+
+    boolean storeReady() {
+        try { return store != null && store.ready(); }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
+    boolean policyEngineReady() {
+        try { return policy != null && policy.ready(); }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
+    boolean workspaceAuthorizationReady() {
+        try { return workspaceAuthorizationConfigured && policy != null && policy.workspaceAuthorizationReady(); }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
+    /** Installed by the HTTP host only when OIDC, the retained selection store, and Shared membership are wired. */
+    void configureWorkspaceAuthorization(boolean available) {
+        workspaceAuthorizationConfigured = available;
     }
 
     @Override public void close() {

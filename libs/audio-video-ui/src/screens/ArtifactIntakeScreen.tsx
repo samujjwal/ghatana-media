@@ -688,7 +688,8 @@ export function ArtifactIntakeScreen({ intake, onSourceFilesSelected, onArtifact
           Reconcile begin upload with same request
         </button>}
         {transfer && <p role="status" aria-live="polite" aria-atomic="true">{transfer.message}</p>}
-        {selectedFile && (transfer?.state === "uploading" || transfer?.state === "complete") && <>
+        {selectedFile && (transfer?.state === "uploading" || transfer?.state === "complete"
+          || (transfer?.state === "unknown" && acknowledgedBytes > 0)) && <>
           <p>Server-acknowledged transfer: {acknowledgedBytes} of {selectedFile.size} bytes.</p>
           <progress aria-label="Server-acknowledged upload progress" max={selectedFile.size} value={acknowledgedBytes} />
         </>}

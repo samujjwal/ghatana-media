@@ -90,7 +90,11 @@ async function signIn(page, baseUrl, contextResponse) {
   await page.goto(baseUrl);
   await page.getByRole("heading", { name: "Media Studio" }).waitFor();
   await page.getByRole("button", { name: "Sign in with your organization" }).click();
-  await page.waitForURL((url) => url.origin === new URL(issuer).origin || url.origin === new URL(baseUrl).origin, { timeout: 30_000 });
+  const issuerOrigin = new URL(issuer).origin;
+  const appOrigin = new URL(baseUrl).origin;
+  await page.waitForURL((url) => url.origin === issuerOrigin
+    || (url.origin === appOrigin && url.searchParams.has("state")
+      && (url.searchParams.has("code") || url.searchParams.has("error"))), { timeout: 30_000 });
   if (page.url().startsWith(issuer)) {
     const loginForm = page.locator("input#username");
     if (await loginForm.isVisible({ timeout: 3_000 }).catch(() => false)) {
@@ -99,7 +103,7 @@ async function signIn(page, baseUrl, contextResponse) {
       await page.locator("#kc-login").click();
     }
   }
-  await page.waitForURL((url) => url.origin === new URL(baseUrl).origin && !url.searchParams.has("code"), { timeout: 30_000 });
+  await page.waitForURL((url) => url.origin === appOrigin && !url.search, { timeout: 30_000 });
   const response = await contextResponse;
   assert.equal(response.status(), 200);
   const context = await response.json();
@@ -117,23 +121,36 @@ function observeApi(page) {
   const responses = [];
   const pageErrors = [];
   const failures = [];
+  const requestIds = new WeakMap();
+  let nextRequestId = 0;
+  const requestId = (request) => {
+    let id = requestIds.get(request);
+    if (id === undefined) { id = ++nextRequestId; requestIds.set(request, id); }
+    return id;
+  };
   page.on("request", (request) => {
     let url;
     try { url = new URL(request.url()); } catch { return; }
     if (!url.pathname.startsWith("/dev/v1/") && !url.pathname.startsWith("/api/v1/")) return;
+    const id = requestId(request);
     const headers = request.headers();
-    requests.push({ method: request.method(), url: `${url.origin}${url.pathname}${url.search}`, path: url.pathname,
+    requests.push({ id, method: request.method(), url: `${url.origin}${url.pathname}${url.search}`, path: url.pathname,
       body: request.postData(), authorization: headers.authorization, principal: headers["x-principal-id"] });
   });
   page.on("response", (response) => {
     let url;
     try { url = new URL(response.url()); } catch { return; }
     if (url.pathname.startsWith("/dev/v1/") || url.pathname.startsWith("/api/v1/")) {
-      responses.push({ method: response.request().method(), path: url.pathname, status: response.status() });
+      responses.push({ id: requestId(response.request()), method: response.request().method(), path: url.pathname, status: response.status() });
     }
   });
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  page.on("requestfailed", (request) => failures.push({ url: request.url(), error: request.failure()?.errorText ?? "" }));
+  page.on("requestfailed", (request) => {
+    let framePath = "<detached>";
+    try { framePath = new URL(request.frame().url()).pathname; } catch { /* Detached after a page navigation. */ }
+    failures.push({ id: requestId(request), method: request.method(), url: request.url(),
+      isNavigation: request.isNavigationRequest(), framePath, error: request.failure()?.errorText ?? "" });
+  });
   return { requests, responses, pageErrors, failures };
 }
 
@@ -310,8 +327,23 @@ try {
   assert.equal(artifactMatch[2], digest);
   await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
   assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
-  assert.deepEqual(observed.failures.filter(({ url }) => !new URL(url).pathname.endsWith("/chunks/1")), [],
-    `unexpected Media Studio browser network failures: ${JSON.stringify(observed.failures)}`);
+  const workspaceConfirmations = observed.responses.filter(({ method, path }) =>
+    method === "PUT" && path === "/api/v1/workspace-context");
+  assert.equal(workspaceConfirmations.length, 3, "each of the three explicit workspace confirmations must receive one response");
+  assert.ok(workspaceConfirmations.every(({ status }) => status === 204), "each workspace confirmation must be acknowledged");
+  const acknowledgedWorkspaceRequestIds = new Set(workspaceConfirmations.map(({ id }) => id));
+  const unexplainedFailures = observed.failures.filter((failure) => {
+    const path = new URL(failure.url).pathname;
+    const interruptedUploadChunk = failure.method === "PUT" && failure.error === "net::ERR_FAILED"
+      && path === `/api/v1/artifacts/uploads/${uploadId}/chunks/1`;
+    // Chromium can report a completed 204 fetch as aborted after the host page navigates; the
+    // exact request ID must also have its awaited 204 response above.
+    const completedWorkspaceFetch = failure.method === "PUT" && failure.error === "net::ERR_ABORTED"
+      && !failure.isNavigation && path === "/api/v1/workspace-context"
+      && acknowledgedWorkspaceRequestIds.has(failure.id);
+    return !interruptedUploadChunk && !completedWorkspaceFetch;
+  });
+  assert.deepEqual(unexplainedFailures, [], `unexpected Media Studio browser network failures: ${JSON.stringify(unexplainedFailures)}`);
   assert.ok(observed.requests.some(({ method, path }) => method === "GET" && path === `/api/v1/artifacts/uploads/${uploadId}`),
     "recovery must inspect the same upload ID after page and launcher restart");
   assert.ok(observed.requests.some(({ method, path }) => method === "POST" && path === `/api/v1/artifacts/uploads/${uploadId}/complete`),

@@ -31,6 +31,11 @@ import com.ghatana.media.runtime.MediaRightsConsentContracts.RevokeResult;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.StatementKind;
 import com.ghatana.media.runtime.MediaTimebase;
+import com.ghatana.media.runtime.MediaLifecycleEventIntent;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamKind;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -133,6 +138,20 @@ class PostgresqlMediaRequestLedgerTest {
                     "", "", Instant.now().plus(Duration.ofHours(1))));
             var consent = new ResolutionRequest(tenant, source.artifactId(), source.versionId(), source.sha256(), Scope.PROCESSING);
             List<String> attestations = List.of(attestationId);
+            Instant streamNow = Instant.now();
+            var opening = new StreamSession(tenant, session, principal, StreamKind.AUDIO, "local",
+                    StreamState.OPEN, -1, 0, 1024, 0, streamNow.plusSeconds(3600), streamNow, streamNow,
+                    null, Map.of(), 1, "", 0, StreamFinality.NONE, null, "", null, null, null,
+                    null, null, 0);
+            String parentWorkspace = "live-session-workspace-" + session;
+            var opened = new MediaLifecycleEventIntent("media:media.stream.opened:" + session + ":1",
+                    "media.stream.opened", MediaLifecycleEventIntent.EVENT_VERSION, tenant, principal,
+                    "live-session-correlation-" + session, "", "stream-session", session, 1L,
+                    streamNow, "INTERNAL", Map.of("streamSessionId", session,
+                            "streamKind", "AUDIO", "streamState", "OPEN"));
+            try (var streams = new PostgresqlMediaStreamSessionStore()) {
+                streams.createWithLifecycleIntent(opening, "a".repeat(64), opened, parentWorkspace);
+            }
             byte[] wav = captureWave();
             String wavSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(wav));
             byte[] index = "{\"frames\":[]}".getBytes(StandardCharsets.UTF_8);
@@ -158,8 +177,13 @@ class PostgresqlMediaRequestLedgerTest {
                     .isInstanceOf(SecurityException.class);
             assertThatThrownBy(() -> artifacts.beginLiveSessionOutput(wavRequest, indexKey, "INTERNAL", session))
                     .isInstanceOf(IllegalArgumentException.class);
-            var wavUpload = artifacts.beginLiveSessionOutput(wavRequest, wavKey, "INTERNAL", session).session();
-            var indexUpload = artifacts.beginLiveSessionOutput(indexRequest, indexKey, "INTERNAL", session).session();
+            assertThatThrownBy(() -> artifacts.beginLiveSessionOutput(
+                    wavRequest, wavKey, "INTERNAL", session, "wrong-parent-workspace"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            var wavUpload = artifacts.beginLiveSessionOutput(
+                    wavRequest, wavKey, "INTERNAL", session, parentWorkspace).session();
+            var indexUpload = artifacts.beginLiveSessionOutput(
+                    indexRequest, indexKey, "INTERNAL", session, parentWorkspace).session();
             artifacts.append(tenant, principal, wavUpload.uploadId(), 0, wav);
             artifacts.append(tenant, principal, indexUpload.uploadId(), 0, index);
 

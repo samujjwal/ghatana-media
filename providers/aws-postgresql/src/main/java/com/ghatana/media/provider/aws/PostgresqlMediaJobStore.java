@@ -165,7 +165,12 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
 
     @Override
     public ProcessingJob create(ProcessingJob job, String submissionDigest) {
-        return create(job, submissionDigest, null);
+        return create(job, submissionDigest, (String) null);
+    }
+
+    @Override
+    public ProcessingJob create(ProcessingJob job, String submissionDigest, String workspaceId) {
+        return createInternal(job, submissionDigest, null, null, null, null, null, null, workspaceId);
     }
 
     @Override
@@ -183,7 +188,15 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     public ProcessingJob create(ProcessingJob job, String submissionDigest,
             SttSubmissionSnapshot sttSnapshot, MultimodalOperationSnapshot mmSnapshot,
             MediaLifecycleEvent acceptedEvent) {
-        return createInternal(job, submissionDigest, sttSnapshot, mmSnapshot, null, null, null, acceptedEvent);
+        return create(job, submissionDigest, sttSnapshot, mmSnapshot, acceptedEvent, null);
+    }
+
+    @Override
+    public ProcessingJob create(ProcessingJob job, String submissionDigest,
+            SttSubmissionSnapshot sttSnapshot, MultimodalOperationSnapshot mmSnapshot,
+            MediaLifecycleEvent acceptedEvent, String workspaceId) {
+        return createInternal(job, submissionDigest, sttSnapshot, mmSnapshot, null, null, null, acceptedEvent,
+                workspaceId);
     }
 
     @Override
@@ -196,38 +209,69 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     public ProcessingJob createRenderJob(
             ProcessingJob job, String submissionDigest, RenderSubmissionSnapshot renderSnapshot,
             MediaLifecycleEvent acceptedEvent) {
+        return createRenderJob(job, submissionDigest, renderSnapshot, acceptedEvent, null);
+    }
+
+    @Override
+    public ProcessingJob createRenderJob(
+            ProcessingJob job, String submissionDigest, RenderSubmissionSnapshot renderSnapshot,
+            MediaLifecycleEvent acceptedEvent, String workspaceId) {
         validateRenderSubmissionIdentity(job, renderSnapshot);
         validateAcceptedEventMatchesJob(job, acceptedEvent);
-        return createInternal(job, submissionDigest, null, null, renderSnapshot, null, null, acceptedEvent);
+        return createInternal(job, submissionDigest, null, null, renderSnapshot, null, null, acceptedEvent,
+                workspaceId);
+    }
+
+    @Override
+    public ProcessingJob createRenderJob(
+            ProcessingJob job, String submissionDigest, RenderSubmissionSnapshot renderSnapshot,
+            String workspaceId) {
+        validateRenderSubmissionIdentity(job, renderSnapshot);
+        return createInternal(job, submissionDigest, null, null, renderSnapshot, null, null, null, workspaceId);
     }
 
     @Override
     public ProcessingJob createTranscodeJob(
             ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
             MediaLifecycleEvent acceptedEvent) {
-        return createTranscodeAcceptance(job, submissionDigest, snapshot, null, acceptedEvent);
+        return createTranscodeJob(job, submissionDigest, snapshot, acceptedEvent, null);
+    }
+
+    @Override
+    public ProcessingJob createTranscodeJob(
+            ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
+            MediaLifecycleEvent acceptedEvent, String workspaceId) {
+        return createTranscodeAcceptance(job, submissionDigest, snapshot, null, acceptedEvent, workspaceId);
     }
 
     @Override
     public ProcessingJob createTranscodeJob(
             ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
             ReservationFacts reservation, MediaLifecycleEvent acceptedEvent) {
+        return createTranscodeJob(job, submissionDigest, snapshot, reservation, acceptedEvent, null);
+    }
+
+    @Override
+    public ProcessingJob createTranscodeJob(
+            ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
+            ReservationFacts reservation, MediaLifecycleEvent acceptedEvent, String workspaceId) {
         Objects.requireNonNull(reservation, "reservation");
         if (job.providerId().isBlank()) {
             throw new IllegalArgumentException("Reserved transcode acceptance requires the selected provider reference");
         }
-        return createTranscodeAcceptance(job, submissionDigest, snapshot, reservation, acceptedEvent);
+        return createTranscodeAcceptance(job, submissionDigest, snapshot, reservation, acceptedEvent, workspaceId);
     }
 
     private ProcessingJob createTranscodeAcceptance(
             ProcessingJob job, String submissionDigest, MediaTranscodeSubmissionSnapshot snapshot,
-            ReservationFacts reservation, MediaLifecycleEvent acceptedEvent) {
+            ReservationFacts reservation, MediaLifecycleEvent acceptedEvent, String workspaceId) {
         Objects.requireNonNull(snapshot, "snapshot").requireJobBinding(job);
         Objects.requireNonNull(acceptedEvent, "acceptedEvent");
         if (job.status() != JobStatus.ACCEPTED || job.version() != 1) {
             throw new IllegalArgumentException("Typed transcode snapshot requires the initial accepted job");
         }
-        return createInternal(job, submissionDigest, null, null, null, snapshot, reservation, acceptedEvent);
+        return createInternal(job, submissionDigest, null, null, null, snapshot, reservation, acceptedEvent,
+                workspaceId);
     }
 
     private static MediaLifecycleEvent acceptedRenderEvent(ProcessingJob job, String classification) {
@@ -243,7 +287,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             ProcessingJob job, String submissionDigest, SttSubmissionSnapshot sttSnapshot,
             MultimodalOperationSnapshot mmSnapshot, RenderSubmissionSnapshot renderSnapshot,
             MediaTranscodeSubmissionSnapshot transcodeSnapshot, ReservationFacts reservation,
-            MediaLifecycleEvent acceptedEvent) {
+            MediaLifecycleEvent acceptedEvent, String workspaceId) {
         ensureOpen();
         java.util.Objects.requireNonNull(job, "job");
         if (acceptedEvent != null) validateAcceptedEventMatchesJob(job, acceptedEvent);
@@ -288,6 +332,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 }
                 ProcessingJob existing = byRequest(connection, persistable.tenantId(), persistable.requestId(), true);
                 if (existing != null) {
+                    verifyWorkspaceReplay(connection, existing, workspaceId);
                     verifyRequestIdentity(existing, persistable,
                             submissionDigest(connection, persistable.tenantId(), persistable.requestId()), submissionDigest);
                     verifySttRequestSnapshot(connection, persistable, sttSnapshot);
@@ -306,8 +351,8 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                                 + "(tenant_id,job_id,request_id,principal_id,artifact_id,job_type,provider_id,status,created_at,"
                                 + "started_at,completed_at,result_json,failure_code,version,expected_artifact_version,"
                                 + "submission_digest,request_fingerprint,stt_request_snapshot,mm_operation_snapshot,"
-                                + "canonical_target_operation_ref,canonical_target_operation_version,render_submission_snapshot,transcode_submission_snapshot,lease_token) "
-                                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                                + "canonical_target_operation_ref,canonical_target_operation_version,render_submission_snapshot,transcode_submission_snapshot,lease_token,workspace_id) "
+                                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
                     bind(statement, persistable);
                     statement.setString(16, submissionDigest.isBlank()
                             ? persistable.requestFingerprint() : submissionDigest);
@@ -323,6 +368,7 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                     statement.setString(22, encodeRenderSubmissionSnapshot(renderSnapshot));
                     statement.setString(23, transcodeSnapshot == null ? null : json(transcodeSnapshot));
                     statement.setLong(24, reservation == null ? 0 : FIRST_TRANSCODE_RESERVATION_FENCE);
+                    statement.setString(25, workspaceId);
                     statement.executeUpdate();
                 }
                 if (reservation != null) insertTranscodeReservation(connection, persistable, reservation);
@@ -343,6 +389,11 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
                 if (failure instanceof SQLException sql && "23505".equals(sql.getSQLState())) {
                     ProcessingJob existing = findByRequestInternal(persistable.tenantId(), persistable.requestId());
                     if (existing != null) {
+                        try (Connection readback = state.connection()) {
+                            verifyWorkspaceReplay(readback, existing, workspaceId);
+                        } catch (SQLException unreadable) {
+                            throw databaseFailure("verify replayed Media job workspace", unreadable);
+                        }
                         verifyRequestIdentity(existing, persistable,
                                 findSubmissionDigest(persistable.tenantId(), persistable.requestId()), submissionDigest);
                         verifySttRequestSnapshot(persistable, sttSnapshot);
@@ -364,6 +415,22 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             }
         } catch (SQLException failure) {
             throw databaseFailure("open Media job transaction", failure);
+        }
+    }
+
+    private static void verifyWorkspaceReplay(Connection connection, ProcessingJob job, String suppliedWorkspaceId)
+            throws SQLException {
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT workspace_id FROM media_processing_jobs WHERE tenant_id=? AND job_id=?")) {
+            query.setString(1, job.tenantId());
+            query.setString(2, job.jobId());
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) throw new SQLException("replayed Media job owner disappeared");
+                String persisted = row.getString(1);
+                if (!java.util.Objects.equals(persisted, suppliedWorkspaceId)) {
+                    throw new IllegalArgumentException("job replay workspace does not match immutable source owner");
+                }
+            }
         }
     }
 
@@ -3987,9 +4054,13 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
 
     private static void validateAcceptedEventMatchesJob(ProcessingJob job, MediaLifecycleEvent event) {
         String expectedEventId = "media:media.job.accepted:" + job.jobId() + ":" + job.version();
+        String operationRef = job.jobType() == JobType.TRANSCODE
+                && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
+                ? MediaTranscodeSubmissionSnapshot.OPERATION_REF
+                : "media.operation-slice.submit-job";
         Map<String, Object> expectedPayload = Map.of(
                 "jobId", job.jobId(),
-                "operationRef", "media.operation-slice.submit-job",
+                "operationRef", operationRef,
                 "admissionState", "ACCEPTED");
         if (job.status() != JobStatus.ACCEPTED
                 || !event.eventId().equals(expectedEventId)
@@ -5351,6 +5422,23 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
     public Optional<ProcessingJob> findByRequest(String tenantId, String requestId) {
         ensureOpen();
         return Optional.ofNullable(findByRequestInternal(tenantId, requestId));
+    }
+
+    @Override
+    public Optional<String> lifecycleWorkspaceId(String tenantId, String jobId) {
+        ensureOpen();
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT workspace_id FROM media_processing_jobs WHERE tenant_id=? AND job_id=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, jobId);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) return Optional.empty();
+                return Optional.ofNullable(row.getString(1));
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read Media job lifecycle workspace", failure);
+        }
     }
 
     @Override

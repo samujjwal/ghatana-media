@@ -285,19 +285,26 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
     }
 
     /**
-     * Prevent action-class-only ALLOW rules. The published input must be exact enough to bind the
-     * principal/workspace/operation and the target. Source processing adds its immutable source and rights facts.
+     * Prevent action-class-only ALLOW rules. Every ALLOW binds one tenant, principal, operation, and exact target.
+     * Workspace binding is required for workspace-scoped targets; source-use decisions bind the exact source and
+     * applicable rights facts instead because their authority request has no workspace field.
      */
     private static void validateAllowRules(List<CompiledPolicy> policies) {
         for (CompiledPolicy policy : policies) {
             if (policy.outcome() != PolicyDecisionOutcome.ALLOW) continue;
-            Set<String> required = Set.of(
-                    "actorPrincipalId", "workspaceId", "operation", "policyTargetType", "policyTargetId");
-            if (policy.tenantScopes().isEmpty() || policy.tenantScopes().contains("*")
+            String targetType = policy.conditions().get("policyTargetType");
+            boolean sourceUseTarget = "MEDIA_SOURCE_ARTIFACT".equals(targetType);
+            Set<String> required = sourceUseTarget
+                    ? Set.of("actorPrincipalId", "operation", "policyTargetType", "policyTargetId")
+                    : Set.of("actorPrincipalId", "workspaceId", "operation", "policyTargetType", "policyTargetId");
+            if (policy.tenantScopes().size() != 1 || policy.tenantScopes().contains("*")
                     || policy.applicableActionClasses().isEmpty()
                     || policy.applicableCriticalities().isEmpty()
                     || !policy.conditions().keySet().containsAll(required)) {
-                throw new IllegalArgumentException("Media ALLOW policy must bind tenant, principal, workspace, operation, and exact target");
+                String scope = sourceUseTarget
+                        ? "tenant, principal, operation, and exact target"
+                        : "tenant, principal, workspace, operation, and exact target";
+                throw new IllegalArgumentException("Media ALLOW policy must bind " + scope);
             }
             for (String key : required) {
                 String value = policy.conditions().get(key);
@@ -305,8 +312,7 @@ final class MediaSharedPolicyRuntime implements AutoCloseable {
                     throw new IllegalArgumentException("Media ALLOW policy scope values must be exact and nonempty");
                 }
             }
-            String targetType = policy.conditions().get("policyTargetType");
-            if ("MEDIA_SOURCE_ARTIFACT".equals(targetType)) {
+            if (sourceUseTarget) {
                 Set<String> sourceScope = Set.of(
                         "sourceVersion", "sourceSha256", "purpose", "processingRegion", "providerRetention");
                 if (!policy.conditions().keySet().containsAll(sourceScope)

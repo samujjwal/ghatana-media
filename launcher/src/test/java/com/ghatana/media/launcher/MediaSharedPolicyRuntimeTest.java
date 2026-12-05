@@ -90,7 +90,6 @@ class MediaSharedPolicyRuntimeTest {
                     .reversibility("IRREVERSIBLE")
                     .attributes(Map.ofEntries(
                             Map.entry("actorPrincipalId", "actor-a"),
-                            Map.entry("workspaceId", "workspace-a"),
                             Map.entry("operation", "SPEECH_TO_TEXT"),
                             Map.entry("policyTargetType", "MEDIA_SOURCE_ARTIFACT"),
                             Map.entry("policyTargetId", "artifact-a"),
@@ -154,7 +153,10 @@ class MediaSharedPolicyRuntimeTest {
             assertThat(CapturingSourceAuthority.configuredVersion).isEqualTo(VERSION);
             assertThat(CapturingFeedPolicy.configuredEngine).isSameAs(runtime.engine());
             assertThat(CapturingFeedPolicy.configuredVersion).isEqualTo(VERSION);
-            assertThat(nativeFeed.ready()).isTrue();
+            assertThat(nativeFeed.policyEngineReady()).isTrue();
+            assertThat(nativeFeed.storeReady()).isTrue();
+            assertThat(nativeFeed.workspaceAuthorizationReady()).isFalse();
+            assertThat(nativeFeed.ready()).isFalse();
 
             nativeFeed.close();
             sources.forEach(MediaSourceAuthorizationContracts.Authority::close);
@@ -210,6 +212,20 @@ class MediaSharedPolicyRuntimeTest {
         assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(mismatched, List.of(sink)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("digest");
+        assertThat(sink.closeCount()).isZero();
+    }
+
+    @Test
+    void sourceAllowRuleWithoutExactSourceVersionIsRejected(@TempDir Path directory) throws Exception {
+        String missingSourceVersion = sourceUseSnapshot()
+                .replace("\"sourceVersion\": \"version-a\",", "");
+        assertThat(missingSourceVersion).doesNotContain("\"sourceVersion\"");
+        Map<String, String> configured = writeSnapshot(directory, missingSourceVersion);
+        RecordingAuditSink sink = new RecordingAuditSink();
+
+        assertThatThrownBy(() -> MediaSharedPolicyRuntime.compose(configured, List.of(sink)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("source ALLOW policy must bind exact source");
         assertThat(sink.closeCount()).isZero();
     }
 
@@ -271,7 +287,11 @@ class MediaSharedPolicyRuntimeTest {
     }
 
     private static Map<String, String> writeSnapshot(Path directory) throws Exception {
-        String json = """
+        return writeSnapshot(directory, sourceUseSnapshot());
+    }
+
+    private static String sourceUseSnapshot() {
+        return """
                 {
                   "schemaVersion": "media.policy-snapshot.v1",
                   "source": "owner-provisioned-media-development",
@@ -287,7 +307,6 @@ class MediaSharedPolicyRuntimeTest {
                       "decision": "ALLOW",
                       "conditions": {
                         "actorPrincipalId": "actor-a",
-                        "workspaceId": "workspace-a",
                         "operation": "SPEECH_TO_TEXT",
                         "policyTargetType": "MEDIA_SOURCE_ARTIFACT",
                         "policyTargetId": "artifact-a",
@@ -303,7 +322,6 @@ class MediaSharedPolicyRuntimeTest {
                   ]
                 }
                 """.formatted(VERSION, "a".repeat(64));
-        return writeSnapshot(directory, json);
     }
 
     private static Map<String, String> writeSnapshot(Path directory, String json) throws Exception {

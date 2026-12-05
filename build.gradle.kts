@@ -31,6 +31,7 @@ val focusedMediaModules = providers.gradleProperty("ghatana.media.focusedModules
 // Any new Shared coordinate must be source-substituted before it can be allowed here.
 val focusedSharedPlatformArtifacts = setOf(
     "contracts",
+    "health-contract",
     "core",
     "config",
     "database",

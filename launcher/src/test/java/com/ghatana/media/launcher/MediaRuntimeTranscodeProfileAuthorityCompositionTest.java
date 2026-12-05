@@ -20,6 +20,7 @@ import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,6 +28,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
     private static final String SERVICE = "META-INF/services/"
             + MediaTranscodeProfileAuthority.class.getName();
+
+    @Test
+    void transcodeReplayRequiresTheExactPersistedLifecycleWorkspace() {
+        assertThat(MediaRuntime.canonicalTranscodeReplayWorkspaceMatches(
+                Optional.of("workspace-a"), "workspace-a")).isTrue();
+        assertThat(MediaRuntime.canonicalTranscodeReplayWorkspaceMatches(
+                Optional.of("workspace-a"), "workspace-b")).isFalse();
+        assertThat(MediaRuntime.canonicalTranscodeReplayWorkspaceMatches(
+                Optional.empty(), "workspace-a")).isFalse();
+    }
 
     @Test
     void missingAuthorityLeavesOnlyTheTranscodeCapabilityUnavailable(@TempDir Path directory) throws Exception {

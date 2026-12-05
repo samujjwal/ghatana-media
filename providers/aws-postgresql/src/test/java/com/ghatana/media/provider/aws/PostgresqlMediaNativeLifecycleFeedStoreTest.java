@@ -5,6 +5,7 @@ import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Failure;
 import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.FeedException;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamFinality;
@@ -41,6 +42,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -129,20 +131,20 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                 MediaLifecycleEventIntent.EVENT_VERSION, tenant, principal, correlationId, "",
                 "stream-session", sessionId, 1, now, "INTERNAL",
                 Map.of("streamSessionId", sessionId, "streamKind", "AUDIO", "streamState", "OPEN"));
-        var scope = new MediaNativeLifecycleFeedContracts.Scope(
-                new AuthenticatedPrincipal(tenant, principal, now));
+        var scope = testScope(tenant, principal, workspaceForTenant(tenant));
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
             MediaAwsPostgresqlRuntimeState lifecycleKeeper = MediaAwsPostgresqlRuntimeState.acquire();
             try {
                 try (PostgresqlMediaStreamSessionStore streams = new PostgresqlMediaStreamSessionStore()) {
-                    StreamSession persisted = streams.createWithLifecycleIntent(opening, "a".repeat(64), opened);
+                    StreamSession persisted = streams.createWithLifecycleIntent(
+                            opening, "a".repeat(64), opened, workspaceForTenant(tenant));
                     assertThat(persisted.sessionId()).isEqualTo(sessionId);
                     assertThat(persisted.state()).isEqualTo(StreamState.OPEN);
                 }
 
                 try (MediaNativeLifecycleFeedContracts.Store feed =
-                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                             operationScoped(new PostgresqlMediaNativeLifecycleStoreFactory().create(environment))) {
                     var page = feed.pull(scope, 10, "");
                     assertThat(page.records()).hasSize(1);
                     assertThat(page.deliveryReceipt()).isNotBlank();
@@ -184,8 +186,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                 "stream-session", sessionId, 1, now, "INTERNAL",
                 Map.of("streamSessionId", sessionId, "streamKind", "AUDIO", "streamState", "OPEN"));
         String closedEventId = "media:media.stream.closed:" + sessionId + ":2";
-        var scope = new MediaNativeLifecycleFeedContracts.Scope(
-                new AuthenticatedPrincipal(tenant, principal, now));
+        var scope = testScope(tenant, principal, workspaceForTenant(tenant));
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
             MediaAwsPostgresqlRuntimeState lifecycleKeeper = MediaAwsPostgresqlRuntimeState.acquire();
@@ -193,7 +194,8 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                 StreamSession persistedOpen;
                 StreamSession closed;
                 try (PostgresqlMediaStreamSessionStore streams = new PostgresqlMediaStreamSessionStore()) {
-                    persistedOpen = streams.createWithLifecycleIntent(opening, "a".repeat(64), opened);
+                    persistedOpen = streams.createWithLifecycleIntent(
+                            opening, "a".repeat(64), opened, workspaceForTenant(tenant));
                     closed = streams.closeWithLifecycleIntent(persistedOpen);
                 }
                 assertThat(persistedOpen.state()).isEqualTo(StreamState.OPEN);
@@ -202,7 +204,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                 assertThat(closed.lastSequence()).isEqualTo(-1);
 
                 try (MediaNativeLifecycleFeedContracts.Store feed =
-                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                             operationScoped(new PostgresqlMediaNativeLifecycleStoreFactory().create(environment))) {
                     var page = feed.pull(scope, 10, "");
                     assertThat(page.records()).hasSize(2);
                     assertThat(page.deliveryReceipt()).isNotBlank();
@@ -274,8 +276,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
         Map<String, String> environment = environment(bucket);
         String tenant = "native-tenant-" + suffix;
         String principal = "native-principal-" + suffix;
-        var scope = new MediaNativeLifecycleFeedContracts.Scope(
-                new AuthenticatedPrincipal(tenant, principal, Instant.parse("2026-11-27T00:00:00Z")));
+        var scope = testScope(tenant, principal, workspaceForTenant(tenant));
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
             MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
@@ -288,12 +289,12 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                                 "operationRef", "media.operation-slice.submit-job", "admissionState", "ACCEPTED"));
                 try (var connection = state.connection()) {
                     connection.setAutoCommit(false);
-                    PostgresqlMediaLifecycleOutboxWriter.insert(
+                    insertWorkspaceEvent(
                             connection, state.mapper(), event, state.lifecycleIdentifierRedactor());
                     connection.commit();
                 }
             try (MediaNativeLifecycleFeedContracts.Store store =
-                         new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                         operationScoped(new PostgresqlMediaNativeLifecycleStoreFactory().create(environment))) {
                 assertThat(store.ready()).isTrue();
                 var firstPage = store.pull(scope, 10, "");
                 assertThat(firstPage.records()).hasSize(1);
@@ -317,11 +318,9 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                 assertThat(checkpoint.version()).isEqualTo(1);
                 assertThat(checkpoint.nativePosition()).isEqualTo(1);
 
-                var otherPrincipal = new MediaNativeLifecycleFeedContracts.Scope(new AuthenticatedPrincipal(
-                        tenant, "other-principal-" + suffix, Instant.parse("2026-11-27T00:00:00Z")));
+                var otherPrincipal = testScope(tenant, "other-principal-" + suffix, workspaceForTenant(tenant));
                 assertThat(store.readCheckpoint(otherPrincipal).nativePosition()).isZero();
-                var otherTenant = new MediaNativeLifecycleFeedContracts.Scope(new AuthenticatedPrincipal(
-                        "other-tenant-" + suffix, principal, Instant.parse("2026-11-27T00:00:00Z")));
+                var otherTenant = testScope("other-tenant-" + suffix, principal, workspaceForTenant("other-tenant-" + suffix));
                 assertThat(store.pull(otherTenant, 10, "").records()).isEmpty();
                 assertThat(store.pull(otherTenant, 10, "").deliveryReceipt()).isBlank();
 
@@ -334,11 +333,12 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
 
                 try (var connection = state.connection();
                      var update = connection.prepareStatement("""
-                             UPDATE media_lifecycle_native_checkpoints SET native_position=2
-                             WHERE tenant_id=? AND principal_id=?
+                             UPDATE media_lifecycle_workspace_checkpoints SET native_position=2
+                             WHERE tenant_id=? AND principal_id=? AND workspace_id=?
                              """)) {
                     update.setString(1, tenant);
                     update.setString(2, principal);
+                    update.setString(3, workspaceForTenant(tenant));
                     assertThat(update.executeUpdate()).isEqualTo(1);
                 }
                 assertThatThrownBy(() -> store.readCheckpoint(scope))
@@ -349,17 +349,19 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                                 failure -> assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
                 try (var connection = state.connection();
                      var checkpointUpdate = connection.prepareStatement("""
-                             UPDATE media_lifecycle_native_checkpoints SET checkpoint_version=?,native_position=?
-                             WHERE tenant_id=? AND principal_id=?
+                             UPDATE media_lifecycle_workspace_checkpoints SET checkpoint_version=?,native_position=?
+                             WHERE tenant_id=? AND principal_id=? AND workspace_id=?
                              """);
                      var receiptUpdate = connection.prepareStatement("""
-                             UPDATE media_lifecycle_native_ack_receipts SET applied_checkpoint_version=?
-                             WHERE tenant_id=? AND principal_id=? AND from_position=1 AND to_position=1
+                             UPDATE media_lifecycle_workspace_ack_receipts SET applied_checkpoint_version=?
+                             WHERE tenant_id=? AND principal_id=? AND workspace_id=? AND from_position=1 AND to_position=1
                              """)) {
                     checkpointUpdate.setString(3, tenant);
                     checkpointUpdate.setString(4, principal);
+                    checkpointUpdate.setString(5, workspaceForTenant(tenant));
                     receiptUpdate.setString(2, tenant);
                     receiptUpdate.setString(3, principal);
+                    receiptUpdate.setString(4, workspaceForTenant(tenant));
                     checkpointUpdate.setLong(1, 1);
                     checkpointUpdate.setLong(2, 1);
                     assertThat(checkpointUpdate.executeUpdate()).isEqualTo(1);
@@ -371,7 +373,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                     assertThat(receiptUpdate.executeUpdate()).isEqualTo(1);
 
                     connection.setAutoCommit(false);
-                    PostgresqlMediaLifecycleOutboxWriter.insert(connection, state.mapper(),
+                    insertWorkspaceEvent(connection, state.mapper(),
                             acceptedEvent("event-native-next-" + suffix, tenant, principal, "next-job-" + suffix),
                             state.lifecycleIdentifierRedactor());
                     connection.commit();
@@ -411,8 +413,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
         Map<String, String> environment = environment(bucket);
         String tenant = "native-retained-tenant-" + suffix;
         String principal = "native-retained-principal-" + suffix;
-        var scope = new MediaNativeLifecycleFeedContracts.Scope(
-                new AuthenticatedPrincipal(tenant, principal, Instant.parse("2026-11-27T00:00:00Z")));
+        var scope = testScope(tenant, principal, workspaceForTenant(tenant));
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
             MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
@@ -423,14 +424,14 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                         MediaLifecycleEvent event = acceptedEvent(
                                 "event-native-retained-" + index + "-" + suffix,
                                 tenant, principal, "job-native-retained-" + index + "-" + suffix);
-                        PostgresqlMediaLifecycleOutboxWriter.insert(
+                        insertWorkspaceEvent(
                                 connection, state.mapper(), event, state.lifecycleIdentifierRedactor());
                     }
                     connection.commit();
                 }
 
                 try (MediaNativeLifecycleFeedContracts.Store store =
-                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                             operationScoped(new PostgresqlMediaNativeLifecycleStoreFactory().create(environment))) {
                     var beforeRetention = store.pull(scope, 1, "");
                     assertThat(beforeRetention.records()).extracting(
                             MediaNativeLifecycleFeedContracts.FeedRecord::nativePosition).containsExactly(1L);
@@ -440,17 +441,20 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                     try (var connection = state.connection()) {
                         connection.setAutoCommit(false);
                         try (var delete = connection.prepareStatement(
-                                "DELETE FROM media_processing_lifecycle_outbox WHERE tenant_id=? AND native_position<?")) {
+                                "DELETE FROM media_processing_lifecycle_outbox WHERE tenant_id=? AND workspace_id=? "
+                                        + "AND workspace_native_position<?")) {
                             delete.setString(1, tenant);
-                            delete.setLong(2, 3);
+                            delete.setString(2, workspaceForTenant(tenant));
+                            delete.setLong(3, 3);
                             assertThat(delete.executeUpdate()).isEqualTo(2);
                         }
                         try (var update = connection.prepareStatement(
-                                "UPDATE media_lifecycle_native_heads SET retained_from_position=? "
-                                        + "WHERE tenant_id=? AND family_key=?")) {
+                                "UPDATE media_lifecycle_workspace_heads SET retained_from_position=? "
+                                        + "WHERE tenant_id=? AND workspace_id=? AND family_key=?")) {
                             update.setLong(1, 3);
                             update.setString(2, tenant);
-                            update.setString(3, "media.lifecycle.v1");
+                            update.setString(3, workspaceForTenant(tenant));
+                            update.setString(4, "media.lifecycle.v1");
                             assertThat(update.executeUpdate()).isEqualTo(1);
                         }
                         connection.commit();
@@ -484,8 +488,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
         Map<String, String> environment = environment(bucket);
         String tenant = "native-contiguous-tenant-" + suffix;
         String principal = "native-contiguous-principal-" + suffix;
-        var scope = new MediaNativeLifecycleFeedContracts.Scope(
-                new AuthenticatedPrincipal(tenant, principal, Instant.parse("2026-11-27T00:00:00Z")));
+        var scope = testScope(tenant, principal, workspaceForTenant(tenant));
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
             MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
@@ -496,14 +499,14 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                         MediaLifecycleEvent event = acceptedEvent(
                                 "event-native-contiguous-" + index + "-" + suffix,
                                 tenant, principal, "job-native-contiguous-" + index + "-" + suffix);
-                        PostgresqlMediaLifecycleOutboxWriter.insert(
+                        insertWorkspaceEvent(
                                 connection, state.mapper(), event, state.lifecycleIdentifierRedactor());
                     }
                     connection.commit();
                 }
 
                 try (MediaNativeLifecycleFeedContracts.Store store =
-                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                             operationScoped(new PostgresqlMediaNativeLifecycleStoreFactory().create(environment))) {
                     var firstPage = store.pull(scope, 1, "");
                     assertThat(firstPage.records()).extracting(
                             MediaNativeLifecycleFeedContracts.FeedRecord::nativePosition).containsExactly(1L);
@@ -540,7 +543,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                 }
 
                 try (MediaNativeLifecycleFeedContracts.Store reopened =
-                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                             operationScoped(new PostgresqlMediaNativeLifecycleStoreFactory().create(environment))) {
                     var durableCheckpoint = reopened.readCheckpoint(scope);
                     assertThat(durableCheckpoint.version()).isEqualTo(2);
                     assertThat(durableCheckpoint.nativePosition()).isEqualTo(2);
@@ -560,8 +563,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
         Map<String, String> environment = environment(bucket);
         String tenant = "native-gap-tenant-" + suffix;
         String principal = "native-gap-principal-" + suffix;
-        var scope = new MediaNativeLifecycleFeedContracts.Scope(
-                new AuthenticatedPrincipal(tenant, principal, Instant.parse("2026-11-27T00:00:00Z")));
+        var scope = testScope(tenant, principal, workspaceForTenant(tenant));
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
             MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
@@ -571,16 +573,16 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                     for (int index = 1; index <= 3; index++) {
                         var event = acceptedEvent("event-native-gap-" + index + "-" + suffix,
                                 tenant, principal, "job-native-gap-" + index + "-" + suffix);
-                        PostgresqlMediaLifecycleOutboxWriter.insert(
+                        insertWorkspaceEvent(
                                 connection, state.mapper(), event, state.lifecycleIdentifierRedactor());
                     }
                     connection.commit();
                 }
 
-                try (var store = new PostgresqlMediaNativeLifecycleStoreFactory().create(environment);
+                try (var store = operationScoped(new PostgresqlMediaNativeLifecycleStoreFactory().create(environment));
                      var connection = state.connection();
                      var delete = connection.prepareStatement(
-                             "DELETE FROM media_processing_lifecycle_outbox WHERE tenant_id=? AND native_position=?")) {
+                             "DELETE FROM media_processing_lifecycle_outbox WHERE tenant_id=? AND workspace_native_position=?")) {
                     var firstPage = store.pull(scope, 1, "");
                     assertThat(firstPage.nextCursor()).isNotBlank();
 
@@ -588,7 +590,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                     try (var update = connection.prepareStatement(
                             "UPDATE media_processing_lifecycle_outbox "
                                     + "SET payload_json=jsonb_set(payload_json::jsonb, '{tenantId}', "
-                                    + "to_jsonb(CAST(? AS text)))::text WHERE tenant_id=? AND native_position=1")) {
+                                    + "to_jsonb(CAST(? AS text)))::text WHERE tenant_id=? AND workspace_native_position=1")) {
                         update.setString(1, "foreign-" + tenant);
                         update.setString(2, tenant);
                         assertThat(update.executeUpdate()).isEqualTo(1);
@@ -602,7 +604,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                     var exactPage = store.pull(scope, 1, "");
                     try (var update = connection.prepareStatement("""
                             UPDATE media_processing_lifecycle_outbox SET event_type=?
-                            WHERE tenant_id=? AND native_position=1
+                            WHERE tenant_id=? AND workspace_native_position=1
                             """)) {
                         update.setString(1, "media.job.completed");
                         update.setString(2, tenant);
@@ -647,8 +649,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
         String tenant = "native-consumer-tenant-" + suffix;
         String principal = "native-consumer-principal-" + suffix;
         String jobId = "native-consumer-job-" + suffix;
-        var scope = new MediaNativeLifecycleFeedContracts.Scope(
-                new AuthenticatedPrincipal(tenant, principal, Instant.parse("2026-11-27T00:00:00Z")));
+        var scope = testScope(tenant, principal, workspaceForTenant(tenant));
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
             MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
@@ -657,13 +658,13 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                         "event-native-consumer-" + suffix, tenant, principal, jobId);
                 try (var connection = state.connection()) {
                     connection.setAutoCommit(false);
-                    PostgresqlMediaLifecycleOutboxWriter.insert(
+                    insertWorkspaceEvent(
                             connection, state.mapper(), sourceEvent, state.lifecycleIdentifierRedactor());
                     connection.commit();
                 }
 
                 try (MediaNativeLifecycleFeedContracts.Store feed =
-                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                             operationScoped(new PostgresqlMediaNativeLifecycleStoreFactory().create(environment))) {
                     var page = feed.pull(scope, 10, "");
                     assertThat(page.records()).hasSize(1);
                     assertThat(page.records().getFirst().nativePosition()).isEqualTo(1);
@@ -761,12 +762,11 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
         String firstJobId = "native-order-first-" + suffix;
         String secondJobId = "native-order-second-" + suffix;
         String secondApplication = "native-order-writer-" + suffix;
-        var scope = new MediaNativeLifecycleFeedContracts.Scope(
-                new AuthenticatedPrincipal(tenant, principal, Instant.parse("2026-11-27T00:00:00Z")));
+        var scope = testScope(tenant, principal, workspaceForTenant(tenant));
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
              MediaNativeLifecycleFeedContracts.Store store =
-                     new PostgresqlMediaNativeLifecycleStoreFactory().create(environment);
+                     operationScoped(new PostgresqlMediaNativeLifecycleStoreFactory().create(environment));
              var workers = Executors.newSingleThreadExecutor();
              Connection firstWriter = DriverManager.getConnection(
                      POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
@@ -777,7 +777,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                 firstWriter.setAutoCommit(false);
                 MediaLifecycleEvent firstEvent = acceptedEvent(
                         "event-native-order-first-" + suffix, tenant, principal, firstJobId);
-                PostgresqlMediaLifecycleOutboxWriter.insert(
+                insertWorkspaceEvent(
                         firstWriter, state.mapper(), firstEvent, state.lifecycleIdentifierRedactor());
 
                 CountDownLatch secondWriterAttempting = new CountDownLatch(1);
@@ -795,7 +795,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                         secondWriterAttempting.countDown();
                         MediaLifecycleEvent secondEvent = acceptedEvent(
                                 "event-native-order-second-" + suffix, tenant, principal, secondJobId);
-                        PostgresqlMediaLifecycleOutboxWriter.insert(
+                        insertWorkspaceEvent(
                                 connection, state.mapper(), secondEvent, state.lifecycleIdentifierRedactor());
                         secondEventInserted.countDown();
                         if (!allowSecondCommit.await(5, TimeUnit.SECONDS)) {
@@ -843,6 +843,200 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
     }
 
     @Test
+    void workspaceFeedsHaveIndependentPositionsAndRejectStaleMembershipTokens() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-workspace-feed-" + suffix;
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        String tenant = "workspace-feed-tenant-" + suffix;
+        String principal = "workspace-feed-principal-" + suffix;
+        String workspaceA = "workspace-a-" + suffix;
+        String workspaceB = "workspace-b-" + suffix;
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try (var connection = state.connection()) {
+                connection.setAutoCommit(false);
+                insertWorkspaceEvent(connection, state.mapper(),
+                        acceptedEvent("event-ws-a1-" + suffix, tenant, principal, "job-ws-a1-" + suffix),
+                        state.lifecycleIdentifierRedactor(), workspaceA);
+                insertWorkspaceEvent(connection, state.mapper(),
+                        acceptedEvent("event-ws-a2-" + suffix, tenant, principal, "job-ws-a2-" + suffix),
+                        state.lifecycleIdentifierRedactor(), workspaceA);
+                insertWorkspaceEvent(connection, state.mapper(),
+                        acceptedEvent("event-ws-b1-" + suffix, tenant, principal, "job-ws-b1-" + suffix),
+                        state.lifecycleIdentifierRedactor(), workspaceB);
+                connection.commit();
+            }
+
+            var feedA = testScope(tenant, principal, workspaceA,
+                    MediaNativeLifecycleFeedContracts.Operation.FEED_READ, "revision-a1");
+            var feedB = testScope(tenant, principal, workspaceB,
+                    MediaNativeLifecycleFeedContracts.Operation.FEED_READ, "revision-b1");
+            try (MediaNativeLifecycleFeedContracts.Store store =
+                         new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                var firstA = store.pull(feedA, 1, "");
+                var firstB = store.pull(feedB, 10, "");
+                assertThat(firstA.records()).extracting(
+                        MediaNativeLifecycleFeedContracts.FeedRecord::nativePosition).containsExactly(1L);
+                assertThat(firstB.records()).extracting(
+                        MediaNativeLifecycleFeedContracts.FeedRecord::nativePosition).containsExactly(1L);
+                assertThat(firstA.nextCursor()).isNotBlank();
+                assertThat(firstB.records().getFirst().record().data())
+                        .containsEntry("jobId", state.lifecycleIdentifierRedactor()
+                                .redact("aggregate", "job-ws-b1-" + suffix));
+
+                var staleFeedA = testScope(tenant, principal, workspaceA,
+                        MediaNativeLifecycleFeedContracts.Operation.FEED_READ, "revision-a2");
+                assertThatThrownBy(() -> store.pull(staleFeedA, 1, firstA.nextCursor()))
+                        .isInstanceOfSatisfying(FeedException.class,
+                                failure -> assertThat(failure.failure()).isEqualTo(Failure.RESET_REQUIRED));
+                var staleAckA = testScope(tenant, principal, workspaceA,
+                        MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_ACK, "revision-a2");
+                assertThatThrownBy(() -> store.acknowledge(staleAckA,
+                        new MediaNativeLifecycleFeedContracts.CheckpointAck(
+                                firstA.checkpointVersion(), firstA.deliveryReceipt())))
+                        .isInstanceOfSatisfying(FeedException.class,
+                                failure -> assertThat(failure.failure()).isEqualTo(Failure.CONFLICT));
+
+                var ackA = testScope(tenant, principal, workspaceA,
+                        MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_ACK, "revision-a1");
+                assertThat(store.acknowledge(ackA, new MediaNativeLifecycleFeedContracts.CheckpointAck(
+                        firstA.checkpointVersion(), firstA.deliveryReceipt())).nativePosition()).isEqualTo(1);
+                var checkpointA = testScope(tenant, principal, workspaceA,
+                        MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_READ, "revision-a1");
+                var checkpointB = testScope(tenant, principal, workspaceB,
+                        MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_READ, "revision-b1");
+                assertThat(store.readCheckpoint(checkpointA).nativePosition()).isEqualTo(1);
+                assertThat(store.readCheckpoint(checkpointB).nativePosition()).isZero();
+                assertThat(store.pull(feedA, 10, "").records()).extracting(
+                        MediaNativeLifecycleFeedContracts.FeedRecord::nativePosition).containsExactly(2L);
+            } finally {
+                state.release();
+            }
+        }
+    }
+
+    @Test
+    void unmappedLegacyRowsMakeAckUnavailableWithoutCheckpointProgress() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-workspace-legacy-" + suffix;
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        String tenant = "workspace-legacy-tenant-" + suffix;
+        String principal = "workspace-legacy-principal-" + suffix;
+        String workspace = workspaceForTenant(tenant);
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try {
+                try (var connection = state.connection()) {
+                    connection.setAutoCommit(false);
+                    insertWorkspaceEvent(connection, state.mapper(),
+                            acceptedEvent("event-ws-before-legacy-" + suffix, tenant, principal,
+                                    "job-ws-before-legacy-" + suffix),
+                            state.lifecycleIdentifierRedactor());
+                    connection.commit();
+                }
+                try (MediaNativeLifecycleFeedContracts.Store store =
+                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                    var feedScope = testScope(tenant, principal, workspace,
+                            MediaNativeLifecycleFeedContracts.Operation.FEED_READ, "revision-1");
+                    var page = store.pull(feedScope, 10, "");
+                    assertThat(page.records()).hasSize(1);
+                    try (var connection = state.connection();
+                         var insert = connection.prepareStatement(
+                                 "INSERT INTO media_processing_lifecycle_outbox "
+                                         + "(event_id,tenant_id,aggregate_type,aggregate_id,aggregate_version,event_type,"
+                                         + "payload_json,classification,created_at,published_at,attempts,last_error,native_position) "
+                                         + "VALUES (?,?,?,?,?,'media.job.accepted','{}','INTERNAL',?,NULL,0,NULL,NULL)")) {
+                        insert.setString(1, "legacy-unmapped-" + suffix);
+                        insert.setString(2, tenant);
+                        insert.setString(3, "processing-job");
+                        insert.setString(4, "legacy-ownerless-job-" + suffix);
+                        insert.setLong(5, 1);
+                        insert.setLong(6, System.currentTimeMillis());
+                        insert.executeUpdate();
+                    }
+                    var ackScope = testScope(tenant, principal, workspace,
+                            MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_ACK, "revision-1");
+                    assertThatThrownBy(() -> store.acknowledge(ackScope,
+                            new MediaNativeLifecycleFeedContracts.CheckpointAck(
+                                    page.checkpointVersion(), page.deliveryReceipt())))
+                            .isInstanceOfSatisfying(FeedException.class,
+                                    failure -> assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
+                    try (var connection = state.connection();
+                         var query = connection.prepareStatement(
+                                 "SELECT COUNT(*) FROM media_lifecycle_workspace_checkpoints WHERE tenant_id=? "
+                                         + "AND principal_id=? AND workspace_id=?")) {
+                        query.setString(1, tenant);
+                        query.setString(2, principal);
+                        query.setString(3, workspace);
+                        try (var row = query.executeQuery()) {
+                            assertThat(row.next()).isTrue();
+                            assertThat(row.getLong(1)).isZero();
+                        }
+                    }
+                }
+            } finally {
+                state.release();
+            }
+        }
+    }
+
+    @Test
+    void terminalJobReadbackChecksImmutableOwnerWorkspace() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-workspace-terminal-" + suffix;
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        String tenant = "workspace-terminal-tenant-" + suffix;
+        String principal = "workspace-terminal-principal-" + suffix;
+        String jobId = "workspace-terminal-job-" + suffix;
+        String workspace = "workspace-terminal-" + suffix;
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try {
+                var event = acceptedEvent("event-terminal-workspace-" + suffix, tenant, principal, jobId);
+                try (var connection = state.connection()) {
+                    connection.setAutoCommit(false);
+                    insertWorkspaceEvent(connection, state.mapper(), event,
+                            state.lifecycleIdentifierRedactor(), workspace);
+                    try (var update = connection.prepareStatement(
+                            "UPDATE media_processing_jobs SET status='COMPLETED',completed_at=?,version=2 "
+                                    + "WHERE tenant_id=? AND job_id=?")) {
+                        update.setLong(1, Instant.now().toEpochMilli());
+                        update.setString(2, tenant);
+                        update.setString(3, jobId);
+                        assertThat(update.executeUpdate()).isEqualTo(1);
+                    }
+                    connection.commit();
+                }
+                String aggregateRef = state.lifecycleIdentifierRedactor().redact("aggregate", jobId);
+                try (MediaNativeLifecycleFeedContracts.Store store =
+                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                    var ownerScope = testScope(tenant, principal, workspace,
+                            MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK, "revision-1");
+                    assertThat(store.resolveTerminalJobPolicyTarget(ownerScope, aggregateRef)).isEqualTo(jobId);
+                    var readback = store.readTerminalJob(ownerScope, aggregateRef, jobId);
+                    assertThat(readback.terminal()).isTrue();
+                    assertThat(readback.jobState()).isEqualTo("COMPLETED");
+                    assertThat(readback.aggregateVersion()).isEqualTo(2);
+
+                    var otherWorkspace = testScope(tenant, principal, "different-workspace-" + suffix,
+                            MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK, "revision-1");
+                    assertThatThrownBy(() -> store.resolveTerminalJobPolicyTarget(otherWorkspace, aggregateRef))
+                            .isInstanceOfSatisfying(FeedException.class,
+                                    failure -> assertThat(failure.failure()).isEqualTo(Failure.NOT_FOUND));
+                }
+            } finally {
+                state.release();
+            }
+        }
+    }
+
+    @Test
     void ackRechecksForLegacyUnpositionedRowsAddedAfterPull() throws Exception {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         String bucket = "media-native-feed-legacy-" + suffix;
@@ -850,8 +1044,7 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
         Map<String, String> environment = environment(bucket);
         String tenant = "native-legacy-tenant-" + suffix;
         String principal = "native-legacy-principal-" + suffix;
-        var scope = new MediaNativeLifecycleFeedContracts.Scope(
-                new AuthenticatedPrincipal(tenant, principal, Instant.parse("2026-11-27T00:00:00Z")));
+        var scope = testScope(tenant, principal, workspaceForTenant(tenant));
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
             MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
@@ -864,12 +1057,12 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                                 "operationRef", "media.operation-slice.submit-job", "admissionState", "ACCEPTED"));
                 try (var connection = state.connection()) {
                     connection.setAutoCommit(false);
-                    PostgresqlMediaLifecycleOutboxWriter.insert(
+                    insertWorkspaceEvent(
                             connection, state.mapper(), event, state.lifecycleIdentifierRedactor());
                     connection.commit();
                 }
                 try (MediaNativeLifecycleFeedContracts.Store store =
-                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                             operationScoped(new PostgresqlMediaNativeLifecycleStoreFactory().create(environment))) {
                     var page = store.pull(scope, 10, "");
                     assertThat(page.records()).hasSize(1);
                     try (var connection = state.connection();
@@ -891,9 +1084,11 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                             new MediaNativeLifecycleFeedContracts.CheckpointAck(
                                     page.checkpointVersion(), page.deliveryReceipt())))
                             .isInstanceOf(MediaNativeLifecycleFeedContracts.FeedException.class)
-                            .hasMessageContaining("unmapped legacy lifecycle rows");
-                    assertThat(store.readCheckpoint(scope).version()).isZero();
-                    assertThat(store.readCheckpoint(scope).nativePosition()).isZero();
+                            .isInstanceOfSatisfying(FeedException.class,
+                                    failure -> assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
+                    assertThatThrownBy(() -> store.readCheckpoint(scope))
+                            .isInstanceOfSatisfying(FeedException.class,
+                                    failure -> assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
                 }
             } finally { state.release(); }
         }
@@ -908,10 +1103,8 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
         String legacyTenant = "native-legacy-tenant-" + suffix;
         String cleanTenant = "native-clean-tenant-" + suffix;
         String principal = "native-feed-principal-" + suffix;
-        var legacyScope = new MediaNativeLifecycleFeedContracts.Scope(
-                new AuthenticatedPrincipal(legacyTenant, principal, Instant.parse("2026-11-27T00:00:00Z")));
-        var cleanScope = new MediaNativeLifecycleFeedContracts.Scope(
-                new AuthenticatedPrincipal(cleanTenant, principal, Instant.parse("2026-11-27T00:00:00Z")));
+        var legacyScope = testScope(legacyTenant, principal, workspaceForTenant(legacyTenant));
+        var cleanScope = testScope(cleanTenant, principal, workspaceForTenant(cleanTenant));
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment)) {
             MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
@@ -938,18 +1131,20 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                         insert.setLong(9, legacyEvent.occurredAt().toEpochMilli());
                         assertThat(insert.executeUpdate()).isEqualTo(1);
                     }
-                    PostgresqlMediaLifecycleOutboxWriter.insert(
+                    insertWorkspaceEvent(
                             connection, state.mapper(), cleanEvent, state.lifecycleIdentifierRedactor());
                     connection.commit();
                 }
 
                 try (MediaNativeLifecycleFeedContracts.Store store =
-                             new PostgresqlMediaNativeLifecycleStoreFactory().create(environment)) {
+                             operationScoped(new PostgresqlMediaNativeLifecycleStoreFactory().create(environment))) {
                     assertThat(store.ready()).isTrue();
                     assertThatThrownBy(() -> store.pull(legacyScope, 10, ""))
                             .isInstanceOfSatisfying(FeedException.class, failure ->
                                     assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
-                    assertThat(store.readCheckpoint(legacyScope).nativePosition()).isZero();
+                    assertThatThrownBy(() -> store.readCheckpoint(legacyScope))
+                            .isInstanceOfSatisfying(FeedException.class, failure ->
+                                    assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
 
                     var cleanPage = store.pull(cleanScope, 10, "");
                     assertThat(cleanPage.records()).hasSize(1);
@@ -958,7 +1153,9 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                             new MediaNativeLifecycleFeedContracts.CheckpointAck(
                                     cleanPage.checkpointVersion(), cleanPage.deliveryReceipt()));
                     assertThat(cleanCheckpoint.nativePosition()).isEqualTo(1);
-                    assertThat(store.readCheckpoint(legacyScope).nativePosition()).isZero();
+                    assertThatThrownBy(() -> store.readCheckpoint(legacyScope))
+                            .isInstanceOfSatisfying(FeedException.class, failure ->
+                                    assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
 
                     try (var connection = state.connection();
                          var query = connection.prepareStatement(
@@ -1010,6 +1207,95 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                 1, "INTERNAL", Instant.parse("2026-11-27T00:00:01Z"),
                 Map.of("jobId", jobId,
                         "operationRef", "media.operation-slice.submit-job", "admissionState", "ACCEPTED"));
+    }
+
+    private static String workspaceForTenant(String tenantId) {
+        return "workspace-" + tenantId;
+    }
+
+    private static MediaNativeLifecycleFeedContracts.Scope testScope(
+            String tenantId, String principalId, String workspaceId) {
+        return testScope(tenantId, principalId, workspaceId,
+                MediaNativeLifecycleFeedContracts.Operation.FEED_READ, "membership-revision-1");
+    }
+
+    private static MediaNativeLifecycleFeedContracts.Scope testScope(
+            String tenantId, String principalId, String workspaceId,
+            MediaNativeLifecycleFeedContracts.Operation operation, String revision) {
+        Instant now = Instant.now();
+        return new MediaNativeLifecycleFeedContracts.Scope(
+                new AuthenticatedPrincipal(tenantId, principalId, now, AssuranceSource.OIDC_VERIFIED),
+                7L, workspaceId, operation.membershipScope(), revision, now, now.plusSeconds(3600));
+    }
+
+    /** Adapts existing store behavior tests to each route's independently resolved current scope. */
+    private static MediaNativeLifecycleFeedContracts.Store operationScoped(
+            MediaNativeLifecycleFeedContracts.Store delegate) {
+        return new MediaNativeLifecycleFeedContracts.Store() {
+            private MediaNativeLifecycleFeedContracts.Scope forOperation(
+                    MediaNativeLifecycleFeedContracts.Scope source,
+                    MediaNativeLifecycleFeedContracts.Operation operation) {
+                return new MediaNativeLifecycleFeedContracts.Scope(source.principal(), source.identityEpoch(),
+                        source.workspaceId(), operation.membershipScope(), source.membershipRevision(),
+                        Instant.now(), Instant.now().plusSeconds(3600));
+            }
+            @Override public MediaNativeLifecycleFeedContracts.FeedPage pull(
+                    MediaNativeLifecycleFeedContracts.Scope scope, int limit, String cursor) {
+                return delegate.pull(forOperation(scope, MediaNativeLifecycleFeedContracts.Operation.FEED_READ),
+                        limit, cursor);
+            }
+            @Override public MediaNativeLifecycleFeedContracts.Checkpoint readCheckpoint(
+                    MediaNativeLifecycleFeedContracts.Scope scope) {
+                return delegate.readCheckpoint(forOperation(
+                        scope, MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_READ));
+            }
+            @Override public MediaNativeLifecycleFeedContracts.Checkpoint acknowledge(
+                    MediaNativeLifecycleFeedContracts.Scope scope,
+                    MediaNativeLifecycleFeedContracts.CheckpointAck ack) {
+                return delegate.acknowledge(forOperation(
+                        scope, MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_ACK), ack);
+            }
+            @Override public String resolveTerminalJobPolicyTarget(
+                    MediaNativeLifecycleFeedContracts.Scope scope, String aggregateRef) {
+                return delegate.resolveTerminalJobPolicyTarget(forOperation(
+                        scope, MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK), aggregateRef);
+            }
+            @Override public MediaNativeLifecycleFeedContracts.JobReadback readTerminalJob(
+                    MediaNativeLifecycleFeedContracts.Scope scope, String aggregateRef, String canonicalJobId) {
+                return delegate.readTerminalJob(forOperation(
+                        scope, MediaNativeLifecycleFeedContracts.Operation.TERMINAL_JOB_READBACK),
+                        aggregateRef, canonicalJobId);
+            }
+            @Override public boolean ready() { return delegate.ready(); }
+            @Override public void close() { delegate.close(); }
+        };
+    }
+
+    private static void insertWorkspaceEvent(
+            Connection connection, ObjectMapper mapper, MediaLifecycleEvent event,
+            com.ghatana.media.runtime.MediaLifecycleIdentifierRedactor redactor) throws Exception {
+        insertWorkspaceEvent(connection, mapper, event, redactor, workspaceForTenant(event.tenantId()));
+    }
+
+    private static void insertWorkspaceEvent(
+            Connection connection, ObjectMapper mapper, MediaLifecycleEvent event,
+            com.ghatana.media.runtime.MediaLifecycleIdentifierRedactor redactor, String workspaceId) throws Exception {
+        try (PreparedStatement insert = connection.prepareStatement(
+                "INSERT INTO media_processing_jobs (tenant_id,job_id,request_id,artifact_id,job_type,provider_id,"
+                        + "status,created_at,result_json,failure_code,version,principal_id,workspace_id) "
+                        + "VALUES (?,?,?,?,'VISION','fixture-provider','ACCEPTED',?,'{}','',1,?,?) "
+                        + "ON CONFLICT (tenant_id,job_id) DO NOTHING")) {
+            insert.setString(1, event.tenantId());
+            insert.setString(2, event.aggregateId());
+            insert.setString(3, "request-" + event.aggregateId());
+            insert.setString(4, "artifact-" + event.aggregateId());
+            insert.setLong(5, event.occurredAt().toEpochMilli());
+            insert.setString(6, event.principalId());
+            insert.setString(7, workspaceId);
+            insert.executeUpdate();
+        }
+        PostgresqlMediaLifecycleOutboxWriter.insert(
+                connection, mapper, event, redactor, 0, workspaceId);
     }
 
     private static EventEnvelope<?> nativeEnvelope(MediaPublicLifecycleEvent event, String trustedTenantId) {

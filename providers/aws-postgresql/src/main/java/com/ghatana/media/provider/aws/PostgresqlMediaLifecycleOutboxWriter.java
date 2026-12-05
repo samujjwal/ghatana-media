@@ -15,6 +15,8 @@ import java.sql.Savepoint;
 /** Writes one immutable Media lifecycle intent on the caller's transaction. */
 final class PostgresqlMediaLifecycleOutboxWriter {
     private static final String NATIVE_FAMILY = "media.lifecycle.v1";
+    private static final java.util.Set<String> NATIVE_AGGREGATE_TYPES = java.util.Set.of(
+            "processing-job", "job", "upload", "artifact", "stream-session", "stream");
     private static final java.util.Set<String> NATIVE_EVENT_TYPES = java.util.Set.of(
             "media.upload.started", "media.artifact.completed", "media.job.accepted",
             "media.job.cancelled", "media.job.cancel_requested", "media.stream.opened",
@@ -34,10 +36,18 @@ final class PostgresqlMediaLifecycleOutboxWriter {
 
     static void insert(Connection connection, ObjectMapper mapper, MediaLifecycleEvent event,
                        MediaLifecycleIdentifierRedactor redactor, int expectedAttemptNumber) throws SQLException {
+        insert(connection, mapper, event, redactor, expectedAttemptNumber, null);
+    }
+
+    static void insert(Connection connection, ObjectMapper mapper, MediaLifecycleEvent event,
+                       MediaLifecycleIdentifierRedactor redactor, int expectedAttemptNumber,
+                       String workspaceId) throws SQLException {
         event = bindTerminalOrigin(connection, mapper, event, expectedAttemptNumber);
+        String persistedWorkspaceId = sourceWorkspace(connection, event.tenantId(), event.eventType(),
+                event.aggregateType(), event.aggregateId(), workspaceId);
         insert(connection, mapper, event.eventId(), event.eventType(), event.tenantId(), event.aggregateType(),
                 event.aggregateId(), event.aggregateVersion(), event.classification(), event.occurredAt(),
-                json(mapper, event), redactor);
+                json(mapper, event), redactor, persistedWorkspaceId);
     }
 
     private static MediaLifecycleEvent bindTerminalOrigin(
@@ -321,9 +331,16 @@ final class PostgresqlMediaLifecycleOutboxWriter {
 
     static void insertIntent(Connection connection, ObjectMapper mapper, MediaLifecycleEventIntent event,
                              MediaLifecycleIdentifierRedactor redactor) throws SQLException {
+        insertIntent(connection, mapper, event, redactor, null);
+    }
+
+    static void insertIntent(Connection connection, ObjectMapper mapper, MediaLifecycleEventIntent event,
+                             MediaLifecycleIdentifierRedactor redactor, String workspaceId) throws SQLException {
+        String persistedWorkspaceId = sourceWorkspace(connection, event.tenantId(), event.eventType(),
+                event.aggregateType(), event.aggregateId(), workspaceId);
         insert(connection, mapper, event.eventId(), event.eventType(), event.tenantId(), event.aggregateType(),
                 event.aggregateId(), event.aggregateVersion(), event.dataClassification(), event.occurredAt(),
-                json(mapper, event.toPayload()), redactor);
+                json(mapper, event.toPayload()), redactor, persistedWorkspaceId);
     }
 
     /** Reads the committed origin envelope inside the caller's owning transition transaction. */
@@ -399,15 +416,30 @@ final class PostgresqlMediaLifecycleOutboxWriter {
             Connection connection, ObjectMapper mapper, String eventId, String eventType, String tenantId,
             String aggregateType, String aggregateId, long aggregateVersion, String classification,
             java.time.Instant occurredAt, String payload, MediaLifecycleIdentifierRedactor redactor) throws SQLException {
+        insert(connection, mapper, eventId, eventType, tenantId, aggregateType, aggregateId, aggregateVersion,
+                classification, occurredAt, payload, redactor, null);
+    }
+
+    private static void insert(
+            Connection connection, ObjectMapper mapper, String eventId, String eventType, String tenantId,
+            String aggregateType, String aggregateId, long aggregateVersion, String classification,
+            java.time.Instant occurredAt, String payload, MediaLifecycleIdentifierRedactor redactor,
+            String workspaceId) throws SQLException {
         if (NATIVE_EVENT_TYPES.contains(eventType) && connection.getAutoCommit()) {
             throw new SQLException("native lifecycle intent requires the owning transition transaction");
         }
-        Long nativePosition = NATIVE_EVENT_TYPES.contains(eventType)
-                ? allocateNativePosition(connection, tenantId) : null;
+        boolean nativeEvent = NATIVE_EVENT_TYPES.contains(eventType);
+        if (nativeEvent && !NATIVE_AGGREGATE_TYPES.contains(aggregateType)) {
+            throw new SQLException("native lifecycle aggregate type is unmapped");
+        }
+        Long workspacePosition = nativeEvent && workspaceId != null
+                ? allocateWorkspacePosition(connection, tenantId, workspaceId) : null;
+        String workspaceFamily = workspacePosition == null ? null : NATIVE_FAMILY;
         try (PreparedStatement statement = connection.prepareStatement(
                 "INSERT INTO media_processing_lifecycle_outbox (event_id,tenant_id,aggregate_type,aggregate_id,aggregate_version,"
-                        + "event_type,payload_json,classification,created_at,published_at,attempts,last_error,native_position) "
-                        + "VALUES (?,?,?,?,?,?,?,?,?,NULL,0,NULL,?)")) {
+                        + "event_type,payload_json,classification,created_at,published_at,attempts,last_error,native_position,"
+                        + "workspace_id,workspace_family_key,workspace_native_position) "
+                        + "VALUES (?,?,?,?,?,?,?,?,?,NULL,0,NULL,?,?,?,?)")) {
             statement.setString(1, eventId);
             statement.setString(2, tenantId);
             statement.setString(3, aggregateType);
@@ -417,25 +449,78 @@ final class PostgresqlMediaLifecycleOutboxWriter {
             statement.setString(7, payload);
             statement.setString(8, classification);
             statement.setLong(9, occurredAt.toEpochMilli());
-            if (nativePosition == null) statement.setNull(10, java.sql.Types.BIGINT);
-            else statement.setLong(10, nativePosition);
+            statement.setNull(10, java.sql.Types.BIGINT);
+            statement.setString(11, workspaceId);
+            statement.setString(12, workspaceFamily);
+            if (workspacePosition == null) statement.setNull(13, java.sql.Types.BIGINT);
+            else statement.setLong(13, workspacePosition);
             statement.executeUpdate();
         }
-        if (nativePosition != null) {
-            if (redactor != null) {
-                String publicType = switch (aggregateType) {
-                    case "processing-job" -> "job";
-                    case "stream-session" -> "stream";
-                    case "upload", "artifact", "job", "stream" -> aggregateType;
-                    default -> throw new SQLException("native lifecycle aggregate type is unmapped");
-                };
-                if ("job".equals(publicType)) {
-                    insertAlias(connection, tenantId, publicType,
-                            redactor.redact("aggregate", aggregateId), aggregateId);
+        if (nativeEvent && redactor != null) {
+            String publicType = switch (aggregateType) {
+                case "processing-job" -> "job";
+                case "stream-session" -> "stream";
+                case "upload", "artifact", "job", "stream" -> aggregateType;
+                default -> throw new SQLException("native lifecycle aggregate type is unmapped");
+            };
+            if ("job".equals(publicType)) {
+                insertAlias(connection, tenantId, publicType,
+                        redactor.redact("aggregate", aggregateId), aggregateId);
+            }
+        }
+        if (workspacePosition != null && redactor != null) {
+            advanceWorkspaceAliasIndex(connection, tenantId, workspaceId, workspacePosition);
+        }
+    }
+
+    /** Resolves only the source owner's persisted attribution; a supplied workspace cannot repair a null owner. */
+    private static String sourceWorkspace(
+            Connection connection, String tenantId, String eventType, String aggregateType, String aggregateId,
+            String suppliedWorkspaceId) throws SQLException {
+        String ownerTable = switch (aggregateType) {
+            case "processing-job", "job" -> "media_processing_jobs";
+            case "upload" -> "media_upload_sessions";
+            case "artifact" -> "media_artifacts";
+            case "stream-session", "stream" -> "media_stream_sessions";
+            default -> {
+                if (NATIVE_EVENT_TYPES.contains(eventType)) {
+                    throw new SQLException("native lifecycle aggregate type has no source-owner mapping");
+                }
+                yield null;
+            }
+        };
+        if (ownerTable == null) return suppliedWorkspaceId;
+        String idColumn = switch (ownerTable) {
+            case "media_processing_jobs" -> "job_id";
+            case "media_upload_sessions" -> "upload_id";
+            case "media_artifacts" -> "artifact_id";
+            case "media_stream_sessions" -> "session_id";
+            default -> throw new SQLException("unsupported Media lifecycle source owner");
+        };
+        String ownerWorkspace = null;
+        boolean ownerFound = false;
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT workspace_id FROM " + ownerTable + " WHERE tenant_id=? AND " + idColumn + "=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, aggregateId);
+            try (java.sql.ResultSet row = query.executeQuery()) {
+                if (row.next()) {
+                    ownerFound = true;
+                    ownerWorkspace = row.getString(1);
+                    if (row.next()) throw new SQLException("Media lifecycle source owner is ambiguous");
                 }
             }
-            if (redactor != null) advanceAliasIndex(connection, tenantId, nativePosition);
         }
+        if (ownerFound) {
+            if (suppliedWorkspaceId != null && !suppliedWorkspaceId.equals(ownerWorkspace)) {
+                throw new SQLException("supplied lifecycle workspace does not match immutable source owner");
+            }
+            return ownerWorkspace;
+        }
+        if (NATIVE_EVENT_TYPES.contains(eventType)) {
+            throw new SQLException("native lifecycle event has no persisted source owner");
+        }
+        return suppliedWorkspaceId;
     }
 
     private static void insertAlias(Connection connection, String tenantId, String aggregateType,
@@ -473,19 +558,25 @@ final class PostgresqlMediaLifecycleOutboxWriter {
         }
     }
 
-    private static void advanceAliasIndex(Connection connection, String tenantId, long nativePosition) throws SQLException {
+    private static void advanceWorkspaceAliasIndex(
+            Connection connection, String tenantId, String workspaceId, long nativePosition) throws SQLException {
         try (PreparedStatement lock = connection.prepareStatement(
-                "SELECT indexed_through_position FROM media_lifecycle_native_alias_index_state "
-                        + "WHERE tenant_id=? AND family_key=? FOR UPDATE")) {
-            lock.setString(1, tenantId); lock.setString(2, NATIVE_FAMILY);
+                "SELECT indexed_through_position FROM media_lifecycle_workspace_alias_index_state "
+                        + "WHERE tenant_id=? AND workspace_id=? AND family_key=? FOR UPDATE")) {
+            lock.setString(1, tenantId);
+            lock.setString(2, workspaceId);
+            lock.setString(3, NATIVE_FAMILY);
             try (java.sql.ResultSet row = lock.executeQuery()) {
                 if (row.next()) {
                     long current = row.getLong(1);
                     if (nativePosition == current + 1) {
                         try (PreparedStatement update = connection.prepareStatement(
-                                "UPDATE media_lifecycle_native_alias_index_state SET indexed_through_position=? "
-                                        + "WHERE tenant_id=? AND family_key=?")) {
-                            update.setLong(1, nativePosition); update.setString(2, tenantId); update.setString(3, NATIVE_FAMILY);
+                                "UPDATE media_lifecycle_workspace_alias_index_state SET indexed_through_position=? "
+                                        + "WHERE tenant_id=? AND workspace_id=? AND family_key=?")) {
+                            update.setLong(1, nativePosition);
+                            update.setString(2, tenantId);
+                            update.setString(3, workspaceId);
+                            update.setString(4, NATIVE_FAMILY);
                             update.executeUpdate();
                         }
                     }
@@ -495,26 +586,32 @@ final class PostgresqlMediaLifecycleOutboxWriter {
         }
         Savepoint savepoint = connection.setSavepoint();
         try (PreparedStatement insert = connection.prepareStatement(
-                "INSERT INTO media_lifecycle_native_alias_index_state (tenant_id,family_key,indexed_through_position) "
-                        + "VALUES (?,?,?)")) {
-            insert.setString(1, tenantId); insert.setString(2, NATIVE_FAMILY);
-            insert.setLong(3, nativePosition == 1 ? 1 : 0);
+                "INSERT INTO media_lifecycle_workspace_alias_index_state "
+                        + "(tenant_id,workspace_id,family_key,indexed_through_position) VALUES (?,?,?,?)")) {
+            insert.setString(1, tenantId);
+            insert.setString(2, workspaceId);
+            insert.setString(3, NATIVE_FAMILY);
+            insert.setLong(4, nativePosition == 1 ? 1 : 0);
             insert.executeUpdate();
         } catch (SQLException concurrentCreate) {
             connection.rollback(savepoint);
-            // The first native writer owns this row; a later position cannot make an incomplete index complete.
             try (PreparedStatement lock = connection.prepareStatement(
-                    "SELECT indexed_through_position FROM media_lifecycle_native_alias_index_state "
-                            + "WHERE tenant_id=? AND family_key=? FOR UPDATE")) {
-                lock.setString(1, tenantId); lock.setString(2, NATIVE_FAMILY);
+                    "SELECT indexed_through_position FROM media_lifecycle_workspace_alias_index_state "
+                            + "WHERE tenant_id=? AND workspace_id=? AND family_key=? FOR UPDATE")) {
+                lock.setString(1, tenantId);
+                lock.setString(2, workspaceId);
+                lock.setString(3, NATIVE_FAMILY);
                 try (java.sql.ResultSet row = lock.executeQuery()) {
                     if (!row.next()) throw concurrentCreate;
                     long current = row.getLong(1);
                     if (nativePosition == current + 1) {
                         try (PreparedStatement update = connection.prepareStatement(
-                                "UPDATE media_lifecycle_native_alias_index_state SET indexed_through_position=? "
-                                        + "WHERE tenant_id=? AND family_key=?")) {
-                            update.setLong(1, nativePosition); update.setString(2, tenantId); update.setString(3, NATIVE_FAMILY);
+                                "UPDATE media_lifecycle_workspace_alias_index_state SET indexed_through_position=? "
+                                        + "WHERE tenant_id=? AND workspace_id=? AND family_key=?")) {
+                            update.setLong(1, nativePosition);
+                            update.setString(2, tenantId);
+                            update.setString(3, workspaceId);
+                            update.setString(4, NATIVE_FAMILY);
                             update.executeUpdate();
                         }
                     }
@@ -525,50 +622,59 @@ final class PostgresqlMediaLifecycleOutboxWriter {
         }
     }
 
-    /** Allocates a tenant-family position while holding the durable head row lock in this source transaction. */
-    private static long allocateNativePosition(Connection connection, String tenantId) throws SQLException {
+    /** Allocates a contiguous position under the exact tenant/workspace/family source transaction. */
+    private static long allocateWorkspacePosition(
+            Connection connection, String tenantId, String workspaceId) throws SQLException {
         try (PreparedStatement select = connection.prepareStatement(
-                "SELECT last_position FROM media_lifecycle_native_heads WHERE tenant_id=? AND family_key=? FOR UPDATE")) {
+                "SELECT last_position FROM media_lifecycle_workspace_heads "
+                        + "WHERE tenant_id=? AND workspace_id=? AND family_key=? FOR UPDATE")) {
             select.setString(1, tenantId);
-            select.setString(2, NATIVE_FAMILY);
+            select.setString(2, workspaceId);
+            select.setString(3, NATIVE_FAMILY);
             try (java.sql.ResultSet row = select.executeQuery()) {
                 if (row.next()) {
                     long next = Math.addExact(row.getLong(1), 1);
                     try (PreparedStatement update = connection.prepareStatement(
-                            "UPDATE media_lifecycle_native_heads SET last_position=? WHERE tenant_id=? AND family_key=?")) {
+                            "UPDATE media_lifecycle_workspace_heads SET last_position=? "
+                                    + "WHERE tenant_id=? AND workspace_id=? AND family_key=?")) {
                         update.setLong(1, next);
                         update.setString(2, tenantId);
-                        update.setString(3, NATIVE_FAMILY);
-                        if (update.executeUpdate() != 1) throw new SQLException("native lifecycle head disappeared");
+                        update.setString(3, workspaceId);
+                        update.setString(4, NATIVE_FAMILY);
+                        if (update.executeUpdate() != 1) throw new SQLException("workspace native lifecycle head disappeared");
                     }
                     return next;
                 }
             }
         }
-        java.sql.Savepoint savepoint = connection.setSavepoint();
+        Savepoint savepoint = connection.setSavepoint();
         try (PreparedStatement insert = connection.prepareStatement(
-                "INSERT INTO media_lifecycle_native_heads (tenant_id,family_key,last_position,retained_from_position) "
-                        + "VALUES (?,?,1,1)")) {
+                "INSERT INTO media_lifecycle_workspace_heads "
+                        + "(tenant_id,workspace_id,family_key,last_position,retained_from_position) VALUES (?,?,?,1,1)")) {
             insert.setString(1, tenantId);
-            insert.setString(2, NATIVE_FAMILY);
+            insert.setString(2, workspaceId);
+            insert.setString(3, NATIVE_FAMILY);
             insert.executeUpdate();
             return 1;
         } catch (SQLException concurrentCreate) {
             connection.rollback(savepoint);
-            // A competing first writer created the head. Lock and increment its committed row.
             try (PreparedStatement select = connection.prepareStatement(
-                    "SELECT last_position FROM media_lifecycle_native_heads WHERE tenant_id=? AND family_key=? FOR UPDATE")) {
+                    "SELECT last_position FROM media_lifecycle_workspace_heads "
+                            + "WHERE tenant_id=? AND workspace_id=? AND family_key=? FOR UPDATE")) {
                 select.setString(1, tenantId);
-                select.setString(2, NATIVE_FAMILY);
+                select.setString(2, workspaceId);
+                select.setString(3, NATIVE_FAMILY);
                 try (java.sql.ResultSet row = select.executeQuery()) {
                     if (!row.next()) throw concurrentCreate;
                     long next = Math.addExact(row.getLong(1), 1);
                     try (PreparedStatement update = connection.prepareStatement(
-                            "UPDATE media_lifecycle_native_heads SET last_position=? WHERE tenant_id=? AND family_key=?")) {
+                            "UPDATE media_lifecycle_workspace_heads SET last_position=? "
+                                    + "WHERE tenant_id=? AND workspace_id=? AND family_key=?")) {
                         update.setLong(1, next);
                         update.setString(2, tenantId);
-                        update.setString(3, NATIVE_FAMILY);
-                        if (update.executeUpdate() != 1) throw new SQLException("native lifecycle head disappeared");
+                        update.setString(3, workspaceId);
+                        update.setString(4, NATIVE_FAMILY);
+                        if (update.executeUpdate() != 1) throw new SQLException("workspace native lifecycle head disappeared");
                     }
                     return next;
                 }

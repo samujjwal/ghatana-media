@@ -719,6 +719,7 @@ if (isStandaloneBuild && sourceCompositeEnabled && "ghatana-shared" in requiredS
         dependencySubstitution {
             val sharedProjects = mapOf(
                 "contracts" to ":platform:contracts",
+                "health-contract" to ":platform:java:health-contract",
                 "core" to ":platform:java:core",
                 "config" to ":platform:java:config",
                 "database" to ":platform:java:database",
@@ -744,6 +745,8 @@ if (isStandaloneBuild && sourceCompositeEnabled && "ghatana-shared" in requiredS
                 substitute(module("com.ghatana.platform:$artifact"))
                     .using(project(projectPath))
             }
+            substitute(module("com.ghatana.shared-services:auth-gateway"))
+                .using(project(":shared-services:auth-gateway"))
         }
     }
 } else if (isStandaloneBuild && !sourceCompositeEnabled) {

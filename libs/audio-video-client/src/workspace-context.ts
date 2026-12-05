@@ -11,7 +11,7 @@ export class MediaWorkspaceContextClient {
     if (!input.accessToken || !OPAQUE_ID.test(input.verifiedTenantId) || !OPAQUE_ID.test(input.workspaceId)) throw new MediaWorkspaceSelectionError("UNKNOWN", "The exact workspace selection could not be validated.");
     let response: Response;
     try {
-      response = await this.fetcher("/api/v1/workspace-context", { method: "PUT", credentials: "omit", cache: "no-store", redirect: "error",
+      response = await this.fetcher.call(globalThis, "/api/v1/workspace-context", { method: "PUT", credentials: "omit", cache: "no-store", redirect: "error",
         headers: { Accept: "application/json", Authorization: `Bearer ${input.accessToken}`, "Content-Type": "application/json", "X-Tenant-Id": input.verifiedTenantId },
         body: JSON.stringify({ workspaceId: input.workspaceId }) });
     } catch { throw new MediaWorkspaceSelectionError("UNKNOWN", "The host did not confirm this workspace selection."); }

@@ -48,7 +48,7 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
     }
 
     @Test
-    void productionBindingWithoutAuthoritativeWorkspaceFailsBeforePolicyEvaluation() {
+    void engineHealthIsReadyButMissingRequestWorkspaceFailsBeforePolicyEvaluation() {
         AtomicInteger evaluations = new AtomicInteger();
         FakePolicyEngine engine = new FakePolicyEngine(request -> {
             evaluations.incrementAndGet();
@@ -57,7 +57,8 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
         PostgresqlMediaNativeLifecyclePolicy configured = new PostgresqlMediaNativeLifecyclePolicy(
                 engine, "media-lifecycle-policy-v1");
 
-        assertThat(configured.ready()).isFalse();
+        assertThat(configured.ready()).isTrue();
+        assertThat(configured.workspaceAuthorizationReady()).isTrue();
         assertThat(configured.authorize(Operation.FEED_READ, SCOPE, TARGET).status())
                 .isEqualTo(AuthorizationStatus.UNAVAILABLE);
         assertThat(evaluations).hasValue(0);
@@ -65,7 +66,7 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
     }
 
     @Test
-    void authoritativeAllowBindsEveryOperationToVerifiedScopeAndExactTarget() {
+    void workspaceAuthorizationMustNotEvaluateWithoutRequestWorkspaceForAnyOperation() {
         for (Operation operation : Operation.values()) {
             AtomicReference<PolicyEvaluationRequest> observed = new AtomicReference<>();
             FakePolicyEngine engine = new FakePolicyEngine(request -> {
@@ -77,39 +78,79 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
 
             AuthorizationDecision authorization = policy.authorize(operation, SCOPE, TARGET);
 
-            assertThat(authorization.status()).isEqualTo(AuthorizationStatus.ALLOW);
-            assertThat(authorization.decisionId()).isEqualTo("decision-fixture");
-            PolicyEvaluationRequest request = observed.get();
-            assertThat(request).isNotNull();
-            assertThat(request.tenantId()).isEqualTo(TENANT);
-            assertThat(request.principalId()).isEqualTo(PRINCIPAL);
-            assertThat(request.targetId()).isEqualTo(TARGET);
-            assertThat(request.policyVersion()).isEqualTo("media-lifecycle-policy-v1");
-            assertThat(request.actionClass()).isEqualTo(
-                    operation == Operation.CHECKPOINT_ACK ? "WRITE_REVERSIBLE" : "READ");
-            assertThat(request.targetType()).isEqualTo(targetType(operation));
-            assertThat(request.attributes()).containsExactlyInAnyOrderEntriesOf(Map.of(
-                    "actorPrincipalId", PRINCIPAL,
-                    "operation", operation.operationId(),
-                    "policyTargetType", targetType(operation),
-                    "policyTargetId", TARGET,
-                    "targetScope", TARGET));
-            assertThat(request.verifiedContext()).isNotNull();
-            assertThat(request.verifiedContext().tenantId()).isEqualTo(TENANT);
-            assertThat(request.verifiedContext().principalId()).isEqualTo(PRINCIPAL);
-            assertThat(request.verifiedContext().correlationId()).isEqualTo(request.correlationId());
+            assertThat(policy.ready()).isTrue();
+            assertThat(policy.workspaceAuthorizationReady()).isTrue();
+            assertThat(authorization.status()).isEqualTo(AuthorizationStatus.UNAVAILABLE);
+            assertThat(observed).hasValue(null);
+            assertThat(engine.evaluations()).isZero();
         }
     }
 
     @Test
-    void explicitDenyNeverReturnsAnAuthorityReference() {
+    void currentVerifiedMembershipIsBoundToTheExactServerOperationAndTarget() {
+        for (Operation operation : Operation.values()) {
+            AtomicReference<PolicyEvaluationRequest> observed = new AtomicReference<>();
+            FakePolicyEngine engine = new FakePolicyEngine(request -> {
+                observed.set(request);
+                return decision(request, PolicyDecisionOutcome.ALLOW, requestContext(request), null);
+            });
+            PostgresqlMediaNativeLifecyclePolicy policy = new PostgresqlMediaNativeLifecyclePolicy(
+                    engine, "media-lifecycle-policy-v1", true);
+
+            AuthorizationDecision authorization = policy.authorize(operation, trustedScope(operation), TARGET);
+
+            assertThat(authorization.status()).isEqualTo(AuthorizationStatus.ALLOW);
+            PolicyEvaluationRequest request = observed.get();
+            assertThat(request).isNotNull();
+            assertThat(request.attributes()).containsEntry("actorPrincipalId", PRINCIPAL)
+                    .containsEntry("identityEpoch", "8")
+                    .containsEntry("workspaceId", "workspace-policy-test")
+                    .containsEntry("operationScope", operation.membershipScope())
+                    .containsEntry("membershipRevision", "membership-revision-4")
+                    .containsEntry("operation", operation.operationId())
+                    .containsEntry("policyTargetId", TARGET);
+            assertThat(request.attributes().get("checkedAt")).isNotBlank();
+            assertThat(request.attributes().get("membershipExpiresAt")).isNotBlank();
+            assertThat(engine.evaluations()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void staleOrCrossOperationMembershipFailsBeforePolicyEvaluation() {
+        AtomicInteger evaluations = new AtomicInteger();
+        FakePolicyEngine engine = new FakePolicyEngine(request -> {
+            evaluations.incrementAndGet();
+            return decision(request, PolicyDecisionOutcome.ALLOW, requestContext(request), null);
+        });
+        PostgresqlMediaNativeLifecyclePolicy policy = new PostgresqlMediaNativeLifecyclePolicy(
+                engine, "media-lifecycle-policy-v1", true);
+        Instant now = Instant.now();
+        AuthenticatedPrincipal principal = new AuthenticatedPrincipal(TENANT, PRINCIPAL, now,
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.OIDC_VERIFIED);
+        Scope stale = new Scope(principal, 8L, "workspace-policy-test",
+                Operation.FEED_READ.membershipScope(), "membership-revision-4",
+                now.minusSeconds(31), now.plusSeconds(120));
+        Scope crossOperation = new Scope(principal, 8L, "workspace-policy-test",
+                Operation.CHECKPOINT_READ.membershipScope(), "membership-revision-4",
+                now.minusSeconds(1), now.plusSeconds(120));
+
+        assertThat(policy.authorize(Operation.FEED_READ, stale, TARGET).status())
+                .isEqualTo(AuthorizationStatus.UNAVAILABLE);
+        assertThat(policy.authorize(Operation.FEED_READ, crossOperation, TARGET).status())
+                .isEqualTo(AuthorizationStatus.DENY);
+        assertThat(evaluations).hasValue(0);
+    }
+
+    @Test
+    void missingRequestWorkspaceTakesPrecedenceOverPolicyEvaluation() {
         FakePolicyEngine engine = new FakePolicyEngine(request ->
                 decision(request, PolicyDecisionOutcome.DENY, requestContext(request), null));
         PostgresqlMediaNativeLifecyclePolicy policy = new PostgresqlMediaNativeLifecyclePolicy(engine, null, true);
 
         AuthorizationDecision authorization = policy.authorize(Operation.FEED_READ, SCOPE, TARGET);
 
-        assertThat(authorization).isEqualTo(new AuthorizationDecision(AuthorizationStatus.DENY, ""));
+        assertThat(authorization).isEqualTo(new AuthorizationDecision(AuthorizationStatus.UNAVAILABLE, ""));
+        assertThat(engine.evaluations()).isZero();
     }
 
     @Test
@@ -120,22 +161,25 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
                     expired.minusSeconds(60), expired);
         });
         AuthorizationDecision stale = new PostgresqlMediaNativeLifecyclePolicy(staleEngine, null, true)
-                .authorize(Operation.CHECKPOINT_ACK, SCOPE, TARGET);
+                .authorize(Operation.CHECKPOINT_ACK, trustedScope(Operation.CHECKPOINT_ACK), TARGET);
         assertThat(stale.status()).isEqualTo(AuthorizationStatus.UNAVAILABLE);
         assertThat(stale.decisionId()).isEmpty();
+        assertThat(staleEngine.evaluations()).isEqualTo(1);
 
         FakePolicyEngine mismatchedEngine = new FakePolicyEngine(request ->
                 decision(request, PolicyDecisionOutcome.ALLOW, contextWithTarget(request, "other-target"), null));
         AuthorizationDecision mismatched = new PostgresqlMediaNativeLifecyclePolicy(mismatchedEngine, null, true)
-                .authorize(Operation.TERMINAL_JOB_READBACK, SCOPE, TARGET);
+                .authorize(Operation.TERMINAL_JOB_READBACK, trustedScope(Operation.TERMINAL_JOB_READBACK), TARGET);
         assertThat(mismatched.status()).isEqualTo(AuthorizationStatus.UNAVAILABLE);
         assertThat(mismatched.decisionId()).isEmpty();
+        assertThat(mismatchedEngine.evaluations()).isEqualTo(1);
 
         FakePolicyEngine wrongVersionEngine = new FakePolicyEngine(request ->
                 decision(request, PolicyDecisionOutcome.ALLOW, requestContext(request), null, "other-policy-v2"));
         AuthorizationDecision wrongVersion = new PostgresqlMediaNativeLifecyclePolicy(
                 wrongVersionEngine, "media-lifecycle-policy-v1", true)
-                .authorize(Operation.TERMINAL_JOB_READBACK, SCOPE, TARGET);
+                .authorize(Operation.TERMINAL_JOB_READBACK,
+                        trustedScope(Operation.TERMINAL_JOB_READBACK), TARGET);
         assertThat(wrongVersion.status()).isEqualTo(AuthorizationStatus.UNAVAILABLE);
         assertThat(wrongVersion.decisionId()).isEmpty();
     }
@@ -155,8 +199,21 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
 
     private static PolicyEvaluationRequest requestFor(Operation operation, String target) {
         String correlationId = "correlation-fixture";
+        Scope scope = trustedScope(operation);
         PrincipalIdentity identity = new PrincipalIdentity(
-                TENANT, PRINCIPAL, null, Set.of(), SCOPE.principal().authenticatedAt());
+                TENANT, PRINCIPAL, null, Set.of(), scope.principal().authenticatedAt());
+        Map<String, String> attributes = Map.ofEntries(
+                Map.entry("actorPrincipalId", PRINCIPAL),
+                Map.entry("identityEpoch", Long.toString(scope.identityEpoch())),
+                Map.entry("workspaceId", scope.workspaceId()),
+                Map.entry("operationScope", scope.operationScope()),
+                Map.entry("membershipRevision", scope.membershipRevision()),
+                Map.entry("checkedAt", scope.checkedAt().toString()),
+                Map.entry("membershipExpiresAt", scope.membershipExpiresAt().toString()),
+                Map.entry("operation", operation.operationId()),
+                Map.entry("policyTargetType", targetType(operation)),
+                Map.entry("policyTargetId", target),
+                Map.entry("targetScope", target));
         return PolicyEvaluationRequest.builder()
                 .principalId(PRINCIPAL)
                 .tenantId(TENANT)
@@ -165,10 +222,19 @@ class PostgresqlMediaNativeLifecyclePolicyTest {
                 .targetId(target)
                 .criticality("HIGH")
                 .reversibility("REVERSIBLE")
-                .attributes(Map.of("operation", operation.operationId(), "targetScope", target))
+                .attributes(attributes)
                 .correlationId(correlationId)
                 .verifiedContext(VerifiedPolicyContext.from(identity, correlationId))
                 .build();
+    }
+
+    private static Scope trustedScope(Operation operation) {
+        Instant now = Instant.now();
+        return new Scope(
+                new AuthenticatedPrincipal(TENANT, PRINCIPAL, now,
+                        com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.OIDC_VERIFIED),
+                8L, "workspace-policy-test", operation.membershipScope(), "membership-revision-4",
+                now.minusSeconds(1), now.plusSeconds(120));
     }
 
     private static PolicyEvaluationContext requestContext(PolicyEvaluationRequest request) {

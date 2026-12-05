@@ -258,7 +258,7 @@ class Ip06LegacyMigrationCompatibilityTest {
         assertSnapshotBaselineRows(schema);
 
         // The snapshot carries a manifest-backed history projection, not Flyway's runtime
-        // history table. Baseline at V016, then exercise all current common and PostgreSQL migrations through V072.
+        // history table. Baseline at V016, then exercise all current common and PostgreSQL migrations through V075.
         var forward = Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
                 .locations(MediaRuntimeMigrations.locations(MediaRuntimeMigrations.POSTGRESQL))
@@ -268,7 +268,7 @@ class Ip06LegacyMigrationCompatibilityTest {
                 .baselineVersion("16")
                 .validateMigrationNaming(true)
                 .load();
-        assertThat(forward.migrate().migrationsExecuted).isEqualTo(54);
+        assertThat(forward.migrate().migrationsExecuted).isEqualTo(57);
         assertSnapshotBaselineRows(schema);
         assertForwardSnapshotSchema(schema);
         assertThat(forward.migrate().migrationsExecuted).isZero();
@@ -351,7 +351,7 @@ class Ip06LegacyMigrationCompatibilityTest {
             int[] expectedVersions = {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
                     31, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
                     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
-                    64, 65, 66, 67, 68, 69, 70, 71, 72};
+                    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75};
             int count = 0;
             while (rows.next()) {
                 assertThat(count).isLessThan(expectedVersions.length);
@@ -359,7 +359,7 @@ class Ip06LegacyMigrationCompatibilityTest {
                 assertThat(rows.getBoolean("success")).isTrue();
                 count++;
             }
-            // Flyway records a baseline at V016, then the current additive chain through V072.
+            // Flyway records a baseline at V016, then the current additive chain through V075.
             assertThat(count).isEqualTo(expectedVersions.length);
         }
     }
@@ -383,6 +383,25 @@ class Ip06LegacyMigrationCompatibilityTest {
             assertThat(hasTable(connection, schema, "media_rights_attestation_events")).isTrue();
             assertThat(hasTable(connection, schema, "media_dev_request_ledger")).isTrue();
             assertThat(hasColumn(connection, schema, "media_artifacts", "version_id")).isTrue();
+            assertThat(hasColumn(connection, schema, "media_processing_jobs", "workspace_id")).isTrue();
+            assertThat(hasColumn(connection, schema, "media_artifacts", "workspace_id")).isTrue();
+            assertThat(hasColumn(connection, schema, "media_processing_lifecycle_outbox", "workspace_id")).isTrue();
+            assertThat(hasColumn(connection, schema, "media_processing_lifecycle_outbox", "workspace_family_key")).isTrue();
+            assertThat(hasColumn(connection, schema, "media_processing_lifecycle_outbox", "workspace_native_position")).isTrue();
+            assertThat(hasIndex(schema, "uk_media_lifecycle_native_position_nonnull")).isTrue();
+            assertThat(hasIndex(schema, "uk_media_lifecycle_native_position")).isFalse();
+            assertThat(hasIndex(schema, "idx_media_lifecycle_native_unpositioned")).isFalse();
+            assertThat(hasIndex(schema, "idx_media_lifecycle_workspace_unmapped")).isTrue();
+            assertThat(stringValue(connection, "SELECT workspace_id FROM " + schema
+                    + ".media_processing_jobs WHERE job_id='ip06-job'")).isNull();
+            assertThat(stringValue(connection, "SELECT workspace_id FROM " + schema
+                    + ".media_artifacts WHERE artifact_id='ip06-artifact'")).isNull();
+            assertThat(stringValue(connection, "SELECT workspace_id FROM " + schema
+                    + ".media_processing_lifecycle_outbox WHERE event_id='ip06-event'")).isNull();
+            assertThat(stringValue(connection, "SELECT workspace_family_key FROM " + schema
+                    + ".media_processing_lifecycle_outbox WHERE event_id='ip06-event'")).isNull();
+            assertThat(stringValue(connection, "SELECT CAST(workspace_native_position AS VARCHAR) FROM " + schema
+                    + ".media_processing_lifecycle_outbox WHERE event_id='ip06-event'")).isNull();
             assertThat(hasColumn(connection, schema, "media_processing_attempt_outputs", "artifact_version_id")).isTrue();
             assertThat(stringValue(connection, "SELECT version_id FROM " + schema
                     + ".media_artifacts WHERE artifact_id='ip06-artifact'"))

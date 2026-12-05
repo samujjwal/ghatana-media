@@ -82,7 +82,7 @@ class MediaRuntimeCanonicalVideoStreamFramePortTest {
             var canonicalRequest = new CanonicalStreamSessionOpenRequest(
                     request(provider, StreamKind.VIDEO), sourceRef, 7);
             var registration = runtime.openCanonicalStreamSession(canonicalRequest,
-                    new AuthenticatedPrincipal("tenant-video", "principal-video", Instant.now()));
+                    new AuthenticatedPrincipal("tenant-video", "principal-video", Instant.now()), "workspace-video");
             runtime.connectStream("tenant-video", registration.session().sessionId(), registration.connectionToken());
             var port = runtime.videoStreamFramePort(
                     "tenant-video", "principal-video", registration.session().sessionId(), registration.connectionToken());
