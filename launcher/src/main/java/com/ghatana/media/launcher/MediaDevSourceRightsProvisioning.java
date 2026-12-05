@@ -60,6 +60,9 @@ final class MediaDevSourceRightsProvisioning {
                 throw new IllegalArgumentException("providerRetention must be an explicit known value");
             }
             Objects.requireNonNull(expiresAt, "expiresAt");
+            // The durable source-rights schema stores expiry as epoch milliseconds; normalize at
+            // ingress so the immediate authority readback compares the exact persisted value.
+            expiresAt = Instant.ofEpochMilli(expiresAt.toEpochMilli());
             correlationId = narrow(correlationId, "correlationId", "[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
         }
     }

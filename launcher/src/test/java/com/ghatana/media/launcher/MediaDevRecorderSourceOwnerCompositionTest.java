@@ -19,6 +19,11 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.RenderSourceArtifactVersionRef;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Resolution;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Verdict;
 import com.ghatana.media.runtime.internal.MediaCaptureFinalReceiptReader;
 import com.ghatana.media.runtime.internal.MediaRecorderFileNarrationApprovalReader;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
@@ -122,7 +127,7 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
                     () -> "ffmpeg version 8.1.2", capture);
             assertThat(provider.ready()).isTrue();
             var reader = new AuthenticatedPrincipal("tenant", "principal", Instant.now(), AssuranceSource.DEV_ISSUED);
-            assertThat(provider.ports().narration().permits(reader, "project", "revision", "timeline-version",
+            assertThat(provider.ports().narration().permits(reader, "workspace", "project", "revision", "timeline-version",
                     "recorder-render-purpose", null, null, null, Instant.now())).isFalse();
             provider.close();
             provider.close();
@@ -134,8 +139,7 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
     void fileNarrationUsesCurrentExactOwnerReadbackAndFailsClosedForNonCurrentOutcomes(@TempDir Path root)
             throws Exception {
         var fixture = narrationFixture(root);
-        var expected = new ApprovalTuple(fixture.actor(), fixture.projectId(), fixture.revisionId(),
-                fixture.timelineVersion(), fixture.purpose(), fixture.clip(), fixture.script(), fixture.audio());
+        var expected = approvalTuple(fixture);
         try (fixture; var loader = approvalLoader(root, FixtureApprovalReader.class)) {
             CurrentApprovalFixture.expected = expected;
             CurrentApprovalFixture.outcome = ApprovalOutcome.CURRENT;
@@ -149,14 +153,21 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
                 var provider = new MediaRuntimeRecorderSourceOwnerProvider(fixture.runtime(), fixture.projects(), null,
                         () -> "ffmpeg version 8.1.2", READY_CAPTURE_READER);
                 try (provider) {
-                    var narration = provider.ports().narration();
-                    assertThat(narration.permits(fixture.actor(), fixture.projectId(), fixture.revisionId(),
+                    var narration = provider.ports(admittedVoiceRights(fixture)).narration();
+                    assertThat(narration.permits(fixture.actor(), approvalTuple(fixture).workspaceId(), fixture.projectId(), fixture.revisionId(),
                             fixture.timelineVersion(), fixture.purpose(), fixture.clip(), fixture.script(),
                             fixture.audio(), Instant.now())).isTrue();
                     assertThat(CurrentApprovalFixture.calls).hasValue(1);
 
+                    var wrongRightsRef = provider.ports(admittedVoiceRights(fixture, "different-voice-rights-ref"))
+                            .narration();
+                    assertThat(wrongRightsRef.permits(fixture.actor(), approvalTuple(fixture).workspaceId(), fixture.projectId(), fixture.revisionId(),
+                            fixture.timelineVersion(), fixture.purpose(), fixture.clip(), fixture.script(),
+                            fixture.audio(), Instant.now())).isFalse();
+                    assertThat(CurrentApprovalFixture.calls).hasValue(1);
+
                     CurrentApprovalFixture.ready = false;
-                    assertThat(narration.permits(fixture.actor(), fixture.projectId(), fixture.revisionId(),
+                    assertThat(narration.permits(fixture.actor(), approvalTuple(fixture).workspaceId(), fixture.projectId(), fixture.revisionId(),
                             fixture.timelineVersion(), fixture.purpose(), fixture.clip(), fixture.script(),
                             fixture.audio(), Instant.now())).isFalse();
                     assertThat(CurrentApprovalFixture.calls).hasValue(1);
@@ -165,28 +176,28 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
                     for (ApprovalOutcome outcome : List.of(ApprovalOutcome.MISSING, ApprovalOutcome.STALE,
                             ApprovalOutcome.REVOKED, ApprovalOutcome.UNKNOWN)) {
                         CurrentApprovalFixture.outcome = outcome;
-                        assertThat(narration.permits(fixture.actor(), fixture.projectId(), fixture.revisionId(),
+                        assertThat(narration.permits(fixture.actor(), approvalTuple(fixture).workspaceId(), fixture.projectId(), fixture.revisionId(),
                                 fixture.timelineVersion(), fixture.purpose(), fixture.clip(), fixture.script(),
                                 fixture.audio(), Instant.now())).as(outcome.name()).isFalse();
                     }
                     CurrentApprovalFixture.outcome = ApprovalOutcome.CURRENT;
-                    CurrentApprovalFixture.expected = new ApprovalTuple(fixture.actor(), fixture.projectId(),
-                            "different-revision", fixture.timelineVersion(), fixture.purpose(), fixture.clip(),
-                            fixture.script(), fixture.audio());
-                    assertThat(narration.permits(fixture.actor(), fixture.projectId(), fixture.revisionId(),
+                    CurrentApprovalFixture.expected = new ApprovalTuple(fixture.actor(), approvalTuple(fixture).workspaceId(),
+                            fixture.projectId(), "different-revision", fixture.timelineVersion(), fixture.purpose(),
+                            fixture.clip(), fixture.script(), fixture.audio());
+                    assertThat(narration.permits(fixture.actor(), approvalTuple(fixture).workspaceId(), fixture.projectId(), fixture.revisionId(),
                             fixture.timelineVersion(), fixture.purpose(), fixture.clip(), fixture.script(),
                             fixture.audio(), Instant.now())).isFalse();
                     CurrentApprovalFixture.expected = expected;
                     CurrentApprovalFixture.throwOnRead = true;
-                    assertThat(narration.permits(fixture.actor(), fixture.projectId(), fixture.revisionId(),
+                    assertThat(narration.permits(fixture.actor(), approvalTuple(fixture).workspaceId(), fixture.projectId(), fixture.revisionId(),
                             fixture.timelineVersion(), fixture.purpose(), fixture.clip(), fixture.script(),
                             fixture.audio(), Instant.now())).isFalse();
                     CurrentApprovalFixture.throwOnRead = false;
 
-                    assertThat(narration.permits(fixture.actor(), fixture.projectId(), fixture.revisionId(),
+                    assertThat(narration.permits(fixture.actor(), approvalTuple(fixture).workspaceId(), fixture.projectId(), fixture.revisionId(),
                             fixture.timelineVersion(), fixture.purpose(), fixture.clip(), fixture.script(),
                             fixture.audio(), fixture.audio().expiresAt())).isFalse();
-                    assertThat(narration.permits(fixture.actor(), fixture.projectId(), "unknown-revision",
+                    assertThat(narration.permits(fixture.actor(), approvalTuple(fixture).workspaceId(), fixture.projectId(), "unknown-revision",
                             fixture.timelineVersion(), fixture.purpose(), fixture.clip(), fixture.script(),
                             fixture.audio(), Instant.now())).isFalse();
                 }
@@ -211,7 +222,7 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
                     var noReader = new MediaRuntimeRecorderSourceOwnerProvider(fixture.runtime(), fixture.projects(),
                             null, () -> "ffmpeg version 8.1.2", READY_CAPTURE_READER);
                     try (noReader) {
-                        assertThat(noReader.ports().narration().permits(fixture.actor(), fixture.projectId(),
+                        assertThat(noReader.ports(admittedVoiceRights(fixture)).narration().permits(fixture.actor(), approvalTuple(fixture).workspaceId(), fixture.projectId(),
                                 fixture.revisionId(), fixture.timelineVersion(), fixture.purpose(), fixture.clip(),
                                 fixture.script(), fixture.audio(), Instant.now())).isFalse();
                     }
@@ -231,7 +242,7 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
                     var ambiguous = new MediaRuntimeRecorderSourceOwnerProvider(fixture.runtime(), fixture.projects(),
                             null, () -> "ffmpeg version 8.1.2", READY_CAPTURE_READER);
                     try (ambiguous) {
-                        assertThat(ambiguous.ports().narration().permits(fixture.actor(), fixture.projectId(),
+                        assertThat(ambiguous.ports(admittedVoiceRights(fixture)).narration().permits(fixture.actor(), approvalTuple(fixture).workspaceId(), fixture.projectId(),
                                 fixture.revisionId(), fixture.timelineVersion(), fixture.purpose(), fixture.clip(),
                                 fixture.script(), fixture.audio(), Instant.now())).isFalse();
                     }
@@ -242,9 +253,7 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
             assertThat(CurrentApprovalFixture.calls).hasValue(0);
             assertThat(CurrentApprovalFixture.closed).hasValue(2);
 
-            CurrentApprovalFixture.expected = new ApprovalTuple(fixture.actor(), fixture.projectId(),
-                    fixture.revisionId(), fixture.timelineVersion(), fixture.purpose(), fixture.clip(),
-                    fixture.script(), fixture.audio());
+            CurrentApprovalFixture.expected = approvalTuple(fixture);
             CurrentApprovalFixture.outcome = ApprovalOutcome.CURRENT;
             CurrentApprovalFixture.throwOnRead = false;
             try (var loader = approvalLoader(root.resolve("revoked"), FixtureApprovalReader.class)) {
@@ -256,7 +265,7 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
                             null, () -> "ffmpeg version 8.1.2", READY_CAPTURE_READER);
                     try (provider) {
                         fixture.rights().revokeSource(MediaArtifactVersionReference.from(fixture.audio()));
-                        assertThat(provider.ports().narration().permits(fixture.actor(), fixture.projectId(),
+                        assertThat(provider.ports(admittedVoiceRights(fixture)).narration().permits(fixture.actor(), approvalTuple(fixture).workspaceId(), fixture.projectId(),
                                 fixture.revisionId(), fixture.timelineVersion(), fixture.purpose(), fixture.clip(),
                                 fixture.script(), fixture.audio(), Instant.now())).isFalse();
                     }
@@ -306,6 +315,27 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
                 script, audio, rights, projects, runtime);
     }
 
+    private static RightsConsentResolver admittedVoiceRights(NarrationFixture fixture) {
+        return admittedVoiceRights(fixture, fixture.clip().fileNarrationSource().voiceRightsRef());
+    }
+
+    private static RightsConsentResolver admittedVoiceRights(NarrationFixture fixture, String rightsRef) {
+        return new RightsConsentResolver() {
+            @Override public String resolverId() { return "file-narration-test-rights"; }
+            @Override public boolean ready() { return true; }
+            @Override public Resolution resolve(ResolutionRequest request) {
+                if (request.tenantId().equals(fixture.actor().tenantId())
+                        && request.artifactId().equals(fixture.audio().artifactId())
+                        && request.artifactVersion().equals(fixture.audio().versionId())
+                        && request.contentSha256().equals(fixture.audio().sha256())
+                        && request.scope() == Scope.VOICE_OR_LIKENESS_USE) {
+                    return new Resolution(Verdict.ADMITTED, java.util.Set.of(), List.of(rightsRef), resolverId());
+                }
+                return new Resolution(Verdict.DENIED, java.util.Set.of(), List.of(), resolverId());
+            }
+        };
+    }
+
     private static MediaArtifact register(MediaArtifactStore artifacts, AuthenticatedPrincipal actor, String name,
             String contentType, byte[] bytes) throws Exception {
         String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
@@ -317,10 +347,17 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
     }
 
     private static URLClassLoader approvalLoader(Path root, Class<?>... providers) throws Exception {
-        Path services = Files.createDirectories(root.resolve("META-INF/services"));
-        Files.writeString(services.resolve(MediaRecorderFileNarrationApprovalReader.class.getName()),
+        Files.createDirectories(root.resolve("META-INF/services"));
+        String service = "META-INF/services/" + MediaRecorderFileNarrationApprovalReader.class.getName();
+        Files.writeString(root.resolve(service),
                 Arrays.stream(providers).map(Class::getName).collect(Collectors.joining("\n")));
-        return new URLClassLoader(new URL[]{root.toUri().toURL()}, MediaDevRecorderSourceOwnerCompositionTest.class.getClassLoader());
+        return new URLClassLoader(new URL[]{root.toUri().toURL()},
+                MediaDevRecorderSourceOwnerCompositionTest.class.getClassLoader()) {
+            @Override public java.util.Enumeration<URL> getResources(String name) throws java.io.IOException {
+                if (service.equals(name)) return findResources(name);
+                return super.getResources(name);
+            }
+        };
     }
 
     private static URLClassLoader approvalLoaderWithoutProviders(Path root) throws Exception {
@@ -378,7 +415,7 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
         }
     }
 
-    private record ApprovalTuple(AuthenticatedPrincipal actor, String projectId, String revisionId,
+    private record ApprovalTuple(AuthenticatedPrincipal actor, String workspaceId, String projectId, String revisionId,
             String timelineVersion, String purpose, Clip clip, MediaArtifact script, MediaArtifact audio) { }
 
     private enum ApprovalOutcome { CURRENT, MISSING, STALE, REVOKED, UNKNOWN }
@@ -395,18 +432,25 @@ public class MediaDevRecorderSourceOwnerCompositionTest {
     public static class FixtureApprovalReader implements MediaRecorderFileNarrationApprovalReader {
         public FixtureApprovalReader() { }
         @Override public boolean ready() { return CurrentApprovalFixture.ready; }
-        @Override public boolean permits(AuthenticatedPrincipal actor, String projectId, String revisionId,
+        @Override public boolean permits(AuthenticatedPrincipal actor, String workspaceId, String projectId, String revisionId,
                 String timelineVersion, String purpose, Clip clip, MediaArtifact script, MediaArtifact audio,
                 Instant observedAt) {
             CurrentApprovalFixture.calls.incrementAndGet();
             if (CurrentApprovalFixture.throwOnRead) throw new IllegalStateException("fixture owner unavailable");
             return CurrentApprovalFixture.outcome == ApprovalOutcome.CURRENT
-                    && new ApprovalTuple(actor, projectId, revisionId, timelineVersion, purpose, clip, script, audio)
+                    && new ApprovalTuple(actor, workspaceId, projectId, revisionId, timelineVersion, purpose, clip, script, audio)
                             .equals(CurrentApprovalFixture.expected)
                     && observedAt != null && script.expiresAt().isAfter(observedAt)
                     && audio.expiresAt().isAfter(observedAt);
         }
         @Override public void close() { CurrentApprovalFixture.closed.incrementAndGet(); }
+    }
+
+    private static ApprovalTuple approvalTuple(NarrationFixture fixture) {
+        String workspaceId = fixture.projects().project(fixture.actor().tenantId(), fixture.actor().principalId(),
+                fixture.projectId()).workspaceId();
+        return new ApprovalTuple(fixture.actor(), workspaceId, fixture.projectId(), fixture.revisionId(),
+                fixture.timelineVersion(), fixture.purpose(), fixture.clip(), fixture.script(), fixture.audio());
     }
 
     public static final class SecondaryFixtureApprovalReader extends FixtureApprovalReader {

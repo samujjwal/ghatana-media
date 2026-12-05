@@ -158,6 +158,31 @@ class MediaJobRequestFingerprintTest {
         assertThat(fingerprint(detect)).isNotEqualTo(fingerprint(nextVersion));
     }
 
+    @Test
+    void canonicalTranscodeFingerprintBindsTheAcceptedFallbackPolicy() {
+        var base = request(Map.of(), Set.of());
+        var transcode = new ProcessingJobRequest(base.requestId(), base.tenantId(), base.principalId(),
+                base.correlationId(), base.artifactId(), null, JobType.TRANSCODE, "ffmpeg",
+                Map.of("container", "flac"), base.governanceContext(),
+                MediaTranscodeSubmissionSnapshot.OPERATION_REF, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+        var source = new MediaArtifactVersionReference("source-1", "source-v1");
+        var inputs = new MediaTranscodeSubmissionSnapshot.Inputs("accepted-media-artifact", source, null,
+                "media.dev.transcode.flac-8khz-mono", "1",
+                "delivery-destination:media.dev.private-artifact-registration:1",
+                "delivery-profile:media.dev.transcode.flac-8khz-mono:1", List.of(source.canonicalRef()));
+        var providers = List.of(provider("ffmpeg", "1", "ffmpeg"));
+        String deniedFallback = MediaJobRequestFingerprint.computeTranscode(transcode, providers, inputs,
+                "purpose:delivery-v1", Map.of("mode", "DENY", "alternatives", List.of()),
+                Map.of("maximumAttempts", 1), 1_000, "codec@v1", "v1", "codec-version@v1",
+                "sha256:" + "a".repeat(64), "sha256:" + "b".repeat(64));
+        String changedFallback = MediaJobRequestFingerprint.computeTranscode(transcode, providers, inputs,
+                "purpose:delivery-v1", Map.of("mode", "EXPLICIT_VERSIONED_CHAIN", "alternatives", List.of()),
+                Map.of("maximumAttempts", 1), 1_000, "codec@v1", "v1", "codec-version@v1",
+                "sha256:" + "a".repeat(64), "sha256:" + "b".repeat(64));
+
+        assertThat(deniedFallback).isNotEqualTo(changedFallback);
+    }
+
     private static String fingerprint(ProcessingJobRequest request) {
         return MediaJobRequestFingerprint.compute(request, List.of(provider("provider-a", "1", "model-1")));
     }

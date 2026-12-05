@@ -35,7 +35,7 @@ final class MediaRecorderNarrationFixture {
         MediaRecorderFileNarrationAuthority authority(MediaArtifactStore artifacts, AuthenticatedPrincipal reader,
                 String projectId, String revisionId, String timelineVersion, AtomicBoolean currentRights) {
             return new MediaRecorderFileNarrationAuthority(artifacts,
-                    (actor, project, revision, timeline, purpose, selected, actualScript, actualAudio, observedAt) ->
+                    (actor, workspace, project, revision, timeline, purpose, selected, actualScript, actualAudio, observedAt) ->
                             currentRights.get() && actor.tenantId().equals(reader.tenantId())
                                     && actor.principalId().equals(reader.principalId())
                                     && projectId.equals(project) && revisionId.equals(revision)

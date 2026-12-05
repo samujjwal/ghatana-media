@@ -56,6 +56,10 @@ final class MediaDevTranscodeProfileCatalog {
             if (!destinationRef.equals(inputs.destinationRef())) {
                 throw new IllegalArgumentException("PXD-291 requires the exact private registration destination");
             }
+            if (inputs.sourceRef() != null && !inputs.source().canonicalRef().equals(inputs.sourceRef())) {
+                throw new IllegalArgumentException(
+                        "PXD-291 sourceRef must identify the selected immutable source version");
+            }
             if (!inputs.expectedSourceVersionRefs().equals(java.util.List.of(inputs.source().canonicalRef()))) {
                 throw new IllegalArgumentException("PXD-291 source version references must equal the selected immutable source version");
             }

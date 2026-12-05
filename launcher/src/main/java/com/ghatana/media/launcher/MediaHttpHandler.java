@@ -132,6 +132,7 @@ public final class MediaHttpHandler implements HttpHandler {
     private final MediaDevReviewRoutes devReview;
     private MediaDevDeliveryRoutes devDelivery;
     private MediaDevRightsRoutes devRights;
+    private MediaDevFileNarrationApprovalRoutes devFileNarrationApprovals;
     private MediaDevIntakeRoutes devIntake;
     private final MediaDevCreativeOutputRoutes devCreative;
     private MediaDevArtifactContentRoutes devArtifactContent;
@@ -277,6 +278,13 @@ public final class MediaHttpHandler implements HttpHandler {
 
     MediaHttpHandler withDevRights(MediaDevRightsRuntime rights) {
         this.devRights = rights == null ? null : new MediaDevRightsRoutes(runtime, rights);
+        return this;
+    }
+
+    /** Installs DEV_ONLY FILE narration approval issue, current readback and revocation routes. */
+    MediaHttpHandler withDevFileNarrationApprovals(MediaDevFileNarrationApprovalRuntime approvals) {
+        this.devFileNarrationApprovals = approvals == null ? null
+                : new MediaDevFileNarrationApprovalRoutes(runtime, approvals);
         return this;
     }
 
@@ -455,7 +463,7 @@ public final class MediaHttpHandler implements HttpHandler {
             }
 
             if (path.startsWith("/dev/v1/")) {
-                devOnlyRoutes(exchange, path, method, tenantId, principalId);
+                devOnlyRoutes(exchange, path, method, tenantId, principalId, authenticated);
                 return;
             }
 
@@ -708,7 +716,8 @@ public final class MediaHttpHandler implements HttpHandler {
      * validates a signed DEV_ONLY token and remain absent from MediaRouteManifest/OpenAPI.
      */
     private void devOnlyRoutes(HttpExchange exchange, String path, String method,
-                               String tenantId, String principalId) throws IOException {
+                               String tenantId, String principalId,
+                               MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) throws IOException {
         if (!MediaSecurityFilter.isDevOnlyIdentity(exchange)) {
             error(exchange, 403, "DEV_ONLY_IDENTITY_REQUIRED", "A signed DEV_ONLY identity is required");
             return;
@@ -762,6 +771,10 @@ public final class MediaHttpHandler implements HttpHandler {
         }
         if (devRights != null && MediaDevRightsRoutes.handles(path)) {
             devRights.handle(exchange, path, method, tenantId, principalId);
+            return;
+        }
+        if (devFileNarrationApprovals != null && MediaDevFileNarrationApprovalRoutes.handles(path)) {
+            devFileNarrationApprovals.handle(exchange, path, method, authenticated);
             return;
         }
         if (devDelivery != null && MediaDevDeliveryRoutes.handles(path)) {
@@ -892,6 +905,21 @@ public final class MediaHttpHandler implements HttpHandler {
                                 MediaHttpHandler.this.error(e, status, code, message, details);
                             }
                         });
+                return;
+            }
+            Matcher localJobReconcile = Pattern.compile("^/dev/v1/jobs/([^/]+)/reconcile-outcome$").matcher(path);
+            if (localJobReconcile.matches()) {
+                if (!"POST".equals(method)) { methodNotAllowed(exchange, "POST"); return; }
+                rejectQuery(exchange);
+                if (!MediaSecurityFilter.hasDevOnlyPermission(exchange, MediaDevOnlyRoutePermissions.JOB_RECONCILE)) {
+                    error(exchange, 403, "JOB_RECONCILE_PERMISSION_REQUIRED",
+                            "A signed DEV_ONLY media:job:reconcile permission is required");
+                    return;
+                }
+                String jobId = decodePathSegment(localJobReconcile.group(1));
+                byte[] body = boundedBody(exchange, runtime.config().maximumBodyBytes());
+                MediaCanonicalJobReconcileRequest request = MediaCanonicalJobReconcileRequest.parse(jobId, body);
+                json(exchange, 200, runtime.reconcileCanonicalTranscodeJob(request, authenticated));
                 return;
             }
             Matcher localJobCancel = Pattern.compile("^/dev/v1/jobs/([^/]+)/cancel$").matcher(path);
@@ -1591,14 +1619,32 @@ public final class MediaHttpHandler implements HttpHandler {
 
     private void submitCanonicalRenderJob(HttpExchange exchange, String tenantId) throws IOException {
         rejectQuery(exchange);
+        byte[] body = boundedBody(exchange, runtime.config().maximumBodyBytes());
+        MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
+        MediaCanonicalJobSubmitRequest.TranscodeRequest transcode = null;
+        try {
+            transcode = MediaCanonicalJobSubmitRequest.parseTranscode(body);
+        } catch (IOException | IllegalArgumentException notTranscodeRequest) {
+            // Preserve the existing render parser and route. A valid transcode request is handled below;
+            // every other body must still satisfy the exact submit-render envelope.
+        }
+        if (transcode != null) {
+            Map<String, Object> response = runtime.submitCanonicalTranscodeJob(transcode, principal);
+            int status = switch (response.get("outcome") instanceof String outcome ? outcome : "") {
+                case "REQUEST_ACKNOWLEDGED" -> 202;
+                case "UNKNOWN_OUTCOME" -> 503;
+                case "REJECTED" -> 422;
+                default -> throw new IllegalStateException("Canonical transcode submit returned no outcome");
+            };
+            json(exchange, status, response);
+            return;
+        }
         MediaCanonicalJobSubmitRequest request;
         try {
-            request = MediaCanonicalJobSubmitRequest.parse(
-                    boundedBody(exchange, runtime.config().maximumBodyBytes()), mapper, tenantId);
+            request = MediaCanonicalJobSubmitRequest.parse(body, mapper, tenantId);
         } catch (Exception invalidBody) {
             throw new IllegalArgumentException("Canonical job request body is invalid", invalidBody);
         }
-        MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
         Map<String, Object> response = runtime.submitCanonicalRenderJob(
                 request, principal, devProjectTimeline, devCompositeRuntime);
         if (response == null || !(response.get("outcome") instanceof String outcome)) {

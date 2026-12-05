@@ -252,6 +252,19 @@ final class PostgresqlMediaReconciliationLedger {
         return Optional.of(verifyCompleted(connection, mapper, request, job, binding, persisted, persisted, output, false));
     }
 
+    /** Read-only same-command T04 readback; unresolved receipts never include a package output. */
+    static Optional<Claim> readCurrent(Connection connection, ObjectMapper mapper, ClaimRequest request)
+            throws SQLException {
+        requireTransaction(connection);
+        Job job = lockJob(connection, request);
+        CommandBinding binding = bindCommand(mapper, request, job);
+        Claim persisted = findReplay(connection, request, job, binding);
+        if (persisted == null || !persisted.current() || "COMPLETED".equals(persisted.outcome())) {
+            return Optional.empty();
+        }
+        return Optional.of(persisted);
+    }
+
     static CompletedReceipt recordCompleted(Connection connection, ObjectMapper mapper, ClaimRequest request, Claim claim,
                                             TerminalPackage output) throws SQLException {
         Objects.requireNonNull(request, "request");

@@ -80,7 +80,7 @@ const fixtureEnvironment = (mode: string, requestLogPath: string, overrides: Nod
 
 const devOnlyPermissions = [
   'media:artifact:create', 'media:artifact:read', 'media:artifact:write',
-  'media:job:read', 'media:job:cancel',
+  'media:job:read', 'media:job:cancel', 'media:job:reconcile',
 ];
 const createDevOnlyToken = (overrides: Record<string, unknown> = {}) => {
   const issuedAt = Math.floor(Date.now() / 1_000);
@@ -114,7 +114,8 @@ globalThis.fetch = async (input, init = {}) => {
   const permission = isUploadPolicy || url.pathname === '/api/v1/artifacts/uploads' ? 'media:artifact:create'
     : url.pathname.includes('/chunks/') || url.pathname.endsWith('/complete') ? 'media:artifact:write'
       : url.pathname.startsWith('/api/v1/artifacts/') ? 'media:artifact:read'
-        : url.pathname.endsWith('/cancel') ? 'media:job:cancel' : 'media:job:read';
+        : url.pathname.endsWith('/cancel') ? 'media:job:cancel'
+          : url.pathname.endsWith('/reconcile-outcome') ? 'media:job:reconcile' : 'media:job:read';
   const devOnlyIdentityValid = claims.dev_only === true
     && claims.iss === 'urn:ghatana:media:dev-only' && claims.aud === 'ghatana-media-dev'
     && (isUploadPolicy || (claims.tenant_id === headers.get('x-tenant-id') && claims.sub === headers.get('x-principal-id')))
@@ -196,6 +197,21 @@ globalThis.fetch = async (input, init = {}) => {
     }
     return json(current);
   }
+  const recovered = url.pathname.match(/^\\/dev\\/v1\\/jobs\\/([^/]+)\\/reconcile-outcome$/u);
+  if (recovered && request.method === 'POST') {
+    const body = JSON.parse(String(init.body));
+    record({ body });
+    const outcome = mode === 'reconcile-unknown' ? 'UNKNOWN_OUTCOME' : 'SUCCEEDED';
+    return json({ operationRef: 'media.operation-slice.reconcile-job-outcome', outcome,
+      jobId: decodeURIComponent(recovered[1]), requestId: body.requestId,
+      reconciliationRequestFingerprint: 'sha256:' + 'c'.repeat(64),
+      reconciliationReceiptRef: 'media-reconciliation-receipt:one',
+      acceptedRequestSnapshotRef: 'media-request-snapshot:one',
+      originalSubmissionFingerprint: 'sha256:' + 'd'.repeat(64),
+      resolvedAttemptId: 'media-attempt-v1:one', jobVersion: 8,
+      outputs: outcome === 'SUCCEEDED' ? [{ artifactVersionRef: 'media-artifact-version:v1:cGFja2FnZQ:djE' }] : [],
+      observedAt: timestamp });
+  }
   if (url.pathname === '/dev/v1/jobs/job-a/cancel' && request.method === 'POST') {
     const body = JSON.parse(String(init.body));
     record({ body });
@@ -242,6 +258,13 @@ function uploadCommand(endpoint: string, filePath: string) {
 
 function jobCommand(endpoint: string, action: 'get' | 'cancel' = 'get') {
   return ['job', action, '--endpoint', endpoint, '--tenant', 'tenant-a', '--principal', 'principal-a', '--job', 'job-a'];
+}
+
+function recoveredOutcomeCommand(endpoint: string, request: unknown = {
+  jobId: 'job-a', requestId: 'reconcile-a', expectedJobVersion: 7,
+}) {
+  return ['job', 'reconcile-recovered-outcome', '--endpoint', endpoint, '--tenant', 'tenant-a',
+    '--principal', 'principal-a', '--request-json', JSON.stringify(request)];
 }
 
 function routeFixtureEnvironment(mode: string, logPath: string, values: { artifact?: unknown; job?: unknown; maxChunkBytes?: number } = {}) {
@@ -1067,6 +1090,81 @@ describe('ghatanamedia-api production command boundary', () => {
 });
 
 describe('ghatanamedia-api-dev local-development executable', () => {
+  it.each([
+    ['extra property', { jobId: 'job-a', requestId: 'reconcile-a', expectedJobVersion: 7, attemptId: 'caller-choice' }],
+    ['missing job ID', { requestId: 'reconcile-a', expectedJobVersion: 7 }],
+    ['path-like job ID', { jobId: 'job/a', requestId: 'reconcile-a', expectedJobVersion: 7 }],
+    ['zero expected version', { jobId: 'job-a', requestId: 'reconcile-a', expectedJobVersion: 0 }],
+    ['unsafe expected version', { jobId: 'job-a', requestId: 'reconcile-a', expectedJobVersion: Number.MAX_SAFE_INTEGER + 1 }],
+  ])('rejects recovered-outcome request with %s before auth or route dispatch', async (_case, request) => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-reconcile-invalid-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const preload = await writeRouteFetchPreload(directory);
+    try {
+      const result = await invokeDev(recoveredOutcomeCommand(localDevEndpoint, request), devOnlyToken,
+        routeFixtureEnvironment('reconcile-success', requestLogPath), preload);
+      expect(result.status, result.stderr).toBe(2);
+      expect(JSON.parse(result.stderr)).toMatchObject({
+        schemaVersion: 'media.cli-error.v1',
+        commandId: 'media.cli.local-development.job.reconcile-recovered-outcome',
+        code: 'INVALID_INVOCATION',
+      });
+      await expect(readFile(requestLogPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it('reconciles exact recovered output through only the DEV_ONLY loopback route', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-reconcile-success-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const preload = await writeRouteFetchPreload(directory);
+    try {
+      const result = await invokeDev(recoveredOutcomeCommand(localDevEndpoint, {
+        jobId: 'job-a', requestId: 'recon~cile-a', expectedJobVersion: 7,
+      }), devOnlyToken,
+        routeFixtureEnvironment('reconcile-success', requestLogPath), preload);
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe('');
+      const output = JSON.parse(result.stdout);
+      expect(output).toMatchObject({
+        schemaVersion: 'media.cli-result.v1',
+        commandId: 'media.cli.local-development.job.reconcile-recovered-outcome',
+        reconciliation: { operationRef: 'media.operation-slice.reconcile-job-outcome', outcome: 'SUCCEEDED',
+          jobId: 'job-a', requestId: 'recon~cile-a', outputs: [{ artifactVersionRef: 'media-artifact-version:v1:cGFja2FnZQ:djE' }] },
+      });
+      const requests = (await readFile(requestLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ method: 'POST',
+        path: '/dev/v1/jobs/job-a/reconcile-outcome', tenant: 'tenant-a', principal: 'principal-a',
+        devOnlyIdentityValid: true, body: { requestId: 'recon~cile-a', expectedJobVersion: 7 } });
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it('projects owner UNKNOWN_OUTCOME without inferring success', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-reconcile-outcome-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const preload = await writeRouteFetchPreload(directory);
+    try {
+      const result = await invokeDev(recoveredOutcomeCommand(localDevEndpoint), devOnlyToken,
+        routeFixtureEnvironment('reconcile-unknown', requestLogPath), preload);
+      expect(result.status).toBe(6);
+      expect(JSON.parse(result.stdout).reconciliation).toMatchObject({ outcome: 'UNKNOWN_OUTCOME', outputs: [] });
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it('requires current DEV_ONLY reconcile permission before dispatch', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-reconcile-permission-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    const preload = await writeRouteFetchPreload(directory);
+    try {
+      const tokenWithoutPermission = createDevOnlyToken({ permissions: ['media:job:read'] });
+      const result = await invokeDev(recoveredOutcomeCommand(localDevEndpoint), tokenWithoutPermission,
+        routeFixtureEnvironment('reconcile-success', requestLogPath), preload);
+      expect(result.status).toBe(3);
+      expect(JSON.parse(result.stderr)).toMatchObject({ code: 'LOCAL_DEV_IDENTITY_REJECTED' });
+      await expect(readFile(requestLogPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
   it.each([
     ['missing media type separator', 'audio'],
     ['embedded whitespace', 'audio /wav'],

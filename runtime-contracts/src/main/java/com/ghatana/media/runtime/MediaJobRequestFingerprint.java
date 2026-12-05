@@ -53,6 +53,44 @@ public final class MediaJobRequestFingerprint {
         return sha256(envelope);
     }
 
+    /** Fingerprints every immutable PXD-291 field while keeping provider parameters closed to the codec. */
+    public static String computeTranscode(
+            ProcessingJobRequest request,
+            List<ProviderDescriptor> providerDescriptors,
+            MediaTranscodeSubmissionSnapshot.Inputs inputs,
+            String purposeRef,
+            Map<String, Object> fallbackPolicy,
+            Map<String, Object> resourceBudget,
+            long maximumDurationMs,
+            String providerProfileRef,
+            String providerProfileVersion,
+            String profileVersionRef,
+            String profileConfigurationDigest,
+            String targetSchemaDigest) {
+        java.util.Objects.requireNonNull(inputs, "inputs");
+        Map<String, Object> envelope = new TreeMap<>();
+        envelope.put("schema", "media.canonical-transcode-request-fingerprint.v1");
+        envelope.put("jobRequestFingerprint", compute(request, providerDescriptors));
+        envelope.put("sourceKind", inputs.sourceKind());
+        envelope.put("source", inputs.source().canonicalRef());
+        envelope.put("sourceRef", inputs.sourceRef() == null ? "" : inputs.sourceRef());
+        envelope.put("profileId", inputs.profileId());
+        envelope.put("profileVersion", inputs.profileVersion());
+        envelope.put("profileVersionRef", requiredReconciliationField(profileVersionRef));
+        envelope.put("profileConfigurationDigest", requiredReconciliationField(profileConfigurationDigest));
+        envelope.put("destinationRef", inputs.destinationRef());
+        envelope.put("deliveryProfileRef", inputs.deliveryProfileRef());
+        envelope.put("expectedSourceVersionRefs", inputs.expectedSourceVersionRefs());
+        envelope.put("purposeRef", requiredReconciliationField(purposeRef));
+        envelope.put("fallbackPolicy", fallbackPolicy == null ? Map.of() : fallbackPolicy);
+        envelope.put("resourceBudget", resourceBudget == null ? Map.of() : resourceBudget);
+        envelope.put("maximumDurationMs", maximumDurationMs);
+        envelope.put("providerProfileRef", requiredReconciliationField(providerProfileRef));
+        envelope.put("providerProfileVersion", requiredReconciliationField(providerProfileVersion));
+        envelope.put("targetSchemaDigest", requiredReconciliationField(targetSchemaDigest));
+        return sha256(envelope);
+    }
+
     /** Binds an exact reconciliation command to the immutable job and attempt resolved by the host. */
     public static String computeReconciliation(
             String tenantId, String principalId, String jobId, String requestId, long expectedJobVersion,

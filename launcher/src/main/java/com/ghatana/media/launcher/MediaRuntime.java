@@ -94,6 +94,8 @@ import com.ghatana.media.runtime.MediaLifecycleProjection;
 import com.ghatana.media.runtime.MediaCapabilityNotAdmittedException;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint;
 import com.ghatana.media.runtime.MediaJobRequestFingerprint.ProviderDescriptor;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot.ReservationFacts;
 import com.ghatana.media.runtime.MediaProductionSpecCompiler;
 import com.ghatana.audiovideo.observability.MediaWorkflowMetrics;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
@@ -115,6 +117,7 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -122,6 +125,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Objects;
 import java.util.ServiceLoader;
+import java.util.ServiceConfigurationError;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -235,6 +239,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     private final MediaStreamSessionStore streamStore;
     private final MediaConsentAuthority consentAuthority;
     private final MediaSourceAuthorizationContracts.Authority sourceAuthorizationAuthority;
+    private final com.ghatana.media.runtime.MediaTranscodeProfileAuthority transcodeProfileAuthority;
     /** Statement-recording authority over the selected durable attestation store; internal composition only. */
     private final com.ghatana.media.runtime.MediaRightsConsentAuthority rightsConsentAdministration;
     private final MediaTranscriptStore transcriptStore;
@@ -426,6 +431,30 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             com.ghatana.media.runtime.MediaRightsConsentAuthority rightsConsentAdministration,
             MediaNativeLifecycleFeedService nativeLifecycleFeed,
             MediaSharedPolicyRuntime sharedPolicyRuntime) {
+        this(config, artifactStore, jobStore, streamStore, consentAuthority, semanticRedaction,
+                lifecyclePublisher, processingProviders, streamingProviders, lifecycleOutboxSources,
+                sourceAuthorizationAuthority, transcriptStore, clock, rightsConsentAdministration,
+                nativeLifecycleFeed, sharedPolicyRuntime, null);
+    }
+
+    MediaRuntime(
+            MediaRuntimeConfig config,
+            MediaArtifactStore artifactStore,
+            MediaJobStore jobStore,
+            MediaStreamSessionStore streamStore,
+            MediaConsentAuthority consentAuthority,
+            MediaSemanticRedactionRuntime semanticRedaction,
+            MediaLifecycleEventPublisher lifecyclePublisher,
+            List<MediaProcessingProvider> processingProviders,
+            List<MediaStreamingProvider> streamingProviders,
+            List<MediaLifecycleOutboxSource> lifecycleOutboxSources,
+            MediaSourceAuthorizationContracts.Authority sourceAuthorizationAuthority,
+            MediaTranscriptStore transcriptStore,
+            Clock clock,
+            com.ghatana.media.runtime.MediaRightsConsentAuthority rightsConsentAdministration,
+            MediaNativeLifecycleFeedService nativeLifecycleFeed,
+            MediaSharedPolicyRuntime sharedPolicyRuntime,
+            com.ghatana.media.runtime.MediaTranscodeProfileAuthority transcodeProfileAuthority) {
         this.nativeLifecycleFeed = java.util.Objects.requireNonNull(nativeLifecycleFeed, "nativeLifecycleFeed");
         this.sharedPolicyRuntime = sharedPolicyRuntime;
         this.rightsConsentAdministration = rightsConsentAdministration;
@@ -435,6 +464,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         this.streamStore = java.util.Objects.requireNonNull(streamStore, "streamStore");
         this.consentAuthority = consentAuthority;
         this.sourceAuthorizationAuthority = sourceAuthorizationAuthority;
+        this.transcodeProfileAuthority = transcodeProfileAuthority;
         this.transcriptStore = transcriptStore;
         this.clock = java.util.Objects.requireNonNull(clock, "clock");
         this.semanticRedaction = java.util.Objects.requireNonNull(semanticRedaction, "semanticRedaction");
@@ -548,6 +578,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         MediaConsentAuthority consentAuthority = null;
         MediaSourceAuthorizationContracts.Authority sourceAuthorizationAuthority = null;
         MediaSourceAuthorizationContracts.Authority selectedSourceAuthorizationAuthority = null;
+        com.ghatana.media.runtime.MediaTranscodeProfileAuthority transcodeProfileAuthority = null;
         com.ghatana.media.runtime.MediaRightsConsentAuthority rightsConsentAdministration = null;
         MediaTranscriptStore transcriptStore = null;
         MediaSemanticRedactionRuntime semanticRedaction = null;
@@ -571,6 +602,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 register(consentAuthorities, authority, MediaConsentAuthority::authorityId);
             }
             sourceAuthorizationAuthorities.addAll(loadSourceAuthorizationAuthorities(sharedPolicyRuntime));
+            transcodeProfileAuthority = loadOptionalTranscodeProfileAuthority();
             transcriptStores = loadUnique(MediaTranscriptStore.class,
                     store -> store.getClass().getName());
             lifecycleOutboxSources = loadUnique(MediaLifecycleOutboxSource.class,
@@ -657,14 +689,19 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             closeUnselected(streamStores, streamStore);
             closeUnselected(consentAuthorities, consentAuthority);
             closeUnselected(sourceAuthorizationAuthorities, selectedSourceAuthorizationAuthority);
+            // The profile owner is an optional capability. No installed owner keeps only canonical transcode
+            // admission closed and does not prevent unrelated Media surfaces from starting.
             closeUnselected(transcriptStores, transcriptStore);
 
             runtime = new MediaRuntime(
                     config, artifactStore, jobStore, streamStore, consentAuthority, semanticRedaction,
                     lifecyclePublisher, processing, streaming, lifecycleOutboxSources,
                     sourceAuthorizationAuthority, transcriptStore, Clock.systemUTC(), rightsConsentAdministration,
-                    nativeLifecycleFeed, sharedPolicyRuntime);
-            if (!runtime.ready()) throw new IllegalStateException("Media Runtime dependencies are not ready");
+                    nativeLifecycleFeed, sharedPolicyRuntime, transcodeProfileAuthority);
+            if (!runtime.ready()) {
+                throw new IllegalStateException("Media Runtime dependencies are not ready: "
+                        + runtime.readinessSnapshot());
+            }
             return runtime;
         } catch (RuntimeException failure) {
             if (runtime != null) {
@@ -676,6 +713,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             safeClose(semanticRedaction, failure);
             safeClose(sourceAuthorizationAuthority != null
                     ? sourceAuthorizationAuthority : selectedSourceAuthorizationAuthority, failure);
+            safeClose(transcodeProfileAuthority, failure);
             safeClose(transcriptStore, failure);
             streaming.forEach(provider -> safeClose(provider, failure));
             processing.forEach(provider -> safeClose(provider, failure));
@@ -1096,6 +1134,79 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     }
 
     /**
+     * Revalidates an already issued source decision without minting a replacement decision ID. This is used by the
+     * DEV_ONLY transcript cache to prove the exact policy decision remains current across cache lookup/disclosure;
+     * the expected evidence is only a lookup reference and is checked by the owner authority against durable state.
+     */
+    MediaSourceAuthorizationContracts.Decision revalidateSourceAuthorization(
+            MediaSourceAuthorizationContracts.Request request,
+            MediaSourceAuthorizationContracts.Evidence expectedEvidence,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        ensureOpen();
+        java.util.Objects.requireNonNull(request, "request");
+        java.util.Objects.requireNonNull(expectedEvidence, "expectedEvidence");
+        java.util.Objects.requireNonNull(authenticated, "authenticated");
+        if (!authenticated.tenantId().equals(request.tenantId())
+                || !authenticated.principalId().equals(request.principalId())
+                || !expectedEvidence.matches(request)) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.DENIED);
+        }
+        MediaArtifact source = artifact(request.tenantId(), request.principalId(), request.artifactId()).orElse(null);
+        if (source == null || !source.versionId().equals(request.sourceVersionId())
+                || !source.sha256().equals(request.sourceSha256()) || !source.expiresAt().isAfter(clock.instant())) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.STALE);
+        }
+        final MediaProcessingProvider provider;
+        try {
+            provider = selectProcessingProviders(JobType.valueOf(request.operation()), "").getFirst();
+        } catch (RuntimeException unavailable) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        if (!provider.providerId().equals(request.providerId())
+                || !provider.providerVersion().equals(request.providerVersion())
+                || provider.processingBoundary() != request.processingBoundary()
+                || !provider.processingRegion().equalsIgnoreCase(request.processingRegion())
+                || provider.providerDataRetention() != request.providerRetention()) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.STALE);
+        }
+        if (sourceAuthorizationAuthority == null || !sourceAuthorizationAuthority.ready()
+                || (config.productionLike() && !sourceAuthorizationAuthority.productionEligible())) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+        try {
+            MediaSourceAuthorizationContracts.Decision current =
+                    sourceAuthorizationAuthority.revalidate(request, expectedEvidence, authenticated);
+            if (current == null || current.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || current.evidence() == null) {
+                return current == null
+                        ? sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE)
+                        : current;
+            }
+            MediaSourceAuthorizationContracts.Evidence observed = current.evidence();
+            if (!observed.matches(request)
+                    || !observed.authorityId().equals(expectedEvidence.authorityId())
+                    || !observed.decisionId().equals(expectedEvidence.decisionId())
+                    || !observed.rightsDecisionId().equals(expectedEvidence.rightsDecisionId())
+                    || !observed.consentDecisionId().equals(expectedEvidence.consentDecisionId())
+                    || !observed.policyDecisionId().equals(expectedEvidence.policyDecisionId())
+                    || !observed.policyVersion().equals(expectedEvidence.policyVersion())
+                    || !observed.tenantId().equals(source.tenantId())
+                    || !observed.principalId().equals(source.principalId())
+                    || !observed.artifactId().equals(source.artifactId())
+                    || !observed.sourceVersionId().equals(source.versionId())
+                    || !observed.sourceSha256().equals(source.sha256())
+                    || observed.revocationEpoch() != expectedEvidence.revocationEpoch()
+                    || observed.providerRetention() != provider.providerDataRetention()
+                    || !observed.currentAt(clock)) {
+                return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.STALE);
+            }
+            return current;
+        } catch (RuntimeException unavailable) {
+            return sourceAuthorizationDecision(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+        }
+    }
+
+    /**
      * Rechecks the recorder's exact current-use authority tuple for one source version. This uses the same operation,
      * renderer identity, boundary, region and retention values as canonical render admission; it does not accept a
      * caller-supplied digest or substitute a generic processing-provider identity.
@@ -1457,6 +1568,535 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
         return submitCanonicalRenderJob(request, authenticated, null);
     }
+
+    /** Executes the exact typed PXD-291 request only when current profile/destination and source-rights owners admit it. */
+    Map<String, Object> submitCanonicalTranscodeJob(
+            MediaCanonicalJobSubmitRequest.TranscodeRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        ensureOpen();
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(authenticated, "authenticated");
+        String requestId = request.requestId();
+        String requestFingerprint = "";
+        try {
+            if (config.productionLike()) {
+                return canonicalTranscodeRejection(requestId, "NOT_ADMITTED",
+                        "the PXD-291 profile remains DEV_ONLY and is not admitted in production-like runtime");
+            }
+            if (!jobStore.durable() || !jobStore.supportsAtomicAcceptedLifecycleEvent()) {
+                return canonicalTranscodeRejection(requestId, "DURABLE_STORE_UNAVAILABLE",
+                        "typed transcode requires atomic durable snapshot, reservation, and accepted-event storage");
+            }
+            if (transcodeProfileAuthority == null || !transcodeProfileAuthority.ready()) {
+                return canonicalTranscodeRejection(requestId, "PROFILE_NOT_ADMITTED",
+                        "current PXD-291 profile and private destination approval is unavailable");
+            }
+            if (sourceAuthorizationAuthority == null || !sourceAuthorizationAuthority.ready()) {
+                return canonicalTranscodeRejection(requestId, "SOURCE_RIGHTS_UNAVAILABLE",
+                        "current source-use rights authority is unavailable");
+            }
+            var candidate = MediaDevTranscodeProfileCatalog.PXD_291_FLAC_8KHZ_MONO;
+            candidate.requireRequest(request.inputs());
+            Map<String, Object> profile = request.profile();
+            String profileVersionRef = requiredText(profile.get("profileVersionRef"), "profile.profileVersionRef");
+            String profileDigest = requiredText(profile.get("configurationDigest"), "profile.configurationDigest");
+            String providerProfileRef = requiredText(profile.get("profileRef"), "profile.profileRef");
+            String providerProfileVersion = requiredText(profile.get("profileVersion"), "profile.profileVersion");
+            var profileDecision = transcodeProfileAuthority.resolve(request.inputs(), authenticated);
+            if (profileDecision == null || !profileDecision.binds(request.inputs(), clock.instant())
+                    || !profileVersionRef.equals(profileDecision.profileVersionRef())
+                    || !providerProfileRef.equals(profileDecision.providerProfileRef())
+                    || !providerProfileVersion.equals(profileDecision.providerProfileVersion())
+                    || !profileDigest.equals(profileDecision.configurationDigest())
+                    || !candidate.destinationClassification().equals(profileDecision.destinationClassification())) {
+                return canonicalTranscodeRejection(requestId, "PROFILE_NOT_ADMITTED",
+                        "the current profile authority did not admit the exact profile configuration and private destination");
+            }
+
+            MediaArtifact source = artifactStore.artifact(authenticated.tenantId(), request.inputs().source())
+                    .filter(value -> value.principalId().equals(authenticated.principalId()))
+                    .filter(value -> value.artifactId().equals(request.inputs().source().artifactId()))
+                    .filter(value -> value.versionId().equals(request.inputs().source().versionId()))
+                    .filter(value -> value.contentType().equals(candidate.sourceContentType()))
+                    .filter(value -> value.expiresAt().isAfter(clock.instant()))
+                    .orElse(null);
+            if (source == null) {
+                return canonicalTranscodeRejection(requestId, "SOURCE_NOT_FOUND_OR_STALE",
+                        "the exact authenticated WAV source version is unavailable");
+            }
+            MediaProcessingProvider provider = processingProviders.stream()
+                    .filter(value -> value instanceof MediaDevFfmpegTranscodeProvider)
+                    .filter(value -> value.capabilities().contains(JobType.TRANSCODE))
+                    .filter(value -> usableProcessingProvider(value, false))
+                    .findFirst().orElse(null);
+            if (provider == null) {
+                return canonicalTranscodeRejection(requestId, "PROVIDER_UNAVAILABLE",
+                        "the configured DEV FFmpeg/ffprobe transcode provider is unavailable");
+            }
+            Map<String, Object> budget = request.resourceBudget();
+            long maximumInputBytes = ((Number) budget.get("maximumInputBytes")).longValue();
+            long maximumOutputBytes = ((Number) budget.get("maximumOutputBytes")).longValue();
+            int maximumAttempts = ((Number) budget.get("maximumAttempts")).intValue();
+            long maximumCostUnits = ((Number) budget.get("maximumCostUnits")).longValue();
+            if (maximumInputBytes > 256L * 1024 * 1024 || source.sizeBytes() > maximumInputBytes
+                    || maximumOutputBytes > config.maximumArtifactBytes()
+                    || maximumAttempts != 1 || request.maximumDurationMs() > config.jobTimeout().toMillis()
+                    || !profileDecision.admitsBudget(maximumInputBytes, maximumOutputBytes, maximumAttempts,
+                            maximumCostUnits, request.maximumDurationMs())) {
+                return canonicalTranscodeRejection(requestId, "RESOURCE_BUDGET_NOT_ADMITTED",
+                        "the requested budget exceeds the bounded single-attempt DEV transcode profile");
+            }
+            DataClassification sourceClassification;
+            try {
+                sourceClassification = DataClassification.valueOf(
+                        source.classification().trim().toUpperCase(java.util.Locale.ROOT));
+            } catch (RuntimeException malformed) {
+                return canonicalTranscodeRejection(requestId, "SOURCE_NOT_ADMITTED",
+                        "the exact source classification is unavailable");
+            }
+            Map<String, Object> providerParameters = Map.of(
+                    "container", candidate.container(),
+                    "sampleRateHz", candidate.sampleRateHz(),
+                    "channels", candidate.channels());
+            var governance = new MediaGovernanceContext("", request.purpose(), sourceClassification, "local",
+                    Set.of("local"), false, "source-bound", false, false, "",
+                    com.ghatana.media.runtime.MediaRuntimeContracts.BiometricSensitivity.NONE,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.AutomationRisk.ASSISTIVE);
+            ProcessingJobRequest processingRequest = new ProcessingJobRequest(
+                    requestId, authenticated.tenantId(), authenticated.principalId(), requestId,
+                    source.artifactId(), source.version().value(), JobType.TRANSCODE, provider.providerId(),
+                    providerParameters, governance, MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                    MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+            provider.validateSubmission(processingRequest);
+            MediaSourceAuthorizationContracts.Request rightsRequest = sourceAuthorizationRequest(
+                    processingRequest, source, provider);
+            MediaSourceAuthorizationContracts.Decision rightsDecision = sourceAuthorizationAuthority.resolve(
+                    rightsRequest, authenticated);
+            if (rightsDecision == null || rightsDecision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || rightsDecision.evidence() == null || !rightsDecision.evidence().matches(rightsRequest)
+                    || !rightsDecision.evidence().currentAt(clock)) {
+                return canonicalTranscodeRejection(requestId, "SOURCE_RIGHTS_NOT_ADMITTED",
+                        "current source-use rights do not admit this exact local transcode");
+            }
+            MediaSourceAuthorizationContracts.Evidence evidence = rightsDecision.evidence();
+            ConsentDecision consent = consentForSourceAuthorization(processingRequest, provider, evidence);
+            if (evidence.humanConsentDisposition()
+                    == MediaSourceAuthorizationContracts.HumanConsentDisposition.UNRESOLVED
+                    || (evidence.humanConsentDisposition()
+                            == MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED
+                    && !consent.verified())) {
+                return canonicalTranscodeRejection(requestId, "CONSENT_NOT_ADMITTED",
+                        "current consent is unavailable for the exact WAV source version");
+            }
+            requestFingerprint = MediaJobRequestFingerprint.computeTranscode(processingRequest,
+                    List.of(new ProviderDescriptor(provider.providerId(), provider.providerVersion(),
+                            provider.modelVersion(JobType.TRANSCODE))), request.inputs(), request.purposeRef(),
+                    request.fallbackPolicy(), request.resourceBudget(), request.maximumDurationMs(), providerProfileRef,
+                    providerProfileVersion, profileVersionRef,
+                    profileDigest, profileDecision.targetSchemaDigest()).substring("sha256:".length());
+            MediaTranscodeSubmissionSnapshot snapshot = new MediaTranscodeSubmissionSnapshot(
+                    MediaTranscodeSubmissionSnapshot.SCHEMA_VERSION, authenticated.tenantId(),
+                    authenticated.principalId(), UUID.randomUUID().toString(), requestId,
+                    MediaTranscodeSubmissionSnapshot.OPERATION_REF, MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
+                    profileDecision.targetSchemaDigest(), MediaTranscodeSubmissionSnapshot.CAPABILITY_REF,
+                    providerProfileRef, providerProfileVersion, profileVersionRef,
+                    request.purpose(), request.purposeRef(), requestFingerprint, request.inputs());
+            List<String> acceptanceRefs = List.of(profileDecision.decisionRef(), evidence.rightsDecisionId(),
+                    evidence.policyDecisionId());
+            ReservationFacts reservation = new ReservationFacts(profileDigest,
+                    maximumInputBytes, maximumOutputBytes, maximumAttempts,
+                    maximumCostUnits, acceptanceRefs);
+
+            Optional<ProcessingJob> prior = jobStore.findByRequest(authenticated.tenantId(), requestId);
+            ProcessingJob accepted;
+            if (prior.isPresent()) {
+                accepted = prior.orElseThrow();
+                if (!accepted.requestFingerprint().equals(requestFingerprint)
+                        || accepted.jobType() != JobType.TRANSCODE
+                        || !accepted.principalId().equals(authenticated.principalId())) {
+                    return canonicalTranscodeRejection(requestId, "IDEMPOTENCY_CONFLICT",
+                            "requestId is already bound to a different canonical transcode request");
+                }
+                MediaTranscodeSubmissionSnapshot requestedSnapshot = snapshot;
+                snapshot = jobStore.findTranscodeSubmissionSnapshot(accepted.tenantId(), accepted.jobId())
+                        .filter(requestedSnapshot::sameSubmission).orElse(null);
+                if (snapshot == null) return canonicalTranscodeUnknown(requestId,
+                        "the original durable transcode snapshot could not be verified");
+                reservation = jobStore.findTranscodeReservationFacts(accepted.tenantId(), accepted.jobId())
+                        .filter(value -> value.profileConfigurationDigest().equals(profileDigest)).orElse(null);
+                if (reservation == null) return canonicalTranscodeUnknown(requestId,
+                        "the original durable transcode reservation could not be verified");
+            } else {
+                String jobId = snapshot.jobId();
+                accepted = new ProcessingJob(jobId, requestId, authenticated.tenantId(), authenticated.principalId(),
+                        source.artifactId(), JobType.TRANSCODE, provider.providerId(), JobStatus.ACCEPTED,
+                        clock.instant(), null, null, Map.of(), "", 1, source.version().value(), requestFingerprint,
+                        MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                        MediaTranscodeSubmissionSnapshot.OPERATION_VERSION);
+                MediaLifecycleEvent acceptedEvent = new MediaLifecycleEvent(
+                        "media:media.job.accepted:" + jobId + ":1", "media.job.accepted", accepted.tenantId(),
+                        accepted.principalId(), requestId, requestId, "processing-job", jobId, 1,
+                        source.classification(), accepted.createdAt(), Map.of("jobId", jobId,
+                                "operationRef", MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                                "admissionState", "ACCEPTED"));
+                String submissionDigest = sha256Hex(MediaJobRequestFingerprint.canonicalJson(
+                        Map.of("requestFingerprint", requestFingerprint, "snapshot", snapshot.originalSubmissionFingerprint(),
+                                "source", request.inputs().source().canonicalRef())));
+                accepted = jobStore.createTranscodeJob(accepted, submissionDigest, snapshot, reservation, acceptedEvent);
+                if (!accepted.jobId().equals(jobId)) {
+                    snapshot = jobStore.findTranscodeSubmissionSnapshot(accepted.tenantId(), accepted.jobId())
+                            .orElseThrow(() -> new IllegalStateException("winning transcode snapshot is unavailable"));
+                }
+            }
+            if (accepted.status() == JobStatus.ACCEPTED && activeJobs.get(accepted.jobId()) == null) {
+                String acceptedJobId = accepted.jobId();
+                List<MediaProcessingProvider> selected = List.of(provider);
+                Cancellation cancellation = new Cancellation();
+                CompletableFuture<?> future = startJob(accepted, processingRequest, selected, cancellation,
+                        evidence, authenticated, new CanonicalTranscodeExecution(snapshot, reservation,
+                                profileDecision, evidence, Duration.ofMillis(request.maximumDurationMs())));
+                JobControl control = new JobControl(cancellation, future);
+                activeJobs.put(acceptedJobId, control);
+                future.whenComplete((ignored, failure) -> activeJobs.remove(acceptedJobId, control));
+                if (future.isDone()) activeJobs.remove(acceptedJobId, control);
+            }
+            return Map.of("outcome", "REQUEST_ACKNOWLEDGED",
+                    "operationRef", MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                    "operationVersion", MediaTranscodeSubmissionSnapshot.OPERATION_VERSION,
+                    "requestId", requestId, "observedAt", clock.instant().toString(),
+                    "durableAdmissionReceipt", Map.of("jobId", accepted.jobId(),
+                            "requestFingerprint", "sha256:" + requestFingerprint,
+                            "snapshotSchemaVersion", snapshot.schemaVersion(),
+                            "attemptNumber", 1));
+        } catch (MediaCapabilityNotAdmittedException denied) {
+            return canonicalTranscodeRejection(requestId, "NOT_ADMITTED", denied.getMessage());
+        } catch (RuntimeException unavailable) {
+            audit.warn("MEDIA_CANONICAL_TRANSCODE_SUBMIT_UNKNOWN requestId={} failureType={}", requestId,
+                    unavailable.getClass().getSimpleName());
+            return canonicalTranscodeUnknown(requestId,
+                    "canonical transcode admission could not be durably verified");
+        }
+    }
+
+    private static Map<String, Object> canonicalTranscodeRejection(String requestId, String code, String message) {
+        return Map.of("outcome", "REJECTED", "operationRef", MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                "operationVersion", MediaTranscodeSubmissionSnapshot.OPERATION_VERSION, "requestId", requestId,
+                "error", Map.of("code", code, "message", message));
+    }
+
+    private static Map<String, Object> canonicalTranscodeUnknown(String requestId, String message) {
+        return Map.of("outcome", "UNKNOWN_OUTCOME", "operationRef", MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                "operationVersion", MediaTranscodeSubmissionSnapshot.OPERATION_VERSION, "requestId", requestId,
+                "error", Map.of("code", "UNKNOWN_OUTCOME", "message", message));
+    }
+
+    /** Reconciles only the exact already-produced typed transcode output; this path never dispatches provider work. */
+    Map<String, Object> reconcileCanonicalTranscodeJob(
+            MediaCanonicalJobReconcileRequest request,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        ensureOpen();
+        Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(authenticated, "authenticated");
+        if (config.productionLike()) throw new SecurityException("production reconciliation is not admitted");
+        if (!jobStore.durable()) throw new IllegalStateException("durable reconciliation is unavailable");
+        ProcessingJob job = jobStore.find(authenticated.tenantId(), request.jobId()).orElse(null);
+        if (job == null || !job.principalId().equals(authenticated.principalId())) {
+            throw new SecurityException("job is not available in the authenticated caller scope");
+        }
+        if (job.jobType() != JobType.TRANSCODE
+                || !MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())) {
+            throw new IllegalStateException("job type or operation does not permit reconciliation");
+        }
+
+        java.nio.file.Path outputFile = null;
+        com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt existingReceipt = null;
+        try {
+            MediaTranscodeSubmissionSnapshot snapshot = jobStore.findTranscodeSubmissionSnapshot(
+                            job.tenantId(), job.jobId()).orElse(null);
+            ProcessingAttempt attempt = jobStore.findProcessingAttempt(job.tenantId(), job.jobId(), 1).orElse(null);
+            if (snapshot == null || attempt == null || !snapshot.tenantId().equals(job.tenantId())
+                    || !snapshot.principalId().equals(job.principalId()) || !snapshot.jobId().equals(job.jobId())
+                    || !snapshot.originalSubmitRequestId().equals(job.requestId())
+                    || !snapshot.originalSubmissionFingerprint().equals(job.requestFingerprint())
+                    || !attempt.tenantId().equals(job.tenantId()) || !attempt.jobId().equals(job.jobId())
+                    || !attempt.requestId().equals(job.requestId())
+                    || !attempt.requestFingerprint().equals(job.requestFingerprint())
+                    || attempt.executionKind() != AttemptExecutionKind.PROVIDER
+                    || (attempt.finality() != AttemptFinality.UNKNOWN && attempt.finality() != AttemptFinality.SUCCEEDED)
+                    || attempt.providerOperationId().isBlank() || attempt.providerReceiptId().isBlank()) {
+                throw new IllegalStateException("exact accepted provider attempt is unavailable");
+            }
+            var command = new com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationCommand(
+                    authenticated.tenantId(), authenticated.principalId(), request.jobId(), request.requestId(),
+                    request.expectedJobVersion());
+            Optional<com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt> prior =
+                    jobStore.findCurrentTranscodeReconciliation(command, snapshot, attempt);
+            if (prior.isPresent() && "SUCCEEDED".equals(prior.orElseThrow().outcome())) {
+                return transcodeReconciliationResponse(prior.orElseThrow(), request.jobId());
+            }
+            existingReceipt = prior.orElse(null);
+            boolean originalVersion = job.status() == JobStatus.OUTCOME_UNKNOWN
+                    && job.version() == request.expectedJobVersion();
+            boolean activeReconciliationReplay = existingReceipt != null
+                    && job.status() == JobStatus.OUTCOME_UNKNOWN
+                    && job.version() == existingReceipt.jobVersion()
+                    && existingReceipt.jobVersion() == request.expectedJobVersion() + 1;
+            if (!originalVersion && !activeReconciliationReplay) {
+                throw new IllegalStateException("job status or expected version does not permit reconciliation");
+            }
+            if (transcodeProfileAuthority == null || sourceAuthorizationAuthority == null
+                    || !transcodeProfileAuthority.ready() || !sourceAuthorizationAuthority.ready()
+                    || !artifactStore.durable() || !jobStore.durable()) {
+                if (existingReceipt != null) return transcodeReconciliationResponse(existingReceipt, request.jobId());
+                throw new IllegalStateException("reconciliation authority is unavailable");
+            }
+
+            var reservation = jobStore.findTranscodeReservationFacts(job.tenantId(), job.jobId()).orElse(null);
+            var profile = transcodeProfileAuthority.resolve(snapshot.inputs(), authenticated);
+            if (reservation == null || !currentTranscodeProfileMatches(profile, snapshot, reservation)) {
+                throw new SecurityException("profile or destination authority is not current");
+            }
+            var candidate = MediaDevTranscodeProfileCatalog.PXD_291_FLAC_8KHZ_MONO;
+            MediaArtifact source = artifactStore.artifact(job.tenantId(), snapshot.inputs().source())
+                    .filter(value -> value.principalId().equals(job.principalId()))
+                    .filter(value -> value.contentType().equals(candidate.sourceContentType()))
+                    .filter(value -> value.expiresAt().isAfter(clock.instant()))
+                    .orElse(null);
+            if (source == null) throw new SecurityException("exact source version is not current");
+            MediaProcessingProvider provider = processingProviders.stream()
+                    .filter(value -> value.providerId().equals(attempt.providerId()))
+                    .filter(value -> value instanceof MediaDevFfmpegTranscodeProvider)
+                    .filter(value -> value.capabilities().contains(JobType.TRANSCODE))
+                    .filter(MediaProcessingProvider::reconcilesExpiredAttempts)
+                    .findFirst().orElse(null);
+            if (provider == null) throw new IllegalStateException("provider finality observer is unavailable");
+            var requestParameters = Map.<String, Object>of(
+                    "container", candidate.container(), "sampleRateHz", candidate.sampleRateHz(),
+                    "channels", candidate.channels());
+            DataClassification classification = DataClassification.valueOf(
+                    source.classification().trim().toUpperCase(java.util.Locale.ROOT));
+            var governance = new MediaGovernanceContext("", snapshot.acceptedPurpose(), classification,
+                    "local", Set.of("local"), false, "source-bound", false, false, "",
+                    com.ghatana.media.runtime.MediaRuntimeContracts.BiometricSensitivity.NONE,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.AutomationRisk.ASSISTIVE);
+            ProcessingJobRequest processingRequest = new ProcessingJobRequest(
+                    job.requestId(), job.tenantId(), job.principalId(), job.requestId(), source.artifactId(),
+                    source.version().value(), JobType.TRANSCODE, provider.providerId(), requestParameters,
+                    governance, snapshot.targetOperationRef(), snapshot.targetOperationVersion());
+            MediaSourceAuthorizationContracts.Request rightsRequest = sourceAuthorizationRequest(
+                    processingRequest, source, provider);
+            var rightsDecision = MediaRightsConsentComposition.withJobParameters(processingRequest.parameters(),
+                    () -> sourceAuthorizationAuthority.resolve(rightsRequest, authenticated));
+            if (rightsDecision == null || rightsDecision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || rightsDecision.evidence() == null || !rightsDecision.evidence().matches(rightsRequest)
+                    || !rightsDecision.evidence().currentAt(clock)) {
+                throw new SecurityException("source rights are not current");
+            }
+            var rightsEvidence = rightsDecision.evidence();
+            ConsentDecision consent = consentForSourceAuthorization(processingRequest, provider, rightsEvidence);
+            if (rightsEvidence.humanConsentDisposition()
+                    == MediaSourceAuthorizationContracts.HumanConsentDisposition.UNRESOLVED
+                    || (rightsEvidence.humanConsentDisposition()
+                            == MediaSourceAuthorizationContracts.HumanConsentDisposition.REQUIRED
+                    && !consent.verified())) {
+                throw new SecurityException("source consent is not current");
+            }
+
+            ProviderAttemptObservation observation = provider.reconcileAttempt(attempt.query())
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS);
+            if (observation == null || !observation.query().equals(attempt.query())
+                    || !observation.providerReceiptId().equals(attempt.providerReceiptId())
+                    || observation.finality() != AttemptFinality.SUCCEEDED
+                    || !source.sha256().equals(observation.result().get("sourceSha256"))) {
+                throw new IllegalStateException("provider finality is not verified");
+            }
+            long maximumOutputBytes = Math.min(config.maximumArtifactBytes(), reservation.maximumOutputBytes());
+            java.security.MessageDigest outputDigest = MessageDigest.getInstance("SHA-256");
+            outputFile = privateProviderOutputStagingFile();
+            ProviderOutputDescriptor descriptor;
+            BoundedDigestOutputStream bounded;
+            try (java.io.OutputStream file = java.nio.file.Files.newOutputStream(outputFile,
+                    java.nio.file.StandardOpenOption.WRITE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+                bounded = new BoundedDigestOutputStream(file, maximumOutputBytes, outputDigest);
+                descriptor = provider.copyCommittedOutput(attempt.query(), bounded, maximumOutputBytes)
+                        .orElseThrow(() -> new IllegalStateException("exact committed provider output is unavailable"));
+                bounded.flush();
+            }
+            String digest = HexFormat.of().formatHex(outputDigest.digest());
+            if (descriptor.kind() != ProviderOutputKind.DELIVERY_PACKAGE
+                    || descriptor.byteCount() != java.nio.file.Files.size(outputFile)
+                    || descriptor.byteCount() != bounded.bytesWritten() || !descriptor.sha256().equals(digest)
+                    || !descriptor.contentType().equals(candidate.outputContentType())
+                    || !Objects.equals(observation.result().get("outputSha256"), digest)
+                    || !exactPackageByteCount(observation.result().get("outputBytes"), descriptor.byteCount())
+                    || !Objects.equals(observation.result().get("outputContentType"), descriptor.contentType())
+                    || !descriptor.expiresAt().isAfter(clock.instant())) {
+                throw new IllegalStateException("provider output does not match the exact accepted attempt");
+            }
+
+            String attemptId = com.ghatana.media.runtime.MediaAttemptId.fromPersistedKey(
+                    job.tenantId(), job.jobId(), attempt.attemptNumber());
+            Instant attemptCreatedAt = jobStore.latestAttempt(job.tenantId(), job.jobId())
+                    .filter(value -> value.attemptNumber() == attempt.attemptNumber())
+                    .map(com.ghatana.media.runtime.MediaRuntimeContracts.JobAttempt::createdAt)
+                    .orElseThrow(() -> new IllegalStateException("exact persisted attempt creation time is unavailable"));
+            Instant packageExpiry = min(source.expiresAt(), descriptor.expiresAt(), attemptCreatedAt.plus(Duration.ofDays(7)));
+            if (!packageExpiry.isAfter(clock.instant())) {
+                throw new IllegalStateException("recovered output is expired");
+            }
+            Duration retention = Duration.between(clock.instant(), packageExpiry);
+            String extension = descriptor.contentType().equals("audio/flac") ? "flac" : "bin";
+            Map<String, Object> packageMetadata = Map.ofEntries(
+                    Map.entry("derivation", "TRANSCODE"), Map.entry("attemptId", attemptId),
+                    Map.entry("sourceSha256", source.sha256()), Map.entry("jobId", job.jobId()),
+                    Map.entry("requestId", job.requestId()), Map.entry("providerId", provider.providerId()),
+                    Map.entry("providerVersion", provider.providerVersion()),
+                    Map.entry("providerOperationId", attempt.providerOperationId()),
+                    Map.entry("providerReceiptId", attempt.providerReceiptId()),
+                    Map.entry("contentType", descriptor.contentType()),
+                    Map.entry("byteCount", descriptor.byteCount()), Map.entry("sha256", descriptor.sha256()));
+            UploadRequest uploadRequest = new UploadRequest(job.tenantId(), job.principalId(),
+                    "transcode-recovered-" + safeArtifactName(job.jobId()) + "-attempt-" + attempt.attemptNumber()
+                            + "." + extension,
+                    descriptor.contentType(), descriptor.byteCount(), descriptor.sha256(), source.classification(),
+                    retention, packageMetadata, packageExpiry);
+            UploadSession upload = artifactStore.beginReconciledDeliveryPackage(uploadRequest, attemptId);
+            if (upload.status() == UploadStatus.OPEN) {
+                int chunkLimit = Math.max(1, config.maximumChunkBytes());
+                try (java.io.InputStream input = java.nio.file.Files.newInputStream(outputFile)) {
+                    byte[] buffer = new byte[chunkLimit];
+                    int index = 0;
+                    for (int read; (read = input.read(buffer)) != -1; index++) {
+                        if (read > 0) artifactStore.append(job.tenantId(), job.principalId(), upload.uploadId(), index,
+                                java.util.Arrays.copyOf(buffer, read), maximumOutputBytes);
+                    }
+                }
+            }
+            var staged = artifactStore.stageReconciledDeliveryPackage(
+                    job.tenantId(), job.principalId(), upload.uploadId());
+            var finalReceipt = jobStore.finalizeReconciledTranscode(command, snapshot, attempt,
+                    observation, artifactStore, staged, request.requestId(),
+                    (context, sha256, bytes) -> {
+                        var currentProfile = transcodeProfileAuthority.revalidate(profile,
+                                snapshot.inputs(), authenticated);
+                        if (!currentTranscodeProfileMatches(currentProfile, snapshot, reservation)) {
+                            throw new SecurityException("current profile or destination approval changed");
+                        }
+                        MediaArtifact currentSource = artifactStore.artifact(job.tenantId(), snapshot.inputs().source())
+                                .filter(value -> value.principalId().equals(job.principalId()))
+                                .filter(value -> value.sha256().equals(source.sha256()))
+                                .filter(value -> value.expiresAt().isAfter(clock.instant()))
+                                .orElseThrow(() -> new SecurityException("exact source version is no longer current"));
+                        MediaSourceAuthorizationContracts.Request currentRequest = sourceAuthorizationRequest(
+                                processingRequest, currentSource, provider);
+                        var currentRights = MediaRightsConsentComposition.withJobParameters(
+                                processingRequest.parameters(), () -> sourceAuthorizationAuthority.revalidate(
+                                        currentRequest, rightsEvidence, authenticated));
+                        if (currentRights == null || currentRights.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                                || currentRights.evidence() == null || !currentRights.evidence().matches(currentRequest)
+                                || !currentRights.evidence().currentAt(clock)
+                                || !currentRights.evidence().rightsDecisionId().equals(rightsEvidence.rightsDecisionId())
+                                || !sha256.equals(staged.sha256()) || bytes != staged.sizeBytes()) {
+                            throw new SecurityException("current source rights or staged output changed");
+                        }
+                        requireCurrentSourceAuthorization(processingRequest, currentSource, provider,
+                                currentRights.evidence(), authenticated);
+                        ProviderAttemptObservation finalObservation;
+                        try {
+                            finalObservation = provider.reconcileAttempt(attempt.query())
+                                    .get(5, java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException("provider finality readback was interrupted", interrupted);
+                        } catch (java.util.concurrent.ExecutionException failed) {
+                            throw new IllegalStateException("provider finality readback failed", failed.getCause());
+                        } catch (java.util.concurrent.TimeoutException timedOut) {
+                            throw new IllegalStateException("provider finality readback timed out", timedOut);
+                        }
+                        if (finalObservation == null || !finalObservation.query().equals(attempt.query())
+                                || finalObservation.finality() != AttemptFinality.SUCCEEDED
+                                || !finalObservation.providerReceiptId().equals(attempt.providerReceiptId())
+                                || !Objects.equals(finalObservation.result().get("outputSha256"), staged.sha256())
+                                || !exactPackageByteCount(finalObservation.result().get("outputBytes"), staged.sizeBytes())) {
+                            throw new SecurityException("provider finality changed before T05");
+                        }
+                        return currentRights.evidence().rightsDecisionId();
+                    });
+            return transcodeReconciliationResponse(finalReceipt, request.jobId());
+        } catch (SecurityException denied) {
+            if (existingReceipt != null) return transcodeReconciliationResponse(existingReceipt, request.jobId());
+            throw denied;
+        } catch (Exception unavailable) {
+            if (existingReceipt != null) return transcodeReconciliationResponse(existingReceipt, request.jobId());
+            throw new IllegalStateException("recovered output could not be safely finalized", unavailable);
+        } finally {
+            if (outputFile != null) {
+                try { java.nio.file.Files.deleteIfExists(outputFile); }
+                catch (java.io.IOException cleanupFailure) {
+                    audit.warn("MEDIA_TRANSCODE_RECONCILIATION_OUTPUT_CLEANUP_FAILED jobId={}", request.jobId());
+                }
+            }
+        }
+    }
+
+    private boolean currentTranscodeProfileMatches(
+            com.ghatana.media.runtime.MediaTranscodeProfileAuthority.Decision decision,
+            MediaTranscodeSubmissionSnapshot snapshot, ReservationFacts reservation) {
+        return decision != null && decision.binds(snapshot.inputs(), clock.instant())
+                && decision.profileVersionRef().equals(snapshot.profileVersionRef())
+                && decision.providerProfileRef().equals(snapshot.profileRef())
+                && decision.providerProfileVersion().equals(snapshot.profileVersion())
+                && decision.targetSchemaDigest().equals(snapshot.targetSchemaDigest())
+                && decision.configurationDigest().equals(reservation.profileConfigurationDigest())
+                && reservation.acceptanceAuthorityDecisionRefs().contains(decision.decisionRef())
+                && decision.admitsBudget(reservation.maximumInputBytes(), reservation.maximumOutputBytes(),
+                        reservation.maximumAttempts(), reservation.maximumCostUnits(), decision.maximumDurationMs());
+    }
+
+    private Map<String, Object> transcodeReconciliationResponse(
+            com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt receipt,
+            String jobId) {
+        if (!Set.of("SUCCEEDED", "UNKNOWN_OUTCOME").contains(receipt.outcome())
+                || !receipt.requestFingerprint().matches("[0-9a-f]{64}")
+                || receipt.receiptRef().isBlank() || receipt.acceptedSnapshotRef().isBlank()
+                || !receipt.originalSubmissionFingerprint().matches("(?:sha256:)?[0-9a-f]{64}")
+                || receipt.resolvedAttemptId().isBlank() || receipt.jobVersion() < 1) {
+            throw new IllegalStateException("Durable reconciliation receipt is incomplete");
+        }
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("outcome", receipt.outcome());
+        response.put("operationRef", receipt.operationRef());
+        response.put("jobId", jobId);
+        response.put("requestId", receipt.requestId());
+        response.put("reconciliationRequestFingerprint", "sha256:" + receipt.requestFingerprint());
+        response.put("reconciliationReceiptRef", receipt.receiptRef());
+        response.put("acceptedRequestSnapshotRef", receipt.acceptedSnapshotRef());
+        response.put("originalSubmissionFingerprint", receipt.originalSubmissionFingerprint().startsWith("sha256:")
+                ? receipt.originalSubmissionFingerprint() : "sha256:" + receipt.originalSubmissionFingerprint());
+        response.put("resolvedAttemptId", receipt.resolvedAttemptId());
+        response.put("jobVersion", receipt.jobVersion());
+        if ("SUCCEEDED".equals(receipt.outcome())) {
+            response.put("outputs", List.of(Map.of("artifactVersionRef", receipt.outputVersionRef())));
+        } else {
+            response.put("outputs", List.of());
+        }
+        response.put("observedAt", clock.instant().toString());
+        return Map.copyOf(response);
+    }
+
+    private static boolean exactPackageByteCount(Object observed, long expected) {
+        if (!(observed instanceof Number number)) return false;
+        try {
+            return new java.math.BigDecimal(number.toString()).longValueExact() == expected;
+        } catch (NumberFormatException | ArithmeticException invalid) {
+            return false;
+        }
+    }
+
+    private record CanonicalTranscodeExecution(
+            MediaTranscodeSubmissionSnapshot snapshot, ReservationFacts reservation,
+            com.ghatana.media.runtime.MediaTranscodeProfileAuthority.Decision profileDecision,
+            MediaSourceAuthorizationContracts.Evidence sourceRights, Duration maximumDuration) { }
 
     /**
      * Source-resolves the exact project revision and its one non-empty timeline-derived source subset before
@@ -3878,6 +4518,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     "Media job request does not match the authenticated principal");
         }
         rejectGenericRenderSubmission(request);
+        if (request.jobType() == JobType.TRANSCODE
+                && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(request.canonicalTargetOperationRef())) {
+            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    "TRANSCODE", "canonical typed transcode must use the profile-authorized reservation path");
+        }
         if (request.jobType() == com.ghatana.media.runtime.MediaRuntimeContracts.JobType.VISION
                 && request.canonicalTargetOperationRef() != null) {
             // VISION target-operation bindings are not admitted until the exact canonical
@@ -6148,7 +6793,25 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
     }
 
     MediaRecorderFileNarrationAuthority recorderNarrationOwner(MediaDevRecorderSourceOwnerProvider.FileNarration owner) {
-        return new MediaRecorderFileNarrationAuthority(artifactStore, owner::permits);
+        MediaRecorderFileNarrationAuthority.CurrentPerformanceApproval approval =
+                new MediaRecorderFileNarrationAuthority.CurrentPerformanceApproval() {
+                    @Override public boolean permits(AuthenticatedPrincipal actor, String workspaceId, String projectId,
+                            String revisionId, String timelineVersion, String purpose,
+                            com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip clip,
+                            MediaArtifact script, MediaArtifact audio, Instant observedAt) {
+                        return owner.permits(actor, workspaceId, projectId, revisionId, timelineVersion, purpose,
+                                clip, script, audio, observedAt);
+                    }
+
+                    @Override public boolean permitsCurrentSourceRights(AuthenticatedPrincipal actor, String workspaceId,
+                            String projectId, String revisionId, String timelineVersion, String purpose,
+                            com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip clip,
+                            MediaArtifact script, MediaArtifact audio, Instant observedAt) {
+                        return owner.permitsCurrentSourceRights(actor, workspaceId, projectId, revisionId,
+                                timelineVersion, purpose, clip, script, audio, observedAt);
+                    }
+                };
+        return new MediaRecorderFileNarrationAuthority(artifactStore, approval, owner::startWithPermit);
     }
 
     /**
@@ -6865,6 +7528,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
         if (consentAuthority != null) failure = close(consentAuthority, failure);
         if (sourceAuthorizationAuthority != null) failure = close(sourceAuthorizationAuthority, failure);
+        if (transcodeProfileAuthority != null) failure = close(transcodeProfileAuthority, failure);
         // The two adapters stop before their one shared engine, executor, and audit sink are closed.
         if (sharedPolicyRuntime != null) failure = close(sharedPolicyRuntime, failure);
         if (transcriptStore != null) failure = close(transcriptStore, failure);
@@ -6886,6 +7550,131 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         }
     }
 
+    private record ActivatedTranscode(JobLease lease, ProcessingJob running, ProcessingAttempt attempt,
+                                      MediaTranscodeSubmissionSnapshot.DispatchAuthority authority) { }
+
+    private ActivatedTranscode activateCanonicalTranscode(
+            ProcessingJob accepted, ProcessingJobRequest request, MediaArtifact source,
+            MediaProcessingProvider provider, AuthenticatedPrincipal authenticated,
+            CanonicalTranscodeExecution execution, Instant leaseExpiry) {
+        if (execution == null || transcodeProfileAuthority == null || sourceAuthorizationAuthority == null) {
+            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    "TRANSCODE", "typed transcode authority is unavailable");
+        }
+        execution.snapshot().requireJobBinding(accepted);
+        Instant checkedAt = clock.instant();
+        var profile = transcodeProfileAuthority.revalidate(execution.profileDecision(),
+                execution.snapshot().inputs(), authenticated);
+        if (!sameProfileApproval(profile, execution.profileDecision(), execution.snapshot().inputs(), checkedAt)) {
+            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    "TRANSCODE_PROFILE", "current profile and destination approval changed or expired");
+        }
+        MediaSourceAuthorizationContracts.Request rightsRequest = sourceAuthorizationRequest(request, source, provider);
+        MediaSourceAuthorizationContracts.Decision rights = sourceAuthorizationAuthority.revalidate(
+                rightsRequest, execution.sourceRights(), authenticated);
+        if (rights == null || rights.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                || rights.evidence() == null || !rights.evidence().matches(rightsRequest)
+                || !rights.evidence().currentAt(clock)) {
+            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    "SOURCE_RIGHTS", "current source-use rights no longer admit this exact transcode");
+        }
+        Evidence freshRights = rights.evidence();
+        requireCurrentSourceAuthorization(request, source, provider, freshRights, authenticated);
+        ProcessingAttempt reserved = jobStore.findProcessingAttempt(
+                        accepted.tenantId(), accepted.jobId(), 1)
+                .orElseThrow(() -> new IllegalStateException("canonical transcode reservation is unavailable"));
+        String attemptId = com.ghatana.media.runtime.MediaAttemptId.fromPersistedKey(
+                accepted.tenantId(), accepted.jobId(), reserved.attemptNumber());
+        String dispatchIntentId = "media-dispatch-intent-v1:" + attemptId.substring("media-attempt-v1:".length());
+        Instant validUntil = min(profile.validUntil(), freshRights.expiresAt(), source.expiresAt());
+        if (!validUntil.isAfter(checkedAt)) {
+            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    "TRANSCODE_AUTHORITY", "current transcode authority has expired");
+        }
+        List<String> decisionRefs = List.of(profile.decisionRef(), freshRights.rightsDecisionId(),
+                freshRights.policyDecisionId());
+        var activationAuthority = new MediaTranscodeSubmissionSnapshot.DispatchAuthority(
+                accepted.tenantId(), accepted.principalId(), accepted.jobId(), accepted.requestFingerprint(),
+                dispatchIntentId, accepted.version(), reserved.fencingToken(), checkedAt, validUntil, decisionRefs);
+        JobLease lease = jobStore.activateTranscodeReservation(accepted, execution.snapshot(),
+                execution.reservation(), activationAuthority, workerId, leaseExpiry);
+        ProcessingJob running = jobStore.find(accepted.tenantId(), accepted.jobId())
+                .orElseThrow(() -> new IllegalStateException("activated transcode job readback is unavailable"));
+        ProcessingAttempt attempt = jobStore.findProcessingAttempt(accepted.tenantId(), accepted.jobId(), 1)
+                .orElseThrow(() -> new IllegalStateException("activated transcode attempt readback is unavailable"));
+        var markerAuthority = new MediaTranscodeSubmissionSnapshot.DispatchAuthority(
+                running.tenantId(), running.principalId(), running.jobId(), running.requestFingerprint(),
+                dispatchIntentId, running.version(), lease.fencingToken(), checkedAt, validUntil, decisionRefs);
+        return new ActivatedTranscode(lease, running, attempt, markerAuthority);
+    }
+
+    private MediaTranscodeSubmissionSnapshot.DispatchAuthority revalidateTranscodeAtEffectBoundary(
+            ProcessingJob running, ProcessingJobRequest request, MediaArtifact source,
+            MediaProcessingProvider provider, MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            CanonicalTranscodeExecution execution, ActivatedTranscode activated) {
+        Instant checkedAt = clock.instant();
+        var currentProfile = transcodeProfileAuthority.revalidate(execution.profileDecision(),
+                execution.snapshot().inputs(), authenticated);
+        if (!sameProfileApproval(currentProfile, execution.profileDecision(), execution.snapshot().inputs(), checkedAt)) {
+            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    "TRANSCODE_PROFILE", "current profile and destination approval changed or expired at effect boundary");
+        }
+        MediaArtifact currentSource = artifactStore.artifact(request.tenantId(), source.artifactId(), source.version())
+                .filter(value -> value.principalId().equals(request.principalId()))
+                .filter(value -> value.versionId().equals(source.versionId()))
+                .filter(value -> value.sha256().equals(source.sha256()))
+                .filter(value -> value.expiresAt().isAfter(checkedAt))
+                .orElseThrow(() -> new MediaCapabilityNotAdmittedException(
+                        MediaCapabilityNotAdmittedException.Reason.SOURCE_VERSION_STALE, "TRANSCODE_SOURCE"));
+        MediaSourceAuthorizationContracts.Request rightsRequest = sourceAuthorizationRequest(
+                request, currentSource, provider);
+        MediaSourceAuthorizationContracts.Decision currentRights = MediaRightsConsentComposition.withJobParameters(
+                request.parameters(), () -> sourceAuthorizationAuthority.revalidate(
+                        rightsRequest, execution.sourceRights(), authenticated));
+        if (currentRights == null || currentRights.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                || currentRights.evidence() == null || !currentRights.evidence().matches(rightsRequest)
+                || !currentRights.evidence().currentAt(clock)) {
+            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    "SOURCE_RIGHTS", "current source-use rights changed or expired at effect boundary");
+        }
+        Evidence rights = currentRights.evidence();
+        requireCurrentSourceAuthorization(request, currentSource, provider, rights, authenticated);
+        Instant validUntil = min(currentProfile.validUntil(), rights.expiresAt(), currentSource.expiresAt());
+        if (!validUntil.isAfter(checkedAt)) {
+            throw new MediaCapabilityNotAdmittedException(MediaCapabilityNotAdmittedException.Reason.NOT_ADMITTED,
+                    "TRANSCODE_AUTHORITY", "profile, rights, or source expired before provider effect");
+        }
+        var prior = activated.authority();
+        return new MediaTranscodeSubmissionSnapshot.DispatchAuthority(
+                running.tenantId(), running.principalId(), running.jobId(), running.requestFingerprint(),
+                prior.dispatchIntentId(), running.version(), activated.lease().fencingToken(), checkedAt, validUntil,
+                List.of(currentProfile.decisionRef(), rights.rightsDecisionId(), rights.policyDecisionId()));
+    }
+
+    private static Instant min(Instant first, Instant second, Instant third) {
+        Instant result = first.isBefore(second) ? first : second;
+        return result.isBefore(third) ? result : third;
+    }
+
+    private static boolean sameProfileApproval(
+            com.ghatana.media.runtime.MediaTranscodeProfileAuthority.Decision current,
+            com.ghatana.media.runtime.MediaTranscodeProfileAuthority.Decision accepted,
+            MediaTranscodeSubmissionSnapshot.Inputs inputs, Instant now) {
+        return current != null && current.binds(inputs, now)
+                && current.profileVersionRef().equals(accepted.profileVersionRef())
+                && current.providerProfileRef().equals(accepted.providerProfileRef())
+                && current.providerProfileVersion().equals(accepted.providerProfileVersion())
+                && current.configurationDigest().equals(accepted.configurationDigest())
+                && current.targetSchemaDigest().equals(accepted.targetSchemaDigest())
+                && current.maximumInputBytes() == accepted.maximumInputBytes()
+                && current.maximumOutputBytes() == accepted.maximumOutputBytes()
+                && current.maximumAttempts() == accepted.maximumAttempts()
+                && current.maximumCostUnits() == accepted.maximumCostUnits()
+                && current.maximumDurationMs() == accepted.maximumDurationMs()
+                && current.destinationClassification().equals(accepted.destinationClassification())
+                && current.decisionRef().equals(accepted.decisionRef());
+    }
+
     private CompletableFuture<ProcessingOutcome> startJob(
             ProcessingJob accepted,
             ProcessingJobRequest request,
@@ -6893,9 +7682,23 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             Cancellation cancellation,
             MediaSourceAuthorizationContracts.Evidence sourceAuthorization,
             MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+        return startJob(accepted, request, providers, cancellation, sourceAuthorization, authenticated, null);
+    }
+
+    private CompletableFuture<ProcessingOutcome> startJob(
+            ProcessingJob accepted,
+            ProcessingJobRequest request,
+            List<MediaProcessingProvider> providers,
+            Cancellation cancellation,
+            MediaSourceAuthorizationContracts.Evidence sourceAuthorization,
+            MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated,
+            CanonicalTranscodeExecution transcodeExecution) {
+        Duration maximumDuration = transcodeExecution == null
+                || transcodeExecution.maximumDuration().compareTo(config.jobTimeout()) > 0
+                ? config.jobTimeout() : transcodeExecution.maximumDuration();
         final ProcessingContext.MonotonicDeadline jobBudget =
-                ProcessingContext.MonotonicDeadline.after(config.jobTimeout());
-        final Instant jobDeadline = Instant.now().plus(config.jobTimeout());
+                ProcessingContext.MonotonicDeadline.after(maximumDuration);
+        final Instant jobDeadline = Instant.now().plus(maximumDuration);
         ArtifactVersion expectedVersion;
         try {
             expectedVersion = new ArtifactVersion(accepted.expectedArtifactVersion());
@@ -6923,9 +7726,17 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     "Media artifact version is stale or no longer owned by the job principal"));
         }
         final MediaArtifact dispatchArtifact = currentArtifact;
+        final ActivatedTranscode activatedTranscode;
         final JobLease lease;
         try {
-            lease = jobStore.claim(accepted, workerId, jobDeadline.plusSeconds(30));
+            if (transcodeExecution != null) {
+                activatedTranscode = activateCanonicalTranscode(accepted, request, dispatchArtifact,
+                        providers.getFirst(), authenticated, transcodeExecution, jobDeadline.plusSeconds(30));
+                lease = activatedTranscode.lease();
+            } else {
+                activatedTranscode = null;
+                lease = jobStore.claim(accepted, workerId, jobDeadline.plusSeconds(30));
+            }
         } catch (RuntimeException failure) {
             recordUnclaimedJobFailure(accepted, failure);
             throw failure;
@@ -6941,14 +7752,20 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         tenant -> new Semaphore(config.maximumConcurrentJobsPerTenant(), true))
                 : null;
         if (tenantPermits != null && !tenantPermits.tryAcquire()) {
-            jobStore.update(accepted, transition(accepted, JobStatus.FAILED, Map.of(), "TENANT_CONCURRENCY_LIMIT"));
+            ProcessingJob latest = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            ProcessingJob failed = transition(latest, JobStatus.FAILED, Map.of(), "TENANT_CONCURRENCY_LIMIT");
+            if (activatedTranscode == null) jobStore.update(latest, failed);
+            else jobStore.update(lease, latest, failed);
             jobStore.release(lease);
             return CompletableFuture.failedFuture(new IllegalStateException(
                     "Media per-tenant job concurrency limit reached"));
         }
         if (!concurrency.tryAcquire()) {
             releaseTenantPermit(accepted.tenantId(), tenantPermits);
-            jobStore.update(accepted, transition(accepted, JobStatus.FAILED, Map.of(), "CONCURRENCY_LIMIT"));
+            ProcessingJob latest = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+            ProcessingJob failed = transition(latest, JobStatus.FAILED, Map.of(), "CONCURRENCY_LIMIT");
+            if (activatedTranscode == null) jobStore.update(latest, failed);
+            else jobStore.update(lease, latest, failed);
             jobStore.release(lease);
             return CompletableFuture.failedFuture(new IllegalStateException("Media job concurrency limit reached"));
         }
@@ -6956,7 +7773,23 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         ProcessingAttempt attempt;
         io.micrometer.core.instrument.Timer.Sample attemptSample = workflowMetrics.startTimer();
         try {
-            if (jobStore.durable()) {
+            if (activatedTranscode != null) {
+                running = activatedTranscode.running();
+                attempt = activatedTranscode.attempt();
+                Optional<com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptIdentity> identity =
+                        providers.getFirst().prepareAttemptIdentity(
+                                request, dispatchArtifact, ProviderAttemptContext.from(attempt));
+                if (identity.isEmpty()) {
+                    throw new IllegalStateException("typed transcode provider did not prepare its stable attempt identity");
+                }
+                var prepared = identity.orElseThrow();
+                var effectAuthority = revalidateTranscodeAtEffectBoundary(running, request, dispatchArtifact,
+                        providers.getFirst(), authenticated, transcodeExecution, activatedTranscode);
+                jobStore.markTranscodeEffectStarted(running, transcodeExecution.snapshot(),
+                        transcodeExecution.reservation(), effectAuthority, lease);
+                attempt = jobStore.recordProviderReceipt(attempt, lease,
+                        prepared.providerOperationId(), prepared.providerReceiptId());
+            } else if (jobStore.durable()) {
                 AttemptStart started = jobStore.startAttempt(accepted, runningCandidate, lease, 1,
                         attemptFingerprint(request, dispatchArtifact, providers.getFirst()));
                 running = started.running();
@@ -6977,7 +7810,15 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             concurrency.release();
             releaseTenantPermit(accepted.tenantId(), tenantPermits);
             try {
-                jobStore.update(accepted, transition(accepted, JobStatus.FAILED, Map.of(), "ATTEMPT_NOT_ADMITTED"));
+                ProcessingJob latest = jobStore.find(accepted.tenantId(), accepted.jobId()).orElse(accepted);
+                if (transcodeExecution != null && latest.status() == JobStatus.RUNNING) {
+                    ProcessingJob unknown = transition(latest, JobStatus.OUTCOME_UNKNOWN,
+                            Map.of("providerOutcome", "UNKNOWN"), "PROCESSING_OUTCOME_UNKNOWN");
+                    jobStore.update(lease, latest, unknown);
+                } else if (latest.status() == JobStatus.ACCEPTED) {
+                    jobStore.update(latest, transition(latest, JobStatus.FAILED,
+                            Map.of("providerOutcome", "NO_EFFECT_PROVEN"), "ATTEMPT_NOT_ADMITTED"));
+                }
             } finally {
                 jobStore.release(lease);
             }
@@ -7599,6 +8440,30 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
         if (request.jobType() != JobType.TRANSCODE) {
             return new DeliveryPackageRegistration(providerResult, null, null);
         }
+        long maximumOutputBytes = config.maximumArtifactBytes();
+        if (MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())) {
+            ReservationFacts facts = jobStore.findTranscodeReservationFacts(job.tenantId(), job.jobId())
+                    .orElseThrow(() -> new DeliveryPackageRegistrationException(
+                            "typed transcode reservation is unavailable for output registration", null));
+            maximumOutputBytes = Math.min(maximumOutputBytes, facts.maximumOutputBytes());
+            MediaTranscodeSubmissionSnapshot snapshot = jobStore.findTranscodeSubmissionSnapshot(
+                            job.tenantId(), job.jobId())
+                    .orElseThrow(() -> new DeliveryPackageRegistrationException(
+                            "typed transcode acceptance snapshot is unavailable for output registration", null));
+            var approval = transcodeProfileAuthority == null ? null
+                    : transcodeProfileAuthority.resolve(snapshot.inputs(), authenticated);
+            if (approval == null || !approval.binds(snapshot.inputs(), clock.instant())
+                    || !approval.configurationDigest().equals(facts.profileConfigurationDigest())
+                    || !approval.profileVersionRef().equals(snapshot.profileVersionRef())
+                    || !approval.providerProfileRef().equals(snapshot.profileRef())
+                    || !approval.providerProfileVersion().equals(snapshot.profileVersion())
+                    || !approval.targetSchemaDigest().equals(snapshot.targetSchemaDigest())
+                    || !approval.admitsBudget(facts.maximumInputBytes(), facts.maximumOutputBytes(),
+                            facts.maximumAttempts(), facts.maximumCostUnits(), approval.maximumDurationMs())) {
+                throw new DeliveryPackageRegistrationException(
+                        "current profile and destination approval is unavailable for output registration", null);
+            }
+        }
         java.nio.file.Path staged = null;
         try {
             if (attempt == null) {
@@ -7641,9 +8506,9 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             try (java.io.OutputStream file = java.nio.file.Files.newOutputStream(
                          staged, java.nio.file.StandardOpenOption.WRITE,
                          java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
-                bounded = new BoundedDigestOutputStream(file, config.maximumArtifactBytes(), outputDigest);
+                bounded = new BoundedDigestOutputStream(file, maximumOutputBytes, outputDigest);
                 Optional<ProviderOutputDescriptor> exported = provider.copyCommittedOutput(
-                        persisted.query(), bounded, config.maximumArtifactBytes());
+                        persisted.query(), bounded, maximumOutputBytes);
                 bounded.flush();
                 if (exported.isEmpty()) {
                     throw new IllegalStateException("provider has no verified committed delivery package");
@@ -7655,7 +8520,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                     || descriptor.byteCount() != bounded.bytesWritten()
                     || descriptor.byteCount() != java.nio.file.Files.size(staged)
                     || !descriptor.sha256().equals(verifiedSha256)
-                    || descriptor.byteCount() > config.maximumArtifactBytes()) {
+                    || descriptor.byteCount() > maximumOutputBytes) {
                 throw new IllegalStateException("provider delivery package failed bounded byte verification");
             }
             String extension = switch (descriptor.contentType()) {
@@ -9281,6 +10146,76 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             throw new IllegalStateException("Failed to load Media source authorization providers", invalidProvider);
         }
         return List.copyOf(authorities);
+    }
+
+    /** Loads exactly one installed, ready profile owner; an absent, ambiguous, or unready set remains unselected. */
+    static com.ghatana.media.runtime.MediaTranscodeProfileAuthority loadOptionalTranscodeProfileAuthority() {
+        List<com.ghatana.media.runtime.MediaTranscodeProfileAuthority> candidates = new ArrayList<>();
+        com.ghatana.media.runtime.MediaTranscodeProfileAuthority constructing = null;
+        boolean candidatesCloseAttempted = false;
+        try {
+            for (ServiceLoader.Provider<com.ghatana.media.runtime.MediaTranscodeProfileAuthority> provider
+                    : ServiceLoader.load(com.ghatana.media.runtime.MediaTranscodeProfileAuthority.class)
+                            .stream().toList()) {
+                constructing = provider.get();
+                candidates.add(constructing);
+                constructing = null;
+            }
+            if (candidates.size() != 1) {
+                candidatesCloseAttempted = true;
+                closeTranscodeProfileCandidates(candidates);
+                return null;
+            }
+            var selected = candidates.getFirst();
+            boolean ready;
+            try {
+                ready = selected.ready();
+            } catch (RuntimeException unavailable) {
+                ready = false;
+            }
+            if (!ready) {
+                candidatesCloseAttempted = true;
+                closeTranscodeProfileCandidates(candidates);
+                return null;
+            }
+            return selected;
+        } catch (RuntimeException | ServiceConfigurationError invalidProvider) {
+            if (constructing != null && !candidates.contains(constructing)) {
+                try {
+                    closeUnselected(List.of(constructing), null);
+                } catch (RuntimeException closeFailure) {
+                    invalidProvider.addSuppressed(closeFailure);
+                }
+            }
+            if (!candidatesCloseAttempted) {
+                try {
+                    closeTranscodeProfileCandidates(candidates);
+                } catch (RuntimeException closeFailure) {
+                    invalidProvider.addSuppressed(closeFailure);
+                }
+            }
+            throw new IllegalStateException("Failed to load Media transcode profile authority", invalidProvider);
+        }
+    }
+
+    private static void closeTranscodeProfileCandidates(
+            List<com.ghatana.media.runtime.MediaTranscodeProfileAuthority> candidates) {
+        RuntimeException firstFailure = null;
+        for (var candidate : candidates) {
+            if (candidate instanceof AutoCloseable closeable) {
+                try {
+                    closeable.close();
+                } catch (Exception failure) {
+                    if (firstFailure == null) {
+                        firstFailure = new IllegalStateException(
+                                "Failed to close a rejected Media transcode profile authority", failure);
+                    } else {
+                        firstFailure.addSuppressed(failure);
+                    }
+                }
+            }
+        }
+        if (firstFailure != null) throw firstFailure;
     }
 
     private static <T> void closeUnselected(List<T> candidates, T selected) {

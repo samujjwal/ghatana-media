@@ -6,9 +6,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.Base64;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -24,13 +28,19 @@ import java.util.function.Function;
  * @doc.layer infrastructure
  * @doc.pattern Cache Service
  */
-public class TranscriptionCacheService {
+public class TranscriptionCacheService implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(TranscriptionCacheService.class);
     private static final int MAX_PENDING_INVALIDATIONS = 1_024;
+    public static final String DEV_CACHE_ENABLED = "MEDIA_DEV_TRANSCRIPTION_CACHE_ENABLED";
+    public static final String DEV_CACHE_REDIS_HOST = "MEDIA_DEV_TRANSCRIPTION_CACHE_REDIS_HOST";
+    public static final String DEV_CACHE_REDIS_PORT = "MEDIA_DEV_TRANSCRIPTION_CACHE_REDIS_PORT";
+    public static final String DEV_CACHE_REDIS_PASSWORD = "MEDIA_DEV_TRANSCRIPTION_CACHE_REDIS_PASSWORD";
+    public static final String DEV_CACHE_REDIS_DATABASE = "MEDIA_DEV_TRANSCRIPTION_CACHE_REDIS_DATABASE";
 
     private final AudioVideoCache<String, String> cache;
     private final tools.jackson.databind.ObjectMapper objectMapper;
+    private final AutoCloseable ownedBackend;
     /** Same-key invalidations join; the registry is bounded and released on completion. */
     private final ConcurrentMap<String, CompletableFuture<Void>> pendingInvalidations = new ConcurrentHashMap<>();
     private final AtomicInteger pendingInvalidationReservations = new AtomicInteger();
@@ -38,8 +48,70 @@ public class TranscriptionCacheService {
     public TranscriptionCacheService(
             com.ghatana.cache.DistributedCachePort<String, String> cachePort,
             tools.jackson.databind.ObjectMapper objectMapper) {
+        this(cachePort, objectMapper, null);
+    }
+
+    private TranscriptionCacheService(
+            com.ghatana.cache.DistributedCachePort<String, String> cachePort,
+            tools.jackson.databind.ObjectMapper objectMapper,
+            AutoCloseable ownedBackend) {
         this.cache = new AudioVideoCache<>(cachePort, "transcription");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper cannot be null");
+        this.ownedBackend = ownedBackend;
+    }
+
+    /**
+     * Creates the opt-in DEV_ONLY Redis adapter using Shared's existing Redis backend. No cache is created unless
+     * explicitly enabled with a dev profile and dev identity; production compositions must use their separately
+     * admitted cache owner. Invalid or unavailable optional cache configuration is handled by the host as bypass.
+     */
+    public static TranscriptionCacheService createDevOnlyRedisIfEnabled(
+            Map<String, String> environment,
+            tools.jackson.databind.ObjectMapper objectMapper) {
+        Objects.requireNonNull(environment, "environment cannot be null");
+        if (!"true".equalsIgnoreCase(environment.getOrDefault(DEV_CACHE_ENABLED, "false"))) return null;
+        String profile = environment.getOrDefault("MEDIA_RUNTIME_ENVIRONMENT",
+                environment.getOrDefault("MEDIA_PROFILE", "")).trim().toLowerCase(java.util.Locale.ROOT);
+        if (!"dev".equals(profile)
+                || !"true".equalsIgnoreCase(environment.getOrDefault("MEDIA_DEV_IDENTITY_ENABLED", "false"))) {
+            throw new IllegalArgumentException(DEV_CACHE_ENABLED
+                    + " requires profile=dev and MEDIA_DEV_IDENTITY_ENABLED=true");
+        }
+        String host = environment.get(DEV_CACHE_REDIS_HOST);
+        if (host == null || host.isBlank() || !host.equals(host.strip())) {
+            throw new IllegalArgumentException(DEV_CACHE_REDIS_HOST + " must be configured when cache is enabled");
+        }
+        int port = boundedInt(environment.get(DEV_CACHE_REDIS_PORT), 6379, 1, 65_535, DEV_CACHE_REDIS_PORT);
+        int database = boundedInt(environment.get(DEV_CACHE_REDIS_DATABASE), 0, 0, 15, DEV_CACHE_REDIS_DATABASE);
+        String password = environment.get(DEV_CACHE_REDIS_PASSWORD);
+        com.ghatana.cache.backend.AsyncRedisCacheBackend backend =
+                new com.ghatana.cache.backend.AsyncRedisCacheBackend(host, port,
+                        password == null || password.isBlank() ? null : password, database, 2_000);
+        try {
+            return new TranscriptionCacheService(
+                    new com.ghatana.cache.DistributedCacheService(backend, "media-transcription-dev-v1"),
+                    objectMapper, backend);
+        } catch (RuntimeException failure) {
+            backend.close();
+            throw failure;
+        }
+    }
+
+    private static int boundedInt(String raw, int defaultValue, int minimum, int maximum, String name) {
+        if (raw == null || raw.isBlank()) return defaultValue;
+        try {
+            int value = Integer.parseInt(raw);
+            if (value < minimum || value > maximum) throw new NumberFormatException();
+            return value;
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException(name + " must be an integer in [" + minimum + ", " + maximum + "]");
+        }
+    }
+
+    @Override public void close() {
+        if (ownedBackend == null) return;
+        try { ownedBackend.close(); }
+        catch (Exception failure) { throw new IllegalStateException("transcription cache backend close failed", failure); }
     }
 
     /**
@@ -66,12 +138,71 @@ public class TranscriptionCacheService {
         AsyncOperation<Optional<ScopedTranscriptionSnapshot>> load(UUID transcriptionId);
     }
 
+    /**
+     * Exact immutable artifact readback used by the Media runtime cache path. The loader supplies these identities
+     * from owner-scoped artifact records and verified bytes; the adapter validates them before writing or returning
+     * any payload. This deliberately avoids mapping canonical Media artifacts onto the legacy JPA entity model.
+     */
+    public record ImmutableTranscriptSnapshot(
+            AudioVideoCache.CacheKeyScope observedScope,
+            String sourceArtifactId,
+            String sourceArtifactVersionId,
+            String sourceSha256,
+            String transcriptArtifactId,
+            String transcriptArtifactVersionId,
+            String transcriptSha256,
+            String payloadBase64) {
+        public ImmutableTranscriptSnapshot {
+            Objects.requireNonNull(observedScope, "observedScope cannot be null");
+            sourceArtifactId = requiredSnapshotValue(sourceArtifactId, "sourceArtifactId");
+            sourceArtifactVersionId = requiredSnapshotValue(sourceArtifactVersionId, "sourceArtifactVersionId");
+            sourceSha256 = requiredDigest(sourceSha256, "sourceSha256");
+            transcriptArtifactId = requiredSnapshotValue(transcriptArtifactId, "transcriptArtifactId");
+            transcriptArtifactVersionId = requiredSnapshotValue(transcriptArtifactVersionId,
+                    "transcriptArtifactVersionId");
+            transcriptSha256 = requiredDigest(transcriptSha256, "transcriptSha256");
+            payloadBase64 = Objects.requireNonNull(payloadBase64, "payloadBase64 cannot be null");
+        }
+
+        public static ImmutableTranscriptSnapshot fromBytes(
+                AudioVideoCache.CacheKeyScope observedScope,
+                String sourceArtifactId,
+                String sourceArtifactVersionId,
+                String sourceSha256,
+                String transcriptArtifactId,
+                String transcriptArtifactVersionId,
+                String transcriptSha256,
+                byte[] payload) {
+            Objects.requireNonNull(payload, "payload cannot be null");
+            return new ImmutableTranscriptSnapshot(observedScope, sourceArtifactId, sourceArtifactVersionId,
+                    sourceSha256, transcriptArtifactId, transcriptArtifactVersionId, transcriptSha256,
+                    Base64.getEncoder().encodeToString(payload));
+        }
+    }
+
+    /** A source reader that returns bytes together with the exact immutable artifact identities it observed. */
+    @FunctionalInterface
+    public interface ImmutableTranscriptLoader {
+        AsyncOperation<Optional<ImmutableTranscriptSnapshot>> load();
+    }
+
     private record ScopedTranscriptionEnvelope(
             int formatVersion,
             String scopedKey,
             UUID transcriptionId,
             Long entityVersion,
             TranscriptionEntity transcription) { }
+
+    private record ImmutableTranscriptEnvelope(
+            int formatVersion,
+            String scopedKey,
+            String sourceArtifactId,
+            String sourceArtifactVersionId,
+            String sourceSha256,
+            String transcriptArtifactId,
+            String transcriptArtifactVersionId,
+            String transcriptSha256,
+            String payloadBase64) { }
 
     /** Returns a miss until protected transcript scope can be revalidated. */
     public AsyncOperation<Optional<TranscriptionEntity>> getTranscription(String tenantId, UUID transcriptionId) {
@@ -206,6 +337,226 @@ public class TranscriptionCacheService {
                 ignoredKey -> loadScopedEnvelope(scope, transcriptionId, loader))
                 .flatMap(encoded -> decodeOrRepairScopedEnvelope(scope, transcriptionId, encoded,
                         authority, loader, false));
+    }
+
+    /**
+     * Reads one exact immutable transcript artifact through the protected cache path. Cache identity is source
+     * artifact ID/version/digest + transcript artifact ID/version + every caller/rights/policy/model dimension in
+     * {@link AudioVideoCache.CacheKeyScope}; the source loader must independently read the exact artifact record and
+     * bytes. The caller supplies a lease-bounded TTL. A missing cache backend is handled by the caller by using its
+     * normal source read directly; a cache backend error follows {@link AudioVideoCache}'s source-fallback behavior.
+     */
+    public AsyncOperation<byte[]> getOrLoadImmutableTranscriptWithScopedSnapshot(
+            AudioVideoCache.CacheKeyScope scope,
+            String sourceArtifactId,
+            String sourceArtifactVersionId,
+            String sourceSha256,
+            String transcriptArtifactId,
+            String transcriptArtifactVersionId,
+            String transcriptSha256,
+            Duration cacheTtl,
+            AudioVideoCache.ScopedAuthority authority,
+            ImmutableTranscriptLoader loader) {
+        validateImmutableTranscriptRequest(scope, sourceArtifactId, sourceArtifactVersionId, sourceSha256,
+                transcriptArtifactId, transcriptArtifactVersionId, transcriptSha256, cacheTtl);
+        Objects.requireNonNull(authority, "authority cannot be null");
+        Objects.requireNonNull(loader, "loader cannot be null");
+        String objectIdentity = immutableTranscriptObjectIdentity(transcriptArtifactId, transcriptArtifactVersionId);
+        return cache.getOrLoadScopedWithAuthority(scope, objectIdentity, cacheTtl, authority,
+                        ignoredKey -> loadImmutableTranscriptEnvelope(scope, objectIdentity, sourceArtifactId,
+                                sourceArtifactVersionId, sourceSha256, transcriptArtifactId,
+                                transcriptArtifactVersionId, transcriptSha256, loader))
+                .flatMap(encoded -> decodeOrRepairImmutableTranscript(scope, objectIdentity, sourceArtifactId,
+                        sourceArtifactVersionId, sourceSha256, transcriptArtifactId, transcriptArtifactVersionId,
+                        transcriptSha256, encoded, cacheTtl, authority, loader, false));
+    }
+
+    private AsyncOperation<String> loadImmutableTranscriptEnvelope(
+            AudioVideoCache.CacheKeyScope scope,
+            String objectIdentity,
+            String sourceArtifactId,
+            String sourceArtifactVersionId,
+            String sourceSha256,
+            String transcriptArtifactId,
+            String transcriptArtifactVersionId,
+            String transcriptSha256,
+            ImmutableTranscriptLoader loader) {
+        final AsyncOperation<Optional<ImmutableTranscriptSnapshot>> source;
+        try {
+            source = Objects.requireNonNull(loader.load(), "loader returned null operation");
+        } catch (RuntimeException failure) {
+            return AsyncOperation.failure(failure);
+        }
+        return source.flatMap(result -> {
+            ImmutableTranscriptSnapshot snapshot = result == null ? null : result.orElse(null);
+            if (snapshot == null) return AsyncOperation.success(null);
+            if (!scope.equals(snapshot.observedScope())
+                    || !sourceArtifactId.equals(snapshot.sourceArtifactId())
+                    || !sourceArtifactVersionId.equals(snapshot.sourceArtifactVersionId())
+                    || !sourceSha256.equals(snapshot.sourceSha256())
+                    || !transcriptArtifactId.equals(snapshot.transcriptArtifactId())
+                    || !transcriptArtifactVersionId.equals(snapshot.transcriptArtifactVersionId())
+                    || !transcriptSha256.equals(snapshot.transcriptSha256())) {
+                return AsyncOperation.failure(new SecurityException(
+                        "Transcript artifact readback does not match the requested immutable cache scope"));
+            }
+            if (!payloadMatchesDigest(snapshot.payloadBase64(), transcriptSha256)) {
+                return AsyncOperation.failure(new SecurityException(
+                        "Transcript artifact payload digest does not match its immutable version"));
+            }
+            return AsyncOperation.success(encodeImmutableTranscriptEnvelope(scope, objectIdentity, snapshot));
+        });
+    }
+
+    private AsyncOperation<byte[]> decodeOrRepairImmutableTranscript(
+            AudioVideoCache.CacheKeyScope scope,
+            String objectIdentity,
+            String sourceArtifactId,
+            String sourceArtifactVersionId,
+            String sourceSha256,
+            String transcriptArtifactId,
+            String transcriptArtifactVersionId,
+            String transcriptSha256,
+            String encoded,
+            Duration cacheTtl,
+            AudioVideoCache.ScopedAuthority authority,
+            ImmutableTranscriptLoader loader,
+            boolean refreshed) {
+        if (encoded == null) return AsyncOperation.success(null);
+        ImmutableTranscriptEnvelope envelope = decodeImmutableTranscriptEnvelope(encoded);
+        if (isValidImmutableTranscriptEnvelope(envelope, scope, objectIdentity, sourceArtifactId,
+                sourceArtifactVersionId, sourceSha256, transcriptArtifactId, transcriptArtifactVersionId,
+                transcriptSha256)) {
+            try {
+                return AsyncOperation.success(Base64.getDecoder().decode(envelope.payloadBase64()));
+            } catch (IllegalArgumentException malformed) {
+                // The validation above checks this too; retain a final fail-closed guard at the disclosure boundary.
+            }
+        }
+        if (refreshed) {
+            return AsyncOperation.failure(new IllegalStateException(
+                    "Immutable transcript cache entry failed identity validation after refresh"));
+        }
+        return cache.invalidateScoped(scope, objectIdentity).flatMap(ignored ->
+                cache.getOrLoadScopedWithAuthority(scope, objectIdentity, cacheTtl, authority,
+                                key -> loadImmutableTranscriptEnvelope(scope, objectIdentity, sourceArtifactId,
+                                        sourceArtifactVersionId, sourceSha256, transcriptArtifactId,
+                                        transcriptArtifactVersionId, transcriptSha256, loader))
+                        .flatMap(reloaded -> decodeOrRepairImmutableTranscript(scope, objectIdentity,
+                                sourceArtifactId, sourceArtifactVersionId, sourceSha256, transcriptArtifactId,
+                                transcriptArtifactVersionId, transcriptSha256, reloaded, cacheTtl, authority,
+                                loader, true)));
+    }
+
+    private String encodeImmutableTranscriptEnvelope(
+            AudioVideoCache.CacheKeyScope scope,
+            String objectIdentity,
+            ImmutableTranscriptSnapshot snapshot) {
+        try {
+            return objectMapper.writeValueAsString(new ImmutableTranscriptEnvelope(1,
+                    cache.buildScopedKey(scope, objectIdentity), snapshot.sourceArtifactId(),
+                    snapshot.sourceArtifactVersionId(), snapshot.sourceSha256(), snapshot.transcriptArtifactId(),
+                    snapshot.transcriptArtifactVersionId(), snapshot.transcriptSha256(), snapshot.payloadBase64()));
+        } catch (Exception failure) {
+            throw new IllegalStateException("Unable to encode immutable transcript cache entry", failure);
+        }
+    }
+
+    private ImmutableTranscriptEnvelope decodeImmutableTranscriptEnvelope(String encoded) {
+        if (encoded.isBlank()) return null;
+        try {
+            return objectMapper.readValue(encoded, ImmutableTranscriptEnvelope.class);
+        } catch (Exception malformed) {
+            return null;
+        }
+    }
+
+    private boolean isValidImmutableTranscriptEnvelope(
+            ImmutableTranscriptEnvelope envelope,
+            AudioVideoCache.CacheKeyScope scope,
+            String objectIdentity,
+            String sourceArtifactId,
+            String sourceArtifactVersionId,
+            String sourceSha256,
+            String transcriptArtifactId,
+            String transcriptArtifactVersionId,
+            String transcriptSha256) {
+        if (envelope == null || envelope.formatVersion() != 1
+                || !Objects.equals(envelope.scopedKey(), cache.buildScopedKey(scope, objectIdentity))
+                || !Objects.equals(envelope.sourceArtifactId(), sourceArtifactId)
+                || !Objects.equals(envelope.sourceArtifactVersionId(), sourceArtifactVersionId)
+                || !Objects.equals(envelope.sourceSha256(), sourceSha256)
+                || !Objects.equals(envelope.transcriptArtifactId(), transcriptArtifactId)
+                || !Objects.equals(envelope.transcriptArtifactVersionId(), transcriptArtifactVersionId)
+                || !Objects.equals(envelope.transcriptSha256(), transcriptSha256)) {
+            return false;
+        }
+        return payloadMatchesDigest(envelope.payloadBase64(), transcriptSha256);
+    }
+
+    private static boolean payloadMatchesDigest(String payloadBase64, String expectedSha256) {
+        if (payloadBase64 == null) return false;
+        try {
+            byte[] bytes = Base64.getDecoder().decode(payloadBase64);
+            return sha256Hex(bytes).equals(expectedSha256);
+        } catch (IllegalArgumentException malformed) {
+            return false;
+        }
+    }
+
+    private static void validateImmutableTranscriptRequest(
+            AudioVideoCache.CacheKeyScope scope,
+            String sourceArtifactId,
+            String sourceArtifactVersionId,
+            String sourceSha256,
+            String transcriptArtifactId,
+            String transcriptArtifactVersionId,
+            String transcriptSha256,
+            Duration cacheTtl) {
+        Objects.requireNonNull(scope, "scope cannot be null");
+        requiredSnapshotValue(sourceArtifactId, "sourceArtifactId");
+        requiredSnapshotValue(sourceArtifactVersionId, "sourceArtifactVersionId");
+        requiredDigest(sourceSha256, "sourceSha256");
+        requiredSnapshotValue(transcriptArtifactId, "transcriptArtifactId");
+        requiredSnapshotValue(transcriptArtifactVersionId, "transcriptArtifactVersionId");
+        requiredDigest(transcriptSha256, "transcriptSha256");
+        if (!Objects.equals(scope.artifactId(), sourceArtifactId)
+                || !Objects.equals(scope.artifactRevision(), sourceArtifactVersionId)
+                || !Objects.equals(scope.sourceFingerprint(), sourceSha256)
+                || !Objects.equals(scope.transcriptRevision(), transcriptArtifactVersionId)) {
+            throw new IllegalArgumentException("Cache scope does not bind the exact immutable source and transcript versions");
+        }
+        if (cacheTtl == null || cacheTtl.isZero() || cacheTtl.isNegative()) {
+            throw new IllegalArgumentException("cacheTtl must be positive");
+        }
+    }
+
+    private static String immutableTranscriptObjectIdentity(String artifactId, String versionId) {
+        // Framing in AudioVideoCache hashes this composite identity as one distinct component.
+        return requiredSnapshotValue(artifactId, "transcriptArtifactId") + "@"
+                + requiredSnapshotValue(versionId, "transcriptArtifactVersionId");
+    }
+
+    private static String requiredSnapshotValue(String value, String name) {
+        if (value == null || value.isBlank() || !value.equals(value.strip())) {
+            throw new IllegalArgumentException(name + " must be nonblank and canonical");
+        }
+        return value;
+    }
+
+    private static String requiredDigest(String value, String name) {
+        if (value == null || !value.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException(name + " must be a lowercase SHA-256 digest");
+        }
+        return value;
+    }
+
+    private static String sha256Hex(byte[] value) {
+        try {
+            return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 is unavailable", unavailable);
+        }
     }
 
     private AsyncOperation<Boolean> checkLegacyAuthority(

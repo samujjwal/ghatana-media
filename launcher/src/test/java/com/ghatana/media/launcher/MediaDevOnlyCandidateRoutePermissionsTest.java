@@ -22,11 +22,23 @@ class MediaDevOnlyCandidateRoutePermissionsTest {
                 "POST", "/dev/v1/jobs/job-a/cancel"))
                 .isEqualTo(MediaDevOnlyRoutePermissions.JOB_CANCEL);
         assertThat(MediaDevOnlyRoutePermissions.requiredPermission(
+                "POST", "/dev/v1/jobs/job-a/reconcile-outcome"))
+                .isEqualTo(MediaDevOnlyRoutePermissions.JOB_RECONCILE);
+        assertThat(MediaDevOnlyRoutePermissions.requiredPermission(
                 "GET", "/dev/v1/simulations/simulation-a"))
                 .isEqualTo(MediaDevOnlyRoutePermissions.PROJECT_READ);
         assertThat(MediaDevOnlyRoutePermissions.requiredPermission(
                 "GET", "/dev/v1/creative-outputs/output-a"))
                 .isEqualTo(MediaDevOnlyRoutePermissions.PROJECT_READ);
+        assertThat(MediaDevOnlyRoutePermissions.requiredPermission(
+                "POST", "/dev/v1/recorder/file-narration-approvals"))
+                .isEqualTo(MediaDevOnlyRoutePermissions.PROJECT_WRITE);
+        assertThat(MediaDevOnlyRoutePermissions.requiredPermission(
+                "GET", "/dev/v1/recorder/file-narration-approvals/approval-a"))
+                .isEqualTo(MediaDevOnlyRoutePermissions.PROJECT_READ);
+        assertThat(MediaDevOnlyRoutePermissions.requiredPermission(
+                "POST", "/dev/v1/recorder/file-narration-approvals/approval-a/revoke"))
+                .isEqualTo(MediaDevOnlyRoutePermissions.PROJECT_WRITE);
     }
 
     @Test
@@ -37,8 +49,13 @@ class MediaDevOnlyCandidateRoutePermissionsTest {
                 {"GET", "/dev/v1/exports"},
                 {"POST", "/dev/v1/exports/request-a"},
                 {"GET", "/dev/v1/jobs/job-a/cancel"},
+                {"GET", "/dev/v1/jobs/job-a/reconcile-outcome"},
+                {"POST", "/dev/v1/jobs/job-a/reconcile-outcome/extra"},
                 {"POST", "/dev/v1/simulations/simulation-a"},
-                {"POST", "/dev/v1/creative-outputs/output-a"}}) {
+                {"POST", "/dev/v1/creative-outputs/output-a"},
+                {"GET", "/dev/v1/recorder/file-narration-approvals"},
+                {"POST", "/dev/v1/recorder/file-narration-approvals/approval-a"},
+                {"GET", "/dev/v1/recorder/file-narration-approvals/approval-a/revoke"}}) {
             assertThat(MediaDevOnlyRoutePermissions.requiredPermission(route[0], route[1]))
                     .as(route[0] + " " + route[1]).isNull();
         }

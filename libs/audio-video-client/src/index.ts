@@ -753,6 +753,9 @@ export type {
   DevSimulationRequest, DevSimulationScenario,
 } from './dev-simulation.js';
 
+export { MediaDevOnlyRecoveredOutcomeClient, createMediaDevOnlyRecoveredOutcomeClient } from './dev-job-outcome-reconciliation.js';
+export type { DevOnlyRecoveredOutcomeRequest, DevOnlyRecoveredOutcomeResult } from './dev-job-outcome-reconciliation.js';
+
 export {
   MediaSceneTextAdmissionError, recognizeAuthorizedMediaSceneText,
 } from './authorized-scene-text.js';

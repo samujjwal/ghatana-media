@@ -37,6 +37,7 @@ public final class MediaLauncher {
         MediaDevRightsRuntime devRights = null;
         MediaDevIntakeRuntime devIntake = null;
         MediaDevRequestLedger devLedger = null;
+        MediaDevSpeechRuntime devSpeech = null;
         MediaDevQualityOptimizationRuntime devQuality = null;
         MediaDevRegionEditRuntime devRegionEdit = null;
         MediaDevErasureRuntime devErasure = null;
@@ -82,6 +83,10 @@ public final class MediaLauncher {
                     finalDevProjectTimeline, finalCaptions, environment,
                     finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger);
             MediaDevCompositeRenderRuntime finalDevComposite = devComposite;
+            MediaDevFileNarrationApprovalRuntime devFileNarrationApprovals =
+                    MediaDevFileNarrationApprovalRuntime.compose(environment, runtime, finalDevProjectTimeline,
+                            finalDevRights, finalDevComposite);
+            MediaDevFileNarrationApprovalRuntime finalDevFileNarrationApprovals = devFileNarrationApprovals;
             MediaDevAnimationRuntime devAnimation = finalDevLedger == null ? null
                     : MediaDevAnimationRuntime.compose(runtime, environment,
                             finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger);
@@ -91,9 +96,10 @@ public final class MediaLauncher {
             MediaDevStoryboardRuntime devStoryboards = MediaDevStoryboardRuntime.compose(runtime, environment,
                     finalDevProjectTimeline, devComposite, devAnimation,
                     finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger, finalDevReview);
-            MediaDevSpeechRuntime finalDevSpeech = finalDevProjectTimeline == null ? null
+            devSpeech = finalDevProjectTimeline == null ? null
                     : MediaDevSpeechRuntime.compose(runtime, System.getenv(),
                             finalDevRights == null ? null : finalDevRights.resolver(), finalDevLedger);
+            MediaDevSpeechRuntime finalDevSpeech = devSpeech;
             MediaDevLiveSessionRuntime finalDevLive = finalDevRights == null ? null
                     : MediaDevLiveSessionRuntime.compose(runtime, environment, finalDevRights.resolver());
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -104,6 +110,10 @@ public final class MediaLauncher {
                 }
                 if (finalDevLive != null) {
                     try { finalDevLive.close(); }
+                    catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
+                }
+                if (finalDevSpeech != null) {
+                    try { finalDevSpeech.close(); }
                     catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
                 }
                 if (finalDevErasure != null) {
@@ -128,6 +138,10 @@ public final class MediaLauncher {
                 }
                 if (finalDevIntake != null) {
                     try { finalDevIntake.close(); }
+                    catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
+                }
+                if (finalDevFileNarrationApprovals != null) {
+                    try { finalDevFileNarrationApprovals.close(); }
                     catch (RuntimeException cleanupFailure) { failure = appendShutdownFailure(failure, cleanupFailure); }
                 }
                 if (finalDevRights != null) {
@@ -189,6 +203,7 @@ public final class MediaLauncher {
                                     consentAdministration == null ? null : consentAdministration.administration(),
                                     captions, finalDevProjectTimeline, finalDevReview,
                                     finalDevProjectTimeline == null ? null : new MediaDevCreativeOutputRuntime(runtime)).withDevDelivery(finalDevDelivery).withDevRights(finalDevRights)
+                                    .withDevFileNarrationApprovals(finalDevFileNarrationApprovals)
                                     .withDevIntake(finalDevIntake)
                                     .withDevErasure(finalDevErasure, "true".equalsIgnoreCase(
                                             environment.getOrDefault("MEDIA_DEV_ERASURE_REQUIRE_OIDC", "false")))
@@ -243,6 +258,10 @@ public final class MediaLauncher {
                                     .withDevProviderCatalog(environment),
                             config.profile()));
         } catch (RuntimeException failure) {
+            if (devSpeech != null) {
+                try { devSpeech.close(); }
+                catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+            }
             if (devErasure != null) {
                 try { devErasure.close(); }
                 catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }

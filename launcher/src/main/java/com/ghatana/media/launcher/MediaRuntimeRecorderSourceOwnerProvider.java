@@ -13,6 +13,9 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.TrackKind;
 import com.ghatana.media.runtime.MediaRecorderCreditRegistration;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.ResolutionRequest;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
+import com.ghatana.media.runtime.MediaRightsConsentContracts.Scope;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 import com.ghatana.media.runtime.internal.MediaCaptureFinalReceiptReader;
 import com.ghatana.media.runtime.internal.MediaRecorderFileNarrationApprovalReader;
@@ -43,7 +46,7 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
     private final AtomicBoolean closed = new AtomicBoolean();
 
     private static final MediaRecorderFileNarrationAuthority.CurrentPerformanceApproval NO_FILE_NARRATION_APPROVAL =
-            (reader, projectId, revisionId, timelineVersion, purposeRef, clip, script, audio, observedAt) -> false;
+            (reader, workspaceId, projectId, revisionId, timelineVersion, purposeRef, clip, script, audio, observedAt) -> false;
 
     MediaRuntimeRecorderSourceOwnerProvider(MediaRuntime runtime, MediaDevProjectTimelineRuntime projects,
             MediaCaptionRuntime captions, Supplier<String> rendererVersion) {
@@ -78,8 +81,7 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
         this.fileNarrationApprovalReader = fileNarrationApprovalReader;
         this.fileNarrationApprovalReadback = fileNarrationApprovalReadback != null
                 ? fileNarrationApprovalReadback
-                : fileNarrationApprovalReader == null ? NO_FILE_NARRATION_APPROVAL
-                        : fileNarrationApprovalReader::permits;
+                : NO_FILE_NARRATION_APPROVAL;
     }
 
     @Override
@@ -90,8 +92,40 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
 
     @Override
     public Ports ports() {
+        return ports(RightsConsentResolver.unavailable());
+    }
+
+    @Override
+    public Ports ports(RightsConsentResolver currentRights) {
         if (!ready()) throw new IllegalStateException("recorder source-owner composition is unavailable");
-        return new Ports(this::findCaptureReceipt, new Credits(), this::permitsFileNarration,
+        RightsConsentResolver rights = currentRights == null ? RightsConsentResolver.unavailable() : currentRights;
+        FileNarration narration = new FileNarration() {
+            @Override public boolean permits(AuthenticatedPrincipal reader, String workspaceId, String projectId,
+                    String revisionId, String timelineVersion, String purposeRef, Clip clip, MediaArtifact script,
+                    MediaArtifact audio, Instant observedAt) {
+                return permitsFileNarration(rights, reader, workspaceId, projectId, revisionId, timelineVersion,
+                        purposeRef, clip, script, audio, observedAt);
+            }
+
+            @Override public boolean permitsCurrentSourceRights(AuthenticatedPrincipal reader, String workspaceId,
+                    String projectId, String revisionId, String timelineVersion, String purposeRef, Clip clip,
+                    MediaArtifact script, MediaArtifact audio, Instant observedAt) {
+                return permitsFileNarration(rights, reader, workspaceId, projectId, revisionId, timelineVersion,
+                        purposeRef, clip, script, audio, observedAt, false);
+            }
+
+            @Override public Process startWithPermit(
+                    List<MediaRecorderFileNarrationApprovalReader.DispatchBinding> bindings,
+                    MediaRecorderFileNarrationApprovalReader.CurrentDispatchCheck currentCheck,
+                    MediaRecorderFileNarrationApprovalReader.ProcessStarter starter) throws java.io.IOException {
+                if (fileNarrationApprovalReader == null || !fileNarrationApprovalReader.ready() || bindings == null
+                        || bindings.isEmpty() || currentCheck == null) {
+                    throw new SecurityException("FILE narration dispatch permit is unavailable");
+                }
+                return fileNarrationApprovalReader.startWithPermit(bindings, currentCheck, starter);
+            }
+        };
+        return new Ports(this::findCaptureReceipt, new Credits(), narration,
                 captions == null ? null : this::permitsRegisteredCaption);
     }
 
@@ -235,9 +269,18 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
         }
     }
 
-    private boolean permitsFileNarration(AuthenticatedPrincipal reader, String projectId, String revisionId,
+    private boolean permitsFileNarration(RightsConsentResolver currentRights, AuthenticatedPrincipal reader,
+            String workspaceId, String projectId, String revisionId,
             String timelineVersion, String purposeRef, Clip clip, MediaArtifact script, MediaArtifact audio,
             Instant observedAt) {
+        return permitsFileNarration(currentRights, reader, workspaceId, projectId, revisionId, timelineVersion,
+                purposeRef, clip, script, audio, observedAt, true);
+    }
+
+    private boolean permitsFileNarration(RightsConsentResolver currentRights, AuthenticatedPrincipal reader,
+            String workspaceId, String projectId, String revisionId,
+            String timelineVersion, String purposeRef, Clip clip, MediaArtifact script, MediaArtifact audio,
+            Instant observedAt, boolean requireApprovalReadback) {
         if (!ready() || reader == null || blank(projectId) || blank(revisionId) || blank(timelineVersion)
                 || blank(purposeRef) || clip == null || script == null || audio == null || observedAt == null) {
             return false;
@@ -260,12 +303,20 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
                 return false;
             }
 
+            // A timeline voice-rights reference is only a selector. Re-resolve the exact current, confirmed
+            // consent record and require that this reference is among the records that still admit this audio.
+            if (currentRights == null || !currentRights.ready()) return false;
+            var voiceRights = currentRights.resolve(new ResolutionRequest(reader.tenantId(), audio.artifactId(),
+                    audio.versionId(), audio.sha256(), Scope.VOICE_OR_LIKENESS_USE));
+            if (voiceRights == null || !voiceRights.admitted()
+                    || !voiceRights.attestationIds().contains(selection.voiceRightsRef())) return false;
+
             Project project = projects.project(reader.tenantId(), reader.principalId(), projectId);
             Revision revision = projects.revision(reader.tenantId(), reader.principalId(), projectId, revisionId);
             List<TimelineSnapshot> matchingTimelines = revision.timelines().stream()
                     .filter(timeline -> timeline.semanticVersionId().equals(timelineVersion))
                     .toList();
-            if (!project.tenantId().equals(reader.tenantId())
+            if (!project.tenantId().equals(reader.tenantId()) || !project.workspaceId().equals(workspaceId)
                     || !project.projectId().equals(projectId)
                     || !project.ownerPrincipalId().equals(reader.principalId())
                     || !revision.tenantId().equals(reader.tenantId())
@@ -276,9 +327,14 @@ final class MediaRuntimeRecorderSourceOwnerProvider implements MediaDevRecorderS
                 return false;
             }
 
+            if (!requireApprovalReadback) return true;
             // The injected owner readback must confirm the exact current performance/voice-rights tuple.
             if (fileNarrationApprovalReader != null && !fileNarrationApprovalReader.ready()) return false;
-            return fileNarrationApprovalReadback.permits(reader, projectId, revisionId, timelineVersion,
+            if (fileNarrationApprovalReader != null) {
+                return fileNarrationApprovalReader.permits(reader, workspaceId, projectId, revisionId,
+                        timelineVersion, purposeRef, clip, script, audio, observedAt);
+            }
+            return fileNarrationApprovalReadback.permits(reader, workspaceId, projectId, revisionId, timelineVersion,
                     purposeRef, clip, script, audio, observedAt);
         } catch (RuntimeException unavailableOrDenied) {
             return false;

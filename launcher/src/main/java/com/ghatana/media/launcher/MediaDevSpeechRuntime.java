@@ -3,11 +3,15 @@ package com.ghatana.media.launcher;
 import com.ghatana.media.production.rendering.BoundedProcessRunner;
 import com.ghatana.media.runtime.MediaRuntimeContracts.JobType;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRequestLedgerContracts.OutputRef;
 import com.ghatana.media.runtime.MediaRightsConsentContracts;
 import com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver;
 import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.audio.video.infrastructure.cache.AudioVideoCache;
+import com.ghatana.audio.video.infrastructure.cache.TranscriptionCacheService;
+import com.ghatana.core.async.AsyncOperation;
 import com.ghatana.media.runtime.localmodel.LocalModelInstall;
 import com.ghatana.stt.local.LocalSpeechException;
 import com.ghatana.stt.local.LocalWhisperCppRunner;
@@ -21,6 +25,8 @@ import com.ghatana.tts.local.LocalTtsException;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -31,6 +37,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * DEV_ONLY local speech lane (outside the canonical route manifest/OpenAPI): real Whisper large-v3-turbo
@@ -65,7 +73,7 @@ public final class MediaDevSpeechRuntime {
     private static final Set<String> WAV_TYPES = Set.of("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave");
     private static final List<String> LINEAGE_KEYS = List.of("speechSchema", "scope", "kind", "requestId", "engine",
             "source", "language", "locale", "model", "runtime", "rightsDecision", "voice", "speakingRate", "inputTextSha256",
-            "inputTextChars", "audio", "cueCount", "transcriptArtifactId", "note");
+            "inputTextChars", "audio", "cueCount", "transcriptArtifactId", "cacheSourceAuthorization", "note");
 
     /** Which speech operation a rights decision is requested for. */
     public enum Operation { SPEECH_TO_TEXT, TEXT_TO_SPEECH }
@@ -191,6 +199,7 @@ public final class MediaDevSpeechRuntime {
     private final RightsConsentResolver referenceResolver;
     private final MediaDevSpeechSpool spool;
     private final MediaDevRequestLedger ledger;
+    private final TranscriptionCacheService transcriptCache;
     /** Wall-clock budget of one recognition or synthesis; {@code MEDIA_DEV_SPEECH_TIMEOUT_SECONDS} may only shorten it. */
     static final String TIMEOUT_ENV = "MEDIA_DEV_SPEECH_TIMEOUT_SECONDS";
     private Duration sttBudget = Duration.ofMinutes(5);
@@ -236,6 +245,14 @@ public final class MediaDevSpeechRuntime {
                           LocalWhisperCppSttProvider stt, LocalKokoroTtsProvider tts,
                           SpeechRightsGate sttGate, SpeechRightsGate ttsGate, RightsConsentResolver referenceResolver,
                           MediaDevSpeechSpool spool, MediaDevRequestLedger ledger) {
+        this(runtime, registrar, stt, tts, sttGate, ttsGate, referenceResolver, spool, ledger, null);
+    }
+
+    MediaDevSpeechRuntime(MediaRuntime runtime, MediaDevProjectRenderRuntime.OutputRegistrar registrar,
+                          LocalWhisperCppSttProvider stt, LocalKokoroTtsProvider tts,
+                          SpeechRightsGate sttGate, SpeechRightsGate ttsGate, RightsConsentResolver referenceResolver,
+                          MediaDevSpeechSpool spool, MediaDevRequestLedger ledger,
+                          TranscriptionCacheService transcriptCache) {
         this.ledger = Objects.requireNonNull(ledger, "ledger");
         this.referenceResolver = Objects.requireNonNull(referenceResolver, "referenceResolver");
         this.spool = Objects.requireNonNull(spool, "spool");
@@ -245,6 +262,12 @@ public final class MediaDevSpeechRuntime {
         this.tts = tts;
         this.sttGate = Objects.requireNonNull(sttGate, "sttGate");
         this.ttsGate = Objects.requireNonNull(ttsGate, "ttsGate");
+        this.transcriptCache = transcriptCache;
+    }
+
+    /** Closes only the optional cache backend owned by this DEV_ONLY runtime. */
+    void close() {
+        if (transcriptCache != null) transcriptCache.close();
     }
 
     /**
@@ -265,11 +288,29 @@ public final class MediaDevSpeechRuntime {
     static MediaDevSpeechRuntime compose(MediaRuntime runtime, Map<String, String> environment,
                                          RightsConsentResolver resolver, MediaDevRequestLedger ledger) {
         RightsConsentResolver effective = resolver == null ? RightsConsentResolver.unavailable() : resolver;
-        return new MediaDevSpeechRuntime(runtime, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime),
-                LocalWhisperCppSttProvider.fromEnvironment(environment),
-                LocalKokoroTtsProvider.fromEnvironment(environment),
-                resolverGate(effective), canonicalJobLaneTtsGate(runtime), effective,
-                MediaDevSpeechSpool.fromEnvironment(environment), ledger).withBudgetFrom(environment);
+        LocalWhisperCppSttProvider stt = LocalWhisperCppSttProvider.fromEnvironment(environment);
+        LocalKokoroTtsProvider tts = LocalKokoroTtsProvider.fromEnvironment(environment);
+        MediaDevSpeechSpool spool = MediaDevSpeechSpool.fromEnvironment(environment);
+        TranscriptionCacheService cache = null;
+        if (stt != null && permitsTransientCache(stt.providerDataRetention())) {
+            try {
+                cache = TranscriptionCacheService.createDevOnlyRedisIfEnabled(environment, JSON);
+            } catch (RuntimeException optionalCacheUnavailable) {
+                // The cache is an optimization only. Invalid or unavailable optional backend configuration must
+                // leave the established immutable artifact read path usable.
+            }
+        }
+        try {
+            return new MediaDevSpeechRuntime(runtime, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), stt,
+                    tts, resolverGate(effective), canonicalJobLaneTtsGate(runtime), effective, spool, ledger, cache)
+                    .withBudgetFrom(environment);
+        } catch (RuntimeException compositionFailure) {
+            if (cache != null) {
+                try { cache.close(); }
+                catch (RuntimeException cleanupFailure) { compositionFailure.addSuppressed(cleanupFailure); }
+            }
+            throw compositionFailure;
+        }
     }
 
     static MediaDevSpeechRuntime compose(MediaRuntime runtime, Map<String, String> environment) {
@@ -450,7 +491,7 @@ public final class MediaDevSpeechRuntime {
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.speech.transcribe.v1", source.artifactId(),
                 source.versionId(), source.sha256(), request.language());
         return ledger.run(tenantId, principalId, LANE_TRANSCRIBE, request.requestId(), fingerprint,
-                outputs -> replayTranscription(tenantId, principalId, outputs),
+                outputs -> replayTranscription(tenantId, principalId, outputs, source),
                 () -> produceTranscription(tenantId, principalId, request, runner, source, rights),
                 result -> List.of(
                         new OutputRef("transcript", result.transcript().artifact().artifactId(),
@@ -460,20 +501,272 @@ public final class MediaDevSpeechRuntime {
                 () -> new SpeechRequestReusedException(new IllegalArgumentException("requestId used with a different request")));
     }
 
-    private TranscriptionResult replayTranscription(String tenantId, String principalId, List<OutputRef> outputs) {
+    private TranscriptionResult replayTranscription(String tenantId, String principalId, List<OutputRef> outputs,
+                                                    MediaArtifact source) {
         SpeechOutput transcript = reopenExact(tenantId, principalId, outputs, "transcript");
         SpeechOutput captions = reopenExact(tenantId, principalId, outputs, "captions");
-        ByteArrayOutputStream content = new ByteArrayOutputStream();
         try {
-            runtime.copyArtifactContent(tenantId, principalId, transcript.artifact().artifactId(),
-                    transcript.artifact().version(), content, MAX_SOURCE_BYTES)
-                    .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_TRANSCRIBE));
-            tools.jackson.databind.JsonNode document = JSON.readTree(content.toByteArray());
+            byte[] transcriptBytes = readTranscriptBytesWithOptionalCache(tenantId, principalId, source, transcript);
+            tools.jackson.databind.JsonNode document = JSON.readTree(transcriptBytes);
             return new TranscriptionResult(transcript, captions, document.path("text").asString(""),
                     document.path("segments").size());
         } catch (IOException | RuntimeException unreadable) {
             if (unreadable instanceof MediaDevRequestLedger.LedgerRefusedException refused) throw refused;
             throw MediaDevRequestLedger.outputUnavailable(LANE_TRANSCRIBE);
+        }
+    }
+
+    private byte[] readTranscriptBytesWithOptionalCache(String tenantId, String principalId, MediaArtifact source,
+                                                        SpeechOutput transcript) throws IOException {
+        MediaSourceAuthorizationContracts.Evidence evidence = cacheEvidence(transcript.lineage());
+        if (transcriptCache == null || evidence == null
+                || !permitsTransientCache(evidence.providerRetention())) {
+            return readExactTranscript(tenantId, principalId, transcript.artifact());
+        }
+        try {
+            MediaArtifact currentSource = runtime.artifact(tenantId, principalId, source.artifactId()).orElse(null);
+            MediaArtifact currentTranscript = runtime.artifact(tenantId, principalId,
+                    transcript.artifact().artifactId()).orElse(null);
+            CacheScopeParts parts = cacheScopeParts(tenantId, principalId, currentSource, currentTranscript,
+                    evidence, transcript.lineage());
+            if (parts == null) return readOwnerTranscriptAfterCurrentGate(tenantId, principalId, source, transcript);
+            Duration ttl = Duration.between(Instant.now(), parts.validUntil());
+            if (ttl.isZero() || ttl.isNegative() || ttl.toMillis() < 1) {
+                return readOwnerTranscriptAfterCurrentGate(tenantId, principalId, source, transcript);
+            }
+            AudioVideoCache.ScopedAuthority authority = requested -> AsyncOperation.success(
+                    currentCacheAuthority(tenantId, principalId, source.artifactId(),
+                            transcript.artifact().artifactId(), evidence, transcript.lineage(), requested));
+            byte[] cached = awaitCache(transcriptCache.getOrLoadImmutableTranscriptWithScopedSnapshot(
+                    parts.scope(), currentSource.artifactId(), currentSource.versionId(), currentSource.sha256(),
+                    currentTranscript.artifactId(), currentTranscript.versionId(), currentTranscript.sha256(), ttl,
+                    authority, loadExactTranscriptSnapshot(tenantId, principalId, currentSource,
+                            currentTranscript, parts.scope())));
+            if (cached != null) return cached;
+        } catch (RuntimeException cacheFailure) {
+            // A cache failure or denied/stale authority never supplies bytes. Recheck the existing consent gate,
+            // then retain the prior owner-backed immutable transcript read behavior.
+        }
+        return readOwnerTranscriptAfterCurrentGate(tenantId, principalId, source, transcript);
+    }
+
+    private AudioVideoCache.ScopedAuthorityResult currentCacheAuthority(
+            String tenantId, String principalId, String sourceArtifactId, String transcriptArtifactId,
+            MediaSourceAuthorizationContracts.Evidence evidence, Map<String, Object> lineage,
+            AudioVideoCache.CacheKeyScope requested) {
+        try {
+            MediaArtifact source = runtime.artifact(tenantId, principalId, sourceArtifactId).orElse(null);
+            MediaArtifact transcript = runtime.artifact(tenantId, principalId, transcriptArtifactId).orElse(null);
+            CacheScopeParts parts = cacheScopeParts(tenantId, principalId, source, transcript, evidence, lineage);
+            if (parts == null || !requested.equals(parts.scope())) {
+                return AudioVideoCache.ScopedAuthorityResult.rejected(parts == null ? null : parts.scope());
+            }
+            MediaSourceAuthorizationContracts.Request request = requestFromEvidence(evidence);
+            MediaSourceAuthorizationContracts.Decision current = runtime.revalidateSourceAuthorization(request,
+                    evidence, new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            tenantId, principalId, Instant.now()));
+            if (current.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || current.evidence() == null
+                    || !current.evidence().authorityId().equals(evidence.authorityId())
+                    || !current.evidence().decisionId().equals(evidence.decisionId())
+                    || !current.evidence().rightsDecisionId().equals(evidence.rightsDecisionId())
+                    || !current.evidence().consentDecisionId().equals(evidence.consentDecisionId())
+                    || !current.evidence().policyDecisionId().equals(evidence.policyDecisionId())
+                    || !current.evidence().policyVersion().equals(evidence.policyVersion())
+                    || !current.evidence().matches(requestFromEvidence(evidence))) {
+                return AudioVideoCache.ScopedAuthorityResult.rejected(null);
+            }
+            Instant expiresAt = min(source.expiresAt(), transcript.expiresAt(), evidence.expiresAt());
+            if (!expiresAt.isAfter(Instant.now())) return AudioVideoCache.ScopedAuthorityResult.rejected(null);
+            return AudioVideoCache.ScopedAuthorityResult.current(parts.scope(), expiresAt);
+        } catch (RuntimeException unavailable) {
+            return AudioVideoCache.ScopedAuthorityResult.unknown();
+        }
+    }
+
+    private CacheScopeParts cacheScopeParts(String tenantId, String principalId, MediaArtifact source,
+                                           MediaArtifact transcript,
+                                           MediaSourceAuthorizationContracts.Evidence evidence,
+                                           Map<String, Object> lineage) {
+        // The key binds both immutable artifact revisions/digests plus the exact principal, current consent set,
+        // policy decision/version, revocation epoch, purpose/classification, and model weights/license. Retention
+        // NONE, any provider-tuple mismatch, stale/absent authority, or changed consent always bypasses caching.
+        if (source == null || transcript == null || evidence == null
+                || !tenantId.equals(source.tenantId()) || !principalId.equals(source.principalId())
+                || !tenantId.equals(transcript.tenantId()) || !principalId.equals(transcript.principalId())
+                || !tenantId.equals(evidence.tenantId()) || !principalId.equals(evidence.principalId())
+                || !source.artifactId().equals(evidence.artifactId())
+                || !source.versionId().equals(evidence.sourceVersionId())
+                || !source.sha256().equals(evidence.sourceSha256())
+                || !source.expiresAt().isAfter(Instant.now()) || !transcript.expiresAt().isAfter(Instant.now())
+                || !source.classification().equals(transcript.classification())
+                || !permitsTransientCache(evidence.providerRetention()) || !matchesCurrentSttProvider(evidence)
+                || !evidence.currentAt(java.time.Clock.systemUTC())) return null;
+        MediaRightsConsentContracts.Resolution resolution;
+        try {
+            resolution = referenceResolver.resolve(new ResolutionRequestBuilder(tenantId, source).build());
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+        if (resolution == null || resolution.verdict() != MediaRightsConsentContracts.Verdict.ADMITTED) return null;
+        Object modelObject = lineage.get("model");
+        if (!(modelObject instanceof Map<?, ?> model)) return null;
+        String modelId = stringField(model, "modelId");
+        String revision = stringField(model, "revision");
+        String weights = stringField(model, "weightsSha256");
+        String manifest = stringField(model, "manifestSha256");
+        String license = stringField(model, "licenseSpdx");
+        if (modelId.isBlank() || revision.isBlank() || !weights.matches("[0-9a-f]{64}")
+                || !manifest.matches("[0-9a-f]{64}") || license.isBlank()) return null;
+        String rights = digest(evidence.rightsDecisionId() + "\u0000" + evidence.consentDecisionId() + "\u0000"
+                + resolution.attestationIds().stream().sorted().collect(java.util.stream.Collectors.joining("\u0000")));
+        String modelLicense = digest(modelId + "\u0000" + revision + "\u0000" + weights + "\u0000"
+                + manifest + "\u0000" + license);
+        AudioVideoCache.CacheKeyScope scope = new AudioVideoCache.CacheKeyScope(tenantId, principalId, rights,
+                evidence.purpose(), source.classification(), source.artifactId(), source.versionId(),
+                transcript.versionId(), source.sha256(), evidence.policyDecisionId() + "@" + evidence.policyVersion(),
+                modelLicense, evidence.revocationEpoch());
+        return new CacheScopeParts(scope, min(source.expiresAt(), transcript.expiresAt(), evidence.expiresAt()));
+    }
+
+    private record CacheScopeParts(AudioVideoCache.CacheKeyScope scope, Instant validUntil) { }
+
+    private TranscriptionCacheService.ImmutableTranscriptLoader loadExactTranscriptSnapshot(
+            String tenantId, String principalId, MediaArtifact source, MediaArtifact transcript,
+            AudioVideoCache.CacheKeyScope scope) {
+        return () -> {
+            try {
+                // A miss performs owner-backed readback of both exact immutable versions before caching transcript
+                // bytes; the source receipt binds the cache entry to the actual source store object.
+                ByteArrayOutputStream sourceBytes = new ByteArrayOutputStream((int) Math.min(source.sizeBytes(), MAX_SOURCE_BYTES));
+                var sourceReceipt = runtime.copyArtifactContent(tenantId, principalId, source.artifactId(),
+                        source.version(), sourceBytes, MAX_SOURCE_BYTES).orElse(null);
+                if (sourceReceipt == null || !sourceReceipt.sha256().equals(source.sha256())
+                        || sourceReceipt.bytesCopied() != source.sizeBytes()) return AsyncOperation.success(Optional.empty());
+                ByteArrayOutputStream transcriptBytes = new ByteArrayOutputStream((int) Math.min(
+                        transcript.sizeBytes(), MAX_SOURCE_BYTES));
+                var transcriptReceipt = runtime.copyArtifactContent(tenantId, principalId, transcript.artifactId(),
+                        transcript.version(), transcriptBytes, MAX_SOURCE_BYTES).orElse(null);
+                if (transcriptReceipt == null || !transcriptReceipt.sha256().equals(transcript.sha256())
+                        || transcriptReceipt.bytesCopied() != transcript.sizeBytes()) {
+                    return AsyncOperation.success(Optional.empty());
+                }
+                return AsyncOperation.success(Optional.of(TranscriptionCacheService.ImmutableTranscriptSnapshot.fromBytes(
+                        scope, source.artifactId(), source.versionId(), source.sha256(), transcript.artifactId(),
+                        transcript.versionId(), transcript.sha256(), transcriptBytes.toByteArray())));
+            } catch (IOException | RuntimeException unavailable) {
+                return AsyncOperation.success(Optional.empty());
+            }
+        };
+    }
+
+    private byte[] readExactTranscript(String tenantId, String principalId, MediaArtifact transcript) throws IOException {
+        ByteArrayOutputStream content = new ByteArrayOutputStream((int) Math.min(transcript.sizeBytes(), MAX_SOURCE_BYTES));
+        runtime.copyArtifactContent(tenantId, principalId, transcript.artifactId(), transcript.version(), content,
+                MAX_SOURCE_BYTES).orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_TRANSCRIBE));
+        return content.toByteArray();
+    }
+
+    private static byte[] awaitCache(AsyncOperation<byte[]> operation) {
+        CompletableFuture<byte[]> future = new CompletableFuture<>();
+        operation.whenComplete((value, failure) -> {
+            if (failure == null) future.complete(value);
+            else future.completeExceptionally(failure);
+        });
+        try { return future.get(2500, TimeUnit.MILLISECONDS); }
+        catch (Exception failure) { throw new IllegalStateException("transcription cache read failed", failure); }
+    }
+
+    private byte[] readOwnerTranscriptAfterCurrentGate(String tenantId, String principalId, MediaArtifact source,
+                                                       SpeechOutput transcript) throws IOException {
+        SpeechRightsGate.Decision stillAllowed = sttGate.authorize(tenantId, principalId,
+                Operation.SPEECH_TO_TEXT, source);
+        requireAllowed(stillAllowed, Operation.SPEECH_TO_TEXT);
+        return readExactTranscript(tenantId, principalId, transcript.artifact());
+    }
+
+    private static MediaSourceAuthorizationContracts.Request requestFromEvidence(
+            MediaSourceAuthorizationContracts.Evidence evidence) {
+        return new MediaSourceAuthorizationContracts.Request(evidence.tenantId(), evidence.principalId(),
+                evidence.artifactId(), evidence.sourceVersion(), evidence.sourceSha256(), evidence.operation(),
+                evidence.purpose(), evidence.providerId(), evidence.providerVersion(), evidence.processingBoundary(),
+                evidence.processingRegion(), evidence.providerRetention(), evidence.sourceVersionId());
+    }
+
+    private static MediaSourceAuthorizationContracts.Evidence cacheEvidence(Map<String, Object> lineage) {
+        Object raw = lineage.get("cacheSourceAuthorization");
+        if (raw == null) return null;
+        try { return JSON.convertValue(raw, MediaSourceAuthorizationContracts.Evidence.class); }
+        catch (IllegalArgumentException malformed) { return null; }
+    }
+
+    private static Map<String, Object> evidenceMetadata(MediaSourceAuthorizationContracts.Evidence evidence) {
+        try {
+            return JSON.convertValue(JSON.valueToTree(evidence),
+                    new tools.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() { });
+        } catch (RuntimeException unavailable) {
+            return Map.of();
+        }
+    }
+
+    private MediaSourceAuthorizationContracts.Evidence currentTransientCacheEvidence(
+            String tenantId, String principalId, MediaArtifact source) {
+        if (stt == null || !permitsTransientCache(stt.providerDataRetention())) return null;
+        try {
+            MediaSourceAuthorizationContracts.Decision decision = runtime.resolveSourceAuthorization(tenantId,
+                    principalId, source.artifactId(), source.version(), JobType.SPEECH_TO_TEXT, "transcription",
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(tenantId, principalId,
+                            Instant.now()));
+            if (decision == null || decision.status() != MediaSourceAuthorizationContracts.Status.ALLOWED
+                    || decision.evidence() == null
+                    || !tenantId.equals(decision.evidence().tenantId())
+                    || !principalId.equals(decision.evidence().principalId())
+                    || !source.artifactId().equals(decision.evidence().artifactId())
+                    || !source.versionId().equals(decision.evidence().sourceVersionId())
+                    || !source.version().equals(decision.evidence().sourceVersion())
+                    || !source.sha256().equals(decision.evidence().sourceSha256())
+                    || !JobType.SPEECH_TO_TEXT.name().equals(decision.evidence().operation())
+                    || !"transcription".equals(decision.evidence().purpose())
+                    || !matchesCurrentSttProvider(decision.evidence())
+                    || !decision.evidence().currentAt(java.time.Clock.systemUTC())) return null;
+            return decision.evidence();
+        } catch (RuntimeException unavailable) {
+            // This optional evidence is only for caching. The completed transcription and its normal lineage remain
+            // valid under the pre-existing rights gate even when this independent cache authority is unavailable.
+            return null;
+        }
+    }
+
+    static boolean permitsTransientCache(MediaRuntimeContracts.ProviderDataRetention retention) {
+        return retention == MediaRuntimeContracts.ProviderDataRetention.TRANSIENT;
+    }
+
+    private boolean matchesCurrentSttProvider(MediaSourceAuthorizationContracts.Evidence evidence) {
+        return stt != null && evidence.providerId().equals(stt.providerId())
+                && evidence.providerVersion().equals(stt.providerVersion())
+                && evidence.processingBoundary() == stt.processingBoundary()
+                && evidence.processingRegion().equalsIgnoreCase(stt.processingRegion())
+                && evidence.providerRetention() == stt.providerDataRetention();
+    }
+
+    private static String stringField(Map<?, ?> map, String key) {
+        Object value = map.get(key);
+        return value instanceof String text ? text : "";
+    }
+
+    private static Instant min(Instant first, Instant second, Instant third) {
+        return first.isBefore(second) ? (first.isBefore(third) ? first : third)
+                : (second.isBefore(third) ? second : third);
+    }
+
+    private static String digest(String value) {
+        try {
+            byte[] bytes = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder result = new StringBuilder(64);
+            for (byte item : bytes) result.append(String.format(Locale.ROOT, "%02x", item & 0xff));
+            return result.toString();
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
         }
     }
 
@@ -530,6 +823,14 @@ public final class MediaDevSpeechRuntime {
 
         Map<String, Object> transcriptLineage = new LinkedHashMap<>(shared);
         transcriptLineage.put("kind", KIND_TRANSCRIPT);
+        MediaSourceAuthorizationContracts.Evidence cacheEvidence = currentTransientCacheEvidence(
+                tenantId, principalId, source);
+        if (cacheEvidence != null) {
+            Map<String, Object> evidenceMetadata = evidenceMetadata(cacheEvidence);
+            if (!evidenceMetadata.isEmpty()) {
+                transcriptLineage.put("cacheSourceAuthorization", evidenceMetadata);
+            }
+        }
         transcriptLineage.put("cueCount", result.segments().size());
         transcriptLineage.put("note", "Recognizer output for the exact source version; unreviewed and not a quality, "
                 + "measurement or approval claim. The source artifact version is unchanged.");

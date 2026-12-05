@@ -182,7 +182,7 @@ public final class MediaSecurityFilter implements HttpHandler {
                 exchange.setAttribute(DEV_ONLY_AUTHENTICATED_ATTRIBUTE, Boolean.TRUE);
                 Set<String> verifiedPermissions = Set.of(
                         "media:artifact:create", "media:artifact:write", "media:artifact:read",
-                        "media:job:read", "media:job:cancel").stream()
+                        "media:job:read", "media:job:cancel", "media:job:reconcile").stream()
                         .filter(identity::hasPermission)
                         .collect(java.util.stream.Collectors.toUnmodifiableSet());
                 exchange.setAttribute(DEV_ONLY_PERMISSIONS_ATTRIBUTE, verifiedPermissions);
@@ -343,7 +343,7 @@ public final class MediaSecurityFilter implements HttpHandler {
             exchange.setAttribute(DEV_ONLY_AUTHENTICATED_ATTRIBUTE, Boolean.TRUE);
             exchange.setAttribute(DEV_ONLY_PERMISSIONS_ATTRIBUTE, Set.of(
                     "media:artifact:create", "media:artifact:write", "media:artifact:read",
-                    "media:job:read", "media:job:cancel").stream()
+                    "media:job:read", "media:job:cancel", "media:job:reconcile").stream()
                     .filter(result.permissions()::contains)
                     .collect(java.util.stream.Collectors.toUnmodifiableSet()));
         }

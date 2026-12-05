@@ -5,6 +5,7 @@ import com.ghatana.media.provider.aws.PostgresqlMediaLifecycleProjectionStore;
 import com.ghatana.media.provider.aws.TestAwsStateInstall;
 import com.ghatana.media.runtime.MediaAttemptId;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
 import com.ghatana.media.runtime.HmacMediaLifecycleIdentifierRedactor;
 import com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus;
 import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
@@ -47,6 +48,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -64,6 +66,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 
 import static com.ghatana.media.integration.MediaLauncherProcessFixtures.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -170,6 +180,183 @@ class MediaDevJobRestartRecoveryIT {
         } finally {
             if (launcher != null) stop(launcher);
             cleanup(f);
+        }
+    }
+
+    @Test
+    void testOnlyProfileAuthorityRunsCanonicalPxd291WavToFlacAndCommitsExactPackage() throws Exception {
+        Assumptions.assumeTrue(Files.isExecutable(Path.of(System.getenv().getOrDefault("MEDIA_FFMPEG", "/usr/bin/ffmpeg")))
+                        && Files.isExecutable(Path.of(System.getenv().getOrDefault("MEDIA_FFPROBE", "/usr/bin/ffprobe"))),
+                "real FFmpeg and ffprobe are required for software-path evidence");
+        Fixture f = null;
+        HttpServer idp = null;
+        Path ownerHarnessLog = Files.createTempFile("media-pxd291-source-owner-", ".log");
+        Process launcher = null;
+        try {
+            String run = UUID.randomUUID().toString().replace("-", "");
+            String tenant = "tenant-pxd291-" + run;
+            String subject = "owner-pxd291-" + run;
+            RSAKey signingKey = new RSAKeyGenerator(2048).keyID("pxd291-" + run).generate();
+            idp = oidcJwksServer(signingKey);
+            String issuer = "http://127.0.0.1:" + idp.getAddress().getPort() + "/issuer";
+            String jwksUri = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
+            String principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
+            f = canonicalTranscodeFixture(tenant, principal);
+            f.environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            f.environment.put("MEDIA_OIDC_ISSUER", issuer);
+            f.environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
+            f.environment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
+            f.environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
+            f.environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            f.environment.put("MEDIA_OIDC_REQUIRED", "true");
+            f.environment.put("MEDIA_DEV_SOURCE_RIGHTS_OPERATOR_PERMISSION", "media:source-rights:dev:provision");
+
+            // The Core source owner uses the checked-in DEV master/report and provisioning API. It records the
+            // exact source-clock evidence in PostgreSQL and never treats the synthetic nonhuman fixture as a human
+            // voice or as production authority.
+            String owner = issueOidcToken(signingKey, issuer, f.tenant, subject,
+                    List.of("media:artifact:create", "media:artifact:read", "media:job:create", "media:job:read",
+                            "media:project:dev:write", "media:source-rights:dev:provision", "media:job:reconcile"));
+            JsonNode master = coreProvisionerResult(runCoreProvisioner(f.classpath, f.environment, owner,
+                    ownerHarnessLog, "master", List.of(f.run)), "scope");
+            assertThat(master.path("scope").asString()).isEqualTo("DEV_ONLY");
+            String sourceClockEvidenceRef = master.path("report").path("sourceClockEvidence")
+                    .path("evidenceRef").asString();
+            assertThat(sourceClockEvidenceRef).matches("sha256:[0-9a-f]{64}");
+            JsonNode wav = master.path("wav");
+            JsonNode report = master.path("reportArtifact");
+            List<String> ownerScope = List.of("--report-artifact-id", report.path("artifactId").asString(),
+                    "--report-version-id", report.path("artifactVersionId").asString(),
+                    "--operation", "transcode", "--purpose", "delivery", "--region", "local",
+                    "--provider-retention", "NONE", "--expires-at", Instant.now().plusSeconds(7_200).toString(),
+                    "--correlation-id", "pxd291-source-owner-" + f.run);
+            JsonNode applied = coreProvisionerResult(runCoreProvisioner(
+                    f.classpath, f.environment, owner, ownerHarnessLog, "apply", ownerScope), "status");
+            assertThat(applied.path("status").asString()).isEqualTo("APPLIED");
+            assertThat(applied.path("source").asString()).isEqualTo(
+                    new MediaArtifactVersionReference(wav.path("artifactId").asString(),
+                            wav.path("artifactVersionId").asString()).canonicalRef());
+            assertThat(applied.path("provenance").asString()).isEqualTo(
+                    new MediaArtifactVersionReference(report.path("artifactId").asString(),
+                            report.path("artifactVersionId").asString()).canonicalRef());
+            assertThat(applied.path("sourceClockEvidenceRef").asString()).isEqualTo(sourceClockEvidenceRef);
+            assertThat(applied.path("sourceSha256").asString()).isEqualTo(wav.path("sha256").asString());
+            var storedSource = MediaDevLiveFixtures.storedArtifact(
+                    POSTGRES, f.tenant, f.principal, wav.path("artifactId").asString());
+            assertThat(storedSource.versionId()).isEqualTo(wav.path("artifactVersionId").asString());
+            assertThat(storedSource.contentType()).isEqualTo("audio/wav");
+            assertThat(storedSource.sha256()).isEqualTo(wav.path("sha256").asString());
+            byte[] sourceBytes = MediaDevLiveFixtures.s3Bytes(LOCALSTACK, f.bucket, storedSource);
+            assertThat(sha256(sourceBytes)).isEqualTo(wav.path("sha256").asString());
+            Source source = new Source(wav.path("artifactId").asString(), storedSource.versionId(), storedSource.sha256(),
+                    sourceBytes);
+            long sourceArtifactBaseline = artifactRows(f);
+            assertThat(sourceArtifactBaseline).as("owner master artifacts are already registered").isPositive();
+
+            Path transcodePolicyFlag = f.gate.resolve("profile-rights-policy");
+            f.environment.put("MEDIA_FIXTURE_TRANSCODE_ARTIFACT_ID", source.artifactId());
+            f.environment.put("MEDIA_FIXTURE_TRANSCODE_SOURCE_VERSION", source.versionId());
+            f.environment.put("MEDIA_FIXTURE_TRANSCODE_SOURCE_SHA256", source.sha256());
+            f.environment.put("MEDIA_FIXTURE_TRANSCODE_TENANT_ID", f.tenant);
+            f.environment.put("MEDIA_FIXTURE_TRANSCODE_PRINCIPAL_ID", f.principal);
+            f.environment.put("MEDIA_FIXTURE_TRANSCODE_POLICY_FLAG", transcodePolicyFlag.toString());
+            Files.writeString(transcodePolicyFlag, "ALLOW");
+            owner = issueOidcToken(signingKey, issuer, f.tenant, subject,
+                    List.of("media:artifact:create", "media:artifact:read", "media:job:create", "media:job:read",
+                            "media:project:dev:write", "media:job:reconcile"));
+            launcher = start(f, true);
+
+            String requestId = "canonical-pxd291-" + f.run;
+            hold(f, "after-commit", source);
+            String canonicalRequestBody = JSON.writeValueAsString(canonicalTranscodeRequest(source, requestId));
+            HttpResponse<String> accepted = http(f, f.tenant, owner, "POST", "/api/v2/jobs",
+                    canonicalRequestBody);
+            assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(202);
+            JsonNode acceptedBody = JSON.readTree(accepted.body());
+            JsonNode acceptedReceipt = acceptedBody.path("durableAdmissionReceipt");
+            String jobId = acceptedReceipt.path("jobId").asString();
+            awaitReached(f, "after-commit", source);
+            HttpResponse<String> duplicateSubmit = http(f, f.tenant, owner, "POST", "/api/v2/jobs",
+                    canonicalRequestBody);
+            assertThat(duplicateSubmit.statusCode()).as(duplicateSubmit.body()).isEqualTo(202);
+            JsonNode duplicateSubmitReceipt = JSON.readTree(duplicateSubmit.body()).path("durableAdmissionReceipt");
+            assertThat(duplicateSubmitReceipt).isEqualTo(acceptedReceipt);
+            assertThat(duplicateSubmitReceipt.path("attemptNumber").asInt()).isEqualTo(1);
+            assertThat(Files.exists(opDir(f, jobId).resolve("receipt.json"))).isTrue();
+            byte[] committedProviderReceipt = Files.readAllBytes(opDir(f, jobId).resolve("receipt.json"));
+            byte[] committedProviderOutput = Files.readAllBytes(opDir(f, jobId).resolve("out.bin"));
+            stop(launcher);
+            launcher = null;
+            // The restart observes the exact provider receipt while current source rights are temporarily denied.
+            Files.writeString(transcodePolicyFlag, "DENY");
+            launcher = start(f, true);
+            owner = issueOidcToken(signingKey, issuer, f.tenant, subject,
+                    List.of("media:artifact:create", "media:artifact:read", "media:job:create", "media:job:read",
+                            "media:job:reconcile"));
+            JsonNode unknown = awaitCanonicalTerminal(f, owner, jobId, 45);
+            assertThat(unknown.path("status").asString()).isEqualTo("OUTCOME_UNKNOWN");
+            assertThat(unknown.path("result").has("outputVersionRefs")).isFalse();
+            assertThat(attemptStates(f, jobId)).containsExactly("OUTCOME_UNKNOWN");
+            assertThat(artifactRows(f)).as("no recovered output is registered before T05")
+                    .isEqualTo(sourceArtifactBaseline);
+
+            // Fresh exact owner/policy rights allow manual T04/T05 readback; no provider dispatch is repeated.
+            Files.writeString(transcodePolicyFlag, "ALLOW");
+            String reconciliationBody = JSON.writeValueAsString(Map.of(
+                    "requestId", "canonical-reconcile-" + f.run,
+                    "expectedJobVersion", unknown.path("version").longValue()));
+            HttpResponse<String> reconciled = http(f, f.tenant, owner, "POST",
+                    "/dev/v1/jobs/" + jobId + "/reconcile-outcome",
+                    reconciliationBody);
+            assertThat(reconciled.statusCode()).as(reconciled.body()).isEqualTo(200);
+            JsonNode reconciliation = JSON.readTree(reconciled.body());
+            assertThat(new ArrayList<>(reconciliation.propertyNames()))
+                    .containsExactlyInAnyOrder("operationRef", "outcome", "jobId", "requestId",
+                            "reconciliationRequestFingerprint", "reconciliationReceiptRef",
+                            "acceptedRequestSnapshotRef", "originalSubmissionFingerprint", "resolvedAttemptId",
+                            "jobVersion", "outputs", "observedAt");
+            assertThat(reconciliation.path("outcome").asString()).isEqualTo("SUCCEEDED");
+            assertThat(reconciliation.path("outputs")).hasSize(1);
+            assertThat(artifactRows(f)).as("T05 registers exactly one recovered package")
+                    .isEqualTo(sourceArtifactBaseline + 1);
+            assertThat(Files.readAllBytes(opDir(f, jobId).resolve("receipt.json")))
+                    .containsExactly(committedProviderReceipt);
+            assertThat(Files.readAllBytes(opDir(f, jobId).resolve("out.bin")))
+                    .containsExactly(committedProviderOutput);
+            JsonNode terminal = awaitCanonicalTerminal(f, owner, jobId, 15);
+            assertThat(terminal.path("status").asString()).isEqualTo("COMPLETED");
+            assertThat(attemptStates(f, jobId)).containsExactly("SUCCEEDED");
+            assertThat(terminal.path("result").path("outputVersionRefs")).hasSize(1);
+            MediaArtifactVersionReference output = MediaArtifactVersionReference.parse(
+                    terminal.path("result").path("outputVersionRefs").get(0).asString());
+            var stored = MediaDevLiveFixtures.storedArtifact(POSTGRES, f.tenant, f.principal, output.artifactId());
+            assertThat(stored.versionId()).isEqualTo(output.versionId());
+            assertThat(stored.contentType()).isEqualTo("audio/flac");
+            byte[] bytes = MediaDevLiveFixtures.s3Bytes(LOCALSTACK, f.bucket, stored);
+            assertThat(stored.sha256()).isEqualTo(sha256(bytes));
+
+            // Exact replay returns the same durable T04/T05 receipt and output reference without registering or
+            // copying another output package or creating another processing attempt.
+            HttpResponse<String> reconciliationReplay = http(f, f.tenant, owner, "POST",
+                    "/dev/v1/jobs/" + jobId + "/reconcile-outcome", reconciliationBody);
+            assertThat(reconciliationReplay.statusCode()).as(reconciliationReplay.body()).isEqualTo(200);
+            JsonNode replay = JSON.readTree(reconciliationReplay.body());
+            assertThat(replay.path("reconciliationReceiptRef").asString())
+                    .isEqualTo(reconciliation.path("reconciliationReceiptRef").asString());
+            assertThat(replay.path("outputs")).isEqualTo(reconciliation.path("outputs"));
+            assertThat(replay.path("resolvedAttemptId").asString())
+                    .isEqualTo(reconciliation.path("resolvedAttemptId").asString());
+            assertThat(artifactRows(f)).isEqualTo(sourceArtifactBaseline + 1);
+            assertThat(attemptStates(f, jobId)).containsExactly("SUCCEEDED");
+            assertThat(Files.readAllBytes(opDir(f, jobId).resolve("receipt.json")))
+                    .containsExactly(committedProviderReceipt);
+            assertThat(Files.readAllBytes(opDir(f, jobId).resolve("out.bin")))
+                    .containsExactly(committedProviderOutput);
+        } finally {
+            if (launcher != null) stop(launcher);
+            if (idp != null) idp.stop(0);
+            if (f != null) cleanup(f);
+            Files.deleteIfExists(ownerHarnessLog);
         }
     }
 
@@ -1344,8 +1531,29 @@ class MediaDevJobRestartRecoveryIT {
     }
 
     private static Fixture fixture(boolean requireFfmpeg, boolean enableNativeLifecycle) throws Exception {
-        String ffmpeg = System.getenv("MEDIA_FFMPEG"), ffprobe = System.getenv("MEDIA_FFPROBE");
-        Assumptions.assumeTrue(!requireFfmpeg || (ffmpeg != null && ffprobe != null),
+        return fixture(requireFfmpeg, enableNativeLifecycle, false);
+    }
+
+    private static Fixture canonicalTranscodeFixture() throws Exception {
+        return fixture(false, false, true,
+                MediaLauncherProcessFixtures.TENANT, MediaLauncherProcessFixtures.PRINCIPAL);
+    }
+
+    private static Fixture canonicalTranscodeFixture(String tenant, String principal) throws Exception {
+        return fixture(true, false, true, tenant, principal);
+    }
+
+    private static Fixture fixture(boolean requireFfmpeg, boolean enableNativeLifecycle,
+                                   boolean installTestProfileAuthority) throws Exception {
+        return fixture(requireFfmpeg, enableNativeLifecycle, installTestProfileAuthority, null, null);
+    }
+
+    private static Fixture fixture(boolean requireFfmpeg, boolean enableNativeLifecycle,
+                                   boolean installTestProfileAuthority, String tenantOverride,
+                                   String principalOverride) throws Exception {
+        String ffmpeg = System.getenv().getOrDefault("MEDIA_FFMPEG", "/usr/bin/ffmpeg");
+        String ffprobe = System.getenv().getOrDefault("MEDIA_FFPROBE", "/usr/bin/ffprobe");
+        Assumptions.assumeTrue(!requireFfmpeg || Files.isExecutable(Path.of(ffmpeg)) && Files.isExecutable(Path.of(ffprobe)),
                 "MEDIA_FFMPEG and MEDIA_FFPROBE must name a working FFmpeg pair");
         String run = UUID.randomUUID().toString().replace("-", "");
         int port;
@@ -1353,7 +1561,7 @@ class MediaDevJobRestartRecoveryIT {
         String bucket = "media-job-restart-" + run;
         try (S3Client s3 = s3()) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
         Path services = Files.createTempDirectory("media-job-restart-services-");
-        installDescriptors(services);
+        installDescriptors(services, installTestProfileAuthority);
         String childClasspath = System.getProperty("media.child.classpath", "");
         assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
         Path spool = Files.createTempDirectory("media-job-restart-spool-");
@@ -1361,6 +1569,10 @@ class MediaDevJobRestartRecoveryIT {
         Map<String, String> env = new HashMap<>();
         env.put("MEDIA_RUNTIME_ENABLED", "true");
         env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
+        env.put("MEDIA_FFMPEG", ffmpeg);
+        env.put("MEDIA_FFPROBE", ffprobe);
+        env.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg);
+        env.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe);
         env.put("MEDIA_PROFILE", "dev");
         env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
@@ -1398,14 +1610,17 @@ class MediaDevJobRestartRecoveryIT {
         env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_USER", POSTGRES.getUsername());
         env.put("MEDIA_PROJECT_TIMELINE_POSTGRES_PASSWORD_REFERENCE", "secret:env:MEDIA_PROJECT_TIMELINE_DB_PASSWORD");
         env.put("MEDIA_PROJECT_TIMELINE_DB_PASSWORD", POSTGRES.getPassword());
-        return new Fixture(run, "tenant-job-restart-" + run, "principal-job-restart-" + run, bucket, port, spool, gate,
+        String tenant = tenantOverride != null ? tenantOverride : "tenant-job-restart-" + run;
+        String principal = principalOverride != null ? principalOverride : "principal-job-restart-" + run;
+        return new Fixture(run, tenant, principal, bucket, port, spool, gate,
                 Files.createTempFile("media-job-restart-process-", ".log"),
                 services + java.io.File.pathSeparator + childClasspath, env);
     }
 
     private static Process start(Fixture f, boolean withProvider) throws Exception {
         Map<String, String> env = new HashMap<>(f.environment);
-        String ffmpeg = System.getenv("MEDIA_FFMPEG"), ffprobe = System.getenv("MEDIA_FFPROBE");
+        String ffmpeg = System.getenv().getOrDefault("MEDIA_FFMPEG", "/usr/bin/ffmpeg");
+        String ffprobe = System.getenv().getOrDefault("MEDIA_FFPROBE", "/usr/bin/ffprobe");
         if (withProvider) {
             env.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg);
             env.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe);
@@ -1454,6 +1669,72 @@ class MediaDevJobRestartRecoveryIT {
 
     private static String token(String tenant, String principal) throws Exception {
         return token(tenant, principal, false);
+    }
+
+    private record HarnessResult(int exitCode, String output) { }
+
+    private static HttpServer oidcJwksServer(RSAKey key) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        byte[] document = new JWKSet(List.of(key.toPublicJWK())).toString().getBytes(StandardCharsets.UTF_8);
+        server.createContext("/jwks", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, document.length);
+            try (OutputStream output = exchange.getResponseBody()) { output.write(document); }
+        });
+        server.start();
+        return server;
+    }
+
+    private static String issueOidcToken(
+            RSAKey key, String issuer, String tenant, String subject, List<String> permissions) throws Exception {
+        Instant now = Instant.now();
+        JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(issuer).audience("ghatana-media").subject(subject)
+                .issueTime(java.util.Date.from(now)).expirationTime(java.util.Date.from(now.plusSeconds(300)))
+                .claim("typ", "Bearer").claim("tenant_id", tenant).claim("permissions", permissions).build();
+        SignedJWT signed = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID()).build(), claims);
+        signed.sign(new RSASSASigner(key));
+        return signed.serialize();
+    }
+
+    private static HarnessResult runCoreProvisioner(
+            String classpath, Map<String, String> environment, String token, Path output,
+            String mode, List<String> options) throws Exception {
+        List<String> command = new ArrayList<>(List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", classpath,
+                "com.ghatana.media.launcher.MediaDevSourceRightsProvisioningIntegrationHarness", mode));
+        command.addAll(options);
+        ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile());
+        builder.environment().putAll(environment);
+        Process process = builder.start();
+        try (OutputStream stdin = process.getOutputStream()) {
+            stdin.write((token + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+        if (!process.waitFor(45, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                throw new AssertionError("Core source-rights owner did not terminate after timeout");
+            }
+            throw new AssertionError("Core source-rights owner timed out");
+        }
+        String captured = Files.readString(output);
+        assertThat(process.exitValue()).as(captured).isZero();
+        return new HarnessResult(process.exitValue(), captured);
+    }
+
+    private static JsonNode coreProvisionerResult(HarnessResult result, String resultField) throws Exception {
+        List<String> lines = result.output().lines().toList();
+        for (int index = lines.size() - 1; index >= 0; index--) {
+            String line = lines.get(index).strip();
+            if (!line.startsWith("{")) continue;
+            try {
+                JsonNode candidate = JSON.readTree(line);
+                if (candidate.isObject() && candidate.has(resultField)) return candidate;
+            } catch (tools.jackson.core.JacksonException ignored) {
+                // Runtime diagnostics are JSON-lines too; skip them until the requested command result appears.
+            }
+        }
+        throw new AssertionError("source-rights provisioner output did not contain a JSON result with "
+                + resultField + ": " + result.output());
     }
 
     private static String lifecycleToken(String tenant, String principal) throws Exception {
@@ -2723,6 +3004,49 @@ class MediaDevJobRestartRecoveryIT {
         throw new AssertionError("job " + jobId + " did not reach a final state: " + job);
     }
 
+    private static JsonNode awaitCanonicalTerminal(Fixture f, String token, String jobId, int seconds) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        JsonNode job = null;
+        while (System.nanoTime() < deadline) {
+            HttpResponse<String> response = http(f, f.tenant, token, "GET", "/api/v2/jobs/" + jobId, null);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            job = JSON.readTree(response.body());
+            String status = job.path("status").asString();
+            if ("COMPLETED".equals(status) || "FAILED".equals(status) || "OUTCOME_UNKNOWN".equals(status)) {
+                return job;
+            }
+            Thread.sleep(250);
+        }
+        throw new AssertionError("canonical transcode " + jobId + " did not reach a final state: " + job);
+    }
+
+    private static Map<String, Object> canonicalTranscodeRequest(Source source, String requestId) {
+        String sourceRef = new MediaArtifactVersionReference(source.artifactId(), source.versionId()).canonicalRef();
+        return Map.ofEntries(
+                Map.entry("operationRef", "media.operation.job.submit.v1"), Map.entry("operationVersion", 1),
+                Map.entry("capabilityRef", "media.deliver.transcode"),
+                Map.entry("targetOperationRef", "media.operation.capability.media-deliver-transcode"),
+                Map.entry("targetOperationVersion", 1), Map.entry("requestId", requestId),
+                Map.entry("typedInputs", List.of(
+                        Map.of("artifactType", "accepted-media-artifact-or-composition",
+                                "payload", Map.of("kind", "accepted-media-artifact",
+                                        "artifactId", source.artifactId(), "versionId", source.versionId())),
+                        Map.of("artifactType", "requested-delivery-profile-and-destination",
+                                "payload", Map.of("profileId", "media.dev.transcode.flac-8khz-mono",
+                                        "profileVersion", "1")))),
+                Map.entry("parameters", Map.of(
+                        "destinationRef", "delivery-destination:media.dev.private-artifact-registration:1",
+                        "deliveryProfileRef", "delivery-profile:media.dev.transcode.flac-8khz-mono:1",
+                        "expectedSourceVersionRefs", List.of(sourceRef))),
+                Map.entry("profile", Map.of("profileRef", "codec@v1", "profileVersion", "v1",
+                        "profileVersionRef", "codec@v1", "configurationDigest", "sha256:" + "a".repeat(64))),
+                Map.entry("fallbackPolicy", Map.of("mode", "DENY", "alternatives", List.of())),
+                Map.entry("deadline", Map.of("maximumDurationMs", 20_000)),
+                Map.entry("resourceBudget", Map.of("maximumInputBytes", 1_048_576,
+                        "maximumOutputBytes", 1_048_576, "maximumAttempts", 1, "maximumCostUnits", 1)),
+                Map.entry("purpose", "delivery"), Map.entry("purposeRef", "delivery-purpose@v1"));
+    }
+
     private static JsonNode cancel(Fixture f, String token, String jobId, String requestId) throws Exception {
         HttpResponse<String> response = http(f, f.tenant, token, "POST", "/dev/v1/jobs/" + jobId + "/cancel",
                 "{\"requestId\":\"" + requestId + "\"}");
@@ -2863,12 +3187,20 @@ class MediaDevJobRestartRecoveryIT {
     }
 
     private static void installDescriptors(Path root) throws Exception {
+        installDescriptors(root, false);
+    }
+
+    private static void installDescriptors(Path root, boolean testProfileAuthority) throws Exception {
         Path services = root.resolve("META-INF/services");
         Files.createDirectories(services);
         Files.writeString(services.resolve("com.ghatana.governance.PolicyEngine"),
                 MediaLauncherProcessFixtures.Policy.class.getName() + "\n");
         Files.writeString(services.resolve("com.ghatana.media.runtime.MediaRuntimeContracts$MediaProcessingProvider"),
                 MediaLauncherProcessFixtures.Stt.class.getName() + "\n");
+        if (testProfileAuthority) {
+            Files.writeString(services.resolve("com.ghatana.media.runtime.MediaTranscodeProfileAuthority"),
+                    MediaLauncherProcessFixtures.Pxd291TestProfileAuthority.class.getName() + "\n");
+        }
     }
 
     private static String sha256(byte[] bytes) throws Exception {

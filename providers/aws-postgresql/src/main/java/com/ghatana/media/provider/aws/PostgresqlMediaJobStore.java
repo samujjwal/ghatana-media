@@ -37,6 +37,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.RecoveryCursor;
 import com.ghatana.media.runtime.MediaLifecycleEvent;
 import com.ghatana.media.runtime.MediaLifecycleEventIntent;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaAttemptId;
 import com.ghatana.media.runtime.MediaUploadRequestFingerprint;
 import com.ghatana.media.runtime.MediaRecorderRenderContracts;
@@ -1786,6 +1787,168 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             }
             throw failure;
         }
+    }
+
+    @Override
+    public Optional<com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt>
+            findCompletedTranscodeReconciliation(
+                    com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationCommand command,
+                    MediaTranscodeSubmissionSnapshot snapshot, ProcessingAttempt attempt) {
+        ensureOpen();
+        ClaimRequest request = transcodeReconciliationClaimRequest(command, snapshot, attempt);
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try {
+                Optional<CompletedReceipt> completed = PostgresqlMediaReconciliationLedger.readCompleted(
+                        connection, state.mapper(), request);
+                connection.commit();
+                return completed.map(value -> transcodeReconciliationReceipt(value, command, snapshot));
+            } catch (RuntimeException | SQLException failure) {
+                rollback(connection, failure);
+                if (failure instanceof RuntimeException runtime) throw runtime;
+                throw databaseFailure("read completed transcode reconciliation", (SQLException) failure);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("open transcode reconciliation receipt readback", failure);
+        }
+    }
+
+    @Override
+    public Optional<com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt>
+            findCurrentTranscodeReconciliation(
+                    com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationCommand command,
+                    MediaTranscodeSubmissionSnapshot snapshot, ProcessingAttempt attempt) {
+        ensureOpen();
+        ClaimRequest request = transcodeReconciliationClaimRequest(command, snapshot, attempt);
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            try {
+                Optional<com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt> completed =
+                        PostgresqlMediaReconciliationLedger.readCompleted(connection, state.mapper(), request)
+                                .map(value -> transcodeReconciliationReceipt(value, command, snapshot));
+                if (completed.isPresent()) {
+                    connection.commit();
+                    return completed;
+                }
+                Optional<com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt> current =
+                        PostgresqlMediaReconciliationLedger.readCurrent(connection, state.mapper(), request)
+                                .map(value -> unresolvedTranscodeReconciliation(command, snapshot, value));
+                connection.commit();
+                return current;
+            } catch (RuntimeException | SQLException failure) {
+                rollback(connection, failure);
+                if (failure instanceof RuntimeException runtime) throw runtime;
+                throw databaseFailure("read current transcode reconciliation", (SQLException) failure);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("open current transcode reconciliation receipt readback", failure);
+        }
+    }
+
+    @Override
+    public com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt finalizeReconciledTranscode(
+            com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationCommand command,
+            MediaTranscodeSubmissionSnapshot snapshot, ProcessingAttempt attempt,
+            ProviderAttemptObservation observation, MediaArtifactStore artifactStore,
+            com.ghatana.media.runtime.MediaRuntimeContracts.StagedTranscodePackage stagedPackage,
+            String correlationId,
+            com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationAuthorization authorization) {
+        ensureOpen();
+        Objects.requireNonNull(observation, "observation");
+        Objects.requireNonNull(artifactStore, "artifactStore");
+        Objects.requireNonNull(stagedPackage, "stagedPackage");
+        Objects.requireNonNull(authorization, "authorization");
+        if (!(artifactStore instanceof S3PostgresqlMediaArtifactStore artifacts)
+                || !(stagedPackage instanceof S3PostgresqlMediaArtifactStore.StagedArtifact staged)) {
+            throw new UnsupportedOperationException(
+                    "Atomic T05 reconciliation requires the installed PostgreSQL/S3 artifact owner");
+        }
+        ClaimRequest request = transcodeReconciliationClaimRequest(command, snapshot, attempt);
+        try (Connection connection = state.connection()) {
+            connection.setAutoCommit(false);
+            Claim claim = null;
+            try {
+                claim = PostgresqlMediaReconciliationLedger.claim(connection, state.mapper(), request);
+                if ("COMPLETED".equals(claim.outcome())) {
+                    Optional<CompletedReceipt> completed = PostgresqlMediaReconciliationLedger.readCompleted(
+                            connection, state.mapper(), request);
+                    if (completed.isEmpty()) {
+                        throw new IllegalStateException("Completed reconciliation receipt is unavailable");
+                    }
+                    connection.commit();
+                    return transcodeReconciliationReceipt(completed.orElseThrow(), command, snapshot);
+                }
+                var fence = transcodeReconciliationFence(claim);
+                var context = new com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationContext(
+                        command, snapshot, attempt, fence);
+                CompletedReceipt completed = finalizeReconciledTranscode(connection, request, claim,
+                        observation, artifacts, staged, stagedPackage.uploadId(), correlationId,
+                        (transaction, exactRequest, exactClaim, digest, bytes) ->
+                                authorization.requireCurrent(context, digest, bytes));
+                connection.commit();
+                return transcodeReconciliationReceipt(completed, command, snapshot);
+            } catch (RuntimeException deniedOrUnavailable) {
+                if (claim == null) {
+                    rollback(connection, deniedOrUnavailable);
+                    throw deniedOrUnavailable;
+                }
+                // The finalizer rolls only its savepoint back. Persist its already-claimed T04 fence so the
+                // same command may resume, while keeping the output package private and unregistered.
+                connection.commit();
+                return unresolvedTranscodeReconciliation(command, snapshot, claim);
+            } catch (SQLException failure) {
+                rollback(connection, failure);
+                throw databaseFailure("finalize reconciled transcode", failure);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("open transcode reconciliation finalization", failure);
+        }
+    }
+
+    private static ClaimRequest transcodeReconciliationClaimRequest(
+            com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationCommand command,
+            MediaTranscodeSubmissionSnapshot snapshot, ProcessingAttempt attempt) {
+        Objects.requireNonNull(command, "command");
+        Objects.requireNonNull(snapshot, "snapshot");
+        Objects.requireNonNull(attempt, "attempt");
+        return new ClaimRequest(command.tenantId(), command.principalId(), command.jobId(), command.requestId(),
+                command.expectedJobVersion(), snapshot, attempt);
+    }
+
+    private static com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationFence
+            transcodeReconciliationFence(Claim claim) {
+        return new com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationFence(
+                claim.requestFingerprint(), claim.acceptedSnapshotRef(), claim.resolvedAttemptId(),
+                claim.receiptRef(), claim.fenceRef(), claim.fenceEpoch(), claim.expectedJobVersion(),
+                claim.reconcilingJobVersion());
+    }
+
+    private static com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt
+            unresolvedTranscodeReconciliation(
+                    com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationCommand command,
+                    MediaTranscodeSubmissionSnapshot snapshot,
+                    Claim claim) {
+        return new com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt(
+                "UNKNOWN_OUTCOME", "media.operation-slice.reconcile-job-outcome", command.requestId(),
+                claim.requestFingerprint(), claim.receiptRef(), claim.acceptedSnapshotRef(),
+                snapshot.originalSubmissionFingerprint(), claim.resolvedAttemptId(),
+                claim.reconcilingJobVersion(), "", "", "", "", "", "", "");
+    }
+
+    private static com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt
+            transcodeReconciliationReceipt(CompletedReceipt completed,
+                    com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationCommand command,
+                    MediaTranscodeSubmissionSnapshot snapshot) {
+        var output = completed.output();
+        return new com.ghatana.media.runtime.MediaRuntimeContracts.TranscodeReconciliationReceipt(
+                "SUCCEEDED", "media.operation-slice.reconcile-job-outcome",
+                command.requestId(), completed.claim().requestFingerprint(),
+                completed.claim().receiptRef(), completed.claim().acceptedSnapshotRef(),
+                snapshot.originalSubmissionFingerprint(), completed.claim().resolvedAttemptId(),
+                completed.terminalJobVersion(), output.artifact().canonicalRef(),
+                completed.packageRegistrationReceiptRef(), completed.outputManifestRef(),
+                completed.outputManifestDigest(), completed.t05TransitionRef(),
+                completed.terminalJobRevisionRef(), completed.terminalReadbackRef());
     }
 
     private ProcessingJob lockTranscodeFinalizationJob(Connection connection, ClaimRequest request, Claim claim)
@@ -5242,6 +5405,31 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
             }
         } catch (SQLException failure) {
             throw databaseFailure("read Media transcode submission snapshot", failure);
+        }
+    }
+
+    @Override
+    public Optional<ReservationFacts> findTranscodeReservationFacts(String tenantId, String jobId) {
+        ensureOpen();
+        try (Connection connection = state.connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT transcode_reservation::text FROM media_processing_attempts
+                     WHERE tenant_id=? AND job_id=? AND attempt_number=? AND transcode_reservation IS NOT NULL
+                     """)) {
+            statement.setString(1, tenantId);
+            statement.setString(2, jobId);
+            statement.setInt(3, FIRST_TRANSCODE_ATTEMPT);
+            try (ResultSet row = statement.executeQuery()) {
+                if (!row.next()) return Optional.empty();
+                TranscodeReservation retained = state.mapper().readValue(
+                        row.getString(1), TranscodeReservation.class);
+                return Optional.of(retained.facts());
+            } catch (Exception malformed) {
+                if (malformed instanceof SQLException sql) throw sql;
+                throw new IllegalStateException("Accepted Media transcode reservation is malformed", malformed);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read Media transcode reservation facts", failure);
         }
     }
 

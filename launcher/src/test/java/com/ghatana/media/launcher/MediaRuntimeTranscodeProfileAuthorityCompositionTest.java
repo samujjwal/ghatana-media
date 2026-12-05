@@ -1,0 +1,198 @@
+package com.ghatana.media.launcher;
+
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
+import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaTranscodeProfileAuthority;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.Enumeration;
+import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class MediaRuntimeTranscodeProfileAuthorityCompositionTest {
+    private static final String SERVICE = "META-INF/services/"
+            + MediaTranscodeProfileAuthority.class.getName();
+
+    @Test
+    void missingAuthorityLeavesOnlyTheTranscodeCapabilityUnavailable(@TempDir Path directory) throws Exception {
+        try (var loader = serviceLoader(directory)) {
+            assertThat(withLoader(loader, MediaRuntime::loadOptionalTranscodeProfileAuthority)).isNull();
+        }
+    }
+
+    @Test
+    void oneReadyAuthorityIsSelectedAndOwnedByRuntime(@TempDir Path directory) throws Exception {
+        ReadyAuthority.closeCount.set(0);
+        try (var loader = serviceLoader(directory, ReadyAuthority.class)) {
+            MediaTranscodeProfileAuthority selected = withLoader(
+                    loader, MediaRuntime::loadOptionalTranscodeProfileAuthority);
+            assertThat(selected).isSameAs(ReadyAuthority.lastInstance);
+
+            try (MediaRuntime runtime = runtime(directory, selected)) {
+                assertThat(ReadyAuthority.closeCount).hasValue(0);
+            }
+            assertThat(ReadyAuthority.closeCount).hasValue(1);
+        }
+    }
+
+    @Test
+    void ambiguousOrUnreadyAuthoritiesAreClosedAndNotSelected(@TempDir Path directory) throws Exception {
+        ReadyAuthority.closeCount.set(0);
+        SecondReadyAuthority.closeCount.set(0);
+        try (var loader = serviceLoader(directory, ReadyAuthority.class, SecondReadyAuthority.class)) {
+            assertThat(withLoader(loader, MediaRuntime::loadOptionalTranscodeProfileAuthority)).isNull();
+        }
+        assertThat(ReadyAuthority.closeCount).hasValue(1);
+        assertThat(SecondReadyAuthority.closeCount).hasValue(1);
+
+        UnreadyAuthority.closeCount.set(0);
+        try (var loader = serviceLoader(directory, UnreadyAuthority.class)) {
+            assertThat(withLoader(loader, MediaRuntime::loadOptionalTranscodeProfileAuthority)).isNull();
+        }
+        assertThat(UnreadyAuthority.closeCount).hasValue(1);
+    }
+
+    @Test
+    void productionLikeRuntimeRejectsCanonicalTranscodeBeforeCallingFixtureAuthority(@TempDir Path directory)
+            throws Exception {
+        ReadyAuthority.resolveCount.set(0);
+        ReadyAuthority authority = new ReadyAuthority();
+        try (MediaRuntime runtime = runtime(directory, authority, "production")) {
+            Map<String, Object> response = runtime.submitCanonicalTranscodeJob(
+                    MediaCanonicalJobSubmitRequest.parseTranscode(JsonMapper.builder().build()
+                            .writeValueAsBytes(transcodeIntent())),
+                    new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                            "tenant-a", "principal-a", Clock.systemUTC().instant(),
+                            MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED));
+            assertThat(response.get("outcome")).isEqualTo("REJECTED");
+            assertThat(((Map<?, ?>) response.get("error")).get("code")).isEqualTo("NOT_ADMITTED");
+            assertThat(ReadyAuthority.resolveCount).hasValue(0);
+        }
+    }
+
+    private static URLClassLoader serviceLoader(Path root, Class<?>... providers) throws Exception {
+        Path services = Files.createDirectories(root.resolve("META-INF/services"));
+        if (providers.length > 0) {
+            Files.writeString(services.resolve(SERVICE.substring("META-INF/services/".length())),
+                    java.util.Arrays.stream(providers).map(Class::getName)
+                            .collect(java.util.stream.Collectors.joining("\n")));
+        }
+        ClassLoader parent = MediaRuntimeTranscodeProfileAuthorityCompositionTest.class.getClassLoader();
+        return new URLClassLoader(new URL[] {root.toUri().toURL()}, parent) {
+            @Override public Enumeration<URL> getResources(String name) throws IOException {
+                if (SERVICE.equals(name)) return findResources(name);
+                return super.getResources(name);
+            }
+        };
+    }
+
+    private static <T> T withLoader(URLClassLoader loader, java.util.function.Supplier<T> action) {
+        Thread caller = Thread.currentThread();
+        ClassLoader previous = caller.getContextClassLoader();
+        try {
+            caller.setContextClassLoader(loader);
+            return action.get();
+        } finally {
+            caller.setContextClassLoader(previous);
+        }
+    }
+
+    private static MediaRuntime runtime(Path root, MediaTranscodeProfileAuthority authority) {
+        return runtime(root, authority, "dev");
+    }
+
+    private static MediaRuntime runtime(Path root, MediaTranscodeProfileAuthority authority, String environment) {
+        boolean productionLike = "production".equalsIgnoreCase(environment);
+        return new MediaRuntime(
+                new MediaRuntimeConfig(true, environment, 8093, 1_024, 64, 1_024,
+                        Duration.ofSeconds(5), 1, productionLike ? "fixture-artifacts" : "",
+                        productionLike ? "fixture-jobs" : "", !productionLike, false, root),
+                new LocalMediaRuntimeSupport.FileArtifactStore(root.resolve("artifacts")),
+                new LocalMediaRuntimeSupport.JobStore(),
+                new LocalMediaRuntimeSupport.StreamStore(),
+                null,
+                MediaSemanticRedactionRuntime.disabled(Duration.ofSeconds(5)),
+                MediaLifecyclePublisher.disabled(), List.of(), List.of(), List.of(),
+                null, null, Clock.systemUTC(), null, MediaNativeLifecycleFeedService.unavailable(), null,
+                authority);
+    }
+
+    private static Map<String, Object> transcodeIntent() {
+        var request = new LinkedHashMap<String, Object>();
+        request.put("operationRef", "media.operation.job.submit.v1");
+        request.put("operationVersion", 1);
+        request.put("capabilityRef", "media.deliver.transcode");
+        request.put("targetOperationRef", "media.operation.capability.media-deliver-transcode");
+        request.put("targetOperationVersion", 1);
+        request.put("requestId", "production-denial-test");
+        request.put("typedInputs", List.of(
+                Map.of("artifactType", "accepted-media-artifact-or-composition",
+                        "payload", Map.of("kind", "accepted-media-artifact", "artifactId", "source-1",
+                                "versionId", "source-v1")),
+                Map.of("artifactType", "requested-delivery-profile-and-destination",
+                        "payload", Map.of("profileId", "media.dev.transcode.flac-8khz-mono",
+                                "profileVersion", "1"))));
+        request.put("parameters", Map.of(
+                "destinationRef", "delivery-destination:media.dev.private-artifact-registration:1",
+                "deliveryProfileRef", "delivery-profile:media.dev.transcode.flac-8khz-mono:1",
+                "expectedSourceVersionRefs", List.of(
+                        new MediaArtifactVersionReference("source-1", "source-v1").canonicalRef())));
+        request.put("profile", Map.of("profileRef", "codec@v1", "profileVersion", "v1",
+                "profileVersionRef", "codec@v1", "configurationDigest", "sha256:" + "a".repeat(64)));
+        request.put("fallbackPolicy", Map.of("mode", "DENY", "alternatives", List.of()));
+        request.put("deadline", Map.of("maximumDurationMs", 2_000));
+        request.put("resourceBudget", Map.of("maximumInputBytes", 1_024, "maximumOutputBytes", 1_024,
+                "maximumAttempts", 1, "maximumCostUnits", 1));
+        request.put("purpose", "delivery");
+        request.put("purposeRef", "delivery-purpose@v1");
+        return request;
+    }
+
+    public static final class ReadyAuthority extends TestAuthority {
+        static volatile ReadyAuthority lastInstance;
+        static final AtomicInteger closeCount = new AtomicInteger();
+        static final AtomicInteger resolveCount = new AtomicInteger();
+        public ReadyAuthority() { lastInstance = this; }
+        @Override public boolean ready() { return true; }
+        @Override public Decision resolve(MediaTranscodeSubmissionSnapshot.Inputs inputs,
+                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+            resolveCount.incrementAndGet();
+            return null;
+        }
+        @Override public void close() { closeCount.incrementAndGet(); }
+    }
+
+    public static final class SecondReadyAuthority extends TestAuthority {
+        static final AtomicInteger closeCount = new AtomicInteger();
+        @Override public boolean ready() { return true; }
+        @Override public void close() { closeCount.incrementAndGet(); }
+    }
+
+    public static final class UnreadyAuthority extends TestAuthority {
+        static final AtomicInteger closeCount = new AtomicInteger();
+        @Override public boolean ready() { return false; }
+        @Override public void close() { closeCount.incrementAndGet(); }
+    }
+
+    public abstract static class TestAuthority implements MediaTranscodeProfileAuthority {
+        @Override public Decision resolve(MediaTranscodeSubmissionSnapshot.Inputs inputs,
+                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) { return null; }
+        @Override public Decision revalidate(Decision expected, MediaTranscodeSubmissionSnapshot.Inputs inputs,
+                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) { return null; }
+    }
+}

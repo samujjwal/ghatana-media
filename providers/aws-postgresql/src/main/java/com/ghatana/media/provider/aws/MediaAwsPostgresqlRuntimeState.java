@@ -41,6 +41,7 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     private static final Object LOCK = new Object();
     private static MediaAwsPostgresqlRuntimeState shared;
     private static int references;
+    private static boolean testOverrideInstalled;
 
     private final Map<String, String> environment;
     private final ObjectMapper mapper = JsonMapper.builder().addModules(tools.jackson.databind.cfg.MapperBuilder.findModules()).build();
@@ -153,8 +154,24 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
 
     static MediaAwsPostgresqlRuntimeState acquire() {
         synchronized (LOCK) {
+            // Explicit test fixtures install an isolated environment before constructing legacy no-arg
+            // stores. Those stores must share that fixture instead of comparing it with the host process env.
+            if (testOverrideInstalled && shared != null && !shared.closed.get()) {
+                references++;
+                return shared;
+            }
+        }
+        return acquire(System.getenv());
+    }
+
+    static MediaAwsPostgresqlRuntimeState acquire(Map<String, String> environment) {
+        Map<String, String> requested = Map.copyOf(environment);
+        synchronized (LOCK) {
             if (shared == null || shared.closed.get()) {
-                shared = new MediaAwsPostgresqlRuntimeState(System.getenv(), true, null, null);
+                shared = new MediaAwsPostgresqlRuntimeState(requested, true, null, null);
+            } else if (!shared.environment.equals(requested)) {
+                throw new IllegalStateException(
+                        "Media provider runtime state is already active with a different environment");
             }
             references++;
             return shared;
@@ -195,15 +212,20 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
             }
             shared = new MediaAwsPostgresqlRuntimeState(
                     Map.copyOf(environment), true, s3Decorator, connectionDecorator);
+            testOverrideInstalled = true;
             return () -> {
                 synchronized (LOCK) {
                     if (references != 0) {
                         throw new IllegalStateException(
                                 "Media provider test lifecycle still has " + references + " reference(s)");
                     }
-                    if (shared != null) {
-                        shared.close();
-                        shared = null;
+                    try {
+                        if (shared != null) {
+                            shared.close();
+                            shared = null;
+                        }
+                    } finally {
+                        testOverrideInstalled = false;
                     }
                 }
             };
@@ -229,6 +251,10 @@ final class MediaAwsPostgresqlRuntimeState implements ProjectTimelinePersistence
     }
 
     boolean configured() { return configured && !closed.get(); }
+    boolean postgresqlConfigured() {
+        return configured() && environment.getOrDefault("MEDIA_POSTGRES_JDBC_URL", "").trim()
+                .toLowerCase(java.util.Locale.ROOT).startsWith("jdbc:postgresql:");
+    }
     String recorderCreditTimelineSchema() {
         String artifactDatabase = environment.getOrDefault("MEDIA_POSTGRES_JDBC_URL", "").trim();
         String timelineDatabase = environment.getOrDefault("MEDIA_PROJECT_TIMELINE_POSTGRES_JDBC_URL", "").trim();

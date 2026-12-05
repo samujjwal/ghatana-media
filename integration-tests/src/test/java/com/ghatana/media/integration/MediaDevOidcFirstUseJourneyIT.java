@@ -19,9 +19,13 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.net.URI;
@@ -29,15 +33,25 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
 import java.sql.DriverManager;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.UUID;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -47,9 +61,9 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 
 /**
  * J-01: a first-time user signs in through a real, self-hosted Keycloak (authorization code + PKCE, driven in
- * Chromium against the real Explorer page), creates a project and a first revision, and reopens it after a real
- * launcher process restart. The launcher verifies the Keycloak token over standard OIDC (issuer, audience, JWKS
- * signature, expiry); nothing is signed by a local test issuer.
+ * Chromium against the real Explorer and Media Studio pages), creates projects and revisions, and reopens them
+ * after real launcher process restarts. The launcher verifies the Keycloak token over standard OIDC (issuer,
+ * audience, JWKS signature, expiry); nothing is signed by a local test issuer.
  *
  * <p>Fault suite, all with genuine Keycloak-issued tokens: another tenant gets 404 without disclosure, duplicate
  * create replays or conflicts, expired, tampered and wrong-audience tokens are 401, a user removed from the tenant
@@ -118,13 +132,21 @@ class MediaDevOidcFirstUseJourneyIT {
         // Other sessions run Explorer dev servers on the default port 4178, so this run takes its own free port
         // and registers exactly that redirect URI/origin on the PKCE client.
         int explorerPort;
-        try (var socket = new java.net.ServerSocket(0)) { explorerPort = socket.getLocalPort(); }
-        registerExplorerOrigin(explorerPort);
+        int studioPort;
+        try (var explorerSocket = new java.net.ServerSocket(0); var studioSocket = new java.net.ServerSocket(0)) {
+            explorerPort = explorerSocket.getLocalPort();
+            studioPort = studioSocket.getLocalPort();
+        }
+        registerExplorerOrigin(explorerPort, studioPort);
         Path services = Files.createTempDirectory("media-dev-oidc-services-");
         Path log = Files.createTempFile("media-dev-oidc-process-", ".log");
         Path browserLog = Files.createTempFile("media-dev-oidc-browser-", ".log");
+        Path repoRoot = findMediaRepoRoot();
+        Path studioNodeModules = repoRoot.resolve("apps/media-studio/node_modules");
+        boolean temporaryStudioDependencyLink = false;
         Process launcher = null;
         Process browser = null;
+        TestSharedAuthGateway sharedAuthGateway = null;
         boolean passed = false;
         try {
             try (S3Client s3 = s3()) {
@@ -139,10 +161,26 @@ class MediaDevOidcFirstUseJourneyIT {
             environment.put("MEDIA_OIDC_AUDIENCE", AUDIENCE);
             environment.put("MEDIA_OIDC_TENANT_CLAIM", "media_tenant");
             environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
+            String fixtureOwnerToken = token("media-test-direct", ownerUser, testPassword);
+            JsonNode fixtureOwnerClaims = claims(fixtureOwnerToken);
+            String fixturePrincipal = com.ghatana.media.runtime.MediaVerifiedIdentityContracts.oidcPrincipalId(
+                    issuer, fixtureOwnerClaims.path("sub").asString());
+            String fixtureWorkspace = developmentWorkspaceId(ownerTenant, fixturePrincipal);
+            sharedAuthGateway = new TestSharedAuthGateway(
+                    services, issuer, ownerTenant, fixturePrincipal, fixtureWorkspace);
+            sharedAuthGateway.start();
+            environment.put("AUTH_GATEWAY_URL", sharedAuthGateway.baseUrl());
+            environment.put("JAVA_TOOL_OPTIONS", sharedAuthGateway.javaToolOptions());
+            List<Map<String, Object>> projectListRules = new ArrayList<>();
+            Path policySnapshot = services.resolve("media-studio-live-policy.json");
+            projectListRules.add(projectListBootstrapDenyRule(ownerTenant, fixturePrincipal, fixtureWorkspace,
+                    sharedAuthGateway.membershipRevision(), "bootstrap-deny-" + run));
+            writeProjectListPolicy(policySnapshot, "media-studio-live-test-v0", projectListRules);
+            environment.put("MEDIA_POLICY_SNAPSHOT_PATH", policySnapshot.toAbsolutePath().toString());
+            environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
 
-            Path repoRoot = findMediaRepoRoot();
             Path script = repoRoot.resolve("apps/media-experience-explorer/test/dev-oidc-first-use-live-browser.mjs");
             assertThat(Files.isRegularFile(script)).isTrue();
             Path viteBinary = findViteBinary(repoRoot);
@@ -179,6 +217,8 @@ class MediaDevOidcFirstUseJourneyIT {
                 JsonNode createBody = created.path("createBody");
                 assertThat(principal).startsWith("oidc:");
                 assertThat(projectId).isNotBlank();
+                assertThat(principal).isEqualTo(fixturePrincipal);
+                assertThat(workspaceId).isEqualTo(fixtureWorkspace);
 
                 String ownerToken = token("media-test-direct", ownerUser, testPassword);
                 JsonNode claims = claims(ownerToken);
@@ -188,6 +228,11 @@ class MediaDevOidcFirstUseJourneyIT {
                 assertThat(principal).as("browser principal is the Keycloak (issuer, sub) pair")
                         .isEqualTo(com.ghatana.media.runtime.MediaVerifiedIdentityContracts.oidcPrincipalId(
                                 issuer, claims.path("sub").asString()));
+                projectListRules.add(projectListAllowRule(ownerTenant, principal, workspaceId,
+                        sharedAuthGateway.membershipRevision(), projectId, headRevisionId));
+                writeProjectListPolicy(policySnapshot, "media-studio-live-test-v1", projectListRules);
+                environment.put("MEDIA_POLICY_SNAPSHOT_PATH", policySnapshot.toAbsolutePath().toString());
+                environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
 
                 // ---- 2. Real launcher restart, then the browser reopens the exact head ----
                 stopLauncher(launcher);
@@ -302,15 +347,108 @@ class MediaDevOidcFirstUseJourneyIT {
                 in.write("user-removed\n");
                 in.flush();
 
-                // ---- 8. Browser finishes (sign-out, removed-user sign-in, wrong password) ----
+                // ---- 8. Browser finishes auth faults ----
                 readBrowserEvent(browser, out, "done", browserLog);
                 assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();
                 assertThat(browser.exitValue()).as("browser journey; see " + log).isZero();
-                passed = true;
             }
+
+            // ---- 9. The same isolated launcher and OIDC realm exercise Media Studio in Chromium ----
+            Path studioScript = repoRoot.resolve("apps/media-studio/test/media-studio-live-browser.mjs");
+            assertThat(Files.isRegularFile(studioScript)).isTrue();
+            ProcessBuilder studioBuilder = new ProcessBuilder("node", studioScript.toString());
+            studioBuilder.directory(repoRoot.toFile());
+            studioBuilder.redirectError(ProcessBuilder.Redirect.appendTo(browserLog.toFile()));
+            Map<String, String> studioEnv = studioBuilder.environment();
+            studioEnv.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
+            studioEnv.put("VITE_MEDIA_OIDC_ISSUER", issuer);
+            studioEnv.put("VITE_MEDIA_OIDC_CLIENT_ID", EXPLORER_CLIENT);
+            studioEnv.put("MEDIA_J01_STUDIO_PORT", Integer.toString(studioPort));
+            studioEnv.put("MEDIA_J01_TEST_PASSWORD", testPassword);
+            studioEnv.put("MEDIA_J01_OWNER_USER", ownerUser);
+            studioEnv.put("MEDIA_J01_OWNER_TENANT", ownerTenant);
+            studioEnv.put("MEDIA_DEV_VITE_BINARY", viteBinary.toString());
+            studioEnv.put("MEDIA_DEV_VITE_VERSION", viteVersion);
+            studioEnv.put("MEDIA_DEV_PLAYWRIGHT_MODULE", playwrightModule.toString());
+            if (!Files.exists(studioNodeModules)
+                    && Files.isDirectory(repoRoot.resolve("apps/media-experience-explorer/node_modules"))) {
+                // Use the already installed workspace dependency links only for this live browser process.
+                // The Studio package owns its declared dependencies; this temporary alias is removed in finally.
+                Files.createSymbolicLink(studioNodeModules,
+                        studioNodeModules.getParent().relativize(
+                                repoRoot.resolve("apps/media-experience-explorer/node_modules")));
+                temporaryStudioDependencyLink = true;
+            }
+            browser = studioBuilder.start();
+            try (BufferedReader studioOut = new BufferedReader(
+                    new InputStreamReader(browser.getInputStream(), StandardCharsets.UTF_8));
+                    BufferedWriter studioIn = new BufferedWriter(
+                            new OutputStreamWriter(browser.getOutputStream(), StandardCharsets.UTF_8))) {
+                JsonNode studioProjectCreated = readBrowserEvent(browser, studioOut, "studio-project-created", browserLog);
+                String studioProjectId = studioProjectCreated.path("projectId").asString();
+                String studioWorkspaceId = studioProjectCreated.path("workspaceId").asString();
+                String studioRevisionId = studioProjectCreated.path("revisionId").asString();
+                assertThat(studioProjectCreated.path("principal").asString()).isEqualTo(fixturePrincipal);
+                assertThat(studioProjectId).isNotBlank();
+                assertThat(studioWorkspaceId).isEqualTo(fixtureWorkspace);
+                assertThat(studioRevisionId).isNotBlank();
+                projectListRules.add(projectListAllowRule(ownerTenant, fixturePrincipal, fixtureWorkspace,
+                        sharedAuthGateway.membershipRevision(), studioProjectId, studioRevisionId));
+                writeProjectListPolicy(policySnapshot, "media-studio-live-test-v2", projectListRules);
+                environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
+
+                stopLauncher(launcher);
+                launcher = null;
+                launcher = startLauncher(classpath, environment, log);
+                awaitReady(launcher, port);
+                studioIn.write("studio-project-authorized\n");
+                studioIn.flush();
+
+                JsonNode studioCreated = readBrowserEvent(browser, studioOut, "studio-created", browserLog);
+                String studioUploadId = studioCreated.path("uploadId").asString();
+                assertThat(studioCreated.path("principal").asString()).startsWith("oidc:");
+                assertThat(studioCreated.path("principal").asString()).isEqualTo(fixturePrincipal);
+                assertThat(studioCreated.path("projectId").asString()).isEqualTo(studioProjectId);
+                assertThat(studioCreated.path("workspaceId").asString()).isEqualTo(studioWorkspaceId);
+                assertThat(studioCreated.path("revisionId").asString()).isEqualTo(studioRevisionId);
+                assertThat(studioUploadId).isNotBlank();
+                assertThat(studioCreated.path("acknowledgedBytes").asLong()).isGreaterThan(0);
+                assertThat(studioCreated.path("acknowledgedBytes").asLong())
+                        .isLessThan(studioCreated.path("expectedSizeBytes").asLong());
+
+                stopLauncher(launcher);
+                launcher = null;
+                launcher = startLauncher(classpath, environment, log);
+                awaitReady(launcher, port);
+                studioIn.write("studio-host-restarted\n");
+                studioIn.flush();
+                JsonNode studioDone = readBrowserEvent(browser, studioOut, "studio-done", browserLog);
+                assertThat(studioDone.path("projectId").asString()).isEqualTo(studioProjectId);
+                assertThat(studioDone.path("revisionId").asString()).isEqualTo(studioRevisionId);
+                assertThat(studioDone.path("uploadId").asString()).isEqualTo(studioUploadId);
+                assertThat(studioDone.path("artifactId").asString()).isNotBlank();
+                assertThat(studioDone.path("artifactSha256").asString()).matches("[a-f0-9]{64}");
+                String studioOwnerToken = token("media-test-direct", ownerUser, testPassword);
+                HttpResponse<String> studioProject = send(port, "ignored", studioOwnerToken, "GET",
+                        "/dev/v1/projects/" + studioProjectId, null);
+                assertThat(studioProject.statusCode()).as(studioProject.body()).isEqualTo(200);
+                assertThat(JSON.readTree(studioProject.body()).path("currentRevision").path("revisionId").asString())
+                        .isEqualTo(studioRevisionId);
+                readBrowserEvent(browser, studioOut, "done", browserLog);
+                assertThat(browser.waitFor(60, TimeUnit.SECONDS)).isTrue();
+                assertThat(browser.exitValue()).as("Media Studio browser journey; see " + browserLog).isZero();
+            }
+            passed = true;
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            if (temporaryStudioDependencyLink) {
+                try { Files.deleteIfExists(studioNodeModules); }
+                catch (Exception cleanupFailure) {
+                    System.err.println("Could not remove temporary Studio node_modules link: " + cleanupFailure);
+                }
+            }
+            if (sharedAuthGateway != null) sharedAuthGateway.close();
             dropSchema(schema);
             deleteBucket(bucket);
             if (passed) { Files.deleteIfExists(log); Files.deleteIfExists(browserLog); }
@@ -354,12 +492,17 @@ class MediaDevOidcFirstUseJourneyIT {
                 "password", ADMIN_PASSWORD)), null).body()).path("access_token").asString();
     }
 
-    private static void registerExplorerOrigin(int port) throws Exception {
+    private static void registerExplorerOrigin(int... ports) throws Exception {
         String token = adminToken();
         JsonNode clients = JSON.readTree(adminGet("/admin/realms/" + REALM + "/clients?clientId=" + EXPLORER_CLIENT).body());
         ObjectNode client = (ObjectNode) clients.get(0);
-        client.putArray("redirectUris").add("http://127.0.0.1:" + port + "/*");
-        client.putArray("webOrigins").add("http://127.0.0.1:" + port);
+        var redirectUris = client.withArray("redirectUris");
+        var webOrigins = client.withArray("webOrigins");
+        for (int port : ports) {
+            String origin = "http://127.0.0.1:" + port;
+            if (!redirectUris.toString().contains(origin + "/*")) redirectUris.add(origin + "/*");
+            if (!webOrigins.toString().contains(origin)) webOrigins.add(origin);
+        }
         HttpResponse<String> updated = HTTP.send(HttpRequest.newBuilder(URI.create(
                         keycloakBase + "/admin/realms/" + REALM + "/clients/" + client.path("id").asString()))
                 .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
@@ -556,6 +699,8 @@ class MediaDevOidcFirstUseJourneyIT {
         env.put("MEDIA_PROFILE", "dev");
         env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
+        env.put("MEDIA_DEV_RENDER_FFMPEG", System.getenv().getOrDefault("MEDIA_FFMPEG", "/usr/bin/ffmpeg"));
+        env.put("MEDIA_DEV_RENDER_FFPROBE", System.getenv().getOrDefault("MEDIA_FFPROBE", "/usr/bin/ffprobe"));
         env.put("MEDIA_HTTP_PORT", Integer.toString(port));
         env.put("MEDIA_LOCAL_PROVIDER_ENABLED", "true");
         env.put("MEDIA_POSTGRES_JDBC_URL", POSTGRES.getJdbcUrl());
@@ -665,6 +810,340 @@ class MediaDevOidcFirstUseJourneyIT {
                     s3.deleteObject(builder -> builder.bucket(bucket).key(object.key())));
             s3.deleteBucket(builder -> builder.bucket(bucket));
         } catch (Exception ignored) { }
+    }
+
+    private static String developmentWorkspaceId(String tenantId, String principalId) throws Exception {
+        byte[] identity = (tenantId + "\u0000" + principalId).getBytes(StandardCharsets.UTF_8);
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(identity);
+        return "dev-workspace." + HexFormat.of().formatHex(digest, 0, 16);
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    private static Map<String, Object> projectListAllowRule(
+            String tenantId, String principalId, String workspaceId, String membershipRevision,
+            String projectId, String headRevisionId) {
+        return Map.of(
+                "id", "test-visible-" + projectId,
+                "name", "test-visible-" + projectId,
+                "priority", 1,
+                "applicableActionClasses", List.of("READ"),
+                "applicableCriticalities", List.of("HIGH"),
+                "tenantScopes", List.of(tenantId),
+                "decision", "ALLOW",
+                "conditions", Map.of(
+                        "actorPrincipalId", principalId,
+                        "workspaceId", workspaceId,
+                        "membershipRevision", membershipRevision,
+                        "operation", "media.operation-slice.inspect-project",
+                        "policyTargetType", "MEDIA_PROJECT",
+                        "policyTargetId", projectId,
+                        "headRevisionId", headRevisionId),
+                "enabled", true);
+    }
+
+    private static Map<String, Object> projectListBootstrapDenyRule(
+            String tenantId, String principalId, String workspaceId, String membershipRevision, String projectId) {
+        return Map.of(
+                "id", "bootstrap-deny-" + projectId,
+                "name", "bootstrap-deny-" + projectId,
+                "priority", 1,
+                "applicableActionClasses", List.of("READ"),
+                "applicableCriticalities", List.of("HIGH"),
+                "tenantScopes", List.of(tenantId),
+                "decision", "DENY",
+                "conditions", Map.of(
+                        "actorPrincipalId", principalId,
+                        "workspaceId", workspaceId,
+                        "membershipRevision", membershipRevision,
+                        "operation", "media.operation-slice.inspect-project",
+                        "policyTargetType", "MEDIA_PROJECT",
+                        "policyTargetId", projectId,
+                        "headRevisionId", "bootstrap-no-head"),
+                "enabled", true);
+    }
+
+    private static void writeProjectListPolicy(
+            Path path, String version, List<Map<String, Object>> rules) throws Exception {
+        Files.write(path, JSON.writeValueAsBytes(Map.of(
+                "schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-fixture:verified-media-studio-browser",
+                "version", version,
+                "rules", List.copyOf(rules))));
+    }
+
+    /** HTTPS AuthGateway protocol fixture bound to one real Keycloak tenant and its exact DEV workspace. */
+    private static final class TestSharedAuthGateway implements AutoCloseable {
+        private static final String MEMBERSHIP_REVISION = "media-studio-browser-fixture-membership-v1";
+        private static final String LIST_SCOPE = "media.operation-slice.list-projects.v1";
+        private static final String RETURN_TARGET = "media.return.first-use.project-list.v1";
+        private final String issuer;
+        private final String tenantId;
+        private final String principalId;
+        private final String workspaceId;
+        private final Path trustStore;
+        private final String keyPassword = randomSecret();
+        private final Map<String, FixtureContinuation> continuations = new ConcurrentHashMap<>();
+        private HttpsServer server;
+
+        private TestSharedAuthGateway(
+                Path directory, String issuer, String tenantId, String principalId, String workspaceId)
+                throws Exception {
+            this.issuer = issuer;
+            this.tenantId = tenantId;
+            this.principalId = principalId;
+            this.workspaceId = workspaceId;
+            Path keyStore = directory.resolve("shared-auth-fixture.p12");
+            trustStore = directory.resolve("shared-auth-fixture-trust.p12");
+            Path certificate = directory.resolve("shared-auth-fixture.cer");
+            runKeytool("-genkeypair", "-noprompt", "-alias", "shared-fixture", "-keyalg", "RSA",
+                    "-keysize", "2048", "-validity", "2", "-dname", "CN=127.0.0.1",
+                    "-ext", "SAN=IP:127.0.0.1", "-storetype", "PKCS12", "-keystore", keyStore.toString(),
+                    "-storepass", keyPassword, "-keypass", keyPassword);
+            runKeytool("-exportcert", "-rfc", "-alias", "shared-fixture", "-keystore", keyStore.toString(),
+                    "-storepass", keyPassword, "-file", certificate.toString());
+            runKeytool("-importcert", "-noprompt", "-trustcacerts", "-alias", "shared-fixture",
+                    "-file", certificate.toString(), "-keystore", trustStore.toString(),
+                    "-storetype", "PKCS12", "-storepass", keyPassword);
+
+            KeyStore credentials = KeyStore.getInstance("PKCS12");
+            try (InputStream input = Files.newInputStream(keyStore)) { credentials.load(input, keyPassword.toCharArray()); }
+            KeyManagerFactory keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            keyManagers.init(credentials, keyPassword.toCharArray());
+            SSLContext tls = SSLContext.getInstance("TLS");
+            tls.init(keyManagers.getKeyManagers(), null, new SecureRandom());
+            server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.setHttpsConfigurator(new HttpsConfigurator(tls));
+            server.createContext("/api/v1/auth/continuations", this::handle);
+            server.createContext("/api/v1/auth/continuations/", this::handle);
+            server.createContext("/api/v1/auth/membership/resolve", this::handle);
+        }
+
+        private void start() { server.start(); }
+        private String baseUrl() { return "https://127.0.0.1:" + server.getAddress().getPort(); }
+        private String membershipRevision() { return MEMBERSHIP_REVISION; }
+        private String javaToolOptions() {
+            return "-Djavax.net.ssl.trustStore=" + trustStore
+                    + " -Djavax.net.ssl.trustStoreType=PKCS12"
+                    + " -Djavax.net.ssl.trustStorePassword=" + keyPassword;
+        }
+
+        private void handle(com.sun.net.httpserver.HttpExchange exchange) throws java.io.IOException {
+            try {
+                String path = exchange.getRequestURI().getPath();
+                if ("POST".equals(exchange.getRequestMethod()) && path.equals("/api/v1/auth/continuations")) {
+                    createContinuation(exchange);
+                } else if ("POST".equals(exchange.getRequestMethod())
+                        && path.equals("/api/v1/auth/membership/resolve")) {
+                    resolveMembership(exchange);
+                } else if ("POST".equals(exchange.getRequestMethod()) && path.endsWith("/complete")) {
+                    completeContinuation(exchange, path.substring(
+                            "/api/v1/auth/continuations/".length(), path.length() - "/complete".length()));
+                } else if ("GET".equals(exchange.getRequestMethod())
+                        && path.startsWith("/api/v1/auth/continuations/")) {
+                    readContinuation(exchange, path.substring("/api/v1/auth/continuations/".length()));
+                } else {
+                    respond(exchange, 404, Map.of("error", "NOT_FOUND"));
+                }
+            } catch (Exception invalid) {
+                respond(exchange, 400, Map.of("error", "INVALID_TEST_FIXTURE_REQUEST"));
+            }
+        }
+
+        private void createContinuation(com.sun.net.httpserver.HttpExchange exchange) throws Exception {
+            JsonNode request = JSON.readTree(exchange.getRequestBody());
+            String requestedWorkspace = request.path("workspaceId").asString();
+            if (!workspaceId.equals(requestedWorkspace) || !request.path("requestedScopes").isArray()
+                    || request.path("requestedScopes").size() != 1
+                    || !LIST_SCOPE.equals(request.path("requestedScopes").get(0).asString())
+                    || !RETURN_TARGET.equals(request.path("returnTargetRef").asString())) {
+                respond(exchange, 403, Map.of("error", "TEST_FIXTURE_SCOPE_DENIED"));
+                return;
+            }
+            String continuationId = "fixture-" + UUID.randomUUID();
+            Instant expiresAt = Instant.now().plusSeconds(180);
+            FixtureContinuation continuation = new FixtureContinuation(continuationId,
+                    request.path("requestId").asString(), request.path("nonce").asString(), expiresAt);
+            continuations.put(continuationId, continuation);
+            respond(exchange, 201, Map.of("continuationId", continuationId,
+                    "requestId", continuation.requestId(), "returnTargetRef", RETURN_TARGET,
+                    "state", "PENDING", "expiresAt", expiresAt.toString()));
+        }
+
+        private void completeContinuation(com.sun.net.httpserver.HttpExchange exchange, String id) throws Exception {
+            FixtureContinuation continuation = continuations.get(id);
+            JsonNode request = JSON.readTree(exchange.getRequestBody());
+            if (continuation == null || !authenticatedTestToken(exchange)
+                    || !continuation.requestId().equals(request.path("requestId").asString())
+                    || !continuation.nonce().equals(request.path("nonce").asString())) {
+                respond(exchange, 403, Map.of("error", "TEST_FIXTURE_SCOPE_DENIED"));
+                return;
+            }
+            Instant now = Instant.now();
+            continuation = continuation.allow(now);
+            continuations.put(id, continuation);
+            respond(exchange, 200, continuation.outcome());
+        }
+
+        private void readContinuation(com.sun.net.httpserver.HttpExchange exchange, String id) throws Exception {
+            FixtureContinuation continuation = continuations.get(id);
+            if (continuation == null || !authenticatedTestToken(exchange) || continuation.checkedAt() == null) {
+                respond(exchange, 404, Map.of("error", "NOT_FOUND"));
+                return;
+            }
+            respond(exchange, 200, continuation.outcome());
+        }
+
+        private void resolveMembership(com.sun.net.httpserver.HttpExchange exchange) throws Exception {
+            JsonNode request = JSON.readTree(exchange.getRequestBody());
+            if (!authenticatedTestToken(exchange) || !workspaceId.equals(request.path("workspaceId").asString())
+                    || !request.path("requestedScopes").isArray() || request.path("requestedScopes").size() != 1
+                    || !LIST_SCOPE.equals(request.path("requestedScopes").get(0).asString())) {
+                respond(exchange, 403, Map.of("error", "TEST_FIXTURE_SCOPE_DENIED"));
+                return;
+            }
+            Instant now = Instant.now();
+            respond(exchange, 200, Map.of("decision", "ALLOWED", "membershipRevision", MEMBERSHIP_REVISION,
+                    "grantedScopes", List.of(LIST_SCOPE), "checkedAt", now.toString(),
+                    "membershipExpiresAt", now.plusSeconds(120).toString()));
+        }
+
+        private boolean authenticatedTestToken(com.sun.net.httpserver.HttpExchange exchange) {
+            if (!tenantId.equals(exchange.getRequestHeaders().getFirst("X-Tenant-ID"))) return false;
+            String header = exchange.getRequestHeaders().getFirst("Authorization");
+            if (header == null || !header.startsWith("Bearer ")) return false;
+            try {
+                JsonNode claims = JSON.readTree(Base64.getUrlDecoder().decode(header.substring(7).split("\\.")[1]));
+                if (!issuer.equals(claims.path("iss").asString())) return false;
+                String subject = claims.path("sub").asString();
+                if (!principalId.equals(com.ghatana.media.runtime.MediaVerifiedIdentityContracts
+                        .oidcPrincipalId(issuer, subject))) return false;
+                JsonNode tenants = claims.path("media_tenant");
+                if (!tenants.isArray() || tenants.size() != 1) return false;
+                return tenantId.equals(tenants.get(0).asString());
+            } catch (Exception malformed) { return false; }
+        }
+
+        private static void respond(
+                com.sun.net.httpserver.HttpExchange exchange, int status, Map<String, ?> body)
+                throws java.io.IOException {
+            byte[] bytes = JSON.writeValueAsBytes(body);
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        }
+
+        private static void runKeytool(String... args) throws Exception {
+            String executable = Path.of(System.getProperty("java.home"), "bin", "keytool").toString();
+            Process process = new ProcessBuilder(concat(executable, args)).redirectErrorStream(true).start();
+            ByteArrayOutputStream captured = new ByteArrayOutputStream();
+            Thread outputReader = new Thread(() -> drainKeytoolOutput(process.getInputStream(), captured),
+                    "media-test-keytool-output");
+            outputReader.setDaemon(true);
+            outputReader.start();
+            try {
+                if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                    terminateKeytool(process);
+                    joinKeytoolOutput(outputReader, process, captured);
+                    throw new AssertionError("keytool command timed out after 30 seconds: "
+                            + keytoolDiagnostics(args, captured));
+                }
+                joinKeytoolOutput(outputReader, process, captured);
+                assertThat(process.exitValue()).as("keytool output: %s", keytoolDiagnostics(args, captured)).isZero();
+            } finally {
+                if (process.isAlive()) terminateKeytool(process);
+                if (outputReader.isAlive()) {
+                    try { process.getInputStream().close(); } catch (java.io.IOException ignored) { }
+                    outputReader.interrupt();
+                    outputReader.join(2_000);
+                }
+            }
+        }
+
+        private static void drainKeytoolOutput(InputStream input, ByteArrayOutputStream captured) {
+            byte[] buffer = new byte[4096];
+            int remaining = 64 * 1024;
+            try (input) {
+                int read;
+                while ((read = input.read(buffer)) >= 0) {
+                    if (remaining > 0) {
+                        int keep = Math.min(read, remaining);
+                        captured.write(buffer, 0, keep);
+                        remaining -= keep;
+                    }
+                }
+            } catch (java.io.IOException failure) {
+                byte[] notice = "\n[keytool output capture ended during cleanup]".getBytes(StandardCharsets.UTF_8);
+                if (remaining > notice.length) captured.write(notice, 0, notice.length);
+            }
+        }
+
+        private static void joinKeytoolOutput(Thread outputReader, Process process, ByteArrayOutputStream captured)
+                throws InterruptedException {
+            outputReader.join(2_000);
+            if (outputReader.isAlive()) {
+                try { process.getInputStream().close(); } catch (java.io.IOException ignored) { }
+                outputReader.interrupt();
+                outputReader.join(2_000);
+            }
+            if (outputReader.isAlive()) {
+                throw new AssertionError("keytool output reader did not terminate: "
+                        + new String(captured.toByteArray(), StandardCharsets.UTF_8));
+            }
+        }
+
+        private static void terminateKeytool(Process process) throws InterruptedException {
+            if (!process.isAlive()) return;
+            process.destroy();
+            if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("Timed-out keytool process could not be terminated");
+                }
+            }
+        }
+
+        private static String keytoolDiagnostics(String[] args, ByteArrayOutputStream captured) {
+            String text = new String(captured.toByteArray(), StandardCharsets.UTF_8).trim();
+            for (int index = 0; index + 1 < args.length; index++) {
+                if ("-storepass".equals(args[index]) || "-keypass".equals(args[index])) {
+                    text = text.replace(args[index + 1], "[redacted]");
+                }
+            }
+            return text;
+        }
+
+        private static List<String> concat(String head, String[] tail) {
+            List<String> command = new ArrayList<>(tail.length + 1);
+            command.add(head);
+            command.addAll(List.of(tail));
+            return command;
+        }
+
+        @Override public void close() { if (server != null) server.stop(0); }
+
+        private record FixtureContinuation(String id, String requestId, String nonce, Instant expiresAt,
+                Instant checkedAt, String receiptId) {
+            private FixtureContinuation(String id, String requestId, String nonce, Instant expiresAt) {
+                this(id, requestId, nonce, expiresAt, null, null);
+            }
+            private FixtureContinuation allow(Instant now) {
+                return new FixtureContinuation(id, requestId, nonce, expiresAt, now, "fixture-receipt-" + UUID.randomUUID());
+            }
+            private Map<String, Object> outcome() {
+                return Map.ofEntries(Map.entry("continuationId", id), Map.entry("requestId", requestId),
+                        Map.entry("returnTargetRef", RETURN_TARGET), Map.entry("completionState", "COMPLETED"),
+                        Map.entry("decision", "ALLOWED"), Map.entry("receiptId", receiptId),
+                        Map.entry("membershipRevision", MEMBERSHIP_REVISION),
+                        Map.entry("grantedScopes", List.of(LIST_SCOPE)), Map.entry("checkedAt", checkedAt.toString()),
+                        Map.entry("membershipExpiresAt", checkedAt.plusSeconds(120).toString()),
+                        Map.entry("continuationExpiresAt", expiresAt.toString()));
+            }
+        }
     }
 
 }

@@ -97,6 +97,9 @@ import java.util.regex.Pattern;
  * to the encoder sample for sample.
  */
 final class MediaDevCompositeRenderRuntime implements AutoCloseable {
+    private interface EncoderDispatch extends Runnable {
+        Process start(ProcessBuilder builder) throws IOException;
+    }
     private static final Logger log = LoggerFactory.getLogger(MediaDevCompositeRenderRuntime.class);
 
     static final String SCHEMA = "media.dev.composite-render.v1";
@@ -479,6 +482,58 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         }
     }
 
+    /** Rechecks every FILE narration approval and exact workspace immediately before encoder dispatch. */
+    private void requireRecorderFileNarrationBindings(AuthenticatedPrincipal actor,
+            MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest) {
+        if (ownerRequest == null) return;
+        var acceptedTimeline = ownerRequest.exactTimelineSnapshot();
+        List<Clip> narrationClips = acceptedTimeline.graph().clips().stream()
+                .filter(clip -> clip.fileNarrationSource() != null).toList();
+        if (narrationClips.isEmpty()) return;
+        if (actor == null) {
+            throw new MediaDevProjectRenderRuntime.RenderNotSupportedException(
+                    "FILE_NARRATION_APPROVAL_UNAVAILABLE", "authenticated FILE narration actor is unavailable");
+        }
+        var owners = recorderSourceOwners;
+        if (owners == null || owners.narrationAuthority() == null) {
+            throw new MediaDevProjectRenderRuntime.RenderNotSupportedException(
+                    "FILE_NARRATION_APPROVAL_UNAVAILABLE", "current FILE narration approval owner is unavailable");
+        }
+        try {
+            var project = projects.project(actor.tenantId(), actor.principalId(), ownerRequest.projectId());
+            var revision = projects.revision(actor.tenantId(), actor.principalId(), ownerRequest.projectId(),
+                    ownerRequest.revisionId());
+            List<TimelineSnapshot> timelines = revision.timelines().stream()
+                    .filter(value -> value.semanticVersionId().equals(ownerRequest.timelineSemanticVersionId())
+                            && value.timelineId().equals(ownerRequest.timelineId()))
+                    .toList();
+            if (!project.tenantId().equals(actor.tenantId()) || !project.projectId().equals(ownerRequest.projectId())
+                    || !project.ownerPrincipalId().equals(actor.principalId())
+                    || !revision.tenantId().equals(actor.tenantId())
+                    || !revision.projectId().equals(ownerRequest.projectId())
+                    || !revision.revisionId().equals(ownerRequest.revisionId()) || timelines.size() != 1
+                    || !timelines.getFirst().equals(acceptedTimeline)) {
+                throw new MediaDevProjectRenderRuntime.RenderNotSupportedException(
+                        "FILE_NARRATION_TIMELINE_STALE", "the exact approved project workspace or timeline changed");
+            }
+            for (Clip clip : timelines.getFirst().graph().clips()) {
+                if (clip.fileNarrationSource() == null) continue;
+                if (!owners.narrationAuthority().permits(actor, project.workspaceId(), ownerRequest.projectId(),
+                        ownerRequest.revisionId(), ownerRequest.timelineSemanticVersionId(),
+                        clip.fileNarrationSource().purposeRef(), clip)) {
+                    throw new MediaDevProjectRenderRuntime.RenderNotSupportedException(
+                            "FILE_NARRATION_APPROVAL_STALE",
+                            "current FILE narration approval and voice rights do not admit this exact clip");
+                }
+            }
+        } catch (MediaDevProjectRenderRuntime.RenderNotSupportedException denied) {
+            throw denied;
+        } catch (RuntimeException unavailable) {
+            throw new MediaDevProjectRenderRuntime.RenderNotSupportedException(
+                    "FILE_NARRATION_APPROVAL_UNAVAILABLE", "current FILE narration approval could not be rechecked");
+        }
+    }
+
     private void requireRecorderCaptionBindings(AuthenticatedPrincipal authenticated, String tenantId, String principalId,
                                                 List<Resolved> sources,
                                                 MediaCanonicalRecorderRenderPlanResolver.RendererRequest ownerRequest,
@@ -611,12 +666,13 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 new MediaDevDubSupport(runtime, MediaDevProjectRenderRuntime.canonicalRegistrar(runtime), resolver),
                 ledger, config, () -> root.toFile().getUsableSpace(),
                 environment.get(RECORDER_FFMPEG_PIN_ENV), environment.get(RECORDER_FFPROBE_PIN_ENV));
-        composite.installRecorderSourceOwners(captions);
+        composite.installRecorderSourceOwners(captions, resolver);
         composite.sweepOrphans();
         return composite;
     }
 
-    private void installRecorderSourceOwners(MediaCaptionRuntime captions) {
+    private void installRecorderSourceOwners(MediaCaptionRuntime captions,
+            com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver currentRights) {
         if (runtime.config().productionLike() || !runtime.recorderSourcePolicyReady()) return;
         try {
             var installed = java.util.ServiceLoader.load(MediaDevRecorderSourceOwnerProvider.class).stream().toList();
@@ -627,7 +683,7 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                     provider.close();
                     return;
                 }
-                bindSourceOwnerProvider(provider);
+                bindSourceOwnerProvider(provider, currentRights);
                 return;
             }
             if (installed.size() != 1) {
@@ -640,16 +696,17 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
                 closeSourceOwnerProvider(provider);
                 return;
             }
-            bindSourceOwnerProvider(provider);
+            bindSourceOwnerProvider(provider, currentRights);
         } catch (RuntimeException | java.util.ServiceConfigurationError unavailable) {
             log.warn("Installed DEV recorder source owner binding refused (type={})",
                     unavailable.getClass().getSimpleName());
         }
     }
 
-    private void bindSourceOwnerProvider(MediaDevRecorderSourceOwnerProvider provider) {
+    private void bindSourceOwnerProvider(MediaDevRecorderSourceOwnerProvider provider,
+            com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver currentRights) {
         try {
-            var ports = Objects.requireNonNull(provider.ports(), "recorder source owner ports");
+            var ports = Objects.requireNonNull(provider.ports(currentRights), "recorder source owner ports");
             bindRecorderSourceOwners(new RecorderSourceOwners(
                     ports.capture() == null ? null : ports.capture()::find,
                     ports.credit() == null ? null : authenticated -> runtime.recorderCreditOwner(ports.credit(), authenticated),
@@ -870,15 +927,35 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
             requireCurrentRenderFence(currentClaimFence);
             requireCurrentRenderRights(claim, snapshot, currentRightsReadback);
             AtomicBoolean dispatchMarkerCommitted = new AtomicBoolean();
-            Runnable beforeEncoderDispatch = () -> {
-                requireCurrentRenderFence(currentClaimFence);
-                requireCurrentRenderRights(claim, snapshot, currentRightsReadback);
-                if (ownerRequest != null) {
-                    requireRecorderCaptionBindings(authenticated, running.tenantId(), running.principalId(), prepared.sources(),
-                            ownerRequest, snapshot);
+            EncoderDispatch beforeEncoderDispatch = new EncoderDispatch() {
+                @Override public void run() {
+                    requireCurrentRenderFence(currentClaimFence);
+                    requireCurrentRenderRights(claim, snapshot, currentRightsReadback);
+                    if (ownerRequest != null) {
+                        requireRecorderCaptionBindings(authenticated, running.tenantId(), running.principalId(), prepared.sources(),
+                                ownerRequest, snapshot);
+                        requireRecorderFileNarrationBindings(authenticated, ownerRequest);
+                    }
                 }
-                if (dispatchMarkerCommitted.compareAndSet(false, true)) {
-                    beforeFirstMutatingEncoderDispatch.run();
+
+                @Override public Process start(ProcessBuilder builder) throws IOException {
+                    com.ghatana.media.runtime.internal.MediaRecorderFileNarrationApprovalReader.ProcessStarter launch = () -> {
+                        if (dispatchMarkerCommitted.compareAndSet(false, true)) beforeFirstMutatingEncoderDispatch.run();
+                        return builder.start();
+                    };
+                    if (ownerRequest == null) return launch.start();
+                    List<Clip> narrationClips = ownerRequest.exactTimelineSnapshot().graph().clips().stream()
+                            .filter(clip -> clip.fileNarrationSource() != null).toList();
+                    if (narrationClips.isEmpty()) return launch.start();
+                    if (authenticated == null || recorderSourceOwners == null
+                            || recorderSourceOwners.narrationAuthority() == null) {
+                        throw new SecurityException("FILE narration dispatch permit is unavailable");
+                    }
+                    var project = projects.project(authenticated.tenantId(), authenticated.principalId(),
+                            ownerRequest.projectId());
+                    return recorderSourceOwners.narrationAuthority().startWithPermit(authenticated, project.workspaceId(),
+                            ownerRequest.projectId(), ownerRequest.revisionId(), ownerRequest.timelineSemanticVersionId(),
+                            narrationClips, launch);
                 }
             };
             String outputIdentity = com.ghatana.media.runtime.MediaAttemptId.fromPersistedKey(
@@ -2492,7 +2569,8 @@ final class MediaDevCompositeRenderRuntime implements AutoCloseable {
         checkBeforeProcess(cancellation);
         beforeEncoderDispatch.run();
         BoundedProcessRunner.Result result = BoundedProcessRunner.run(command, work, Map.of(), config.timeout(), 8192, 65_536,
-                cancellation, output, maxOutputBytes);
+                cancellation, output, maxOutputBytes, beforeEncoderDispatch instanceof EncoderDispatch dispatch
+                        ? dispatch::start : ProcessBuilder::start);
         cancelled(cancellation);
         switch (result.end()) {
             case CANCELLED -> {

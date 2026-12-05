@@ -8,6 +8,7 @@ final class MediaDevOnlyRoutePermissions {
     static final String DELIVERY_EXPORT = "media:delivery:dev:export";
     static final String DELIVERY_READ = "media:delivery:dev:read";
     static final String JOB_CANCEL = "media:job:cancel";
+    static final String JOB_RECONCILE = "media:job:reconcile";
 
     private MediaDevOnlyRoutePermissions() { }
 
@@ -20,6 +21,7 @@ final class MediaDevOnlyRoutePermissions {
         if ("GET".equals(method) && path.matches("^/dev/v1/artifacts/[^/]+/content$")) return PROJECT_READ;
         if ("GET".equals(method) && path.matches("^/dev/v1/artifacts/[^/]+/metadata$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/jobs/[^/]+/cancel$")) return JOB_CANCEL;
+        if ("POST".equals(method) && path.matches("^/dev/v1/jobs/[^/]+/reconcile-outcome$")) return JOB_RECONCILE;
         if ("POST".equals(method) && "/dev/v1/projects".equals(path)) return PROJECT_CREATE;
         if ("GET".equals(method) && "/dev/v1/projects".equals(path)) return PROJECT_READ;
         if ("GET".equals(method) && path.matches("^/dev/v1/projects/[^/]+$")) return PROJECT_READ;
@@ -45,6 +47,10 @@ final class MediaDevOnlyRoutePermissions {
         if ("GET".equals(method) && path.matches("^/dev/v1/rights/attestations/[^/]+$")) return PROJECT_READ;
         if ("POST".equals(method) && path.matches("^/dev/v1/rights/attestations/[^/]+/(confirm|revoke)$")) return PROJECT_WRITE;
         if ("GET".equals(method) && path.matches("^/dev/v1/rights/artifacts/[^/]+/versions/[^/]+/attestations$")) return PROJECT_READ;
+        if ("POST".equals(method) && "/dev/v1/recorder/file-narration-approvals".equals(path)) return PROJECT_WRITE;
+        if ("GET".equals(method) && path.matches("^/dev/v1/recorder/file-narration-approvals/[^/]+$")) return PROJECT_READ;
+        if ("POST".equals(method)
+                && path.matches("^/dev/v1/recorder/file-narration-approvals/[^/]+/revoke$")) return PROJECT_WRITE;
         if ("POST".equals(method) && "/dev/v1/intakes".equals(path)) return PROJECT_WRITE;
         if ("GET".equals(method) && path.matches("^/dev/v1/intakes/[^/]+$")) return PROJECT_READ;
         if ("POST".equals(method) && "/dev/v1/exports".equals(path)) return DELIVERY_EXPORT;

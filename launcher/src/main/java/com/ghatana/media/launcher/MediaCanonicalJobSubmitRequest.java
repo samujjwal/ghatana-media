@@ -40,8 +40,7 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
             "parameters", "requestId", "typedInputs", "profile", "fallbackPolicy", "deadline", "resourceBudget",
             "purpose", "purposeRef");
     private static final Set<String> TRANSCODE_OPTIONAL = Set.of(
-            "directRequestFields", "projectContext", "consentRef", "rightsDecisionRef",
-            "retentionPolicyRef", "processingLocation");
+            "directRequestFields");
     private static final ObjectMapper TRANSCODE_JSON = JsonMapper.builder(
                 JsonFactory.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
@@ -110,6 +109,17 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
         public TranscodeRequest {
             canonicalRequest = freezeObject(canonicalRequest);
         }
+
+        String requestId() { return (String) canonicalRequest.get("requestId"); }
+        String purpose() { return (String) canonicalRequest.get("purpose"); }
+        String purposeRef() { return (String) canonicalRequest.get("purposeRef"); }
+        Map<String, Object> profile() { return object(canonicalRequest.get("profile"), "profile"); }
+        Map<String, Object> fallbackPolicy() { return object(canonicalRequest.get("fallbackPolicy"), "fallbackPolicy"); }
+        Map<String, Object> resourceBudget() { return object(canonicalRequest.get("resourceBudget"), "resourceBudget"); }
+        long maximumDurationMs() {
+            return integer(object(canonicalRequest.get("deadline"), "deadline").get("maximumDurationMs"),
+                    "deadline.maximumDurationMs", 1, 600_000);
+        }
     }
 
     static TranscodeRequest parseTranscode(byte[] body) throws IOException {
@@ -176,12 +186,8 @@ public record MediaCanonicalJobSubmitRequest(Map<String, Object> canonicalReques
         Map<String, Object> fallback = object(request.get("fallbackPolicy"), "fallbackPolicy");
         exactKeys(fallback, Set.of("mode", "alternatives"), "fallbackPolicy");
         List<Object> alternatives = array(fallback.get("alternatives"), "fallbackPolicy.alternatives");
-        if ("DENY".equals(fallback.get("mode"))) {
-            if (!alternatives.isEmpty()) throw invalid("Denied fallback cannot contain alternatives");
-        } else {
-            constant(fallback.get("mode"), "EXPLICIT_VERSIONED_CHAIN", "fallbackPolicy.mode");
-            if (alternatives.isEmpty() || alternatives.size() > 3) throw invalid("Fallback requires 1..3 explicit alternatives");
-            alternatives.forEach(value -> validateTranscodeProfile(object(value, "alternative profile"), "alternative profile", false));
+        if (!"DENY".equals(fallback.get("mode")) || !alternatives.isEmpty()) {
+            throw invalid("Transcode fallback must be denied until a versioned chain is executable");
         }
 
         Map<String, Object> deadline = object(request.get("deadline"), "deadline");

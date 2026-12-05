@@ -35,6 +35,11 @@ public final class BoundedProcessRunner {
         CancellationToken NEVER = () -> false;
     }
 
+    @FunctionalInterface
+    public interface ProcessStarter {
+        Process start(ProcessBuilder builder) throws IOException;
+    }
+
     /** Simple settable token. */
     public static final class CancellationSource implements CancellationToken {
         private final AtomicBoolean cancelled = new AtomicBoolean();
@@ -61,8 +66,16 @@ public final class BoundedProcessRunner {
     public static Result run(List<String> command, Path workingDirectory, Map<String, String> environment,
             Duration timeout, int maxStdoutBytes, int maxStderrBytes, CancellationToken cancellation,
             Path watchedFile, long watchedMaxBytes) throws IOException {
+        return run(command, workingDirectory, environment, timeout, maxStdoutBytes, maxStderrBytes,
+                cancellation, watchedFile, watchedMaxBytes, ProcessBuilder::start);
+    }
+
+    public static Result run(List<String> command, Path workingDirectory, Map<String, String> environment,
+            Duration timeout, int maxStdoutBytes, int maxStderrBytes, CancellationToken cancellation,
+            Path watchedFile, long watchedMaxBytes, ProcessStarter starter) throws IOException {
         Objects.requireNonNull(command, "command");
         Objects.requireNonNull(timeout, "timeout");
+        Objects.requireNonNull(starter, "starter");
         if (command.isEmpty() || timeout.isNegative() || timeout.isZero() || maxStdoutBytes < 0 || maxStderrBytes < 0) {
             throw new IllegalArgumentException("invalid process invocation");
         }
@@ -71,7 +84,7 @@ public final class BoundedProcessRunner {
         builder.environment().clear();
         builder.environment().putAll(environment == null ? Map.of() : environment);
         builder.redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null")));
-        Process process = builder.start();
+        Process process = starter.start(builder);
         Capture out = new Capture(process.getInputStream(), maxStdoutBytes, "bounded-process-stdout");
         Capture err = new Capture(process.getErrorStream(), maxStderrBytes, "bounded-process-stderr");
         CancellationToken token = cancellation == null ? CancellationToken.NEVER : cancellation;

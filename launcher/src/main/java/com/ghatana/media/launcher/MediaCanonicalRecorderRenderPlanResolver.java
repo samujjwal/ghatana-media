@@ -555,6 +555,20 @@ final class MediaCanonicalRecorderRenderPlanResolver {
 
         Revision revision = ownerSource.revision();
         TimelineSnapshot timeline = ownerSource.timelineSnapshot();
+        final String workspaceId;
+        try {
+            var project = projectTimelineOwner.project(authenticated.tenantId(), authenticated.principalId(),
+                    revision.projectId());
+            if (!project.tenantId().equals(authenticated.tenantId())
+                    || !project.projectId().equals(revision.projectId())
+                    || !project.ownerPrincipalId().equals(authenticated.principalId())) {
+                throw failure("SOURCE_UNAVAILABLE", "the exact current project workspace is unavailable");
+            }
+            workspaceId = project.workspaceId();
+        } catch (RuntimeException unavailable) {
+            throw new ResolutionFailure("SOURCE_UNAVAILABLE",
+                    "the exact current project workspace could not be resolved", unavailable);
+        }
         DevRenderProfile profile = resolveProfile(revision, authenticated);
         Projection projection = projectTimeline(revision, timeline, authenticated.tenantId());
         boolean hasRecorderCapture = timeline.graph().clips().stream().anyMatch(clip ->
@@ -565,7 +579,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
         var creditBinding = registeredCreditBinding(projectTimelineOwner, authenticated, revision, timeline,
                 projection.creditSlate().clipId(), creditAuthority);
         boolean hasFileNarration = timeline.graph().clips().stream().anyMatch(clip -> clip.fileNarrationSource() != null);
-        var narrationBindings = registeredNarrationBindings(authenticated, revision, timeline, renderPurposeRef,
+        var narrationBindings = registeredNarrationBindings(authenticated, workspaceId, revision, timeline, renderPurposeRef,
                 preserveLegacySources && !hasFileNarration ? null : narrationAuthority);
         if (!ownerSource.orderedArtifactVersionRefs().equals(projection.orderedSourceVersionRefs())) {
             throw failure("SOURCE_UNAVAILABLE",
@@ -918,7 +932,8 @@ final class MediaCanonicalRecorderRenderPlanResolver {
     }
 
     private static List<Map<String, Object>> registeredNarrationBindings(AuthenticatedPrincipal authenticated,
-            Revision revision, TimelineSnapshot timeline, String purpose, MediaRecorderFileNarrationAuthority authority) {
+            String workspaceId, Revision revision, TimelineSnapshot timeline, String purpose,
+            MediaRecorderFileNarrationAuthority authority) {
         var audioTracks = timeline.graph().tracks().stream().filter(track -> track.kind() == TrackKind.AUDIO)
                 .map(Track::trackId).collect(java.util.stream.Collectors.toSet());
         List<Map<String, Object>> bindings = new ArrayList<>();
@@ -926,7 +941,8 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             if (!audioTracks.contains(clip.trackId())) continue;
             var narration = clip.fileNarrationSource();
             if (narration == null && authority == null) continue;
-            if (narration == null || authority == null || !authority.permits(authenticated, revision.projectId(),
+            if (narration == null || authority == null || !authority.permits(authenticated, workspaceId,
+                    revision.projectId(),
                     revision.revisionId(), timeline.semanticVersionId(), purpose, clip)) {
                 throw failure("SOURCE_UNAVAILABLE", "exact current FILE narration performance authority is unavailable");
             }

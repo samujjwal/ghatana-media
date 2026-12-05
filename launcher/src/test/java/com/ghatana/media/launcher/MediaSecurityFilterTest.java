@@ -76,12 +76,16 @@ class MediaSecurityFilterTest {
     }
 
     private static String signedDevJwt(String tenantId, String subject, boolean devOnly) throws Exception {
+        return signedDevJwt(tenantId, subject, devOnly, "media:job:read");
+    }
+
+    private static String signedDevJwt(String tenantId, String subject, boolean devOnly, String permission) throws Exception {
         String headerJson = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
         String payloadJson = "{\"sub\":\"" + subject + "\",\"tenant_id\":\"" + tenantId
                 + "\",\"iss\":\"" + DEV_ISSUER + "\",\"aud\":\"" + DEV_AUDIENCE
                 + "\",\"dev_only\":" + devOnly + ",\"exp\":"
                 + CLOCK.instant().plusSeconds(120).getEpochSecond()
-                + ",\"permissions\":[\"media:job:read\"]}";
+                + ",\"permissions\":[\"" + permission + "\"]}";
         String header = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(headerJson.getBytes(StandardCharsets.UTF_8));
         String payload = Base64.getUrlEncoder().withoutPadding()
@@ -471,6 +475,28 @@ class MediaSecurityFilterTest {
 
             verify(delegate, never()).handle(any());
             verify(exchange).sendResponseHeaders(eq(401), anyLong());
+        }
+
+        @Test
+        void recoveredOutcomeRouteRequiresSignedReconcilePermission() throws Exception {
+            HttpHandler delegate = mock(HttpHandler.class);
+            MediaSecurityFilter filter = new MediaSecurityFilter(delegate, "dev", devIdentityEnvironment(), CLOCK);
+            HttpExchange denied = mockExchange("/dev/v1/jobs/job-a/reconcile-outcome", Map.of(
+                    "Authorization", "Bearer " + signedDevJwt("tenant-a", "user-a")));
+            when(denied.getRequestMethod()).thenReturn("POST");
+            filter.handle(denied);
+            verify(delegate, never()).handle(any());
+            verify(denied).sendResponseHeaders(eq(403), anyLong());
+
+            HttpExchange admitted = mockExchange("/dev/v1/jobs/job-a/reconcile-outcome", Map.of(
+                    "Authorization", "Bearer " + signedDevJwt("tenant-a", "user-a", true,
+                            MediaDevOnlyRoutePermissions.JOB_RECONCILE)));
+            when(admitted.getRequestMethod()).thenReturn("POST");
+            filter.handle(admitted);
+            var seen = ArgumentCaptor.forClass(HttpExchange.class);
+            verify(delegate).handle(seen.capture());
+            assertThat(MediaSecurityFilter.hasDevOnlyPermission(
+                    seen.getValue(), MediaDevOnlyRoutePermissions.JOB_RECONCILE)).isTrue();
         }
 
         @Test

@@ -114,7 +114,7 @@ class MediaHttpDeclaredRouteParityTest {
                 });
         AtomicInteger providerEffects = new AtomicInteger();
         var runtime = new MediaRuntime(
-                new MediaRuntimeConfig(true, "local", 8093, 1_024, 64, 1_024,
+                new MediaRuntimeConfig(true, "local", 8093, 4_096, 2_048, 4_096,
                         Duration.ofSeconds(2), 2, "", "", true, false, root),
                 new LocalMediaRuntimeSupport.FileArtifactStore(root), observedJobs,
                 new LocalMediaRuntimeSupport.StreamStore(), null,
@@ -127,8 +127,8 @@ class MediaHttpDeclaredRouteParityTest {
             ExchangeResult response = request(new MediaHttpHandler(runtime), "POST", "/api/v2/jobs", true,
                     null, candidate, Map.of("Content-Type", "application/json"));
 
-            assertThat(response.status()).as(response.body()).isEqualTo(400);
-            assertThat(response.body()).contains("INVALID_REQUEST").doesNotContain("INTERNAL_ERROR");
+            assertThat(response.status()).as(response.body()).isEqualTo(422);
+            assertThat(response.body()).contains("DURABLE_STORE_UNAVAILABLE").doesNotContain("INTERNAL_ERROR");
             assertThat(jobs.list(TENANT, 100)).isEmpty();
             assertThat(jobWriteEffects).hasValue(0);
             assertThat(providerEffects).hasValue(0);
@@ -1093,6 +1093,7 @@ class MediaHttpDeclaredRouteParityTest {
             String authorizedToken = signedJwt(MediaRouteManifest.all().stream()
                     .filter(route -> !route.publicAccess())
                     .map(route -> MediaRouteManifest.requiredPermission(route.method(), concretePath(route.path())))
+                    .filter(permission -> permission != null)
                     .collect(java.util.stream.Collectors.toUnmodifiableSet()));
             ExchangeResult wrongPermission = request(securityFilter, "POST", "/api/v1/jobs", false,
                     signedJwt(Set.of("media:job:read")));

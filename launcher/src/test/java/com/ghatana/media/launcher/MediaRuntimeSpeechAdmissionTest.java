@@ -46,6 +46,40 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class MediaRuntimeSpeechAdmissionTest {
 
     @Test
+    void sourceAuthorizationRevalidationKeepsTheOriginalDecisionAndExactArtifactTuple() throws Exception {
+        var root = Files.createTempDirectory("media-source-authorization-revalidation-");
+        AtomicInteger revalidations = new AtomicInteger();
+        var runtime = runtimeWithAuthority(root, new LocalMediaRuntimeSupport.JobStore(),
+                List.of(candidate(new AtomicInteger(), null, ProcessingBoundary.LOCAL)),
+                authority(true, false, revalidations), transcriptStore());
+        try {
+            var source = artifact(runtime);
+            var authenticated = new MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                    "tenant-a", "principal-a", Instant.now());
+            var resolved = runtime.resolveSourceAuthorization("tenant-a", "principal-a", source.artifactId(),
+                    source.version(), JobType.SPEECH_TO_TEXT, "transcription", authenticated);
+            assertThat(resolved.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            var evidence = resolved.evidence();
+            var request = new MediaSourceAuthorizationContracts.Request(evidence.tenantId(), evidence.principalId(),
+                    evidence.artifactId(), evidence.sourceVersion(), evidence.sourceSha256(), evidence.operation(),
+                    evidence.purpose(), evidence.providerId(), evidence.providerVersion(), evidence.processingBoundary(),
+                    evidence.processingRegion(), evidence.providerRetention(), evidence.sourceVersionId());
+
+            var current = runtime.revalidateSourceAuthorization(request, evidence, authenticated);
+
+            assertThat(current.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+            assertThat(current.evidence().decisionId()).isEqualTo(evidence.decisionId());
+            assertThat(current.evidence().policyDecisionId()).isEqualTo(evidence.policyDecisionId());
+            assertThat(current.evidence().policyVersion()).isEqualTo(evidence.policyVersion());
+            assertThat(current.evidence().sourceVersionId()).isEqualTo(source.versionId());
+            assertThat(current.evidence().sourceSha256()).isEqualTo(source.sha256());
+            assertThat(revalidations).hasValue(1);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void requestFieldsCannotAuthenticateAnExternalSubmission() throws Exception {
         var root = Files.createTempDirectory("media-runtime-untrusted-submission-");
         var jobStore = new LocalMediaRuntimeSupport.JobStore();
@@ -583,7 +617,8 @@ class MediaRuntimeSpeechAdmissionTest {
                 "rights-" + request.artifactId(), "policy-" + request.artifactId(), "policy-v1",
                 MediaSourceAuthorizationContracts.SourceKind.ORIGINAL_NONHUMAN,
                 MediaSourceAuthorizationContracts.HumanConsentDisposition.NOT_APPLICABLE_HUMAN_CONSENT,
-                "", "fixture-source-clock-evidence", 0, now.minusSeconds(1), now.plusSeconds(60));
+                "", "fixture-source-clock-evidence", 0, now.minusSeconds(1), now.plusSeconds(60),
+                request.sourceVersionId());
     }
 
     private static MediaTranscriptStore transcriptStore() {

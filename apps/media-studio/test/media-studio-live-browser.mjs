@@ -1,0 +1,329 @@
+import assert from "node:assert/strict";
+import { execFile as execFileCallback, spawn } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import { promisify } from "node:util";
+import { createInterface } from "node:readline";
+import { readFile, realpath } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const studioRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = resolve(studioRoot, "../..");
+const execFile = promisify(execFileCallback);
+const proxyPort = positivePort(requiredEnv("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT"));
+const studioPort = positivePort(requiredEnv("MEDIA_J01_STUDIO_PORT"));
+const issuer = requiredEnv("VITE_MEDIA_OIDC_ISSUER");
+const clientId = requiredEnv("VITE_MEDIA_OIDC_CLIENT_ID");
+const username = requiredEnv("MEDIA_J01_OWNER_USER");
+const password = requiredEnv("MEDIA_J01_TEST_PASSWORD");
+const expectedTenant = requiredEnv("MEDIA_J01_OWNER_TENANT");
+const viteBinary = requiredEnv("MEDIA_DEV_VITE_BINARY");
+const playwrightModule = requiredEnv("MEDIA_DEV_PLAYWRIGHT_MODULE");
+const expectedViteVersion = requiredEnv("MEDIA_DEV_VITE_VERSION");
+const expectedPlaywrightVersion = "1.63.0";
+const chromiumRevision = "1243";
+const chromiumVersion = "153.0.8010.12";
+
+const vitePackageRoot = dirname(dirname(await realpath(viteBinary)));
+const vitePackage = JSON.parse(await readFile(resolve(vitePackageRoot, "package.json"), "utf8"));
+assert.equal(vitePackage.version, expectedViteVersion);
+const playwrightEntry = await realpath(playwrightModule);
+const playwrightEntryRoot = dirname(playwrightEntry);
+const playwrightPackage = JSON.parse(await readFile(resolve(playwrightEntryRoot, "package.json"), "utf8"));
+assert.equal(playwrightPackage.version, expectedPlaywrightVersion);
+const playwrightRoot = playwrightPackage.name === "@playwright/test"
+  ? resolve(playwrightEntryRoot, "node_modules/playwright") : playwrightEntryRoot;
+const runtimePackage = JSON.parse(await readFile(resolve(playwrightRoot, "package.json"), "utf8"));
+const coreRoot = resolve(playwrightRoot, "../playwright-core");
+const corePackage = JSON.parse(await readFile(resolve(coreRoot, "package.json"), "utf8"));
+const manifest = JSON.parse(await readFile(resolve(coreRoot, "browsers.json"), "utf8"));
+const chromiumPin = manifest.browsers.find((browser) => browser.name === "chromium");
+assert.equal(runtimePackage.version, expectedPlaywrightVersion);
+assert.equal(corePackage.version, expectedPlaywrightVersion);
+assert.equal(chromiumPin?.revision, chromiumRevision);
+assert.equal(chromiumPin?.browserVersion, chromiumVersion);
+const { chromium } = await import(playwrightModule);
+const chromiumBinary = chromium.executablePath();
+assert.ok(chromiumBinary.includes(`chromium-${chromiumRevision}/`));
+assert.ok((await execFile(chromiumBinary, ["--version"])).stdout.includes(chromiumVersion));
+
+function requiredEnv(name) {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`${name} is required for the Media Studio browser journey.`);
+  return value;
+}
+
+function positivePort(value) {
+  const port = Number(value);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("A valid loopback port is required.");
+  return port;
+}
+
+const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
+const inputLines = createInterface({ input: process.stdin, crlfDelay: Infinity })[Symbol.asyncIterator]();
+async function awaitLine(expected) {
+  const { value, done } = await inputLines.next();
+  assert.equal(done, false, `stdin closed while waiting for ${expected}`);
+  assert.equal(value, expected);
+}
+
+function deterministicWave(size) {
+  assert.ok(size > 10 * 1024 * 1024);
+  const bytes = Buffer.alloc(size);
+  bytes.write("RIFF", 0, "ascii");
+  bytes.writeUInt32LE(size - 8, 4);
+  bytes.write("WAVEfmt ", 8, "ascii");
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(8_000, 24);
+  bytes.writeUInt32LE(16_000, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36, "ascii");
+  bytes.writeUInt32LE(size - 44, 40);
+  for (let index = 44; index < bytes.length; index += 1) bytes[index] = (index * 31 + 17) & 0xff;
+  return bytes;
+}
+
+async function signIn(page, baseUrl, contextResponse) {
+  await page.goto(baseUrl);
+  await page.getByRole("heading", { name: "Media Studio" }).waitFor();
+  await page.getByRole("button", { name: "Sign in with your organization" }).click();
+  await page.waitForURL((url) => url.origin === new URL(issuer).origin || url.origin === new URL(baseUrl).origin, { timeout: 30_000 });
+  if (page.url().startsWith(issuer)) {
+    const loginForm = page.locator("input#username");
+    if (await loginForm.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await loginForm.fill(username);
+      await page.locator("input#password").fill(password);
+      await page.locator("#kc-login").click();
+    }
+  }
+  await page.waitForURL((url) => url.origin === new URL(baseUrl).origin && !url.searchParams.has("code"), { timeout: 30_000 });
+  const response = await contextResponse;
+  assert.equal(response.status(), 200);
+  const context = await response.json();
+  assert.equal(context.scope, "DEV_ONLY");
+  assert.equal(context.tenantId, expectedTenant);
+  assert.equal(context.capabilities?.artifactUpload, true, "the verified owner context must admit upload for this test principal");
+  assert.ok(context.principalId.startsWith("oidc:"));
+  await page.getByLabel("Workspace ID").waitFor();
+  assert.equal(await page.getByLabel("Workspace ID").inputValue(), context.selectedAuthorizedWorkspaceId);
+  return context;
+}
+
+function observeApi(page) {
+  const requests = [];
+  const responses = [];
+  const pageErrors = [];
+  const failures = [];
+  page.on("request", (request) => {
+    let url;
+    try { url = new URL(request.url()); } catch { return; }
+    if (!url.pathname.startsWith("/dev/v1/") && !url.pathname.startsWith("/api/v1/")) return;
+    const headers = request.headers();
+    requests.push({ method: request.method(), url: `${url.origin}${url.pathname}${url.search}`, path: url.pathname,
+      body: request.postData(), authorization: headers.authorization, principal: headers["x-principal-id"] });
+  });
+  page.on("response", (response) => {
+    let url;
+    try { url = new URL(response.url()); } catch { return; }
+    if (url.pathname.startsWith("/dev/v1/") || url.pathname.startsWith("/api/v1/")) {
+      responses.push({ method: response.request().method(), path: url.pathname, status: response.status() });
+    }
+  });
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("requestfailed", (request) => failures.push({ url: request.url(), error: request.failure()?.errorText ?? "" }));
+  return { requests, responses, pageErrors, failures };
+}
+
+const viteEnvironment = {
+  ...process.env,
+  MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT: String(proxyPort),
+  VITE_MEDIA_OIDC_ISSUER: issuer,
+  VITE_MEDIA_OIDC_CLIENT_ID: clientId,
+};
+delete viteEnvironment.MEDIA_J01_TEST_PASSWORD;
+const viteProcess = spawn(process.execPath, [viteBinary, "--host", "127.0.0.1", "--port", String(studioPort), "--strictPort"], {
+  cwd: studioRoot,
+  env: viteEnvironment,
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let viteOutput = "";
+const appendViteOutput = (chunk) => { viteOutput = (viteOutput + chunk).slice(-100_000); };
+viteProcess.stdout.setEncoding("utf8").on("data", appendViteOutput);
+viteProcess.stderr.setEncoding("utf8").on("data", appendViteOutput);
+let browser;
+try {
+  const baseUrl = `http://127.0.0.1:${studioPort}`;
+  let ready = false;
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    if (viteProcess.exitCode !== null) throw new Error(`Media Studio Vite exited before ready:\n${viteOutput.slice(-8_000)}`);
+    try {
+      const response = await fetch(baseUrl);
+      if (response.ok) { ready = true; break; }
+    } catch { /* Vite is starting. */ }
+    await delay(250);
+  }
+  assert.equal(ready, true, `Media Studio Vite did not become ready:\n${viteOutput.slice(-8_000)}`);
+
+  browser = await chromium.launch({ headless: true });
+  const contextPage = await browser.newPage();
+  const observed = observeApi(contextPage);
+  const contextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === "/dev/v1/context");
+  const verifiedContext = await signIn(contextPage, baseUrl, contextResponse);
+  const workspaceId = verifiedContext.selectedAuthorizedWorkspaceId;
+  const workspaceSelectionResponse = contextPage.waitForResponse((response) => response.request().method() === "PUT"
+    && new URL(response.url()).pathname === "/api/v1/workspace-context");
+  const projectListResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === "/api/v1/projects");
+  await contextPage.getByRole("button", { name: "Confirm workspace" }).click();
+  assert.equal((await workspaceSelectionResponse).status(), 204);
+  const canonicalList = await projectListResponse;
+  assert.equal(canonicalList.status(), 200);
+  assert.equal(new URL(canonicalList.url()).searchParams.get("workspaceId"), workspaceId);
+  await contextPage.getByRole("heading", { name: "Create an empty project" }).waitFor();
+
+  const title = `Media Studio browser project ${crypto.randomUUID()}`;
+  await contextPage.getByLabel("Project name").fill(title);
+  const createResponse = contextPage.waitForResponse((response) => response.request().method() === "POST"
+    && new URL(response.url()).pathname === "/dev/v1/projects");
+  const listAfterCreateResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === "/api/v1/projects");
+  await contextPage.getByRole("button", { name: "Create project", exact: true }).click();
+  const created = await createResponse;
+  assert.equal(created.status(), 201);
+  const createdBody = await created.json();
+  const projectId = createdBody.project?.projectId;
+  const revisionId = createdBody.initialRevision?.revisionId;
+  assert.ok(projectId && revisionId);
+  assert.equal(createdBody.scope, "DEV_ONLY");
+  assert.equal(createdBody.project.workspaceId, workspaceId);
+  const listAfterCreate = await listAfterCreateResponse;
+  assert.equal(listAfterCreate.status(), 200);
+  assert.equal((await listAfterCreate.json()).outcome, "UNKNOWN_OBSERVATION",
+    "the newly created project stays hidden until its exact test policy is provisioned");
+  emit({ event: "studio-project-created", principal: verifiedContext.principalId, workspaceId, projectId, revisionId, title });
+  await awaitLine("studio-project-authorized");
+  await contextPage.reload();
+  const authorizedContextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === "/dev/v1/context");
+  const authorizedContext = await signIn(contextPage, baseUrl, authorizedContextResponse);
+  assert.equal(authorizedContext.principalId, verifiedContext.principalId);
+  const authorizedSelection = contextPage.waitForResponse((response) => response.request().method() === "PUT"
+    && new URL(response.url()).pathname === "/api/v1/workspace-context");
+  const authorizedList = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === "/api/v1/projects");
+  await contextPage.getByRole("button", { name: "Confirm workspace" }).click();
+  assert.equal((await authorizedSelection).status(), 204);
+  const authorizedListResponse = await authorizedList;
+  assert.equal(authorizedListResponse.status(), 200);
+  assert.equal((await authorizedListResponse.json()).outcome, "OBSERVED");
+  await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).waitFor({ timeout: 30_000 });
+  const projectRead = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/projects/${projectId}`);
+  const exactRead = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname.startsWith(`/dev/v1/projects/${projectId}/revisions/`));
+  await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+  assert.equal((await projectRead).status(), 200);
+  assert.equal((await exactRead).status(), 200);
+  await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
+
+  const bytes = deterministicWave(10 * 1024 * 1024 + 256);
+  const digestBuffer = await crypto.subtle.digest("SHA-256", bytes);
+  const digest = Array.from(new Uint8Array(digestBuffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  await contextPage.getByLabel("Classification").selectOption("INTERNAL");
+  await contextPage.getByLabel("Retention duration (ISO-8601)").fill("PT24H");
+  await contextPage.getByLabel("Choose source media").setInputFiles({ name: "studio-resumable-source.wav", mimeType: "audio/wav", buffer: bytes });
+  let interceptedChunk = false;
+  await contextPage.route("**/api/v1/artifacts/uploads/*/chunks/1", async (route) => {
+    interceptedChunk = true;
+    await route.abort("failed");
+  }, { times: 1 });
+  await contextPage.getByRole("button", { name: "Upload selected source" }).click();
+  await contextPage.getByText(/Upload outcome is unknown\. Inspect the same upload identity/u).waitFor({ timeout: 60_000 });
+  assert.equal(interceptedChunk, true, "the second chunk is interrupted after the first chunk is acknowledged");
+  const uploadId = await contextPage.locator("p").filter({ hasText: "Upload ID:" }).locator("code").textContent();
+  assert.ok(uploadId);
+  assert.ok(observed.requests.some(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/0`)));
+  assert.ok(observed.requests.some(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/1`)));
+  assert.equal(observed.responses.find(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/0`))?.status,
+    200, "the first chunk must be committed before interruption");
+  assert.equal(observed.responses.some(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/1`)), false,
+    "the interrupted second chunk must not receive a server response");
+  assert.ok(observed.failures.some(({ url }) => new URL(url).pathname.endsWith(`/chunks/1`)));
+  const progressText = await contextPage.locator("p").filter({ hasText: "Server-acknowledged transfer:" }).textContent();
+  const acknowledgedBytes = Number(/Server-acknowledged transfer: (\d+) of/u.exec(progressText ?? "")?.[1]);
+  assert.ok(acknowledgedBytes > 0 && acknowledgedBytes < bytes.length, `expected a partial acknowledged prefix, got ${progressText}`);
+  const apiBearer = observed.requests.find(({ path }) => path === "/api/v1/workspace-context")?.authorization;
+  assert.ok(apiBearer?.startsWith("Bearer "));
+  const principalId = verifiedContext.principalId;
+  const uploadMutation = observed.requests.find(({ method, path }) => method === "POST" && path === "/api/v1/artifacts/uploads");
+  assert.equal(uploadMutation?.principal, principalId, "upload scope header comes only from the verified host context");
+  assert.ok(observed.requests.every(({ authorization }) => authorization?.startsWith("Bearer ")),
+    "every Media API call must carry the verified OIDC bearer");
+  const storedState = await contextPage.evaluate(() => JSON.stringify({ ...sessionStorage }) + JSON.stringify({ ...localStorage }));
+  assert.ok(!/eyJ[A-Za-z0-9_-]{10,}/u.test(storedState), "OIDC access token must not be stored in browser storage");
+  await contextPage.reload();
+  assert.equal(await contextPage.getByRole("button", { name: "Sign in with your organization" }).count(), 1,
+    "a page reload must require a new sign-in");
+
+  emit({ event: "studio-created", principal: principalId, workspaceId, projectId, revisionId, uploadId,
+    acknowledgedBytes, expectedSizeBytes: bytes.length, artifactSha256: digest });
+  await awaitLine("studio-host-restarted");
+
+  const reopenedContextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === "/dev/v1/context");
+  const reopenedContext = await signIn(contextPage, baseUrl, reopenedContextResponse);
+  assert.equal(reopenedContext.principalId, principalId);
+  assert.equal(reopenedContext.selectedAuthorizedWorkspaceId, workspaceId);
+  const reopenedSelection = contextPage.waitForResponse((response) => response.request().method() === "PUT"
+    && new URL(response.url()).pathname === "/api/v1/workspace-context");
+  const reopenedList = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === "/api/v1/projects");
+  await contextPage.getByRole("button", { name: "Confirm workspace" }).click();
+  assert.equal((await reopenedSelection).status(), 204);
+  assert.equal((await reopenedList).status(), 200);
+  const reopenedProjectRead = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/projects/${projectId}`);
+  const reopenedRevisionRead = contextPage.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === `/dev/v1/projects/${projectId}/revisions/${revisionId}`);
+  await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+  assert.equal((await reopenedProjectRead).status(), 200);
+  assert.equal((await reopenedRevisionRead).status(), 200);
+  await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
+
+  await contextPage.getByLabel("Classification").selectOption("INTERNAL");
+  await contextPage.getByLabel("Retention duration (ISO-8601)").fill("PT24H");
+  await contextPage.getByLabel("Existing upload ID to recover").fill(uploadId);
+  await contextPage.getByLabel("Choose source file for recovery").setInputFiles({ name: "studio-resumable-source.wav", mimeType: "audio/wav", buffer: bytes });
+  await contextPage.getByRole("button", { name: "Inspect existing upload" }).click();
+  await contextPage.getByText("The same caller-scoped upload, file digest, metadata, retention, unexpired session, and contiguous OPEN position were observed. No bytes have been sent yet.", { exact: true }).waitFor({ timeout: 30_000 });
+  const observedPrefix = await contextPage.getByLabel("Observed upload available for recovery").locator("dd").nth(2).textContent();
+  assert.equal(Number(observedPrefix), acknowledgedBytes);
+  await contextPage.getByRole("button", { name: "Resume from observed upload", exact: true }).click();
+  await contextPage.getByText(/Upload completion acknowledged for artifact/u).waitFor({ timeout: 60_000 });
+  const artifactText = await contextPage.locator("main").getByText(/Artifact .* · SHA-256 [a-f0-9]{64}/u).textContent();
+  const artifactMatch = /Artifact (\S+) · SHA-256 ([a-f0-9]{64})/u.exec(artifactText ?? "");
+  assert.ok(artifactMatch);
+  assert.equal(artifactMatch[2], digest);
+  await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
+  assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
+  assert.deepEqual(observed.failures.filter(({ url }) => !new URL(url).pathname.endsWith("/chunks/1")), [],
+    `unexpected Media Studio browser network failures: ${JSON.stringify(observed.failures)}`);
+  assert.ok(observed.requests.some(({ method, path }) => method === "GET" && path === `/api/v1/artifacts/uploads/${uploadId}`),
+    "recovery must inspect the same upload ID after page and launcher restart");
+  assert.ok(observed.requests.some(({ method, path }) => method === "POST" && path === `/api/v1/artifacts/uploads/${uploadId}/complete`),
+    "recovery must complete the same upload session");
+  emit({ event: "studio-done", projectId, revisionId, uploadId, artifactId: artifactMatch[1], artifactSha256: artifactMatch[2] });
+  emit({ event: "done" });
+} finally {
+  process.stdin.destroy();
+  if (browser) await browser.close();
+  if (viteProcess.exitCode === null) {
+    viteProcess.kill("SIGTERM");
+    await Promise.race([new Promise((resolvePromise) => viteProcess.once("exit", resolvePromise)), delay(5_000)]);
+    if (viteProcess.exitCode === null) viteProcess.kill("SIGKILL");
+  }
+}

@@ -218,7 +218,8 @@ class PostgresqlMediaRequestLedgerTest {
             artifacts.append(tenant, principal, session.uploadId(), 0, bytes);
             assertThatThrownBy(() -> artifacts.complete(tenant, principal, session.uploadId()))
                     .isInstanceOf(SecurityException.class);
-            var staged = artifacts.stageReconciledDeliveryPackage(tenant, principal, session.uploadId());
+            var staged = (S3PostgresqlMediaArtifactStore.StagedArtifact)
+                    artifacts.stageReconciledDeliveryPackage(tenant, principal, session.uploadId());
             var state = MediaAwsPostgresqlRuntimeState.acquire();
             try (var connection = state.connection()) {
                 connection.setAutoCommit(false);

@@ -57,6 +57,30 @@ class MediaCanonicalJobSubmitRequestTest {
     }
 
     @Test
+    void rejectsCallerSuppliedTranscodeAuthorityAndUnmappedProjectContext() throws Exception {
+        for (String field : List.of("projectContext", "consentRef", "rightsDecisionRef",
+                "retentionPolicyRef", "processingLocation")) {
+            Map<String, Object> request = transcodeIntent();
+            request.put(field, field.equals("projectContext")
+                    ? Map.of("projectId", "project-1", "expectedRevisionId", "revision-1")
+                    : "caller-selected-reference");
+            assertThatThrownBy(() -> MediaCanonicalJobSubmitRequest.parseTranscode(JSON.writeValueAsBytes(request)))
+                    .as("unmapped field %s", field)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void rejectsTranscodeFallbackChainsUntilTheRuntimeCanExecuteThem() throws Exception {
+        Map<String, Object> request = transcodeIntent();
+        request.put("fallbackPolicy", Map.of("mode", "EXPLICIT_VERSIONED_CHAIN", "alternatives", List.of(
+                Map.of("profileRef", "codec@fallback", "profileVersion", "v1",
+                        "configurationDigest", "sha256:" + "b".repeat(64)))));
+
+        assertRejected(request, "Transcode fallback must be denied");
+    }
+
+    @Test
     void rejectsPxd291ProfileSourceAndDestinationMismatchesWithoutAdmission() throws Exception {
         var candidate = MediaDevTranscodeProfileCatalog.PXD_291_FLAC_8KHZ_MONO;
         assertThat(candidate.sourceKind()).isEqualTo("accepted-media-artifact");

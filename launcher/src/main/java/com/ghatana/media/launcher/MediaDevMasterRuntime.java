@@ -579,6 +579,7 @@ final class MediaDevMasterRuntime {
         document.put("resolvedDurationFrames", frames);
         document.put("format", format);
         document.put("stems", stemLineage);
+        document.put("sources", sources);
         document.put("target", target);
         document.put("measurement", measurement);
         document.put("outputs", Map.of(

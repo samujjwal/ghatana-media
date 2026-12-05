@@ -13,13 +13,19 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -40,6 +46,163 @@ class TranscriptionCacheServiceTest {
     private final DistributedCachePort<String, String> cachePort = mock(DistributedCachePort.class);
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final TranscriptionCacheService cacheService = new TranscriptionCacheService(cachePort, objectMapper);
+
+    @Test
+    void immutableTranscriptPathReadsExactPayloadCachesHitAndPartitionsTenantPrincipal() {
+        DistributedCacheService port = mock(DistributedCacheService.class);
+        Map<String, String> stored = new ConcurrentHashMap<>();
+        when(port.get(any())).thenAnswer(call -> AsyncOperation.success(
+                Optional.ofNullable(stored.get(call.getArgument(0)))));
+        when(port.put(any(), any(), any(Duration.class))).thenAnswer(call -> {
+            stored.put(call.getArgument(0), call.getArgument(1));
+            return AsyncOperation.success(null);
+        });
+        when(port.invalidateAsync(any())).thenAnswer(call -> {
+            stored.remove(call.getArgument(0));
+            return AsyncOperation.success(null);
+        });
+        TranscriptionCacheService service = new TranscriptionCacheService(port, objectMapper);
+        byte[] payload = "{\"text\":\"exact artifact bytes\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String transcriptSha = sha256(payload);
+        var scope = immutableScope("tenant-a", "principal-a");
+        AtomicInteger sourceReads = new AtomicInteger();
+        AudioVideoCache.ScopedAuthority authority = current -> AsyncOperation.success(
+                AudioVideoCache.ScopedAuthorityResult.current(current, java.time.Instant.now().plusSeconds(60)));
+        TranscriptionCacheService.ImmutableTranscriptLoader source = () -> {
+            sourceReads.incrementAndGet();
+            return AsyncOperation.success(Optional.of(TranscriptionCacheService.ImmutableTranscriptSnapshot.fromBytes(
+                    scope, "source-a", "av1_source_a", "1".repeat(64), "transcript-a", "av1_transcript_a",
+                    transcriptSha, payload)));
+        };
+        byte[] miss = await(service.getOrLoadImmutableTranscriptWithScopedSnapshot(scope, "source-a", "av1_source_a",
+                "1".repeat(64), "transcript-a", "av1_transcript_a", transcriptSha, Duration.ofSeconds(30),
+                authority, source));
+        byte[] hit = await(service.getOrLoadImmutableTranscriptWithScopedSnapshot(scope, "source-a", "av1_source_a",
+                "1".repeat(64), "transcript-a", "av1_transcript_a", transcriptSha, Duration.ofSeconds(30),
+                authority, () -> { throw new AssertionError("cache hit must not read the source store"); }));
+
+        var otherPrincipal = immutableScope("tenant-a", "principal-b");
+        byte[] isolated = await(service.getOrLoadImmutableTranscriptWithScopedSnapshot(otherPrincipal, "source-a",
+                "av1_source_a", "1".repeat(64), "transcript-a", "av1_transcript_a", transcriptSha,
+                Duration.ofSeconds(30), current -> AsyncOperation.success(
+                        AudioVideoCache.ScopedAuthorityResult.current(current, java.time.Instant.now().plusSeconds(60))),
+                () -> {
+                    sourceReads.incrementAndGet();
+                    return AsyncOperation.success(Optional.of(TranscriptionCacheService.ImmutableTranscriptSnapshot
+                            .fromBytes(otherPrincipal, "source-a", "av1_source_a", "1".repeat(64),
+                                    "transcript-a", "av1_transcript_a", transcriptSha, payload)));
+                }));
+
+        assertThat(miss).isEqualTo(payload);
+        assertThat(hit).isEqualTo(payload);
+        assertThat(isolated).isEqualTo(payload);
+        assertThat(sourceReads).hasValue(2);
+        assertThat(stored).hasSize(2);
+    }
+
+    @Test
+    void immutableTranscriptRevocationBetweenLookupAndDisclosureFailsClosed() {
+        DistributedCacheService port = mock(DistributedCacheService.class);
+        when(port.get(any())).thenReturn(AsyncOperation.success(Optional.empty()));
+        when(port.put(any(), any(), any(Duration.class))).thenReturn(AsyncOperation.success(null));
+        when(port.invalidateAsync(any())).thenReturn(AsyncOperation.success(null));
+        TranscriptionCacheService service = new TranscriptionCacheService(port, objectMapper);
+        byte[] payload = "revoked transcript".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String digest = sha256(payload);
+        var scope = immutableScope("tenant-a", "principal-a");
+        AtomicInteger checks = new AtomicInteger();
+        AudioVideoCache.ScopedAuthority authority = current -> checks.incrementAndGet() < 3
+                ? AsyncOperation.success(AudioVideoCache.ScopedAuthorityResult.current(current,
+                        java.time.Instant.now().plusSeconds(60)))
+                : AsyncOperation.success(AudioVideoCache.ScopedAuthorityResult.rejected(null));
+
+        assertThatThrownBy(() -> await(service.getOrLoadImmutableTranscriptWithScopedSnapshot(scope, "source-a",
+                "av1_source_a", "1".repeat(64), "transcript-a", "av1_transcript_a", digest,
+                Duration.ofSeconds(30), authority, () -> AsyncOperation.success(Optional.of(
+                        TranscriptionCacheService.ImmutableTranscriptSnapshot.fromBytes(scope, "source-a",
+                                "av1_source_a", "1".repeat(64), "transcript-a", "av1_transcript_a", digest,
+                                payload))))))
+                .hasRootCauseInstanceOf(SecurityException.class);
+        assertThat(checks.get()).isGreaterThanOrEqualTo(3);
+    }
+
+    @Test
+    void immutableTranscriptReadbackDigestMismatchIsNeverStored() {
+        DistributedCacheService port = mock(DistributedCacheService.class);
+        when(port.get(any())).thenReturn(AsyncOperation.success(Optional.empty()));
+        when(port.put(any(), any(), any(Duration.class))).thenReturn(AsyncOperation.success(null));
+        when(port.invalidateAsync(any())).thenReturn(AsyncOperation.success(null));
+        TranscriptionCacheService service = new TranscriptionCacheService(port, objectMapper);
+        byte[] payload = "artifact bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String requestedDigest = sha256("different bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var scope = immutableScope("tenant-a", "principal-a");
+        var authority = (AudioVideoCache.ScopedAuthority) current -> AsyncOperation.success(
+                AudioVideoCache.ScopedAuthorityResult.current(current, java.time.Instant.now().plusSeconds(60)));
+
+        assertThatThrownBy(() -> await(service.getOrLoadImmutableTranscriptWithScopedSnapshot(scope, "source-a",
+                "av1_source_a", "1".repeat(64), "transcript-a", "av1_transcript_a", requestedDigest,
+                Duration.ofSeconds(30), authority, () -> AsyncOperation.success(Optional.of(
+                        TranscriptionCacheService.ImmutableTranscriptSnapshot.fromBytes(scope, "source-a",
+                                "av1_source_a", "1".repeat(64), "transcript-a", "av1_transcript_a",
+                                requestedDigest, payload))))))
+                .hasRootCauseInstanceOf(SecurityException.class);
+        verify(port, never()).put(any(), any(), any(Duration.class));
+    }
+
+    @Test
+    void slowScopedLoaderCapsPersistedTtlAtTheLatestAuthorityLease() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-04T12:00:00Z"));
+        Instant leaseExpiry = clock.instant().plusSeconds(20);
+        var scope = immutableScope("tenant-a", "principal-a");
+        AudioVideoCache<String, String> cache = new AudioVideoCache<>(cachePort, "lease-ttl",
+                Duration.ofSeconds(5), clock);
+        AtomicReference<Instant> putAt = new AtomicReference<>();
+        AtomicReference<Duration> putTtl = new AtomicReference<>();
+        when(cachePort.get(any())).thenReturn(AsyncOperation.success(Optional.empty()));
+        when(cachePort.put(any(), any(), any(Duration.class))).thenAnswer(call -> {
+            putAt.set(clock.instant());
+            putTtl.set(call.getArgument(2));
+            return AsyncOperation.success(null);
+        });
+        var authority = (AudioVideoCache.ScopedAuthority) requested -> AsyncOperation.success(
+                AudioVideoCache.ScopedAuthorityResult.current(requested, leaseExpiry));
+
+        String result = await(cache.getOrLoadScopedWithAuthority(scope, "transcript-a@av1_transcript_a",
+                Duration.ofSeconds(30), authority, ignored -> {
+                    clock.advance(Duration.ofSeconds(13));
+                    return AsyncOperation.success("owner-read transcript");
+                }));
+
+        assertThat(result).isEqualTo("owner-read transcript");
+        assertThat(putTtl.get()).isNotNull().isLessThan(Duration.ofSeconds(2));
+        assertThat(putAt.get().plus(putTtl.get())).isBeforeOrEqualTo(leaseExpiry);
+    }
+
+    private static AudioVideoCache.CacheKeyScope immutableScope(String tenant, String principal) {
+        return new AudioVideoCache.CacheKeyScope(tenant, principal, "rights-scope", "transcription",
+                "confidential", "source-a", "av1_source_a", "av1_transcript_a", "1".repeat(64),
+                "policy-decision-1@policy-version-1", "model-license-ref", 2L);
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder hex = new StringBuilder(64);
+            for (byte value : digest) hex.append(String.format(java.util.Locale.ROOT, "%02x", value & 0xff));
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private static final class MutableClock extends Clock {
+        private final AtomicReference<Instant> now;
+        private MutableClock(Instant initial) { now = new AtomicReference<>(initial); }
+        @Override public ZoneId getZone() { return ZoneId.of("UTC"); }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+        @Override public Instant instant() { return now.get(); }
+        private void advance(Duration duration) { now.updateAndGet(current -> current.plus(duration)); }
+    }
 
     @Test
     void scopedReadRejectsCrossTenantSourceResultAfterExactKeyLookup() {

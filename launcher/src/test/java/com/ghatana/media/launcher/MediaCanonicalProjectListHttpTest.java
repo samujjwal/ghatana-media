@@ -137,6 +137,98 @@ class MediaCanonicalProjectListHttpTest {
     }
 
     @Test
+    void verifiedStudioHostComposesWorkspaceProjectUploadAndArtifactReadback(@TempDir Path directory) throws Exception {
+        TestClock clock = currentClock();
+        ManagedStore store = new ManagedStore();
+        MediaRuntime runtime = mediaRuntime(directory);
+        MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(store);
+        AllowedGateway gateway = new AllowedGateway(clock);
+        HttpServer server = devOidcServer(runtime, projectRuntime, gateway, clock);
+        try {
+            String base = base(server);
+            Set<String> permissions = Set.of(
+                    "media:project:dev:read", "media:project:dev:create",
+                    "media:artifact:create", "media:artifact:write", "media:artifact:read");
+
+            HttpResponse<String> contextResponse = sendWithPermissions(base, "GET", "/dev/v1/context", null,
+                    TENANT, clock, permissions);
+            assertThat(contextResponse.statusCode()).as(contextResponse.body()).isEqualTo(200);
+            Map<String, Object> devContext = read(contextResponse.body());
+            String workspaceId = (String) devContext.get("selectedAuthorizedWorkspaceId");
+            String principalId = principalId();
+            assertThat(devContext).containsEntry("tenantId", TENANT).containsEntry("principalId", principalId)
+                    .containsEntry("scope", "DEV_ONLY");
+
+            HttpResponse<String> confirmed = sendWithPermissions(base, "PUT", "/api/v1/workspace-context",
+                    JSON.writeValueAsString(Map.of("workspaceId", workspaceId)), TENANT, clock, permissions);
+            assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(204);
+            assertThat(store.selectedWorkspace(new Actor(TENANT, principalId))).contains(workspaceId);
+            assertThat(gateway.lastCreate.requestedScopes())
+                    .containsExactly(MediaSharedWorkspaceMembership.LIST_PROJECTS_SCOPE);
+            assertThat(gateway.lastCreate.returnTargetRef()).isEqualTo(MediaSharedWorkspaceMembership.RETURN_TARGET);
+
+            HttpResponse<String> created = sendWithPermissions(base, "POST", "/dev/v1/projects",
+                    JSON.writeValueAsString(Map.of("selectedAuthorizedWorkspaceId", workspaceId,
+                            "title", "Studio project", "requestId", "studio-first-project")),
+                    TENANT, clock, permissions);
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            Map<String, Object> projectEnvelope = read(created.body());
+            assertThat(projectEnvelope).containsEntry("scope", "DEV_ONLY");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> project = (Map<String, Object>) projectEnvelope.get("project");
+            String projectId = (String) project.get("projectId");
+            assertThat(project).containsEntry("workspaceId", workspaceId).containsEntry("title", "Studio project");
+
+            byte[] bytes = "studio-source-bytes".getBytes(StandardCharsets.UTF_8);
+            String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+            Map<String, Object> uploadRequest = Map.of(
+                    "tenantId", TENANT,
+                    "principalId", principalId,
+                    "fileName", "source.wav",
+                    "contentType", "audio/wav",
+                    "expectedSizeBytes", bytes.length,
+                    "expectedSha256", sha256,
+                    "classification", "INTERNAL",
+                    "retention", "PT24H",
+                    "metadata", Map.of());
+            HttpResponse<String> begun = sendWithPermissions(base, "POST", "/api/v1/artifacts/uploads",
+                    JSON.writeValueAsString(uploadRequest), TENANT, clock, permissions,
+                    Map.of("Idempotency-Key", "studio-first-upload"));
+            assertThat(begun.statusCode()).as(begun.body()).isEqualTo(201);
+            String uploadId = (String) read(begun.body()).get("uploadId");
+
+            HttpResponse<String> appended = sendBytesWithPermissions(base, "PUT",
+                    "/api/v1/artifacts/uploads/" + uploadId + "/chunks/0", bytes, TENANT, clock, permissions);
+            assertThat(appended.statusCode()).as(appended.body()).isEqualTo(200);
+            HttpResponse<String> completed = sendWithPermissions(base, "POST",
+                    "/api/v1/artifacts/uploads/" + uploadId + "/complete", null, TENANT, clock, permissions);
+            assertThat(completed.statusCode()).as(completed.body()).isEqualTo(201);
+            Map<String, Object> artifact = read(completed.body());
+            String artifactId = (String) artifact.get("artifactId");
+            assertThat(artifact).containsEntry("tenantId", TENANT).containsEntry("principalId", principalId)
+                    .containsEntry("sha256", sha256);
+            assertThat(((Number) artifact.get("sizeBytes")).longValue()).isEqualTo(bytes.length);
+
+            HttpResponse<String> uploadRead = sendWithPermissions(base, "GET",
+                    "/api/v1/artifacts/uploads/" + uploadId, null, TENANT, clock, permissions);
+            assertThat(uploadRead.statusCode()).as(uploadRead.body()).isEqualTo(200);
+            assertThat(read(uploadRead.body())).containsEntry("status", "COMPLETED");
+            HttpResponse<String> artifactRead = sendWithPermissions(base, "GET",
+                    "/api/v1/artifacts/" + artifactId, null, TENANT, clock, permissions);
+            assertThat(artifactRead.statusCode()).as(artifactRead.body()).isEqualTo(200);
+            Map<String, Object> artifactMetadata = read(artifactRead.body());
+            assertThat(artifactMetadata).containsEntry("artifactId", artifactId).containsEntry("sha256", sha256);
+            assertThat(((Number) artifactMetadata.get("sizeBytes")).longValue()).isEqualTo(bytes.length);
+            assertThat(artifactRead.body()).doesNotContain(new String(bytes, StandardCharsets.UTF_8));
+            assertThat(projectId).isNotBlank();
+        } finally {
+            server.stop(0);
+            projectRuntime.close();
+            runtime.close();
+        }
+    }
+
+    @Test
     void rejectsTenantMismatchMalformedBodyAndSharedDenialWithoutReplacingPreference(@TempDir Path directory)
             throws Exception {
         TestClock clock = currentClock();
@@ -323,6 +415,22 @@ class MediaCanonicalProjectListHttpTest {
         return server;
     }
 
+    private static HttpServer devOidcServer(
+            MediaRuntime runtime, MediaDevProjectTimelineRuntime projectRuntime,
+            AllowedGateway gateway, TestClock clock) throws Exception {
+        MediaSharedWorkspaceMembership membership = new MediaSharedWorkspaceMembership(gateway, clock);
+        MediaSharedProjectListPolicy projectPolicy = new MediaSharedProjectListPolicy(null, clock);
+        MediaHttpHandler handler = new MediaHttpHandler(runtime, null, null, projectRuntime)
+                .withCanonicalProjectListAuthorities(membership, projectPolicy, clock);
+        OidcAccessTokenVerifier verifier = verifier(clock);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", new MediaSecurityFilter(handler, "dev",
+                Map.of("MEDIA_API_KEY", "test-only", "MEDIA_DEV_IDENTITY_ENABLED", "true",
+                        "MEDIA_DEV_JWT_HMAC_SECRET", "test-only-dev-jwt-secret-at-least-32-bytes"), clock, verifier));
+        server.start();
+        return server;
+    }
+
     private static OidcAccessTokenVerifier verifier(TestClock clock) {
         FakeIdp idp = new FakeIdp(OidcTestSupport.jwks(OIDC_KEY.toPublicJWK()));
         OidcConfig config = OidcConfig.of(OidcTestSupport.ISSUER, OidcTestSupport.AUDIENCE, null);
@@ -340,8 +448,44 @@ class MediaCanonicalProjectListHttpTest {
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
+    private static HttpResponse<String> sendWithPermissions(
+            String base, String method, String path, String body, String tenant, TestClock clock,
+            Set<String> permissions) throws Exception {
+        return sendWithPermissions(base, method, path, body, tenant, clock, permissions, Map.of());
+    }
+
+    private static HttpResponse<String> sendWithPermissions(
+            String base, String method, String path, String body, String tenant, TestClock clock,
+            Set<String> permissions, Map<String, String> extraHeaders) throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(base + path))
+                .header("Authorization", "Bearer " + tokenWithPermissions(clock, permissions))
+                .header("X-Tenant-Id", tenant);
+        extraHeaders.forEach(request::header);
+        if (body != null) request.header("Content-Type", "application/json");
+        request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
+    private static HttpResponse<String> sendBytesWithPermissions(
+            String base, String method, String path, byte[] body, String tenant, TestClock clock,
+            Set<String> permissions) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(base + path))
+                .header("Authorization", "Bearer " + tokenWithPermissions(clock, permissions))
+                .header("X-Tenant-Id", tenant)
+                .header("Content-Type", "application/octet-stream")
+                .method(method, HttpRequest.BodyPublishers.ofByteArray(body)).build();
+        return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
     private static String token(TestClock clock) throws Exception {
         JWTClaimsSet claims = OidcTestSupport.claims(clock.instant()).subject(SUBJECT).claim("tenant_id", TENANT).build();
+        return OidcTestSupport.signRs256(OIDC_KEY, claims);
+    }
+
+    private static String tokenWithPermissions(TestClock clock, Set<String> permissions) throws Exception {
+        JWTClaimsSet claims = OidcTestSupport.claims(clock.instant()).subject(SUBJECT).claim("tenant_id", TENANT)
+                .claim("realm_access", Map.of("roles", List.copyOf(permissions))).build();
         return OidcTestSupport.signRs256(OIDC_KEY, claims);
     }
 

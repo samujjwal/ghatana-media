@@ -439,7 +439,8 @@ class PostgresqlMediaTerminalOutputManifestTest {
                         Instant.now().plusSeconds(3600).truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
                 var upload = artifacts.beginReconciledDeliveryPackage(uploadRequest, claim.resolvedAttemptId());
                 artifacts.append(tenant, principal, upload.uploadId(), 0, wav);
-                var staged = artifacts.stageReconciledDeliveryPackage(tenant, principal, upload.uploadId());
+                var staged = (S3PostgresqlMediaArtifactStore.StagedArtifact)
+                        artifacts.stageReconciledDeliveryPackage(tenant, principal, upload.uploadId());
 
                 var success = new ProviderAttemptObservation(attempt.query(), AttemptFinality.SUCCEEDED,
                         attempt.providerReceiptId(), Map.of(

@@ -16,6 +16,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
 import java.time.Duration;
+import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -352,9 +353,9 @@ class TranscriptionCacheIT {
 
         assertThat(afterRestart.getText()).isEqualTo("versioned scoped transcript");
         assertThat(sourceLoads).hasValue(1);
-        // Initial miss checks before lookup, before/after persistence, and before
-        // disclosure. The restarted-client hit checks before lookup and disclosure.
-        assertThat(authorityReads).hasValue(6);
+        // The miss also re-reads authority immediately before choosing the persisted TTL;
+        // the restarted-client hit and final disclosure each perform fresh checks.
+        assertThat(authorityReads).hasValue(7);
     }
 
     @Test
@@ -429,6 +430,56 @@ class TranscriptionCacheIT {
         assertThat(unrelatedSourceLoads).hasValue(0);
     }
 
+    @Test
+    @DisplayName("Exact immutable artifact transcript survives Redis client restart only while authority is current")
+    void shouldReadExactImmutableTranscriptAfterClientRestartAndEvictOnRevocation() {
+        byte[] payload = "{\"text\":\"immutable transcript\"}".getBytes(StandardCharsets.UTF_8);
+        String transcriptSha = sha256(payload);
+        String sourceSha = "1".repeat(64);
+        var scope = new AudioVideoCache.CacheKeyScope("tenant-immutable-restart", "principal-a", "rights-hash",
+                "transcription", "confidential", "source-artifact", "av1-source-1", "av1-transcript-1",
+                sourceSha, "policy-decision-4@policy-version-9", "model-license-hash", 12L);
+        AtomicInteger sourceReads = new AtomicInteger();
+        AtomicInteger authorityReads = new AtomicInteger();
+        var currentAuthority = (AudioVideoCache.ScopedAuthority) checked -> {
+            authorityReads.incrementAndGet();
+            return AsyncOperation.success(AudioVideoCache.ScopedAuthorityResult.current(
+                    checked, java.time.Instant.now().plusSeconds(60)));
+        };
+        TranscriptionCacheService.ImmutableTranscriptLoader loader = () -> {
+            sourceReads.incrementAndGet();
+            return AsyncOperation.success(Optional.of(TranscriptionCacheService.ImmutableTranscriptSnapshot.fromBytes(
+                    scope, "source-artifact", "av1-source-1", sourceSha, "transcript-artifact", "av1-transcript-1",
+                    transcriptSha, payload)));
+        };
+
+        assertThat(await(cacheService.getOrLoadImmutableTranscriptWithScopedSnapshot(scope, "source-artifact",
+                "av1-source-1", sourceSha, "transcript-artifact", "av1-transcript-1", transcriptSha,
+                Duration.ofSeconds(30), currentAuthority, loader))).isEqualTo(payload);
+
+        redisBackend.close();
+        redisBackend = new AsyncRedisCacheBackend(REDIS.getHost(), REDIS.getFirstMappedPort(), null, 0, 2_000);
+        cachePort = new DistributedCacheService(redisBackend, "transcription-cache-it");
+        cacheService = new TranscriptionCacheService(cachePort, objectMapper);
+        assertThat(await(cacheService.getOrLoadImmutableTranscriptWithScopedSnapshot(scope, "source-artifact",
+                "av1-source-1", sourceSha, "transcript-artifact", "av1-transcript-1", transcriptSha,
+                Duration.ofSeconds(30), currentAuthority,
+                () -> { throw new AssertionError("recreated client should hit the Redis entry"); }))).isEqualTo(payload);
+        assertThat(sourceReads).hasValue(1);
+
+        String exactKey = new AudioVideoCache<String, String>(cachePort, "transcription")
+                .buildScopedKey(scope, "transcript-artifact@av1-transcript-1");
+        var revokedAuthority = (AudioVideoCache.ScopedAuthority) checked ->
+                AsyncOperation.success(AudioVideoCache.ScopedAuthorityResult.rejected(null));
+        assertThatThrownBy(() -> await(cacheService.getOrLoadImmutableTranscriptWithScopedSnapshot(scope,
+                "source-artifact", "av1-source-1", sourceSha, "transcript-artifact", "av1-transcript-1",
+                transcriptSha, Duration.ofSeconds(30), revokedAuthority, loader)))
+                .hasRootCauseInstanceOf(SecurityException.class);
+        assertThat(await(cachePort.get(exactKey))).isEmpty();
+        assertThat(sourceReads).hasValue(1);
+        assertThat(authorityReads.get()).isGreaterThan(0);
+    }
+
     private String cacheKey(String tenantId, UUID transcriptionId) {
         return new AudioVideoCache<String, String>(cachePort, "transcription")
                 .buildKey(tenantId, transcriptionId.toString());
@@ -439,6 +490,17 @@ class TranscriptionCacheIT {
         return new AudioVideoCache.CacheKeyScope(tenant, principal, "rights-current", "transcription",
                 "confidential", "artifact-restart", "artifact-revision-3", "transcript-revision-14",
                 "source-sha256-restart", policyEpoch, "model-license-v1", 0L);
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder hex = new StringBuilder(64);
+            for (byte value : digest) hex.append(String.format(java.util.Locale.ROOT, "%02x", value & 0xff));
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

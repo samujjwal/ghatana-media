@@ -16,6 +16,9 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderAttemptContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderSubmission;
+import com.ghatana.media.runtime.MediaTranscodeProfileAuthority;
+import com.ghatana.media.runtime.MediaTranscodeSubmissionSnapshot;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.type.TypeReference;
@@ -62,6 +65,12 @@ public final class MediaLauncherProcessFixtures {
         @Override public CompletionStage<PolicyDecisionRecord> evaluate(PolicyEvaluationRequest request) {
             String fixtureArtifactId = System.getenv("MEDIA_FIXTURE_ARTIFACT_ID");
             String fixtureSourceVersion = System.getenv("MEDIA_FIXTURE_SOURCE_VERSION");
+            String fixtureTranscodeArtifactId = System.getenv("MEDIA_FIXTURE_TRANSCODE_ARTIFACT_ID");
+            String fixtureTranscodeSourceVersion = System.getenv("MEDIA_FIXTURE_TRANSCODE_SOURCE_VERSION");
+            String fixtureTranscodeSourceSha256 = System.getenv("MEDIA_FIXTURE_TRANSCODE_SOURCE_SHA256");
+            String fixtureTranscodePolicyFlag = System.getenv("MEDIA_FIXTURE_TRANSCODE_POLICY_FLAG");
+            String fixtureTranscodeTenant = System.getenv("MEDIA_FIXTURE_TRANSCODE_TENANT_ID");
+            String fixtureTranscodePrincipal = System.getenv("MEDIA_FIXTURE_TRANSCODE_PRINCIPAL_ID");
             String nativeTenant = System.getenv("MEDIA_FIXTURE_NATIVE_LIFECYCLE_TENANT");
             String nativePrincipal = System.getenv("MEDIA_FIXTURE_NATIVE_LIFECYCLE_PRINCIPAL");
             String operation = request.attributes().get("operation");
@@ -97,9 +106,24 @@ public final class MediaLauncherProcessFixtures {
                     && "transcription".equals(request.attributes().get("purpose"))
                     && "NOT_APPLICABLE_HUMAN_CONSENT".equals(request.attributes().get("consentDisposition"))
                     && "fixture:launcher-synthetic-nonhuman".equals(request.attributes().get("provenanceRef"));
+            boolean sourceTranscodeAllowed = fixtureTranscodeTenant != null
+                    && fixtureTranscodeTenant.equals(request.tenantId())
+                    && fixtureTranscodePrincipal != null
+                    && fixtureTranscodePrincipal.equals(request.principalId())
+                    && "CALL_EXTERNAL".equals(request.actionClass())
+                    && "MEDIA_SOURCE_ARTIFACT".equals(request.targetType())
+                    && fixtureTranscodeArtifactId != null && fixtureTranscodeArtifactId.equals(request.targetId())
+                    && "TRANSCODE".equals(operation)
+                    && fixtureTranscodeSourceVersion != null
+                    && fixtureTranscodeSourceVersion.equals(request.attributes().get("sourceVersion"))
+                    && fixtureTranscodeSourceSha256 != null
+                    && fixtureTranscodeSourceSha256.equals(request.attributes().get("sourceSha256"))
+                    && "delivery".equals(request.attributes().get("purpose"))
+                    && fixtureTranscodePolicyEnabled(fixtureTranscodePolicyFlag);
             boolean canonicalRenderAllowed = CanonicalRenderBinding.fromEnvironment()
                     .map(binding -> binding.allows(request)).orElse(false);
             boolean allowed = nativeLifecycleAllowed || nativeTerminalReadbackAllowed || sourceProcessingAllowed
+                    || sourceTranscodeAllowed
                     || canonicalRenderAllowed;
             PolicyDecisionOutcome outcome = allowed ? PolicyDecisionOutcome.ALLOW : PolicyDecisionOutcome.DENY;
             PolicyEvaluationContext context = new PolicyEvaluationContext(
@@ -129,6 +153,15 @@ public final class MediaLauncherProcessFixtures {
         }
         @Override public PolicyEngineLifecycle.Result close(Duration timeout) {
             return new PolicyEngineLifecycle.Result(PolicyEngineLifecycle.State.CLOSED, 0);
+        }
+
+        private static boolean fixtureTranscodePolicyEnabled(String flag) {
+            if (flag == null || flag.isBlank()) return false;
+            try {
+                return "ALLOW".equals(Files.readString(Path.of(flag)).trim());
+            } catch (IOException | RuntimeException unavailable) {
+                return false;
+            }
         }
 
         private record SourceVersionBinding(String artifactId, String sourceVersionId, String sha256) { }
@@ -231,6 +264,46 @@ public final class MediaLauncherProcessFixtures {
                     throw new IllegalArgumentException("Canonical render fixture policy binding has unknown fields");
                 }
             }
+        }
+    }
+
+    /** Explicit test-only admission of the synthetic PXD-291 fixture, never installed in product runtime. */
+    public static final class Pxd291TestProfileAuthority implements MediaTranscodeProfileAuthority {
+        private static final String CONFIGURATION = "sha256:" + "a".repeat(64);
+        private static final String TARGET_SCHEMA = "sha256:" + "c".repeat(64);
+        private static final long BYTE_LIMIT = 1_048_576;
+
+        @Override public boolean ready() { return true; }
+
+        @Override
+        public Decision resolve(MediaTranscodeSubmissionSnapshot.Inputs inputs,
+                                MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+            String expectedTenant = System.getenv("MEDIA_FIXTURE_TRANSCODE_TENANT_ID");
+            String expectedPrincipal = System.getenv("MEDIA_FIXTURE_TRANSCODE_PRINCIPAL_ID");
+            if (inputs == null || authenticated == null
+                    || expectedTenant == null || !expectedTenant.equals(authenticated.tenantId())
+                    || expectedPrincipal == null || !expectedPrincipal.equals(authenticated.principalId())
+                    || !"media.dev.transcode.flac-8khz-mono".equals(inputs.profileId())
+                    || !"1".equals(inputs.profileVersion())
+                    || !"delivery-destination:media.dev.private-artifact-registration:1".equals(inputs.destinationRef())) {
+                throw new SecurityException("test profile fixture only admits the exact synthetic PXD-291 request");
+            }
+            return new Decision(inputs.profileId(), inputs.profileVersion(), "codec@v1", "v1", "codec@v1",
+                    CONFIGURATION, TARGET_SCHEMA, inputs.destinationRef(),
+                    "PRIVATE_MEDIA_IMMUTABLE_ARTIFACT_REGISTRATION", "test-only:pxd-291-profile-v1",
+                    Instant.now().plus(Duration.ofHours(1)), BYTE_LIMIT, BYTE_LIMIT, 1, 1, 20_000);
+        }
+
+        @Override
+        public Decision revalidate(Decision expected, MediaTranscodeSubmissionSnapshot.Inputs inputs,
+                                   MediaSourceAuthorizationContracts.AuthenticatedPrincipal authenticated) {
+            Decision current = resolve(inputs, authenticated);
+            if (expected == null || !expected.decisionRef().equals(current.decisionRef())
+                    || !expected.configurationDigest().equals(current.configurationDigest())
+                    || !expected.targetSchemaDigest().equals(current.targetSchemaDigest())) {
+                throw new SecurityException("test profile fixture decision changed");
+            }
+            return current;
         }
     }
 

@@ -2205,6 +2205,94 @@ public final class MediaRuntimeContracts {
         }
     }
 
+    /** Opaque owner-side private package stage used only by atomic transcode reconciliation finalization. */
+    public interface StagedTranscodePackage {
+        String tenantId();
+        String principalId();
+        String uploadId();
+        String sha256();
+        long sizeBytes();
+        String contentType();
+    }
+
+    /** Closed request identity for the PXD-284 recovered-output command. */
+    public record TranscodeReconciliationCommand(
+            String tenantId, String principalId, String jobId, String requestId, long expectedJobVersion) {
+        public TranscodeReconciliationCommand {
+            tenantId = required(tenantId, "tenantId");
+            principalId = required(principalId, "principalId");
+            jobId = required(jobId, "jobId");
+            requestId = required(requestId, "requestId");
+            if (expectedJobVersion < 1 || expectedJobVersion > 9_007_199_254_740_991L) {
+                throw new IllegalArgumentException("expectedJobVersion must be a positive safe integer");
+            }
+        }
+    }
+
+    /** T04 fence facts supplied only to the host authorization callback; never accepted from HTTP input. */
+    public record TranscodeReconciliationFence(
+            String requestFingerprint, String acceptedSnapshotRef, String resolvedAttemptId,
+            String receiptRef, String fenceRef, long fenceEpoch, long expectedJobVersion,
+            long reconcilingJobVersion) {
+        public TranscodeReconciliationFence {
+            requestFingerprint = required(requestFingerprint, "requestFingerprint");
+            acceptedSnapshotRef = required(acceptedSnapshotRef, "acceptedSnapshotRef");
+            resolvedAttemptId = required(resolvedAttemptId, "resolvedAttemptId");
+            receiptRef = required(receiptRef, "receiptRef");
+            fenceRef = required(fenceRef, "fenceRef");
+            if (fenceEpoch < 1 || expectedJobVersion < 1 || reconcilingJobVersion < 1) {
+                throw new IllegalArgumentException("Transcode reconciliation fence versions must be positive");
+            }
+        }
+    }
+
+    public record TranscodeReconciliationContext(
+            TranscodeReconciliationCommand command, MediaTranscodeSubmissionSnapshot snapshot,
+            ProcessingAttempt attempt, TranscodeReconciliationFence fence) {
+        public TranscodeReconciliationContext {
+            java.util.Objects.requireNonNull(command, "command");
+            java.util.Objects.requireNonNull(snapshot, "snapshot");
+            java.util.Objects.requireNonNull(attempt, "attempt");
+            java.util.Objects.requireNonNull(fence, "fence");
+        }
+    }
+
+    public record TranscodeReconciliationReceipt(
+            String outcome, String operationRef, String requestId, String requestFingerprint,
+            String receiptRef, String acceptedSnapshotRef, String originalSubmissionFingerprint,
+            String resolvedAttemptId, long jobVersion, String outputVersionRef, String packageRegistrationReceiptRef,
+            String outputManifestRef, String outputManifestDigest, String t05TransitionRef,
+            String terminalJobRevisionRef, String terminalReadbackRef) {
+        public TranscodeReconciliationReceipt {
+            outcome = required(outcome, "outcome");
+            operationRef = required(operationRef, "operationRef");
+            requestId = required(requestId, "requestId");
+            requestFingerprint = optional(requestFingerprint);
+            receiptRef = optional(receiptRef);
+            acceptedSnapshotRef = optional(acceptedSnapshotRef);
+            originalSubmissionFingerprint = optional(originalSubmissionFingerprint);
+            resolvedAttemptId = optional(resolvedAttemptId);
+            outputVersionRef = optional(outputVersionRef);
+            packageRegistrationReceiptRef = optional(packageRegistrationReceiptRef);
+            outputManifestRef = optional(outputManifestRef);
+            outputManifestDigest = optional(outputManifestDigest);
+            t05TransitionRef = optional(t05TransitionRef);
+            terminalJobRevisionRef = optional(terminalJobRevisionRef);
+            terminalReadbackRef = optional(terminalReadbackRef);
+            if (jobVersion < 0) throw new IllegalArgumentException("jobVersion cannot be negative");
+            if (!"SUCCEEDED".equals(outcome) && (!outputVersionRef.isBlank()
+                    || !packageRegistrationReceiptRef.isBlank() || !outputManifestRef.isBlank()
+                    || !terminalReadbackRef.isBlank())) {
+                throw new IllegalArgumentException("Unresolved transcode reconciliation cannot expose package output");
+            }
+        }
+    }
+
+    @FunctionalInterface
+    public interface TranscodeReconciliationAuthorization {
+        String requireCurrent(TranscodeReconciliationContext context, String packageSha256, long packageBytes);
+    }
+
     public record ProviderAttemptContext(
             String tenantId, String jobId, String requestId, int attemptNumber,
             long fencingToken, String requestFingerprint,
@@ -2885,6 +2973,15 @@ public final class MediaRuntimeContracts {
                 UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {
             throw new UnsupportedOperationException("Attempt-scoped delivery package registration is not supported");
         }
+        /** Begins an exact private output upload that remains unregistered until the paired T05 job transaction. */
+        default UploadSession beginReconciledDeliveryPackage(UploadRequest request, String attemptId) {
+            throw new UnsupportedOperationException("Private reconciled delivery staging is not supported");
+        }
+        /** Completes and privately stages one reconciled output without inserting artifact metadata. */
+        default StagedTranscodePackage stageReconciledDeliveryPackage(
+                String tenantId, String principalId, String uploadId) {
+            throw new UnsupportedOperationException("Private reconciled delivery staging is not supported");
+        }
         /** Creates the upload and its native upload-started intent together; a replay emits no new intent. */
         default UploadBeginResult beginWithLifecycleIntent(
                 UploadRequest request, String idempotencyKey, String eventClassification,
@@ -3150,6 +3247,31 @@ public final class MediaRuntimeContracts {
         /** Reads an accepted snapshot from the internal job owner. Legacy transcode jobs have no snapshot. */
         default Optional<MediaTranscodeSubmissionSnapshot> findTranscodeSubmissionSnapshot(String tenantId, String jobId) {
             return Optional.empty();
+        }
+        /** Reads the exact original PXD-292 reservation facts for accepted/replayed typed transcode work. */
+        default Optional<MediaTranscodeSubmissionSnapshot.ReservationFacts> findTranscodeReservationFacts(
+                String tenantId, String jobId) {
+            return Optional.empty();
+        }
+        /** Reads the exact completed T04/T05 receipt for replay before attempting any output staging. */
+        default Optional<TranscodeReconciliationReceipt> findCompletedTranscodeReconciliation(
+                TranscodeReconciliationCommand command, MediaTranscodeSubmissionSnapshot snapshot,
+                ProcessingAttempt attempt) {
+            throw new UnsupportedOperationException("Transcode reconciliation receipt readback is not supported");
+        }
+        /** Reads the exact in-progress/UNKNOWN T04 receipt for replay without fabricating terminal output. */
+        default Optional<TranscodeReconciliationReceipt> findCurrentTranscodeReconciliation(
+                TranscodeReconciliationCommand command, MediaTranscodeSubmissionSnapshot snapshot,
+                ProcessingAttempt attempt) {
+            throw new UnsupportedOperationException("Current transcode reconciliation receipt readback is not supported");
+        }
+        /** Atomically claims T04 and finalizes the exact staged package through the existing T05 owner. */
+        default TranscodeReconciliationReceipt finalizeReconciledTranscode(
+                TranscodeReconciliationCommand command, MediaTranscodeSubmissionSnapshot snapshot,
+                ProcessingAttempt attempt, ProviderAttemptObservation observation,
+                MediaArtifactStore artifacts, StagedTranscodePackage stagedPackage,
+                String correlationId, TranscodeReconciliationAuthorization authorization) {
+            throw new UnsupportedOperationException("Atomic transcode reconciliation is not supported");
         }
         /** Whether this store can atomically persist the accepted event with a newly-created job. */
         default boolean supportsAtomicAcceptedLifecycleEvent() { return false; }
@@ -4153,9 +4275,12 @@ public final class MediaRuntimeContracts {
             if (!"media.operation.action.submit-render".equals(operationRef) || operationVersion != 1L) {
                 throw new IllegalArgumentException("RENDER jobs must bind submit-render v1");
             }
-        } else if (jobType != JobType.VISION && jobType != JobType.MULTIMODAL) {
+        } else if (jobType != JobType.VISION && jobType != JobType.MULTIMODAL
+                && !(jobType == JobType.TRANSCODE
+                    && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(operationRef)
+                    && operationVersion == MediaTranscodeSubmissionSnapshot.OPERATION_VERSION)) {
             throw new IllegalArgumentException(
-                    "canonical target operation binding is only valid for VISION, MULTIMODAL, or RENDER jobs");
+                    "canonical target operation binding is unsupported for this job type");
         }
         if (operationRef.isBlank() || !operationRef.equals(operationRef.trim()) || operationRef.length() > 192) {
             throw new IllegalArgumentException(

@@ -27,6 +27,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadReceipt;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
+import com.ghatana.media.runtime.MediaRuntimeContracts.StagedTranscodePackage;
 import com.ghatana.media.runtime.MediaUploadRequestFingerprint;
 import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.ResponseInputStream;
@@ -175,7 +176,8 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         return beginInternal(request, idempotencyKey, eventClassification, originCorrelationId.trim(), true);
     }
 
-    UploadSession beginReconciledDeliveryPackage(UploadRequest request, String attemptId) {
+    @Override
+    public UploadSession beginReconciledDeliveryPackage(UploadRequest request, String attemptId) {
         if (attemptId == null || !attemptId.matches("media-attempt-v1:[a-f0-9]{64}")
                 || !attemptId.equals(request.metadata().get("attemptId"))
                 || !"TRANSCODE".equals(request.metadata().get("derivation"))
@@ -186,7 +188,9 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         return beginInternal(request, key, null, null, true).session();
     }
 
-    StagedArtifact stageReconciledDeliveryPackage(String tenantId, String principalId, String uploadId) {
+    @Override
+    public StagedTranscodePackage stageReconciledDeliveryPackage(
+            String tenantId, String principalId, String uploadId) {
         try (Connection connection = state.connection()) {
             UploadRow row = readUpload(connection, tenantId, uploadId, false);
             if (row == null || !principalId.equals(row.principalId()) || !isReconciliationUpload(row)) {
@@ -1777,8 +1781,15 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
     }
 
     record StagedArtifact(FinalizationClaim claim, String finalKey, long size, String digest,
-                                  ArtifactScanDecision scan, MediaArtifactFormatVerifier.Verification verification,
-                                  List<ChunkRow> chunks) { }
+                          ArtifactScanDecision scan, MediaArtifactFormatVerifier.Verification verification,
+                          List<ChunkRow> chunks) implements StagedTranscodePackage {
+        @Override public String tenantId() { return claim.row().session().tenantId(); }
+        @Override public String principalId() { return claim.row().session().principalId(); }
+        @Override public String uploadId() { return claim.row().session().uploadId(); }
+        @Override public String sha256() { return digest; }
+        @Override public long sizeBytes() { return size; }
+        @Override public String contentType() { return claim.row().session().contentType(); }
+    }
 
     private ArtifactRowResolution persistArtifact(
             FinalizationClaim claim, String finalKey, long totalBytes, String digest,

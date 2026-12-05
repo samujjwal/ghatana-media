@@ -18,6 +18,7 @@ import { createMediaCanonicalClient } from './canonical-operations.js';
 import type { CanonicalJobCancellationResponse } from './canonical-operations.js';
 import { MediaDevProjectTimelineClient } from './dev-project-timeline.js';
 import { MediaDevOnlyJobCancellationClient } from './dev-job-cancellation.js';
+import { MediaDevOnlyRecoveredOutcomeClient } from './dev-job-outcome-reconciliation.js';
 import { MediaDevOnlyRenderExportClient } from './dev-render-export.js';
 import type { DevExportResult, DevRenderFormat } from './dev-render-export.js';
 import { MediaDevArtifactMetadataClient } from './dev-artifact-metadata.js';
@@ -48,10 +49,13 @@ const LOCAL_DEVELOPMENT_COMMAND_IDS: Readonly<Record<string, string>> = {
   'job get': 'media.cli.local-development.job.get',
   'job submit': 'media.cli.local-development.job.submit',
   'job cancel': 'media.cli.local-development.job.cancel',
+  'job reconcile-recovered-outcome': 'media.cli.local-development.job.reconcile-recovered-outcome',
   'batch run': BATCH_COMMAND_ID,
 };
 const DEV_RENDER_EXPORT_COMMANDS: ReadonlySet<string> = new Set(['project render', 'project render-get', 'export create', 'export get']);
-const DEV_MUTATING_COMMANDS: ReadonlySet<string> = new Set(['project render', 'export create', 'job submit']);
+const DEV_MUTATING_COMMANDS: ReadonlySet<string> = new Set([
+  'project render', 'export create', 'job submit', 'job reconcile-recovered-outcome',
+]);
 const EXPORT_NOT_CONFIRMED_EXIT_CODE = 4;
 const MAX_AWAIT_FINALITY_MS = 300_000;
 const JOB_NOT_FINAL_EXIT_CODE = 6;
@@ -66,12 +70,13 @@ const DEV_TYPED_ERROR_CODES: Readonly<Record<number, ReadonlySet<string>>> = {
 };
 const DEV_TYPED_422_PATTERN = /^(?:RENDER|EXPORT|TIMELINE|TRACK|SOURCE)_[A-Z0-9_]{1,56}$/u;
 const PRODUCTION_USAGE = 'Usage: ghatanamedia-api artifact inspect --endpoint URL --tenant ID --principal ID --artifact ID | job get --endpoint URL --tenant ID --principal ID --job ID [--request-id ID] | job list --endpoint URL --tenant ID --principal ID --request-json JSON_OBJECT (NOT_ADMITTED) | job reconcile-recovered-outcome --request-json JSON_OBJECT (NOT_ADMITTED) | job submit --endpoint URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] | job cancel --endpoint URL --tenant ID --principal ID --job ID --request-id ID --expected-version N [--reason USER_REQUEST|POLICY_CHANGE|ADMINISTRATIVE_STOP]';
-const LOCAL_DEVELOPMENT_USAGE = 'Usage: ghatanamedia-api-dev artifact upload --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --content-type TYPE --classification CLASS --retention PERIOD --idempotency-key KEY | artifact inspect --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID | artifact get --endpoint LOOPBACK_URL --tenant ID --principal ID --request-json {"artifactId":"ID","artifactVersionId":"OPAQUE_VERSION_ID"} | job get --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID [--request-id ID] [--await-finality-ms N] | job submit --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] [--await-finality-ms N] | job cancel --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID --request-id ID [--expected-version N] | batch run --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --confirm-sha256 sha256:HEX';
+const LOCAL_DEVELOPMENT_USAGE = 'Usage: ghatanamedia-api-dev artifact upload --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --content-type TYPE --classification CLASS --retention PERIOD --idempotency-key KEY | artifact inspect --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID | artifact get --endpoint LOOPBACK_URL --tenant ID --principal ID --request-json {"artifactId":"ID","artifactVersionId":"OPAQUE_VERSION_ID"} | job get --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID [--request-id ID] [--await-finality-ms N] | job submit --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] [--await-finality-ms N] | job cancel --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID --request-id ID [--expected-version N] | job reconcile-recovered-outcome --endpoint LOOPBACK_URL --tenant ID --principal ID --request-json {"jobId":"ID","requestId":"ID","expectedJobVersion":N} | batch run --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --confirm-sha256 sha256:HEX';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_REQUEST_TIMEOUT_MS = 300_000;
 const MAX_ENDPOINT_URL_CHARS = 8_192;
 const MAX_UPLOAD_BYTES = 2_147_483_648;
 const OPAQUE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const RECOVERY_REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._~:-]{0,127}$/u;
 const OPAQUE_ARTIFACT_VERSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u;
 const SHA256_VERSION_ID_PATTERN = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const REQUEST_ID_PATTERN = /^[\x21-\x7e]{1,255}$/u;
@@ -108,6 +113,7 @@ const LOCAL_DEVELOPMENT_COMMAND_OPTIONS: Readonly<Record<string, readonly string
   'job get': ['--endpoint', '--tenant', '--principal', '--job', '--request-id', '--await-finality-ms'],
   'job submit': ['--endpoint', '--tenant', '--principal', '--artifact', '--request-id', '--job-type', '--provider-hint', '--await-finality-ms'],
   'job cancel': ['--endpoint', '--tenant', '--principal', '--job', '--request-id', '--expected-version'],
+  'job reconcile-recovered-outcome': ['--endpoint', '--tenant', '--principal', '--request-json'],
   'project render': ['--endpoint', '--tenant', '--principal', '--project-id', '--revision-id', '--timeline-id', '--request-id', '--width', '--height', '--fps', '--format'],
   'project render-get': ['--endpoint', '--tenant', '--principal', '--project-id', '--render-id'],
   'export create': ['--endpoint', '--tenant', '--principal', '--request-id', '--artifact-id', '--artifact-version-id', '--destination-id'],
@@ -142,6 +148,30 @@ function parseExactArtifactVersionRequest(raw: string): { artifactId: string; ar
     throw new Error('--request-json must contain a valid artifactId and an exact opaque non-digest artifactVersionId.');
   }
   return { artifactId, artifactVersionId };
+}
+
+function parseExactRecoveredOutcomeRequest(raw: string): {
+  jobId: string; requestId: string; expectedJobVersion: number;
+} {
+  let input: unknown;
+  try { input = JSON.parse(raw) as unknown; }
+  catch { throw new Error('--request-json must be valid JSON.'); }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('--request-json must be one closed object.');
+  }
+  const request = input as Record<string, unknown>;
+  if (Object.keys(request).length !== 3 || !Object.hasOwn(request, 'jobId')
+    || !Object.hasOwn(request, 'requestId') || !Object.hasOwn(request, 'expectedJobVersion')) {
+    throw new Error('--request-json must contain exactly jobId, requestId, and expectedJobVersion.');
+  }
+  if (typeof request.jobId !== 'string' || !OPAQUE_ID_PATTERN.test(request.jobId)
+    || typeof request.requestId !== 'string' || !RECOVERY_REQUEST_ID_PATTERN.test(request.requestId)
+    || typeof request.expectedJobVersion !== 'number' || !Number.isSafeInteger(request.expectedJobVersion)
+    || request.expectedJobVersion < 1) {
+    throw new Error('--request-json must contain opaque jobId/requestId and a positive safe expectedJobVersion.');
+  }
+  return { jobId: request.jobId, requestId: request.requestId,
+    expectedJobVersion: request.expectedJobVersion as number };
 }
 
 function parseArguments(argv: readonly string[], channel: CliChannel): Arguments {
@@ -183,6 +213,9 @@ function parseArguments(argv: readonly string[], channel: CliChannel): Arguments
   }
   if (channel === 'local-development' && command === 'artifact get') {
     parseExactArtifactVersionRequest(values.get('--request-json')!);
+  }
+  if (channel === 'local-development' && command === 'job reconcile-recovered-outcome') {
+    parseExactRecoveredOutcomeRequest(values.get('--request-json')!);
   }
   for (const [option, label] of [['--artifact', 'artifact ID'], ['--job', 'job ID'], ['--idempotency-key', 'idempotency key']] as const) {
     const value = values.get(option);
@@ -331,6 +364,7 @@ function hasLocalDevelopmentIdentityClaims(
       'job get': ['media:job:read'],
       'job submit': ['media:job:create'],
       'job cancel': ['media:job:cancel'],
+      'job reconcile-recovered-outcome': ['media:job:reconcile'],
       // Batch identity is checked here; the existing job-submit path checks the
       // operation-specific permission before each item's first host request.
       'batch run': [],
@@ -1024,6 +1058,19 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
       })}\n`);
       return;
     }
+    if (channel === 'local-development' && args.command === 'job reconcile-recovered-outcome') {
+      const request = parseExactRecoveredOutcomeRequest(args.values['--request-json']!);
+      const reconciliation = await new MediaDevOnlyRecoveredOutcomeClient(config).reconcile(request, signal);
+      if (containsCredential(reconciliation, bearerToken)) {
+        writeError('INVALID_MEDIA_RESPONSE', 'Media returned a recovered-outcome result containing credential material.',
+          { jobId: request.jobId, requestId: request.requestId }, 1, args.command, commandIds);
+        return;
+      }
+      process.stdout.write(`${JSON.stringify({ schemaVersion: 'media.cli-result.v1',
+        commandId: commandIds[args.command], reconciliation: canonicalizeJsonValue(reconciliation) })}\n`);
+      if (reconciliation.outcome === 'UNKNOWN_OUTCOME') process.exitCode = JOB_NOT_FINAL_EXIT_CODE;
+      return;
+    }
     if (args.command === 'artifact upload') {
       const artifact = await uploadArtifact(args, endpoint, bearerToken, requestTimeoutMs, (uploadId) => {
         knownUploadId = uploadId;
@@ -1238,7 +1285,13 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
       return;
     }
     if (error instanceof MediaOperationAmbiguousError) {
-      if (DEV_MUTATING_COMMANDS.has(args.command)) {
+      if (args.command === 'job reconcile-recovered-outcome') {
+        const request = parseExactRecoveredOutcomeRequest(args.values['--request-json']!);
+        writeError('OUTCOME_UNKNOWN',
+          'Recovered-outcome reconciliation may have committed. Replay the exact same request JSON to read or resume its durable result; do not change the request ID or expected version.',
+          { jobId: request.jobId, requestId: request.requestId, finality: 'UNKNOWN' },
+          JOB_NOT_FINAL_EXIT_CODE, args.command, commandIds);
+      } else if (DEV_MUTATING_COMMANDS.has(args.command)) {
         writeError('OUTCOME_UNKNOWN', 'The operation may have taken effect. Reconcile with the same request ID and idempotency key; do not submit a new request identity.',
           { requestId: args.values['--request-id'] },
           channel === 'production' && args.command === 'job submit' ? JOB_NOT_FINAL_EXIT_CODE : 1,

@@ -137,6 +137,8 @@ public class AudioVideoCache<K, V> {
     private static final Logger LOG = LoggerFactory.getLogger(AudioVideoCache.class);
     private static final Duration DEFAULT_TTL = Duration.ofMinutes(30);
     private static final Duration DEFAULT_CACHE_OPERATION_TIMEOUT = Duration.ofSeconds(5);
+    /** Added to the configured cache-operation timeout before the backend assigns its TTL. */
+    private static final long SCOPED_TTL_DISPATCH_MARGIN_NANOS = Duration.ofMillis(250).toNanos();
     private static final int MAX_IN_FLIGHT_KEYS = 1_024;
     /** Process-local key keeps low-entropy tenant and entity identifiers resistant to dictionary recovery. */
     private static final byte[] DIAGNOSTIC_REFERENCE_KEY = createDiagnosticReferenceKey();
@@ -367,9 +369,30 @@ public class AudioVideoCache<K, V> {
             Function<K, AsyncOperation<V>> loader,
             Function<V, AsyncOperation<Boolean>> beforeCacheWrite,
             Function<V, AsyncOperation<Boolean>> afterCacheWrite) {
+        return getOrLoadInternal(key, loader, beforeCacheWrite, afterCacheWrite, DEFAULT_TTL);
+    }
+
+    private AsyncOperation<V> getOrLoadInternal(
+            K key,
+            Function<K, AsyncOperation<V>> loader,
+            Function<V, AsyncOperation<Boolean>> beforeCacheWrite,
+            Function<V, AsyncOperation<Boolean>> afterCacheWrite,
+            Duration cacheTtl) {
+        Duration boundedCacheTtl = boundedTtl(Objects.requireNonNull(cacheTtl, "cacheTtl cannot be null"));
+        return getOrLoadInternal(key, loader, beforeCacheWrite, afterCacheWrite,
+                ignored -> AsyncOperation.success(boundedCacheTtl));
+    }
+
+    private AsyncOperation<V> getOrLoadInternal(
+            K key,
+            Function<K, AsyncOperation<V>> loader,
+            Function<V, AsyncOperation<Boolean>> beforeCacheWrite,
+            Function<V, AsyncOperation<Boolean>> afterCacheWrite,
+            Function<V, AsyncOperation<Duration>> cacheTtlAtWrite) {
         Objects.requireNonNull(loader, "loader cannot be null");
         Objects.requireNonNull(beforeCacheWrite, "beforeCacheWrite cannot be null");
         Objects.requireNonNull(afterCacheWrite, "afterCacheWrite cannot be null");
+        Objects.requireNonNull(cacheTtlAtWrite, "cacheTtlAtWrite cannot be null");
 
         CompletableFuture<V> existing = inFlightLoads.get(key);
         if (existing != null) return AsyncOperation.from(existing);
@@ -439,7 +462,8 @@ public class AudioVideoCache<K, V> {
                     }
                 } else {
                     completeFrom(loadAndCache(
-                            key, loader, candidate, capturedEpoch, beforeCacheWrite, afterCacheWrite), operationFuture);
+                            key, loader, candidate, capturedEpoch, beforeCacheWrite, afterCacheWrite,
+                            cacheTtlAtWrite), operationFuture);
                 }
             });
             if (!operationFuture.isDone()) {
@@ -658,7 +682,8 @@ public class AudioVideoCache<K, V> {
             K key, Function<K, AsyncOperation<V>> loader,
             CompletableFuture<V> callerResult, EpochSnapshot capturedEpoch,
             Function<V, AsyncOperation<Boolean>> beforeCacheWrite,
-            Function<V, AsyncOperation<Boolean>> afterCacheWrite) {
+            Function<V, AsyncOperation<Boolean>> afterCacheWrite,
+            Function<V, AsyncOperation<Duration>> cacheTtlAtWrite) {
         CompletableFuture<V> result = new CompletableFuture<>();
         loadWithoutCache(key, loader).whenComplete((value, loadError) -> {
             if (loadError != null) {
@@ -690,7 +715,31 @@ public class AudioVideoCache<K, V> {
                         result.complete(value);
                         return;
                     }
-                    writeLoadedValue(key, value, callerResult, result, capturedEpoch, afterCacheWrite);
+                    final AsyncOperation<Duration> currentTtl;
+                    try {
+                        currentTtl = Objects.requireNonNull(cacheTtlAtWrite.apply(value),
+                                "cacheTtlAtWrite returned null operation");
+                    } catch (RuntimeException unavailable) {
+                        callerResult.complete(value);
+                        result.complete(value);
+                        return;
+                    }
+                    currentTtl.whenComplete((ttl, ttlError) -> {
+                        if (ttlError != null || ttl == null || ttl.isZero() || ttl.isNegative()) {
+                            callerResult.complete(value);
+                            result.complete(value);
+                            return;
+                        }
+                        Duration boundedTtl;
+                        try { boundedTtl = boundedTtl(ttl); }
+                        catch (RuntimeException invalidTtl) {
+                            callerResult.complete(value);
+                            result.complete(value);
+                            return;
+                        }
+                        writeLoadedValue(key, value, callerResult, result, capturedEpoch, afterCacheWrite,
+                                boundedTtl);
+                    });
                 });
             }
         });
@@ -700,7 +749,7 @@ public class AudioVideoCache<K, V> {
     private void writeLoadedValue(
             K key, V value, CompletableFuture<V> callerResult,
             CompletableFuture<V> result, EpochSnapshot capturedEpoch,
-            Function<V, AsyncOperation<Boolean>> afterCacheWrite) {
+            Function<V, AsyncOperation<Boolean>> afterCacheWrite, Duration cacheTtl) {
         Object marker = reservePendingCacheWrite(key, capturedEpoch);
         if (marker == null) {
             callerResult.complete(value);
@@ -708,7 +757,7 @@ public class AudioVideoCache<K, V> {
             return;
         }
         try {
-            AsyncOperation<Void> cacheWrite = cachePort.put(key, value, DEFAULT_TTL);
+            AsyncOperation<Void> cacheWrite = cachePort.put(key, value, cacheTtl);
             cacheWrite.whenComplete((ignored, putError) -> {
                 settlePendingCacheWrite(key, marker, putError == null);
                 if (putError != null) LOG.warn(
@@ -1015,9 +1064,34 @@ public class AudioVideoCache<K, V> {
         return getOrLoadScopedByKey(scope, buildScopedKey(scope, objectIdentity), authority, loader);
     }
 
+    /**
+     * Typed protected lookup with a caller-derived expiry ceiling. The requested TTL is still capped by the
+     * adapter's normal maximum; it exists so content-backed callers can ensure the stored optimization cannot
+     * outlive the exact source/authority lease that permitted it.
+     */
+    public AsyncOperation<V> getOrLoadScopedWithAuthority(
+            CacheKeyScope scope,
+            String objectIdentity,
+            Duration cacheTtl,
+            ScopedAuthority authority,
+            Function<String, AsyncOperation<V>> loader) {
+        Objects.requireNonNull(scope, "scope cannot be null");
+        Duration boundedCacheTtl = boundedTtl(Objects.requireNonNull(cacheTtl, "cacheTtl cannot be null"));
+        return getOrLoadScopedByKey(scope, buildScopedKey(scope, objectIdentity), boundedCacheTtl, authority, loader);
+    }
+
     private AsyncOperation<V> getOrLoadScopedByKey(
             CacheKeyScope scope,
             String key,
+            ScopedAuthority authority,
+            Function<String, AsyncOperation<V>> loader) {
+        return getOrLoadScopedByKey(scope, key, DEFAULT_TTL, authority, loader);
+    }
+
+    private AsyncOperation<V> getOrLoadScopedByKey(
+            CacheKeyScope scope,
+            String key,
+            Duration cacheTtl,
             ScopedAuthority authority,
             Function<String, AsyncOperation<V>> loader) {
         Objects.requireNonNull(authority, "authority cannot be null");
@@ -1037,7 +1111,8 @@ public class AudioVideoCache<K, V> {
             }
             return getOrLoadInternal(asCacheKey(key), ignored -> loader.apply(key),
                     ignored -> checkScopedAuthority(scope, authority),
-                    ignored -> checkScopedAuthority(scope, authority))
+                    ignored -> checkScopedAuthority(scope, authority),
+                    ignored -> scopedCacheTtlAtWrite(scope, authority, cacheTtl))
                     .flatMap(value -> checkScopedAuthority(scope, authority)
                             .whenComplete((current, failure) -> {
                                 if (failure != null || !Boolean.TRUE.equals(current)) {
@@ -1071,6 +1146,48 @@ public class AudioVideoCache<K, V> {
             checked.complete(false);
         }
         return AsyncOperation.from(checked);
+    }
+
+    private AsyncOperation<Duration> scopedCacheTtlAtWrite(
+            CacheKeyScope scope, ScopedAuthority authority, Duration maximumTtl) {
+        CompletableFuture<Duration> resolvedTtl = new CompletableFuture<>();
+        CompletableFuture.delayedExecutor(cacheOperationTimeoutNanos, TimeUnit.NANOSECONDS)
+                .execute(() -> resolvedTtl.complete(Duration.ZERO));
+        try {
+            AsyncOperation<ScopedAuthorityResult> readback = authority.readCurrent(scope);
+            if (readback == null) {
+                resolvedTtl.complete(Duration.ZERO);
+            } else {
+                readback.whenComplete((result, failure) -> {
+                    if (failure != null) {
+                        resolvedTtl.complete(Duration.ZERO);
+                        return;
+                    }
+                    resolvedTtl.complete(calculateScopedTtl(scope, result, maximumTtl));
+                });
+            }
+        } catch (Throwable unavailable) {
+            resolvedTtl.complete(Duration.ZERO);
+        }
+        return AsyncOperation.from(resolvedTtl);
+    }
+
+    private Duration calculateScopedTtl(CacheKeyScope scope, ScopedAuthorityResult result, Duration maximumTtl) {
+        Instant now = clock.instant();
+        if (result == null || result.status() != ScopedAuthorityStatus.CURRENT
+                || !scope.equals(result.currentScope()) || result.validUntil() == null
+                || !now.isBefore(result.validUntil())) return Duration.ZERO;
+        Duration remaining = Duration.between(now, result.validUntil()).minus(scopedTtlSafetyMargin());
+        if (remaining.isZero() || remaining.isNegative()) return Duration.ZERO;
+        return remaining.compareTo(maximumTtl) < 0 ? remaining : maximumTtl;
+    }
+
+    private Duration scopedTtlSafetyMargin() {
+        try {
+            return Duration.ofNanos(Math.addExact(cacheOperationTimeoutNanos, SCOPED_TTL_DISPATCH_MARGIN_NANOS));
+        } catch (ArithmeticException tooLarge) {
+            return Duration.ofNanos(cacheOperationTimeoutNanos);
+        }
     }
 
     /** Best-effort retirement must never turn a denied or unknown authority into a value. */
