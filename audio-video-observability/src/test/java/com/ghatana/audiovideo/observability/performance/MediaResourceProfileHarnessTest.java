@@ -2,6 +2,7 @@ package com.ghatana.audiovideo.observability.performance;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assertions.tuple;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -14,6 +15,58 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 class MediaResourceProfileHarnessTest {
+    @Test
+    void pxd296ProfilesEncodeExactLimitsAndStayWithinReservationCeiling() {
+        assertThat(MediaResourceProfileHarness.CONTROL_PLANE_PROFILES)
+                .extracting(MediaResourceProfileHarness.ControlPlaneProfile::concurrency,
+                        MediaResourceProfileHarness.ControlPlaneProfile::cpuLimitCores,
+                        MediaResourceProfileHarness.ControlPlaneProfile::memoryLimitMib,
+                        MediaResourceProfileHarness.ControlPlaneProfile::taskLimit,
+                        MediaResourceProfileHarness.ControlPlaneProfile::fileDescriptorLimit)
+                .containsExactly(
+                        tuple(1, 2, 4_096L, 128, 4_096),
+                        tuple(16, 4, 8_192L, 128, 4_096),
+                        tuple(64, 10, 16_384L, 256, 4_096));
+
+        for (MediaResourceProfileHarness.ControlPlaneProfile profile
+                : MediaResourceProfileHarness.CONTROL_PLANE_PROFILES) {
+            assertThat(profile.cpuReservationUtilization())
+                    .isLessThanOrEqualTo(MediaResourceProfileHarness.MAX_RESERVATION_UTILIZATION);
+            assertThat(profile.memoryReservationUtilization())
+                    .isLessThanOrEqualTo(MediaResourceProfileHarness.MAX_RESERVATION_UTILIZATION);
+            assertThat(profile.taskReservationUtilization())
+                    .isLessThanOrEqualTo(MediaResourceProfileHarness.MAX_RESERVATION_UTILIZATION);
+            assertThat(profile.fileDescriptorReservationUtilization())
+                    .isLessThanOrEqualTo(MediaResourceProfileHarness.MAX_RESERVATION_UTILIZATION);
+        }
+
+        assertThatIllegalArgumentException().isThrownBy(() ->
+                new MediaResourceProfileHarness.ControlPlaneProfile(64, 1, 16_384, 256, 4_096));
+    }
+
+    @Test
+    void pxd296ScheduleRetainsWarmupRepeatAndFixedRateDenominator() {
+        var schedule = MediaResourceProfileHarness.QUALIFICATION_SCHEDULE;
+
+        assertThat(schedule.statusMetadataRequestsPerSecond()).isEqualTo(50);
+        assertThat(schedule.boundedAdmissionsPerSecond()).isEqualTo(50);
+        assertThat(schedule.warmupOperationsPerSurface()).isEqualTo(30);
+        assertThat(schedule.minimumMeasuredOperationsPerSurface()).isEqualTo(1_000);
+        assertThat(schedule.fixedRateWindow()).isEqualTo(Duration.ofMinutes(5));
+        assertThat(schedule.repetitions()).isEqualTo(3);
+        assertThat(schedule.measuredOperationsPerSurface(50)).isEqualTo(15_000);
+        assertThat(schedule.measuredOperationsPerSurface(1)).isEqualTo(1_000);
+    }
+
+    @Test
+    void pxd296P95TargetsAreCheckedAtTheirExactOwnerLimits() {
+        assertThat(MediaResourceProfileHarness.meetsP95Target("status-metadata", 300.0)).isTrue();
+        assertThat(MediaResourceProfileHarness.meetsP95Target("status-metadata", 300.1)).isFalse();
+        assertThat(MediaResourceProfileHarness.meetsP95Target("bounded-admission", 500.0)).isTrue();
+        assertThat(MediaResourceProfileHarness.meetsP95Target("bounded-admission", 500.1)).isFalse();
+        assertThat(MediaResourceProfileHarness.meetsP95Target("bounded-admission", Double.NaN)).isFalse();
+    }
+
     @Test
     void profilesBoundedLocalFixtureAtRegisteredConcurrencyLevels() throws IOException, InterruptedException {
         List<MediaResourceProfileHarness.Report> reports = new ArrayList<>();
@@ -463,6 +516,21 @@ class MediaResourceProfileHarnessTest {
         assertThat(usage.memoryUtilizationRatio().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
         assertThat(usage.cpuUtilizationRatio().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
         assertThat(usage.taskUtilizationRatio().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+    }
+
+    @Test
+    void cgroupCpuCounterResetRemainsNotMeasured() {
+        var beforeReset = MediaResourceProfileHarness.parseCgroupSnapshot(
+                "100", "1000", "usage_usec 900", "100000 100000", "2", "10");
+        var afterReset = MediaResourceProfileHarness.parseCgroupSnapshot(
+                "120", "1000", "usage_usec 25", "100000 100000", "3", "10");
+        var usage = MediaResourceProfileHarness.summarizeCgroupUsage(List.of(
+                new MediaResourceProfileHarness.CgroupSample(1_000, beforeReset),
+                new MediaResourceProfileHarness.CgroupSample(1_000_001_000, afterReset)));
+
+        assertThat(usage.cpuUsageNanos().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(usage.cpuUsageNanos().reason()).contains("counter decreased");
+        assertThat(usage.cpuUtilizationRatio().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
     }
 
     @Test

@@ -12,6 +12,7 @@
       "@audio-video/client/dev-project-timeline": ["../../libs/audio-video-client/src/dev-project-timeline.ts"],
       "@audio-video/client/operations": ["../../libs/audio-video-client/src/operations.ts"],
       "@audio-video/client/canonical-operations": ["../../libs/audio-video-client/src/canonical-operations.ts"],
+      "@audio-video/client/oidc-login": ["../../libs/audio-video-client/src/oidc-login.ts"],
       "@ghatana/media-experience-simulation": ["../../libs/media-experience-simulation/src/index.ts"],
       "@audio-video/ui": ["../../libs/audio-video-ui/src/index.ts"],
       "@audio-video/ui/ports": ["../../libs/audio-video-ui/src/ports/index.ts"],

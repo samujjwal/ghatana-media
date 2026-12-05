@@ -145,6 +145,16 @@
       "types": "./dist/ffmpeg-final-render.d.ts",
       "import": "./dist/ffmpeg-final-render.js",
       "require": "./dist-cjs/ffmpeg-final-render.js"
+    },
+    "./oidc-login": {
+      "types": "./dist/oidc-login.d.ts",
+      "import": "./dist/oidc-login.js",
+      "require": "./dist-cjs/oidc-login.js"
+    },
+    "./workspace-context": {
+      "types": "./dist/workspace-context.d.ts",
+      "import": "./dist/workspace-context.js",
+      "require": "./dist-cjs/workspace-context.js"
     }
   },
   "dependencies": {

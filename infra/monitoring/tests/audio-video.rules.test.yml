@@ -1223,3 +1223,99 @@ tests:
   - eval_time: 15m
     alertname: MediaQueueCapacityHigh
     exp_alerts: []
+- name: finite-control-plane-resource-pressure-fires-and-clears
+  interval: 1m
+  input_series:
+  - series: media_runtime_cgroup_cpu_usage_seconds_total{service="launcher",instance="worker-1"}
+    values: 0 100 200 300 400 500 600 700 800 900 1000 1000 1000 1000 1000 1000 1000
+  - series: media_runtime_cgroup_cpu_quota_cores{service="launcher",instance="worker-1"}
+    values: 2x17
+  - series: media_runtime_cgroup_memory_current_bytes{service="launcher",instance="worker-1"}
+    values: 85x11 20x6
+  - series: media_runtime_cgroup_memory_limit_bytes{service="launcher",instance="worker-1"}
+    values: 100x17
+  - series: media_runtime_cgroup_tasks{service="launcher",instance="worker-1"}
+    values: 90x11 20x6
+  - series: media_runtime_cgroup_task_limit{service="launcher",instance="worker-1"}
+    values: 100x17
+  - series: media_runtime_process_file_descriptors_open{service="launcher",instance="worker-1"}
+    values: 4090x11 100x6
+  - series: media_runtime_process_file_descriptors_soft_limit{service="launcher",instance="worker-1"}
+    values: 4096x17
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: MediaRuntimeCgroupCpuQuotaPressure
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        product: audio-video
+        component: runtime
+        service: launcher
+  - eval_time: 6m
+    alertname: MediaRuntimeCgroupMemoryPressure
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        product: audio-video
+        component: runtime
+        service: launcher
+  - eval_time: 6m
+    alertname: MediaRuntimeCgroupTaskPressure
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        product: audio-video
+        component: runtime
+        service: launcher
+  - eval_time: 6m
+    alertname: MediaRuntimeProcessFileDescriptorPressure
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        product: audio-video
+        component: runtime
+        service: launcher
+  - eval_time: 16m
+    alertname: MediaRuntimeCgroupCpuQuotaPressure
+    exp_alerts: []
+  - eval_time: 16m
+    alertname: MediaRuntimeCgroupMemoryPressure
+    exp_alerts: []
+  - eval_time: 16m
+    alertname: MediaRuntimeCgroupTaskPressure
+    exp_alerts: []
+  - eval_time: 16m
+    alertname: MediaRuntimeProcessFileDescriptorPressure
+    exp_alerts: []
+- name: unlimited-resource-limits-do-not-trigger-pressure-alerts
+  interval: 1m
+  input_series:
+  - series: media_runtime_cgroup_cpu_usage_seconds_total{service="launcher",instance="unlimited"}
+    values: 0 100 200 300 400 500 600 700 800 900 1000 1100 1200 1300 1400 1500 1600
+  - series: media_runtime_cgroup_cpu_quota_cores{service="launcher",instance="unlimited"}
+    values: NaNx17
+  - series: media_runtime_cgroup_memory_current_bytes{service="launcher",instance="unlimited"}
+    values: 100x17
+  - series: media_runtime_cgroup_memory_limit_bytes{service="launcher",instance="unlimited"}
+    values: NaNx17
+  - series: media_runtime_cgroup_tasks{service="launcher",instance="unlimited"}
+    values: 100x17
+  - series: media_runtime_cgroup_task_limit{service="launcher",instance="unlimited"}
+    values: NaNx17
+  - series: media_runtime_process_file_descriptors_open{service="launcher",instance="unlimited"}
+    values: 4090x17
+  - series: media_runtime_process_file_descriptors_soft_limit{service="launcher",instance="unlimited"}
+    values: NaNx17
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: MediaRuntimeCgroupCpuQuotaPressure
+    exp_alerts: []
+  - eval_time: 10m
+    alertname: MediaRuntimeCgroupMemoryPressure
+    exp_alerts: []
+  - eval_time: 10m
+    alertname: MediaRuntimeCgroupTaskPressure
+    exp_alerts: []
+  - eval_time: 10m
+    alertname: MediaRuntimeProcessFileDescriptorPressure
+    exp_alerts: []

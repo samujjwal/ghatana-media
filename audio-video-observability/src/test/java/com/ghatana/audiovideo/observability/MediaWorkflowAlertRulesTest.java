@@ -318,6 +318,58 @@ class MediaWorkflowAlertRulesTest {
     }
 
     @Test
+    void resourcePressureAlertsHaveFiniteLimitGuardsAndFireClearPrometheusScenarios() throws IOException {
+        Path rulesPath = Path.of("..", "infra", "monitoring", "alerts", "audio-video.yml");
+        Path fixturePath = Path.of("..", "infra", "monitoring", "tests", "audio-video.rules.test.yml");
+        String rules = Files.readString(rulesPath);
+        String fixture = Files.readString(fixturePath);
+
+        for (String metric : List.of(
+                "media_runtime_cgroup_cpu_quota_cores",
+                "media_runtime_cgroup_memory_limit_bytes",
+                "media_runtime_cgroup_task_limit",
+                "media_runtime_process_file_descriptors_soft_limit")) {
+            assertThat(rules).contains("(max by (service, instance) (" + metric + ") > 0)");
+        }
+        assertThat(rules).contains(
+                "alert: MediaRuntimeCgroupCpuQuotaPressure",
+                "alert: MediaRuntimeCgroupMemoryPressure",
+                "alert: MediaRuntimeCgroupTaskPressure",
+                "alert: MediaRuntimeProcessFileDescriptorPressure",
+                "on (service, instance)",
+                ") > 0.8");
+        assertThat(fixture).contains(
+                "name: finite-control-plane-resource-pressure-fires-and-clears",
+                "name: unlimited-resource-limits-do-not-trigger-pressure-alerts",
+                "alertname: MediaRuntimeCgroupCpuQuotaPressure",
+                "alertname: MediaRuntimeCgroupMemoryPressure",
+                "alertname: MediaRuntimeCgroupTaskPressure",
+                "alertname: MediaRuntimeProcessFileDescriptorPressure",
+                "values: 0 100 200 300 400 500 600 700 800 900 1000 1000 1000 1000 1000 1000 1000");
+        int resourcePressureRulesStart = rules.indexOf("- name: media.runtime.resource_pressure");
+        assertThat(resourcePressureRulesStart).isNotNegative();
+        assertThat(rules.substring(resourcePressureRulesStart)).doesNotContain(
+                "tenant_id", "principal_id", "request_id", "job_id", "attempt_id", "provider_id");
+    }
+
+    @Test
+    void resourceDashboardQueriesUseFiniteRuntimeLimitsAndBoundServiceSelection() throws IOException {
+        Path dashboardPath = Path.of("..", "infra", "monitoring", "grafana", "dashboard.json");
+        String dashboard = Files.readString(dashboardPath);
+
+        assertThat(dashboard).contains(
+                "Replica CPU quota used",
+                "Replica memory limit used",
+                "Replica task limit used",
+                "Process descriptor limit used",
+                "media_runtime_cgroup_cpu_usage_seconds_total{service=~\\\"launcher|stt|tts|vision|multimodal|ai-voice\\\"}",
+                "media_runtime_cgroup_memory_limit_bytes{service=~\\\"launcher|stt|tts|vision|multimodal|ai-voice\\\"}",
+                "media_runtime_cgroup_task_limit{service=~\\\"launcher|stt|tts|vision|multimodal|ai-voice\\\"}",
+                "media_runtime_process_file_descriptors_soft_limit{service=~\\\"launcher|stt|tts|vision|multimodal|ai-voice\\\"}");
+        assertThat(dashboard).doesNotContain("tenant_id", "principal_id", "request_id", "provider_id");
+    }
+
+    @Test
     void qualityAndSourceFreshnessRulesAreFixtureScopedAndRedacted() throws IOException {
         Path rulesPath = Path.of("..", "infra", "monitoring", "alerts", "audio-video.yml");
         Path fixturePath = Path.of("..", "infra", "monitoring", "tests", "audio-video.rules.test.yml");

@@ -1,0 +1,41 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
+    "strict": true,
+    "noEmit": true,
+    "paths": {
+      "@audio-video/client/dev-project-timeline": [
+        "../../libs/audio-video-client/src/dev-project-timeline.ts"
+      ],
+      "@audio-video/client/operations": [
+        "../../libs/audio-video-client/src/operations.ts"
+      ],
+      "@audio-video/client/canonical-operations": [
+        "../../libs/audio-video-client/src/canonical-operations.ts"
+      ],
+      "@audio-video/client/workspace-context": [
+        "../../libs/audio-video-client/src/workspace-context.ts"
+      ],
+      "@audio-video/client/oidc-login": [
+        "../../libs/audio-video-client/src/oidc-login.ts"
+      ],
+      "@audio-video/ui/screens": [
+        "../../libs/audio-video-ui/src/screens/index.ts"
+      ],
+      "@audio-video/ui/ports": [
+        "../../libs/audio-video-ui/src/ports/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "src",
+    "test"
+  ]
+}

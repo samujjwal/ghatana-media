@@ -71,23 +71,32 @@ final class CgroupV2ResourceProbe {
     }
 
     private static Path currentCgroupV2Directory() {
-        String cgroupPath = currentCgroupV2Path();
+        return resolveCgroupV2Directory(
+                readFile(Path.of("/proc/self/cgroup")), readFile(Path.of("/proc/self/mountinfo")));
+    }
+
+    static Path resolveCgroupV2Directory(String cgroupInfo, String mountInfo) {
+        String cgroupPath = currentCgroupV2Path(cgroupInfo);
         if (cgroupPath == null) {
             return null;
         }
-
-        String mountInfo = readFile(Path.of("/proc/self/mountinfo"));
         if (mountInfo == null) {
             return null;
         }
 
         Path normalizedCgroupPath;
         try {
-            normalizedCgroupPath = Path.of(cgroupPath).normalize();
+            Path declaredCgroupPath = Path.of(cgroupPath);
+            if (!declaredCgroupPath.isAbsolute()) {
+                return null;
+            }
+            for (Path segment : declaredCgroupPath) {
+                if ("..".equals(segment.toString())) {
+                    return null;
+                }
+            }
+            normalizedCgroupPath = declaredCgroupPath.normalize();
         } catch (RuntimeException ignored) {
-            return null;
-        }
-        if (!normalizedCgroupPath.isAbsolute()) {
             return null;
         }
 
@@ -119,8 +128,7 @@ final class CgroupV2ResourceProbe {
         return resolved.startsWith(bestMount.mountPoint()) ? resolved : null;
     }
 
-    private static String currentCgroupV2Path() {
-        String cgroupInfo = readFile(Path.of("/proc/self/cgroup"));
+    static String currentCgroupV2Path(String cgroupInfo) {
         if (cgroupInfo == null) {
             return null;
         }
@@ -182,7 +190,7 @@ final class CgroupV2ResourceProbe {
         }
     }
 
-    private static double parseCpuQuotaCores(String cpuMax) {
+    static double parseCpuQuotaCores(String cpuMax) {
         if (cpuMax == null) {
             return Double.NaN;
         }
@@ -203,25 +211,34 @@ final class CgroupV2ResourceProbe {
         }
     }
 
-    private static double parseCpuUsageSeconds(String cpuStat) {
+    static double parseCpuUsageSeconds(String cpuStat) {
         if (cpuStat == null) {
             return Double.NaN;
         }
+        boolean usageFound = false;
+        double usageSeconds = Double.NaN;
         for (String line : cpuStat.lines().toList()) {
             String[] fields = line.trim().split("\\s+");
             if (fields.length == 2 && "usage_usec".equals(fields[0])) {
+                if (usageFound) {
+                    return Double.NaN;
+                }
                 double microseconds = parseNonNegativeInteger(fields[1]);
-                return Double.isFinite(microseconds) ? microseconds / 1_000_000d : Double.NaN;
+                if (!Double.isFinite(microseconds)) {
+                    return Double.NaN;
+                }
+                usageFound = true;
+                usageSeconds = microseconds / 1_000_000d;
             }
         }
-        return Double.NaN;
+        return usageSeconds;
     }
 
-    private static double parseCounter(String value) {
+    static double parseCounter(String value) {
         return parseNonNegativeInteger(value);
     }
 
-    private static double parseLimit(String value) {
+    static double parseLimit(String value) {
         return value == null || "max".equals(value.trim())
                 ? Double.NaN : parseNonNegativeInteger(value);
     }

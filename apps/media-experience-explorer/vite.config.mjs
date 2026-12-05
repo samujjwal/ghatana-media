@@ -203,6 +203,7 @@ export default {
       "@audio-video/client/dev-project-timeline": resolve(mediaRoot, "libs/audio-video-client/src/dev-project-timeline.ts"),
       "@audio-video/client/operations": resolve(mediaRoot, "libs/audio-video-client/src/operations.ts"),
       "@audio-video/client/canonical-operations": resolve(mediaRoot, "libs/audio-video-client/src/canonical-operations.ts"),
+      "@audio-video/client/oidc-login": resolve(mediaRoot, "libs/audio-video-client/src/oidc-login.ts"),
       // Local review-host aliases consume source/public exports; they do not qualify a published artifact.
       "@audio-video/ui/screens": resolve(appRoot, "../../libs/audio-video-ui/src/screens/index.ts"),
       "@audio-video/ui/components": resolve(appRoot, "../../libs/audio-video-ui/src/components/index.ts"),

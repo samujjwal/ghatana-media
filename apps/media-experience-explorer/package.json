@@ -10,7 +10,7 @@
     "preview": "vite preview --host 127.0.0.1",
     "pretypecheck": "pnpm --filter @audio-video/client build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "pretest": "pnpm --filter @ghatana/media-experience-simulation build",
+    "pretest": "pnpm --filter @audio-video/client build && pnpm --filter @ghatana/media-experience-simulation build",
     "test": "node --test test/*.test.mjs && vitest run test/dev-artifact-hasher.test.ts test/dev-open-project.test.ts test/dev-artifact-content-client.test.ts test/oidc-login.test.ts test/dev-rights-client.test.ts test/dev-offline-workspace.test.ts test/dev-quality-optimization-panel.test.ts test/dev-storyboard-panel.test.ts test/dev-reference-scenes-panel.test.ts",
     "test:dev-project-timeline:browser": "node test/dev-project-timeline-browser.mjs",
     "test:dev-creative-outputs:browser": "node test/dev-creative-outputs-browser.mjs",

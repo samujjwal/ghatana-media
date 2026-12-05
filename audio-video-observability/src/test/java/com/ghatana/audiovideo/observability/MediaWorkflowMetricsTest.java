@@ -282,6 +282,49 @@ class MediaWorkflowMetricsTest {
         }
     }
 
+    @Test
+    void resourceMetricsExposeOnlyServiceAndContractLabelsInPrometheus() {
+        PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        try {
+            new MediaWorkflowMetrics(registry, "launcher");
+
+            java.util.Set<String> expectedFamilies = java.util.Set.of(
+                    "media_runtime_cgroup_cpu_quota_cores",
+                    "media_runtime_cgroup_cpu_usage_seconds_total",
+                    "media_runtime_cgroup_memory_current_bytes",
+                    "media_runtime_cgroup_memory_limit_bytes",
+                    "media_runtime_cgroup_memory_utilization_ratio",
+                    "media_runtime_cgroup_tasks",
+                    "media_runtime_cgroup_task_limit",
+                    "media_runtime_process_file_descriptors_open",
+                    "media_runtime_process_file_descriptors_soft_limit",
+                    "media_runtime_process_file_descriptors_hard_limit");
+            java.util.List<String> resourceSamples = registry.scrape().lines()
+                    .filter(line -> expectedFamilies.stream().anyMatch(family -> line.startsWith(family + "{")))
+                    .toList();
+
+            assertThat(resourceSamples).hasSize(expectedFamilies.size());
+            java.util.Set<String> observedFamilies = new java.util.HashSet<>();
+            for (String sample : resourceSamples) {
+                int openBrace = sample.indexOf('{');
+                int closeBrace = sample.indexOf('}', openBrace + 1);
+                assertThat(openBrace).isGreaterThan(0);
+                assertThat(closeBrace).isGreaterThan(openBrace);
+                observedFamilies.add(sample.substring(0, openBrace));
+
+                String[] labels = sample.substring(openBrace + 1, closeBrace).split(",");
+                assertThat(labels).containsExactlyInAnyOrder("contract_version=\"v1\"", "service=\"launcher\"");
+                assertThat(sample.substring(closeBrace + 2)).matches(
+                        "(?:NaN|[-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?)");
+            }
+            assertThat(observedFamilies).containsExactlyInAnyOrderElementsOf(expectedFamilies);
+            // CgroupV2ResourceProbeTest.concurrentCollectionSharesOneImmutableSnapshot covers the shared
+            // <=1-second cached snapshot used by these exposition gauges.
+        } finally {
+            registry.close();
+        }
+    }
+
     private static final class CaptureCounterFailureRegistry extends SimpleMeterRegistry {
         private boolean failCaptureCounter;
 

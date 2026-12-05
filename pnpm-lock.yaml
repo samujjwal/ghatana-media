@@ -1371,6 +1371,43 @@ importers:
         specifier: 'catalog:'
         version: 4.1.11(@types/node@26.6.4)(jsdom@30.1.2(@noble/hashes@2.4.0))(vite@7.3.1(@types/node@26.6.4)(jiti@2.6.1)(lightningcss@1.30.2)(yaml@2.9.1))
 
+  apps/media-studio:
+    dependencies:
+      '@audio-video/client':
+        specifier: workspace:*
+        version: link:../../libs/audio-video-client
+      '@audio-video/ui':
+        specifier: workspace:*
+        version: link:../../libs/audio-video-ui
+      react:
+        specifier: 'catalog:'
+        version: 19.2.8
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.2.8(react@19.2.8)
+    devDependencies:
+      '@testing-library/react':
+        specifier: 'catalog:'
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.2.4(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@types/react':
+        specifier: 'catalog:'
+        version: 19.2.18
+      '@types/react-dom':
+        specifier: 'catalog:'
+        version: 19.2.4(@types/react@19.2.18)
+      jsdom:
+        specifier: catalog:shared
+        version: 30.1.2(@noble/hashes@2.4.0)
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vite:
+        specifier: 'catalog:'
+        version: 7.3.1(@types/node@26.6.4)(jiti@2.6.1)(lightningcss@1.30.2)(yaml@2.9.1)
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.11(@types/node@26.6.4)(jsdom@30.1.2(@noble/hashes@2.4.0))(vite@7.3.1(@types/node@26.6.4)(jiti@2.6.1)(lightningcss@1.30.2)(yaml@2.9.1))
+
   examples/media-headless-api:
     dependencies:
       '@audio-video/client':

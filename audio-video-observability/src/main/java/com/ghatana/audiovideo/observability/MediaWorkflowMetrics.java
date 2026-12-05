@@ -1,6 +1,7 @@
 package com.ghatana.audiovideo.observability;
 
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -385,7 +386,7 @@ public final class MediaWorkflowMetrics {
                         probe -> probe.snapshot().cpuQuotaCores())
                 .description("Finite CPU quota applied to this cgroup in cores; NaN when unlimited or unavailable")
                 .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
-        Gauge.builder("media.runtime.cgroup.cpu.usage.seconds.total", cgroupV2Resources,
+        FunctionCounter.builder("media.runtime.cgroup.cpu.usage.seconds", cgroupV2Resources,
                         probe -> probe.snapshot().cpuUsageSeconds())
                 .description("Cumulative cgroup-v2 CPU usage in seconds; NaN when unavailable")
                 .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);

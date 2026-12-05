@@ -39,6 +39,138 @@ public final class MediaResourceProfileHarness {
     public static final int[] REQUIRED_CONCURRENCY_LEVELS = {1, 16, 64};
     public static final int MAX_OPERATIONS = 512;
     public static final Duration MAX_BUDGET = Duration.ofSeconds(30);
+    public static final int MAX_QUALIFICATION_OPERATIONS_PER_SURFACE = 15_000;
+    public static final double STATUS_METADATA_P95_TARGET_MILLIS = 300.0;
+    public static final double BOUNDED_ADMISSION_P95_TARGET_MILLIS = 500.0;
+
+    /**
+     * Owner-defined Media control-plane qualification load. This is configuration for a future
+     * provisioned-host runner; the local fixture below does not enforce cgroups or exercise real
+     * status/admission endpoints.
+     */
+    public static final QualificationSchedule QUALIFICATION_SCHEDULE =
+            new QualificationSchedule(50, 50, 30, 1_000, Duration.ofMinutes(5), 3);
+
+    public static final double MAX_RESERVATION_UTILIZATION = 0.80;
+    private static final double BASELINE_CPU_CORES = 0.5;
+    private static final double PER_JOB_CPU_CORES = 0.1;
+    private static final long BASELINE_MEMORY_MIB = 1_024;
+    private static final long PER_JOB_MEMORY_MIB = 128;
+    private static final int BASELINE_TASKS = 64;
+    private static final int PER_JOB_TASKS = 0;
+    private static final int BASELINE_FILE_DESCRIPTORS = 128;
+    private static final int PER_JOB_FILE_DESCRIPTORS = 8;
+
+    /**
+     * Exact PXD-296 control-plane hard limits and reservations for each durable-job concurrency
+     * tier. The reservations are checked independently of observations so a fixture cannot be
+     * mistaken for an enforcement or qualification result.
+     */
+    public static final List<ControlPlaneProfile> CONTROL_PLANE_PROFILES = List.of(
+            new ControlPlaneProfile(1, 2, 4_096, 128, 4_096),
+            new ControlPlaneProfile(16, 4, 8_192, 128, 4_096),
+            new ControlPlaneProfile(64, 10, 16_384, 256, 4_096));
+
+    public record QualificationSchedule(
+            int statusMetadataRequestsPerSecond,
+            int boundedAdmissionsPerSecond,
+            int warmupOperationsPerSurface,
+            int minimumMeasuredOperationsPerSurface,
+            Duration fixedRateWindow,
+            int repetitions) {
+        public QualificationSchedule {
+            Objects.requireNonNull(fixedRateWindow, "fixedRateWindow");
+            if (statusMetadataRequestsPerSecond <= 0 || boundedAdmissionsPerSecond <= 0
+                    || warmupOperationsPerSurface < 0 || minimumMeasuredOperationsPerSurface <= 0
+                    || fixedRateWindow.isNegative() || fixedRateWindow.isZero() || repetitions <= 0
+                    || fixedRateWindow.compareTo(Duration.ofMinutes(5)) > 0 || repetitions > 3
+                    || warmupOperationsPerSurface > 30 || minimumMeasuredOperationsPerSurface > 1_000) {
+                throw new IllegalArgumentException("qualification schedule values must be positive");
+            }
+        }
+
+        /** The fixed-rate window takes precedence when it initiates more operations than the minimum. */
+        public long measuredOperationsPerSurface(int requestsPerSecond) {
+            if (requestsPerSecond <= 0) {
+                throw new IllegalArgumentException("requestsPerSecond must be positive");
+            }
+            long fixedRateOperations = Math.multiplyExact(requestsPerSecond, fixedRateWindow.toSeconds());
+            long count = Math.max(minimumMeasuredOperationsPerSurface, fixedRateOperations);
+            if (count > MAX_QUALIFICATION_OPERATIONS_PER_SURFACE) {
+                throw new IllegalArgumentException("qualification operation count exceeds the bounded runner limit");
+            }
+            return count;
+        }
+    }
+
+    public record ControlPlaneProfile(
+            int concurrency,
+            int cpuLimitCores,
+            long memoryLimitMib,
+            int taskLimit,
+            int fileDescriptorLimit) {
+        public ControlPlaneProfile {
+            if (!isRequiredConcurrency(concurrency) || cpuLimitCores <= 0 || memoryLimitMib <= 0
+                    || taskLimit <= 0 || fileDescriptorLimit <= 0) {
+                throw new IllegalArgumentException("control-plane profile limits must be positive and plan-aligned");
+            }
+            if (!isExpectedProfile(concurrency, cpuLimitCores, memoryLimitMib, taskLimit, fileDescriptorLimit)) {
+                throw new IllegalArgumentException("control-plane profile does not match the PXD-296 tier limits");
+            }
+            if (cpuUtilization(concurrency, cpuLimitCores) > MAX_RESERVATION_UTILIZATION
+                    || memoryUtilization(concurrency, memoryLimitMib) > MAX_RESERVATION_UTILIZATION
+                    || taskUtilization(concurrency, taskLimit) > MAX_RESERVATION_UTILIZATION
+                    || fileDescriptorUtilization(concurrency, fileDescriptorLimit) > MAX_RESERVATION_UTILIZATION) {
+                throw new IllegalArgumentException("control-plane reservations exceed the 80% ceiling");
+            }
+        }
+
+        public double cpuReservationUtilization() {
+            return cpuUtilization(concurrency, cpuLimitCores);
+        }
+
+        public double memoryReservationUtilization() {
+            return memoryUtilization(concurrency, memoryLimitMib);
+        }
+
+        public double taskReservationUtilization() {
+            return taskUtilization(concurrency, taskLimit);
+        }
+
+        public double fileDescriptorReservationUtilization() {
+            return fileDescriptorUtilization(concurrency, fileDescriptorLimit);
+        }
+
+        private static double cpuUtilization(int concurrency, int limit) {
+            return (BASELINE_CPU_CORES + concurrency * PER_JOB_CPU_CORES) / limit;
+        }
+
+        private static double memoryUtilization(int concurrency, long limit) {
+            return (BASELINE_MEMORY_MIB + concurrency * PER_JOB_MEMORY_MIB) / (double) limit;
+        }
+
+        private static double taskUtilization(int concurrency, int limit) {
+            return (BASELINE_TASKS + concurrency * PER_JOB_TASKS) / (double) limit;
+        }
+
+        private static double fileDescriptorUtilization(int concurrency, int limit) {
+            return (BASELINE_FILE_DESCRIPTORS + concurrency * PER_JOB_FILE_DESCRIPTORS) / (double) limit;
+        }
+
+        private static boolean isExpectedProfile(
+                int concurrency, int cpuLimitCores, long memoryLimitMib, int taskLimit, int fileDescriptorLimit) {
+            return switch (concurrency) {
+                case 1 -> cpuLimitCores == 2 && memoryLimitMib == 4_096
+                        && taskLimit == 128 && fileDescriptorLimit == 4_096;
+                case 16 -> cpuLimitCores == 4 && memoryLimitMib == 8_192
+                        && taskLimit == 128 && fileDescriptorLimit == 4_096;
+                case 64 -> cpuLimitCores == 10 && memoryLimitMib == 16_384
+                        && taskLimit == 256 && fileDescriptorLimit == 4_096;
+                default -> false;
+            };
+        }
+    }
+
 
     private static final long SAMPLE_PERIOD_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
     private static final long PROCESS_RESOURCE_SAMPLE_PERIOD_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
@@ -261,6 +393,16 @@ public final class MediaResourceProfileHarness {
     @FunctionalInterface
     public interface Operation {
         void run(int operationIndex) throws Exception;
+    }
+
+    static boolean meetsP95Target(String surface, double p95Millis) {
+        Objects.requireNonNull(surface, "surface");
+        double target = switch (surface) {
+            case "status-metadata" -> STATUS_METADATA_P95_TARGET_MILLIS;
+            case "bounded-admission" -> BOUNDED_ADMISSION_P95_TARGET_MILLIS;
+            default -> throw new IllegalArgumentException("unsupported PXD-296 surface: " + surface);
+        };
+        return Double.isFinite(p95Millis) && p95Millis >= 0 && p95Millis <= target;
     }
 
     private record ResourceSnapshot(long heapUsedBytes, int threadCount, OptionalLong processCpuNanos) {}
