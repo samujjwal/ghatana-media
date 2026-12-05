@@ -247,109 +247,124 @@ try {
   assert.equal((await exactRead).status(), 200);
   await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
 
-  const bytes = deterministicWave(10 * 1024 * 1024 + 256);
-  const digestBuffer = await crypto.subtle.digest("SHA-256", bytes);
-  const digest = Array.from(new Uint8Array(digestBuffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  await contextPage.getByLabel("Classification").selectOption("INTERNAL");
-  await contextPage.getByLabel("Retention duration (ISO-8601)").fill("PT24H");
-  await contextPage.getByLabel("Choose source media").setInputFiles({ name: "studio-resumable-source.wav", mimeType: "audio/wav", buffer: bytes });
-  let interceptedChunk = false;
-  await contextPage.route("**/api/v1/artifacts/uploads/*/chunks/1", async (route) => {
-    interceptedChunk = true;
-    await route.abort("failed");
-  }, { times: 1 });
-  await contextPage.getByRole("button", { name: "Upload selected source" }).click();
-  await contextPage.getByText(/Upload outcome is unknown\. Inspect the same upload identity/u).waitFor({ timeout: 60_000 });
-  assert.equal(interceptedChunk, true, "the second chunk is interrupted after the first chunk is acknowledged");
-  const uploadId = await contextPage.locator("p").filter({ hasText: "Upload ID:" }).locator("code").textContent();
-  assert.ok(uploadId);
-  assert.ok(observed.requests.some(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/0`)));
-  assert.ok(observed.requests.some(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/1`)));
-  assert.equal(observed.responses.find(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/0`))?.status,
-    200, "the first chunk must be committed before interruption");
-  assert.equal(observed.responses.some(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/1`)), false,
-    "the interrupted second chunk must not receive a server response");
-  assert.ok(observed.failures.some(({ url }) => new URL(url).pathname.endsWith(`/chunks/1`)));
-  const progressText = await contextPage.locator("p").filter({ hasText: "Server-acknowledged transfer:" }).textContent();
-  const acknowledgedBytes = Number(/Server-acknowledged transfer: (\d+) of/u.exec(progressText ?? "")?.[1]);
-  assert.ok(acknowledgedBytes > 0 && acknowledgedBytes < bytes.length, `expected a partial acknowledged prefix, got ${progressText}`);
-  const apiBearer = observed.requests.find(({ path }) => path === "/api/v1/workspace-context")?.authorization;
-  assert.ok(apiBearer?.startsWith("Bearer "));
-  const principalId = verifiedContext.principalId;
-  const uploadMutation = observed.requests.find(({ method, path }) => method === "POST" && path === "/api/v1/artifacts/uploads");
-  assert.equal(uploadMutation?.principal, principalId, "upload scope header comes only from the verified host context");
-  assert.ok(observed.requests.every(({ authorization }) => authorization?.startsWith("Bearer ")),
-    "every Media API call must carry the verified OIDC bearer");
-  const storedState = await contextPage.evaluate(() => JSON.stringify({ ...sessionStorage }) + JSON.stringify({ ...localStorage }));
-  assert.ok(!/eyJ[A-Za-z0-9_-]{10,}/u.test(storedState), "OIDC access token must not be stored in browser storage");
-  await contextPage.reload();
-  assert.equal(await contextPage.getByRole("button", { name: "Sign in with your organization" }).count(), 1,
-    "a page reload must require a new sign-in");
+  if (process.env.MEDIA_J01_PROJECT_ONLY === "true") {
+    const storedState = await contextPage.evaluate(() => JSON.stringify({ ...sessionStorage }) + JSON.stringify({ ...localStorage }));
+    assert.ok(!/eyJ[A-Za-z0-9_-]{10,}/u.test(storedState), "OIDC access token must not be stored in browser storage");
+    assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
+    assert.ok(observed.requests.every(({ authorization }) => authorization?.startsWith("Bearer ")),
+      "every Media API call must carry the verified OIDC bearer");
+    const workspaceConfirmations = observed.responses.filter(({ method, path }) =>
+      method === "PUT" && path === "/api/v1/workspace-context");
+    assert.equal(workspaceConfirmations.length, 2, "initial selection and post-restart selection must be acknowledged");
+    assert.ok(workspaceConfirmations.every(({ status }) => status === 204), "each workspace selection must be acknowledged");
+    emit({ event: "studio-project-reopened", principal: verifiedContext.principalId, workspaceId, projectId, revisionId });
+    await awaitLine("studio-project-reopened-verified");
+    emit({ event: "done" });
+  } else {
+    const bytes = deterministicWave(10 * 1024 * 1024 + 256);
+    const digestBuffer = await crypto.subtle.digest("SHA-256", bytes);
+    const digest = Array.from(new Uint8Array(digestBuffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    await contextPage.getByLabel("Classification").selectOption("INTERNAL");
+    await contextPage.getByLabel("Retention duration (ISO-8601)").fill("PT24H");
+    await contextPage.getByLabel("Choose source media").setInputFiles({ name: "studio-resumable-source.wav", mimeType: "audio/wav", buffer: bytes });
+    let interceptedChunk = false;
+    await contextPage.route("**/api/v1/artifacts/uploads/*/chunks/1", async (route) => {
+      interceptedChunk = true;
+      await route.abort("failed");
+    }, { times: 1 });
+    await contextPage.getByRole("button", { name: "Upload selected source" }).click();
+    await contextPage.getByText(/Upload outcome is unknown\. Inspect the same upload identity/u).waitFor({ timeout: 60_000 });
+    assert.equal(interceptedChunk, true, "the second chunk is interrupted after the first chunk is acknowledged");
+    const uploadId = await contextPage.locator("p").filter({ hasText: "Upload ID:" }).locator("code").textContent();
+    assert.ok(uploadId);
+    assert.ok(observed.requests.some(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/0`)));
+    assert.ok(observed.requests.some(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/1`)));
+    assert.equal(observed.responses.find(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/0`))?.status,
+      200, "the first chunk must be committed before interruption");
+    assert.equal(observed.responses.some(({ method, path }) => method === "PUT" && path.endsWith(`/chunks/1`)), false,
+      "the interrupted second chunk must not receive a server response");
+    assert.ok(observed.failures.some(({ url }) => new URL(url).pathname.endsWith(`/chunks/1`)));
+    const progressText = await contextPage.locator("p").filter({ hasText: "Server-acknowledged transfer:" }).textContent();
+    const acknowledgedBytes = Number(/Server-acknowledged transfer: (\d+) of/u.exec(progressText ?? "")?.[1]);
+    assert.ok(acknowledgedBytes > 0 && acknowledgedBytes < bytes.length, `expected a partial acknowledged prefix, got ${progressText}`);
+    const apiBearer = observed.requests.find(({ path }) => path === "/api/v1/workspace-context")?.authorization;
+    assert.ok(apiBearer?.startsWith("Bearer "));
+    const principalId = verifiedContext.principalId;
+    const uploadMutation = observed.requests.find(({ method, path }) => method === "POST" && path === "/api/v1/artifacts/uploads");
+    assert.equal(uploadMutation?.principal, principalId, "upload scope header comes only from the verified host context");
+    assert.ok(observed.requests.every(({ authorization }) => authorization?.startsWith("Bearer ")),
+      "every Media API call must carry the verified OIDC bearer");
+    const storedState = await contextPage.evaluate(() => JSON.stringify({ ...sessionStorage }) + JSON.stringify({ ...localStorage }));
+    assert.ok(!/eyJ[A-Za-z0-9_-]{10,}/u.test(storedState), "OIDC access token must not be stored in browser storage");
+    await contextPage.reload();
+    assert.equal(await contextPage.getByRole("button", { name: "Sign in with your organization" }).count(), 1,
+      "a page reload must require a new sign-in");
 
-  emit({ event: "studio-created", principal: principalId, workspaceId, projectId, revisionId, uploadId,
-    acknowledgedBytes, expectedSizeBytes: bytes.length, artifactSha256: digest });
-  await awaitLine("studio-host-restarted");
+    emit({ event: "studio-created", principal: principalId, workspaceId, projectId, revisionId, uploadId,
+      acknowledgedBytes, expectedSizeBytes: bytes.length, artifactSha256: digest });
+    await awaitLine("studio-host-restarted");
 
-  const reopenedContextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
-    && new URL(response.url()).pathname === "/dev/v1/context");
-  const reopenedContext = await signIn(contextPage, baseUrl, reopenedContextResponse);
-  assert.equal(reopenedContext.principalId, principalId);
-  assert.equal(reopenedContext.selectedAuthorizedWorkspaceId, workspaceId);
-  const reopenedSelection = contextPage.waitForResponse((response) => response.request().method() === "PUT"
-    && new URL(response.url()).pathname === "/api/v1/workspace-context");
-  const reopenedList = contextPage.waitForResponse((response) => response.request().method() === "GET"
-    && new URL(response.url()).pathname === "/api/v1/projects");
-  await contextPage.getByRole("button", { name: "Confirm workspace" }).click();
-  assert.equal((await reopenedSelection).status(), 204);
-  assert.equal((await reopenedList).status(), 200);
-  const reopenedProjectRead = contextPage.waitForResponse((response) => response.request().method() === "GET"
-    && new URL(response.url()).pathname === `/dev/v1/projects/${projectId}`);
-  const reopenedRevisionRead = contextPage.waitForResponse((response) => response.request().method() === "GET"
-    && new URL(response.url()).pathname === `/dev/v1/projects/${projectId}/revisions/${revisionId}`);
-  await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).click();
-  assert.equal((await reopenedProjectRead).status(), 200);
-  assert.equal((await reopenedRevisionRead).status(), 200);
-  await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
+    const reopenedContextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
+      && new URL(response.url()).pathname === "/dev/v1/context");
+    const reopenedContext = await signIn(contextPage, baseUrl, reopenedContextResponse);
+    assert.equal(reopenedContext.principalId, principalId);
+    assert.equal(reopenedContext.selectedAuthorizedWorkspaceId, workspaceId);
+    const reopenedSelection = contextPage.waitForResponse((response) => response.request().method() === "PUT"
+      && new URL(response.url()).pathname === "/api/v1/workspace-context");
+    const reopenedList = contextPage.waitForResponse((response) => response.request().method() === "GET"
+      && new URL(response.url()).pathname === "/api/v1/projects");
+    await contextPage.getByRole("button", { name: "Confirm workspace" }).click();
+    assert.equal((await reopenedSelection).status(), 204);
+    assert.equal((await reopenedList).status(), 200);
+    const reopenedProjectRead = contextPage.waitForResponse((response) => response.request().method() === "GET"
+      && new URL(response.url()).pathname === `/dev/v1/projects/${projectId}`);
+    const reopenedRevisionRead = contextPage.waitForResponse((response) => response.request().method() === "GET"
+      && new URL(response.url()).pathname === `/dev/v1/projects/${projectId}/revisions/${revisionId}`);
+    await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+    assert.equal((await reopenedProjectRead).status(), 200);
+    assert.equal((await reopenedRevisionRead).status(), 200);
+    await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
 
-  await contextPage.getByLabel("Classification").selectOption("INTERNAL");
-  await contextPage.getByLabel("Retention duration (ISO-8601)").fill("PT24H");
-  await contextPage.getByLabel("Existing upload ID to recover").fill(uploadId);
-  await contextPage.getByLabel("Choose source file for recovery").setInputFiles({ name: "studio-resumable-source.wav", mimeType: "audio/wav", buffer: bytes });
-  await contextPage.getByRole("button", { name: "Inspect existing upload" }).click();
-  await contextPage.getByText("The same caller-scoped upload, file digest, metadata, retention, unexpired session, and contiguous OPEN position were observed. No bytes have been sent yet.", { exact: true }).waitFor({ timeout: 30_000 });
-  const observedPrefix = await contextPage.getByLabel("Observed upload available for recovery").locator("dd").nth(2).textContent();
-  assert.equal(Number(observedPrefix), acknowledgedBytes);
-  await contextPage.getByRole("button", { name: "Resume from observed upload", exact: true }).click();
-  await contextPage.getByText(/Upload completion acknowledged for artifact/u).waitFor({ timeout: 60_000 });
-  const artifactText = await contextPage.locator("main").getByText(/Artifact .* · SHA-256 [a-f0-9]{64}/u).textContent();
-  const artifactMatch = /Artifact (\S+) · SHA-256 ([a-f0-9]{64})/u.exec(artifactText ?? "");
-  assert.ok(artifactMatch);
-  assert.equal(artifactMatch[2], digest);
-  await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
-  assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
-  const workspaceConfirmations = observed.responses.filter(({ method, path }) =>
-    method === "PUT" && path === "/api/v1/workspace-context");
-  assert.equal(workspaceConfirmations.length, 3, "each of the three explicit workspace confirmations must receive one response");
-  assert.ok(workspaceConfirmations.every(({ status }) => status === 204), "each workspace confirmation must be acknowledged");
-  const acknowledgedWorkspaceRequestIds = new Set(workspaceConfirmations.map(({ id }) => id));
-  const unexplainedFailures = observed.failures.filter((failure) => {
-    const path = new URL(failure.url).pathname;
-    const interruptedUploadChunk = failure.method === "PUT" && failure.error === "net::ERR_FAILED"
-      && path === `/api/v1/artifacts/uploads/${uploadId}/chunks/1`;
-    // Chromium can report a completed 204 fetch as aborted after the host page navigates; the
-    // exact request ID must also have its awaited 204 response above.
-    const completedWorkspaceFetch = failure.method === "PUT" && failure.error === "net::ERR_ABORTED"
-      && !failure.isNavigation && path === "/api/v1/workspace-context"
-      && acknowledgedWorkspaceRequestIds.has(failure.id);
-    return !interruptedUploadChunk && !completedWorkspaceFetch;
-  });
-  assert.deepEqual(unexplainedFailures, [], `unexpected Media Studio browser network failures: ${JSON.stringify(unexplainedFailures)}`);
-  assert.ok(observed.requests.some(({ method, path }) => method === "GET" && path === `/api/v1/artifacts/uploads/${uploadId}`),
-    "recovery must inspect the same upload ID after page and launcher restart");
-  assert.ok(observed.requests.some(({ method, path }) => method === "POST" && path === `/api/v1/artifacts/uploads/${uploadId}/complete`),
-    "recovery must complete the same upload session");
-  emit({ event: "studio-done", projectId, revisionId, uploadId, artifactId: artifactMatch[1], artifactSha256: artifactMatch[2] });
-  emit({ event: "done" });
+    await contextPage.getByLabel("Classification").selectOption("INTERNAL");
+    await contextPage.getByLabel("Retention duration (ISO-8601)").fill("PT24H");
+    await contextPage.getByLabel("Existing upload ID to recover").fill(uploadId);
+    await contextPage.getByLabel("Choose source file for recovery").setInputFiles({ name: "studio-resumable-source.wav", mimeType: "audio/wav", buffer: bytes });
+    await contextPage.getByRole("button", { name: "Inspect existing upload" }).click();
+    await contextPage.getByText("The same caller-scoped upload, file digest, metadata, retention, unexpired session, and contiguous OPEN position were observed. No bytes have been sent yet.", { exact: true }).waitFor({ timeout: 30_000 });
+    const observedPrefix = await contextPage.getByLabel("Observed upload available for recovery").locator("dd").nth(2).textContent();
+    assert.equal(Number(observedPrefix), acknowledgedBytes);
+    await contextPage.getByRole("button", { name: "Resume from observed upload", exact: true }).click();
+    await contextPage.getByText(/Upload completion acknowledged for artifact/u).waitFor({ timeout: 60_000 });
+    const artifactText = await contextPage.locator("main").getByText(/Artifact .* · SHA-256 [a-f0-9]{64}/u).textContent();
+    const artifactMatch = /Artifact (\S+) · SHA-256 ([a-f0-9]{64})/u.exec(artifactText ?? "");
+    assert.ok(artifactMatch);
+    assert.equal(artifactMatch[2], digest);
+    await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
+    assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
+    const workspaceConfirmations = observed.responses.filter(({ method, path }) =>
+      method === "PUT" && path === "/api/v1/workspace-context");
+    assert.equal(workspaceConfirmations.length, 3, "each of the three explicit workspace confirmations must receive one response");
+    assert.ok(workspaceConfirmations.every(({ status }) => status === 204), "each workspace confirmation must be acknowledged");
+    const acknowledgedWorkspaceRequestIds = new Set(workspaceConfirmations.map(({ id }) => id));
+    const unexplainedFailures = observed.failures.filter((failure) => {
+      const path = new URL(failure.url).pathname;
+      const interruptedUploadChunk = failure.method === "PUT" && failure.error === "net::ERR_FAILED"
+        && path === `/api/v1/artifacts/uploads/${uploadId}/chunks/1`;
+      // Chromium can report a completed 204 fetch as aborted after the host page navigates; the
+      // exact request ID must also have its awaited 204 response above.
+      const completedWorkspaceFetch = failure.method === "PUT" && failure.error === "net::ERR_ABORTED"
+        && !failure.isNavigation && path === "/api/v1/workspace-context"
+        && acknowledgedWorkspaceRequestIds.has(failure.id);
+      return !interruptedUploadChunk && !completedWorkspaceFetch;
+    });
+    assert.deepEqual(unexplainedFailures, [], `unexpected Media Studio browser network failures: ${JSON.stringify(unexplainedFailures)}`);
+    assert.ok(observed.requests.some(({ method, path }) => method === "GET" && path === `/api/v1/artifacts/uploads/${uploadId}`),
+      "recovery must inspect the same upload ID after page and launcher restart");
+    assert.ok(observed.requests.some(({ method, path }) => method === "POST" && path === `/api/v1/artifacts/uploads/${uploadId}/complete`),
+      "recovery must complete the same upload session");
+    emit({ event: "studio-done", projectId, revisionId, uploadId, artifactId: artifactMatch[1], artifactSha256: artifactMatch[2] });
+    emit({ event: "done" });
+  }
 } finally {
   process.stdin.destroy();
   if (browser) await browser.close();

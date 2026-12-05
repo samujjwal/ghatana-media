@@ -329,13 +329,13 @@ public final class MediaDevReviewRuntime implements AutoCloseable {
     }
 
     /**
-     * Records a decision for an assigned reviewer. {@code assurance} states how the deciding identity was
-     * established at the request boundary: {@link AssuranceSource#OIDC_VERIFIED} records an identity-provider-backed
-     * human decision; every other value records the DEV_ONLY statement exactly as before.
+     * Records a decision for an assigned reviewer using assurance from the authenticated host request. The route
+     * obtains it from the verified request context. Keep package-scoped so callers outside the launcher cannot assert
+     * identity-provider assurance by supplying an enum value; other values remain DEV_ONLY statements.
      */
-    public AppendOutcome decide(String tenantId, String principalId, ReviewCaseRef reviewCase,
-                                long expectedCaseRevision, String requestId, DecisionRecord decision,
-                                ReviewScope scope, boolean confirmed, AssuranceSource assurance) {
+    AppendOutcome decide(String tenantId, String principalId, ReviewCaseRef reviewCase,
+                         long expectedCaseRevision, String requestId, DecisionRecord decision,
+                         ReviewScope scope, boolean confirmed, AssuranceSource assurance) {
         requireSanitizable(decision.reason(), 4_000);
         if (scope == null) throw new IllegalArgumentException("scope is required for a review decision");
         decisionScope.set(scope);

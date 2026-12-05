@@ -665,6 +665,9 @@ public final class MediaHttpHandler implements HttpHandler {
             error(exchange, 404, "NOT_FOUND", "Route not found");
         } catch (MediaCapabilityNotAdmittedException failure) {
             admissionFailure(exchange, failure);
+        } catch (WorkspaceProducerAuthorityUnavailableException unavailable) {
+            error(exchange, 503, "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "Current workspace authorization and canonical source ownership are unavailable");
         } catch (MediaStreamOutcomeUnknownException failure) {
             error(exchange, 503, "UNKNOWN_OUTCOME",
                     "Media stream operation outcome is uncertain; inspect the session before retrying",
@@ -1541,9 +1544,10 @@ public final class MediaHttpHandler implements HttpHandler {
                 MediaMetadataSanitizer.sanitize(request.metadata()));
         String idempotencyKey = requiredHeader(exchange, "Idempotency-Key");
         String originCorrelationId = optionalCorrelationHeader(exchange);
+        requireWorkspaceProducerAuthority();
         json(exchange, 201, UploadSessionObservation.from(
                 runtime.beginUpload(sanitized, idempotencyKey, authenticatedPrincipal(exchange), originCorrelationId,
-                        trustedWorkspaceId(tenantId, principalId))));
+                        null)));
     }
 
     private void appendChunk(
@@ -1622,8 +1626,8 @@ public final class MediaHttpHandler implements HttpHandler {
         if (!principalId.equals(request.principalId())) {
             throw new SecurityException("Job principal does not match authenticated principal");
         }
-        ProcessingJob submitted = runtime.submit(request, authenticatedPrincipal(exchange),
-                trustedWorkspaceId(tenantId, principalId));
+        requireWorkspaceProducerAuthority();
+        ProcessingJob submitted = runtime.submit(request, authenticatedPrincipal(exchange), null);
         operationStatusHeaders(exchange, "/api/v1/jobs/" + submitted.jobId());
         json(exchange, 202, runtime.projectJobView(submitted));
     }
@@ -1640,8 +1644,9 @@ public final class MediaHttpHandler implements HttpHandler {
             // every other body must still satisfy the exact submit-render envelope.
         }
         if (transcode != null) {
+            requireWorkspaceProducerAuthority();
             Map<String, Object> response = runtime.submitCanonicalTranscodeJob(
-                    transcode, principal, trustedWorkspaceId(tenantId, principal.principalId()));
+                    transcode, principal, null);
             int status = switch (response.get("outcome") instanceof String outcome ? outcome : "") {
                 case "REQUEST_ACKNOWLEDGED" -> 202;
                 case "UNKNOWN_OUTCOME" -> 503;
@@ -1659,7 +1664,7 @@ public final class MediaHttpHandler implements HttpHandler {
         }
         Map<String, Object> response = runtime.submitCanonicalRenderJob(
                 request, principal, devProjectTimeline, devCompositeRuntime,
-                trustedWorkspaceId(tenantId, principal.principalId()));
+                selectedWorkspacePreference(tenantId, principal.principalId()));
         if (response == null || !(response.get("outcome") instanceof String outcome)) {
             throw new IllegalStateException("Canonical job submit returned no outcome");
         }
@@ -2194,8 +2199,8 @@ public final class MediaHttpHandler implements HttpHandler {
                 request.leaseDuration(),
                 MediaMetadataSanitizer.sanitize(request.metadata()),
                 request.governanceContext());
-        var registration = runtime.openStream(sanitized, authenticatedPrincipal(exchange),
-                trustedWorkspaceId(tenantId, principalId));
+        requireWorkspaceProducerAuthority();
+        var registration = runtime.openStream(sanitized, authenticatedPrincipal(exchange), null);
         json(exchange, 201, new StreamSessionRegistrationView(
                 streamSessionView(registration.session()), registration.connectionToken()));
     }
@@ -2748,8 +2753,21 @@ public final class MediaHttpHandler implements HttpHandler {
         catch (RuntimeException unavailable) { return Optional.empty(); }
     }
 
-    /** Returns only the workspace retained by the host for this verified actor; requests never choose attribution. */
-    private String trustedWorkspaceId(String tenantId, String principalId) {
+    /**
+     * A retained workspace is a user preference only. The current HTTP contracts do not define a matching Shared
+     * producer-operation scope or an owner readback for the source/target workspace, so it cannot authorize or
+     * attribute upload, generic job, transcode, or stream creation.
+     */
+    private static void requireWorkspaceProducerAuthority() {
+        throw new WorkspaceProducerAuthorityUnavailableException();
+    }
+
+    private static final class WorkspaceProducerAuthorityUnavailableException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /** Returns the retained workspace preference for same-workspace consistency checks only. */
+    private String selectedWorkspacePreference(String tenantId, String principalId) {
         try {
             var actor = new com.ghatana.media.runtime.MediaProjectTimelineContracts.Actor(tenantId, principalId);
             return workspaceSelectionStore().flatMap(store -> store.selectedWorkspace(actor)).orElse(null);

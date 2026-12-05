@@ -111,21 +111,29 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
         String authority = authorize(Operation.FEED_READ, scope, GROUP);
         ensureStoreReady();
         revalidate(Operation.FEED_READ, scope);
-        return new Authorized<>(store.pull(scope, limit, cursor), authority);
+        FeedPage page = store.pull(scope, limit, cursor);
+        // The query and record serialization can outlive the request's Shared membership evidence.
+        // Do not let the caller disclose the payload after that bounded currentness window.
+        revalidate(Operation.FEED_READ, scope);
+        return new Authorized<>(page, authority);
     }
 
     Authorized<Checkpoint> readCheckpoint(Scope scope) {
         String authority = authorize(Operation.CHECKPOINT_READ, scope, GROUP);
         ensureStoreReady();
         revalidate(Operation.CHECKPOINT_READ, scope);
-        return new Authorized<>(store.readCheckpoint(scope), authority);
+        Checkpoint checkpoint = store.readCheckpoint(scope);
+        revalidate(Operation.CHECKPOINT_READ, scope);
+        return new Authorized<>(checkpoint, authority);
     }
 
     Authorized<Checkpoint> acknowledge(Scope scope, CheckpointAck ack) {
         String authority = authorize(Operation.CHECKPOINT_ACK, scope, GROUP);
         ensureStoreReady();
         revalidate(Operation.CHECKPOINT_ACK, scope);
-        return new Authorized<>(store.acknowledge(scope, ack), authority);
+        Checkpoint checkpoint = store.acknowledge(scope, ack);
+        revalidate(Operation.CHECKPOINT_ACK, scope);
+        return new Authorized<>(checkpoint, authority);
     }
 
     Authorized<JobReadback> readTerminalJob(Scope scope, String aggregateRef) {
@@ -134,7 +142,9 @@ final class MediaNativeLifecycleFeedService implements AutoCloseable {
         revalidate(Operation.TERMINAL_JOB_READBACK, scope);
         String canonicalJobId = store.resolveTerminalJobPolicyTarget(scope, aggregateRef);
         revalidate(Operation.TERMINAL_JOB_READBACK, scope);
-        return new Authorized<>(store.readTerminalJob(scope, aggregateRef, canonicalJobId), authority);
+        JobReadback readback = store.readTerminalJob(scope, aggregateRef, canonicalJobId);
+        revalidate(Operation.TERMINAL_JOB_READBACK, scope);
+        return new Authorized<>(readback, authority);
     }
 
     private String authorize(Operation operation, Scope scope, String target) {

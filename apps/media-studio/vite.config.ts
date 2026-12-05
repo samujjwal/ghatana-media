@@ -1,22 +1,13 @@
 import { defineConfig, loadEnv } from "vite";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { isAllowedMediaStudioRequest } from "./src/route-policy";
 const root = fileURLToPath(new URL(".", import.meta.url));
 const apiPort = Number(loadEnv("development", root, "").MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT || "8093");
 if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) throw new Error("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT must be a valid TCP port.");
 function routeGuard() { return { name: "media-studio-route-guard", configureServer(server: any) { server.middlewares.use((request: any, response: any, next: () => void) => {
-  const method = request.method ?? ""; const raw = request.url ?? "/"; const path = raw.split("?", 1)[0]; let allowed = false;
-  if (path === "/api/v1/workspace-context") allowed = method === "PUT" && raw === path;
-  else if (path === "/api/v1/projects") { const query = new URL(raw, "http://localhost").searchParams; allowed = method === "GET" && [...query.keys()].every((key) => key === "workspaceId" || key === "pageToken") && query.getAll("workspaceId").length === 1 && query.getAll("pageToken").length <= 1; }
-  else if (path === "/api/v1/artifacts/uploads") allowed = method === "POST" && raw === path;
-  else if (/^\/api\/v1\/artifacts\/uploads\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(path)) allowed = method === "GET" && raw === path;
-  else if (/^\/api\/v1\/artifacts\/uploads\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/chunks\/\d+$/u.test(path)) allowed = method === "PUT" && raw === path;
-  else if (/^\/api\/v1\/artifacts\/uploads\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/complete$/u.test(path)) allowed = method === "POST" && raw === path;
-  else if (path === "/dev/v1/context" || path === "/dev/v1/artifact-upload-policy") allowed = method === "GET" && raw === path;
-  else if (path === "/dev/v1/projects") allowed = method === "POST" && raw === path;
-  else if (/^\/dev\/v1\/projects\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(path)) allowed = method === "GET" && raw === path;
-  else if (/^\/dev\/v1\/projects\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/revisions\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(path)) allowed = method === "GET" && raw === path;
-  if (!allowed && (path.startsWith("/api/v1/") || path.startsWith("/dev/v1/"))) { response.statusCode = 404; response.setHeader("Cache-Control", "no-store"); response.end("Not found"); return; } next();
+  const raw = request.url ?? "/"; const path = raw.split("?", 1)[0];
+  if (!isAllowedMediaStudioRequest(request.method ?? "", raw) && (path.startsWith("/api/v1/") || path.startsWith("/dev/v1/"))) { response.statusCode = 404; response.setHeader("Cache-Control", "no-store"); response.end("Not found"); return; } next();
 }); } }; }
 export default defineConfig({ root, plugins: [routeGuard()], resolve: { alias: {
   "@audio-video/client/dev-project-timeline": resolve(root, "../../libs/audio-video-client/src/dev-project-timeline.ts"),

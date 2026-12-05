@@ -80,7 +80,8 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
 
         try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
              PostgresqlMediaStreamSessionStore store = new PostgresqlMediaStreamSessionStore()) {
-            StreamSession persistedOpen = store.createWithLifecycleIntent(opening, "a".repeat(64), opened);
+            StreamSession persistedOpen = store.createWithLifecycleIntent(
+                    opening, "a".repeat(64), opened, workspaceForTenant(tenant));
             StreamSession closed = store.closeWithLifecycleIntent(persistedOpen);
             assertThat(closed.state()).isEqualTo(StreamState.CLOSED);
             assertThat(closed.version()).isEqualTo(2);
@@ -976,6 +977,97 @@ class PostgresqlMediaNativeLifecycleFeedStoreTest {
                             assertThat(row.next()).isTrue();
                             assertThat(row.getLong(1)).isZero();
                         }
+                    }
+                }
+            } finally {
+                state.release();
+            }
+        }
+    }
+
+    @Test
+    void checkpointAckWaitingPastMembershipExpiryDoesNotAdvanceCheckpoint() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String bucket = "media-native-expiring-ack-" + suffix;
+        createBucket(bucket);
+        Map<String, String> environment = environment(bucket);
+        String tenant = "native-expiring-ack-tenant-" + suffix;
+        String principal = "native-expiring-ack-principal-" + suffix;
+        String workspace = workspaceForTenant(tenant);
+        String family = "media.lifecycle.v1";
+        var feedScope = testScope(tenant, principal, workspace,
+                MediaNativeLifecycleFeedContracts.Operation.FEED_READ, "membership-revision-1");
+
+        try (AutoCloseable installed = MediaAwsPostgresqlRuntimeState.installForTesting(environment);
+             MediaNativeLifecycleFeedContracts.Store store =
+                     new PostgresqlMediaNativeLifecycleStoreFactory().create(environment);
+             Connection lockOwner = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var workers = Executors.newSingleThreadExecutor()) {
+            MediaAwsPostgresqlRuntimeState state = MediaAwsPostgresqlRuntimeState.acquire();
+            try {
+                try (Connection writer = state.connection()) {
+                    writer.setAutoCommit(false);
+                    insertWorkspaceEvent(writer, state.mapper(),
+                            acceptedEvent("event-expiring-ack-" + suffix, tenant, principal, "job-expiring-ack-" + suffix),
+                            state.lifecycleIdentifierRedactor());
+                    writer.commit();
+                }
+                var page = store.pull(feedScope, 10, "");
+                var ack = new MediaNativeLifecycleFeedContracts.CheckpointAck(
+                        page.checkpointVersion(), page.deliveryReceipt());
+                try (var seed = state.connection();
+                     var insert = seed.prepareStatement(
+                             "INSERT INTO media_lifecycle_workspace_checkpoints (tenant_id,principal_id,workspace_id,"
+                                     + "family_key,checkpoint_version,native_position,membership_revision,last_receipt_hash,updated_at) "
+                                     + "VALUES (?,?,?, ?,0,0,?,'',?)")) {
+                    insert.setString(1, tenant);
+                    insert.setString(2, principal);
+                    insert.setString(3, workspace);
+                    insert.setString(4, family);
+                    insert.setString(5, "membership-revision-1");
+                    insert.setLong(6, System.currentTimeMillis());
+                    assertThat(insert.executeUpdate()).isEqualTo(1);
+                }
+
+                lockOwner.setAutoCommit(false);
+                try (PreparedStatement lock = lockOwner.prepareStatement(
+                        "SELECT checkpoint_version FROM media_lifecycle_workspace_checkpoints "
+                                + "WHERE tenant_id=? AND principal_id=? AND workspace_id=? FOR UPDATE")) {
+                    lock.setString(1, tenant);
+                    lock.setString(2, principal);
+                    lock.setString(3, workspace);
+                    try (var row = lock.executeQuery()) { assertThat(row.next()).isTrue(); }
+                }
+                Instant checkedAt = Instant.now();
+                var expiringAckScope = new MediaNativeLifecycleFeedContracts.Scope(
+                        feedScope.principal(), feedScope.identityEpoch(), workspace,
+                        MediaNativeLifecycleFeedContracts.Operation.CHECKPOINT_ACK.membershipScope(),
+                        "membership-revision-1", checkedAt, checkedAt.plusMillis(1800));
+                Future<Object> pendingAck = workers.submit(() -> {
+                    try {
+                        return store.acknowledge(expiringAckScope, ack);
+                    } catch (RuntimeException failure) {
+                        return failure;
+                    }
+                });
+
+                Thread.sleep(2000);
+                lockOwner.commit();
+                Object result = pendingAck.get(5, TimeUnit.SECONDS);
+                assertThat(result).isInstanceOfSatisfying(FeedException.class,
+                        failure -> assertThat(failure.failure()).isEqualTo(Failure.UNAVAILABLE));
+                try (Connection readback = state.connection();
+                     var query = readback.prepareStatement(
+                        "SELECT checkpoint_version,native_position FROM media_lifecycle_workspace_checkpoints "
+                                + "WHERE tenant_id=? AND principal_id=? AND workspace_id=?")) {
+                    query.setString(1, tenant);
+                    query.setString(2, principal);
+                    query.setString(3, workspace);
+                    try (var row = query.executeQuery()) {
+                        assertThat(row.next()).isTrue();
+                        assertThat(row.getLong(1)).isZero();
+                        assertThat(row.getLong(2)).isZero();
                     }
                 }
             } finally {

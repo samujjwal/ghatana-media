@@ -8,13 +8,11 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.StreamSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.StreamState;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
 import com.ghatana.media.integration.MediaLauncherProcessFixtures;
+import com.ghatana.media.integration.MediaSharedAuthGatewayFixture;
 import com.ghatana.media.launcher.MediaDevProjectTimelineRuntime;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import com.sun.net.httpserver.HttpsConfigurator;
-import com.sun.net.httpserver.HttpsServer;
-import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -38,9 +36,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import javax.net.ssl.KeyManagerFactory;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManagerFactory;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -54,14 +49,11 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.Timestamp;
-import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -94,7 +86,6 @@ class MediaSharedLifecycleMembershipIntegrationIT {
     private static final String AUDIENCE = "ghatana-media";
     private static final String SHARED_PURPOSE = "workspace-membership";
     private static final String KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:26.8.2";
-    private static final String MEMBERSHIP_HISTORY = "flyway_auth_schema_history";
     private static final String PROJECT_LIST_SCOPE = "media.operation-slice.list-projects.v1";
     private static final Set<String> SHARED_WORKSPACE_SCOPES = Set.of(
             Operation.FEED_READ.membershipScope(),
@@ -102,8 +93,6 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             Operation.CHECKPOINT_ACK.membershipScope(),
             Operation.TERMINAL_JOB_READBACK.membershipScope(),
             PROJECT_LIST_SCOPE);
-    private static final String JWT_KEY = "media-shared-it-auth-jwt-key-material-0123456789abcdef";
-    private static final String PLATFORM_JWT_KEY = "media-shared-it-platform-key-material-0123456789abcdef";
     private static final SecureRandom FIXTURE_SECRET_RANDOM = new SecureRandom();
     private static final Path KEYCLOAK_REALM_FILE = generatedKeycloakRealm();
     private static final KeycloakProxy KEYCLOAK_PROXY = new KeycloakProxy();
@@ -138,16 +127,15 @@ class MediaSharedLifecycleMembershipIntegrationIT {
         Path work = Files.createTempDirectory("media-shared-membership-it-");
         Path services = work.resolve("services");
         Path mediaLog = work.resolve("media.log");
-        Path authLog = work.resolve("auth-gateway.log");
         Path policySnapshot = work.resolve("media-policy.json");
-        Process authGateway = null;
         Process media = null;
         GenericContainer<?> keycloak = null;
-        TlsAuthGatewayProxy tlsProxy = null;
+        MediaSharedAuthGatewayFixture authGatewayFixture = null;
         boolean bucketCreated = false;
         boolean passed = false;
         try {
-            migrateSharedAuth();
+            MediaSharedAuthGatewayFixture.migrate(
+                    POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
             createMediaRuntimeSchema(runtimeSchema);
             createBucket(bucket);
             bucketCreated = true;
@@ -191,16 +179,12 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             Instant now = Instant.now();
             insertMembershipRevision(principalId, workspaceId, membershipRef, 1,
                     "ACTIVE", now.minusSeconds(1), now.plusSeconds(600), null, SHARED_WORKSPACE_SCOPES);
-
-            Map<String, String> authEnvironment = authGatewayEnvironment(sharedPort);
-            authGateway = startAuthGateway(authEnvironment, authLog);
-            awaitReady(authGateway, "http://127.0.0.1:" + sharedPort + "/ready");
-
-            tlsProxy = new TlsAuthGatewayProxy(work.resolve("shared-tls"), sharedPort);
-            tlsProxy.start();
+            authGatewayFixture = MediaSharedAuthGatewayFixture.start(
+                    work.resolve("shared-auth"), POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                    POSTGRES.getPassword(), sharedPort, issuer, jwksUri, AUDIENCE, SHARED_PURPOSE);
             Map<String, String> mediaEnvironment = mediaEnvironment(bucket, mediaPort, timelineSchema, runtimeSchema);
-            mediaEnvironment.put("AUTH_GATEWAY_URL", tlsProxy.baseUrl());
-            mediaEnvironment.put("JAVA_TOOL_OPTIONS", tlsProxy.javaToolOptions());
+            mediaEnvironment.put("AUTH_GATEWAY_URL", authGatewayFixture.baseUrl());
+            mediaEnvironment.put("JAVA_TOOL_OPTIONS", authGatewayFixture.javaToolOptions());
             mediaEnvironment.put("MEDIA_OIDC_ISSUER", issuer);
             mediaEnvironment.put("MEDIA_OIDC_AUDIENCE", AUDIENCE);
             mediaEnvironment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
@@ -246,13 +230,13 @@ class MediaSharedLifecycleMembershipIntegrationIT {
                     "GET", "/api/v1/lifecycle-events", null);
             assertUndisclosedDenial(tenantDenied, 503, OTHER_TENANT, wrongTenantPrincipalId, run);
             assertThat(tenantDenied.body()).doesNotContain(TENANT, principalId);
-            assertUndisclosedGatewayDenial(tlsProxy.resolveMembership(
+            assertUndisclosedGatewayDenial(authGatewayFixture.resolveMembership(
                     wrongIssuerToken, TENANT, workspaceId, Operation.FEED_READ.membershipScope()),
                     TENANT, principalId, workspaceId);
-            assertUndisclosedGatewayDenial(tlsProxy.resolveMembership(
+            assertUndisclosedGatewayDenial(authGatewayFixture.resolveMembership(
                     wrongAudienceToken, TENANT, workspaceId, Operation.FEED_READ.membershipScope()),
                     TENANT, principalId, workspaceId);
-            assertUndisclosedGatewayDenial(tlsProxy.resolveMembership(
+            assertUndisclosedGatewayDenial(authGatewayFixture.resolveMembership(
                     wrongTenantToken, OTHER_TENANT, workspaceId, Operation.FEED_READ.membershipScope()),
                     OTHER_TENANT, wrongTenantPrincipalId, workspaceId);
 
@@ -279,7 +263,7 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             assertThat(terminalJobBody.path("aggregateVersion").asLong()).isEqualTo(2);
             assertThat(terminalJobBody.path("terminal").asBoolean()).isTrue();
             assertThat(terminalJob.body()).doesNotContain(jobId, principalId, TENANT, workspaceId);
-            HttpResponse<String> directTerminalResolution = tlsProxy.resolveMembership(
+            HttpResponse<String> directTerminalResolution = authGatewayFixture.resolveMembership(
                     firstToken, TENANT, workspaceId, Operation.TERMINAL_JOB_READBACK.membershipScope());
             assertThat(directTerminalResolution.statusCode()).isEqualTo(200);
             assertThat(directTerminalResolution.body()).doesNotContain(workspaceId);
@@ -360,14 +344,13 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             assertThat(JSON.readTree(checkpoint.body()).path("version").asLong()).isEqualTo(1);
             assertCheckpointUnchanged(principalId, workspaceId, 1, 3, runtimeSchema);
             assertMembershipLineage(principalId, workspaceId, membershipRef, 6);
-            assertThat(tlsProxy.membershipResolveCount()).isGreaterThanOrEqualTo(8);
+            assertThat(authGatewayFixture.membershipResolveCount()).isGreaterThanOrEqualTo(8);
             assertAuthenticatedProjectAndProcessingRoutes(mediaPort, TENANT, principalId, workspaceId,
                     rotatedToken, run, runtimeSchema);
             passed = true;
         } finally {
             if (media != null) stopProcess(media);
-            if (authGateway != null) stopProcess(authGateway);
-            if (tlsProxy != null) tlsProxy.close();
+            if (authGatewayFixture != null) authGatewayFixture.close();
             if (keycloak != null) keycloak.stop();
             KEYCLOAK_PROXY.clearBackend();
             dropTimelineSchema(timelineSchema);
@@ -470,44 +453,6 @@ class MediaSharedLifecycleMembershipIntegrationIT {
         return mapper;
     }
 
-    private static void migrateSharedAuth() {
-        Flyway.configure()
-                .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
-                .locations("classpath:db/migration/auth-gateway")
-                .table(MEMBERSHIP_HISTORY)
-                .cleanDisabled(true)
-                .load()
-                .migrate();
-    }
-
-    private static Map<String, String> authGatewayEnvironment(int port) {
-        Map<String, String> environment = new HashMap<>();
-        environment.put("DEPLOYMENT_ENV", "test");
-        environment.put("USE_JDBC_CREDENTIALS", "true");
-        environment.put("AUTH_DB_URL", POSTGRES.getJdbcUrl());
-        environment.put("AUTH_DB_USER", POSTGRES.getUsername());
-        environment.put("AUTH_DB_PASSWORD", POSTGRES.getPassword());
-        environment.put("JWT_KEY_RING", "key-1=" + JWT_KEY);
-        environment.put("JWT_ACTIVE_KEY_ID", "key-1");
-        environment.put("PLATFORM_JWT_KEY_RING", "key-1=" + PLATFORM_JWT_KEY);
-        environment.put("PLATFORM_JWT_ACTIVE_KEY_ID", "key-1");
-        environment.put("JWT_AUDIENCE", "shared-services");
-        environment.put("JWT_PURPOSE", "service-auth");
-        environment.put("AUTH_CORS_ALLOW_CREDENTIALS", "false");
-        environment.put("AUTH_SHUTDOWN_DRAIN_MS", "1000");
-        environment.put("TRACING_ENABLED", "false");
-        environment.put("PORT", Integer.toString(port));
-        environment.put("WORKSPACE_AUTH_POLICY", "OIDC_RS256");
-        environment.put("WORKSPACE_OIDC_ISSUER", KEYCLOAK_PROXY.baseUrl() + "/realms/" + REALM);
-        environment.put("WORKSPACE_OIDC_JWKS_URL", KEYCLOAK_PROXY.baseUrl()
-                + "/realms/" + REALM + "/protocol/openid-connect/certs");
-        environment.put("WORKSPACE_OIDC_AUDIENCE", AUDIENCE);
-        environment.put("WORKSPACE_OIDC_PURPOSE", SHARED_PURPOSE);
-        environment.put("WORKSPACE_OIDC_MAX_LIFETIME_SECONDS", "900");
-        environment.put("WORKSPACE_OIDC_CLOCK_SKEW_SECONDS", "0");
-        return environment;
-    }
-
     private static Map<String, String> mediaEnvironment(
             String bucket, int port, String timelineSchema, String runtimeSchema) {
         Map<String, String> environment = new HashMap<>();
@@ -582,17 +527,6 @@ class MediaSharedLifecycleMembershipIntegrationIT {
             Thread.sleep(200);
         }
         throw new AssertionError("MediaLauncher did not become ready at " + ready);
-    }
-
-    private static Process startAuthGateway(Map<String, String> environment, Path log) throws IOException {
-        String classpath = System.getProperty("media.child.classpath", "");
-        assertThat(classpath).as("Gradle-resolved Auth Gateway runtime classpath").isNotBlank();
-        ProcessBuilder builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-cp", classpath, "com.ghatana.services.auth.AuthGatewayLauncher");
-        builder.environment().putAll(environment);
-        builder.redirectErrorStream(true);
-        builder.redirectOutput(log.toFile());
-        return builder.start();
     }
 
     private static void seedNativeLifecycleEvent(
@@ -736,44 +670,9 @@ class MediaSharedLifecycleMembershipIntegrationIT {
     private static void insertMembershipRevision(
             String principal, String workspace, String membershipRef, long revision, String state,
             Instant issuedAt, Instant expiresAt, Instant revokedAt, Set<String> scopes) throws Exception {
-        try (Connection connection = DriverManager.getConnection(
-                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-             PreparedStatement insert = connection.prepareStatement("""
-                     INSERT INTO auth_workspace_membership_revision
-                         (tenant_id,principal_id,workspace_id,membership_revision,membership_state,
-                          issued_at,expires_at,revoked_at,membership_ref)
-                     VALUES (?,?,?,?::numeric,?,?,?,?,?)
-                     """)) {
-            insert.setString(1, TENANT);
-            insert.setString(2, principal);
-            insert.setString(3, workspace);
-            insert.setBigDecimal(4, java.math.BigDecimal.valueOf(revision));
-            insert.setString(5, state);
-            insert.setTimestamp(6, Timestamp.from(issuedAt));
-            insert.setTimestamp(7, Timestamp.from(expiresAt));
-            if (revokedAt == null) insert.setNull(8, Types.TIMESTAMP_WITH_TIMEZONE);
-            else insert.setTimestamp(8, Timestamp.from(revokedAt));
-            insert.setString(9, membershipRef);
-            assertThat(insert.executeUpdate()).isEqualTo(1);
-        }
-        if (scopes.isEmpty()) return;
-        try (Connection connection = DriverManager.getConnection(
-                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-             PreparedStatement insert = connection.prepareStatement("""
-                     INSERT INTO auth_workspace_membership_scope
-                         (tenant_id,principal_id,workspace_id,membership_revision,scope_id)
-                     VALUES (?,?,?,?::numeric,?)
-                     """)) {
-            for (String scope : scopes) {
-                insert.setString(1, TENANT);
-                insert.setString(2, principal);
-                insert.setString(3, workspace);
-                insert.setBigDecimal(4, java.math.BigDecimal.valueOf(revision));
-                insert.setString(5, scope);
-                insert.addBatch();
-            }
-            assertThat(insert.executeBatch()).hasSize(scopes.size());
-        }
+        MediaSharedAuthGatewayFixture.insertMembershipRevision(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword(), TENANT, principal, workspace,
+                membershipRef, revision, state, issuedAt, expiresAt, revokedAt, scopes);
     }
 
     private static void persistWorkspaceSelection(String schema, String tenant, String principal, String workspace)
@@ -1172,22 +1071,6 @@ class MediaSharedLifecycleMembershipIntegrationIT {
         return url + (url.contains("?") ? "&" : "?") + "currentSchema=" + runtimeSchema;
     }
 
-    private static void awaitReady(Process process, String url) throws Exception {
-        long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
-        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
-        while (System.nanoTime() < deadline) {
-            if (!process.isAlive()) throw new AssertionError("Auth Gateway exited: " + process.exitValue());
-            try {
-                HttpResponse<String> response = client.send(
-                        HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(3)).GET().build(),
-                        HttpResponse.BodyHandlers.ofString());
-                if (response.statusCode() == 200) return;
-            } catch (IOException ignored) { }
-            Thread.sleep(200);
-        }
-        throw new AssertionError("Auth Gateway did not become ready at " + url);
-    }
-
     private static void stopProcess(Process process) throws InterruptedException {
         process.destroy();
         if (!process.waitFor(15, TimeUnit.SECONDS)) {
@@ -1268,114 +1151,6 @@ class MediaSharedLifecycleMembershipIntegrationIT {
         }
 
         @Override public void close() { server.stop(0); }
-    }
-
-    private static final class TlsAuthGatewayProxy implements AutoCloseable {
-        private final String backend;
-        private final Path keyStorePath;
-        private final Path trustStorePath;
-        private final String password = UUID.randomUUID().toString().replace("-", "") + "Kc9!";
-        private final AtomicInteger membershipResolves = new AtomicInteger();
-        private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
-        private final HttpsServer server;
-        private final SSLContext clientTls;
-
-        private TlsAuthGatewayProxy(Path directory, int backendPort) throws Exception {
-            Files.createDirectories(directory);
-            backend = "http://127.0.0.1:" + backendPort;
-            keyStorePath = directory.resolve("auth-gateway-proxy.p12");
-            trustStorePath = directory.resolve("auth-gateway-proxy-trust.p12");
-            Path certificate = directory.resolve("auth-gateway-proxy.cer");
-            runKeytool("-genkeypair", "-noprompt", "-alias", "auth-gateway-proxy", "-keyalg", "RSA",
-                    "-keysize", "2048", "-validity", "2", "-dname", "CN=127.0.0.1",
-                    "-ext", "SAN=IP:127.0.0.1", "-storetype", "PKCS12", "-keystore", keyStorePath.toString(),
-                    "-storepass", password, "-keypass", password);
-            runKeytool("-exportcert", "-rfc", "-alias", "auth-gateway-proxy", "-keystore", keyStorePath.toString(),
-                    "-storepass", password, "-file", certificate.toString());
-            runKeytool("-importcert", "-noprompt", "-trustcacerts", "-alias", "auth-gateway-proxy",
-                    "-file", certificate.toString(), "-keystore", trustStorePath.toString(),
-                    "-storetype", "PKCS12", "-storepass", password);
-
-            KeyStore credentials = KeyStore.getInstance("PKCS12");
-            try (var input = Files.newInputStream(keyStorePath)) { credentials.load(input, password.toCharArray()); }
-            KeyManagerFactory keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-            keyManagers.init(credentials, password.toCharArray());
-            SSLContext serverTls = SSLContext.getInstance("TLS");
-            serverTls.init(keyManagers.getKeyManagers(), null, new SecureRandom());
-            server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.setHttpsConfigurator(new HttpsConfigurator(serverTls));
-            server.createContext("/", this::forward);
-
-            KeyStore trust = KeyStore.getInstance("PKCS12");
-            try (var input = Files.newInputStream(trustStorePath)) { trust.load(input, password.toCharArray()); }
-            TrustManagerFactory trustManagers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            trustManagers.init(trust);
-            clientTls = SSLContext.getInstance("TLS");
-            clientTls.init(null, trustManagers.getTrustManagers(), new SecureRandom());
-
-        }
-
-        private void start() { server.start(); }
-        private String baseUrl() { return "https://127.0.0.1:" + server.getAddress().getPort(); }
-        private String javaToolOptions() {
-            return "-Djavax.net.ssl.trustStore=" + trustStorePath
-                    + " -Djavax.net.ssl.trustStoreType=PKCS12"
-                    + " -Djavax.net.ssl.trustStorePassword=" + password;
-        }
-        private int membershipResolveCount() { return membershipResolves.get(); }
-
-        private HttpResponse<String> resolveMembership(String token, String tenant, String workspace, String scope)
-                throws Exception {
-            HttpClient trusted = HttpClient.newBuilder().sslContext(clientTls)
-                    .connectTimeout(Duration.ofSeconds(3)).build();
-            String body = JSON.writeValueAsString(Map.of("workspaceId", workspace, "requestedScopes", List.of(scope)));
-            HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl() + "/api/v1/auth/membership/resolve"))
-                    .header("Authorization", "Bearer " + token)
-                    .header("X-Tenant-Id", tenant)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build();
-            HttpResponse<String> response = trusted.send(request, HttpResponse.BodyHandlers.ofString());
-            return response;
-        }
-
-        private void forward(HttpExchange exchange) throws IOException {
-            if ("/api/v1/auth/membership/resolve".equals(exchange.getRequestURI().getPath())) {
-                membershipResolves.incrementAndGet();
-            }
-            URI target = URI.create(backend + exchange.getRequestURI());
-            HttpRequest.Builder request = HttpRequest.newBuilder(target).timeout(Duration.ofSeconds(10));
-            copyRequestHeaders(exchange.getRequestHeaders(), request);
-            byte[] body = exchange.getRequestBody().readAllBytes();
-            request.method(exchange.getRequestMethod(), body.length == 0
-                    ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
-            try {
-                HttpResponse<byte[]> response = http.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
-                respond(exchange, response.statusCode(), response.body(), response.headers().map());
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                respond(exchange, 502, new byte[0], Map.of());
-            } catch (RuntimeException unavailable) {
-                respond(exchange, 502, new byte[0], Map.of());
-            }
-        }
-
-        @Override public void close() {
-            server.stop(0);
-            deleteTree(keyStorePath.getParent());
-        }
-
-        private static void runKeytool(String... arguments) throws Exception {
-            List<String> command = new ArrayList<>();
-            command.add(Path.of(System.getProperty("java.home"), "bin", "keytool").toString());
-            command.addAll(List.of(arguments));
-            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            byte[] output = process.getInputStream().readAllBytes();
-            if (!process.waitFor(20, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                throw new AssertionError("keytool did not finish");
-            }
-            assertThat(process.exitValue()).as(new String(output, StandardCharsets.UTF_8)).isZero();
-        }
     }
 
     private static void copyRequestHeaders(Headers source, HttpRequest.Builder target) {

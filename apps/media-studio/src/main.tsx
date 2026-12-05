@@ -3,13 +3,14 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import "@audio-video/ui/styles.css";
 import { ArtifactIntakeScreen, FirstUseProjectScreen, type ArtifactUploadCapability, type ArtifactIntakeProjection, type FirstUseProjectProjection } from "@audio-video/ui/screens";
-import { MediaDevProjectTimelineClient, MediaDevProjectTimelineError, type DevProjectContext, type DevProjectListRecord, type DevProjectRead, type DevProjectRevision } from "@audio-video/client/dev-project-timeline";
+import { MediaDevProjectTimelineClient, MediaDevProjectTimelineError, type DevProject, type DevProjectContext, type DevProjectListRecord, type DevProjectRead, type DevProjectRevision } from "@audio-video/client/dev-project-timeline";
 import { MediaOperationClient, type CanonicalMediaArtifactObservation } from "@audio-video/client/operations";
 import { MediaCanonicalClient } from "@audio-video/client/canonical-operations";
 import { MediaWorkspaceContextClient, MediaWorkspaceSelectionError } from "@audio-video/client/workspace-context";
 import { canOpenObservedDevProject } from "./project-readback";
 import { OidcLoginError, beginLogin, browserDeps, completeLogin, isCallback, readOidcConfig } from "@audio-video/client/oidc-login";
 import type { MediaActionPort, MediaDataPort } from "@audio-video/ui/ports";
+import { MediaStudioProjectWorkspace } from "./project-workspace";
 
 type Env = { VITE_MEDIA_OIDC_ISSUER?: string; VITE_MEDIA_OIDC_CLIENT_ID?: string; VITE_MEDIA_OIDC_SCOPE?: string; VITE_MEDIA_HOST_URL?: string };
 const env = (import.meta as ImportMeta & { env: Env }).env;
@@ -158,6 +159,18 @@ function App(): React.ReactElement {
     } catch (error) { setSelected(null); setRevision(null); setProjectMessage(safeMessage(error)); }
   }
 
+  const onRevisionObserved = React.useCallback((project: DevProject, observed: DevProjectRevision) => {
+    if (project.tenantId !== context?.tenantId || project.workspaceId !== selectedWorkspaceId
+      || project.projectId !== selected?.project.projectId || project.headRevisionId !== observed.revisionId) return;
+    setSelected((current) => current?.project.projectId === project.projectId
+      ? { ...current, project, currentRevision: observed }
+      : current);
+    setRevision(observed);
+    setProjects((current) => current?.map((row) => row.projectId === project.projectId
+      ? { ...row, headRevisionId: observed.revisionId }
+      : row));
+  }, [context?.tenantId, selectedWorkspaceId, selected?.project.projectId]);
+
   function updateWorkspaceCandidate(value: string) {
     setWorkspaceCandidate(value); setSelectedWorkspaceId(null); setProjects(undefined); setSelected(null); setRevision(null); setUploadCapability(undefined); setUploadPolicy(null); setCompletedArtifact(null); setUploadMessage(""); setClassification(""); setRetention(""); setAccess("unknown"); setProjectMessage("Confirm the selected workspace through the Shared handoff before project data is shown.");
   }
@@ -171,7 +184,9 @@ function App(): React.ReactElement {
       {access === "resolved" && projects?.map((project) => canOpenObservedDevProject(project.projectId, selectedWorkspaceId, context?.selectedAuthorizedWorkspaceId, projects) ? <button key={project.projectId} onClick={() => void openProject(project.projectId)}>Open {project.title}</button> : null)}
       {selectedWorkspaceId && selectedWorkspaceId !== context?.selectedAuthorizedWorkspaceId && <p role="status">Project readback is unavailable because the confirmed workspace differs from the DEV context.</p>}
       {projectMessage && <p role="status">{projectMessage}</p>}
-      {selected && revision && <section aria-label="Exact project revision"><h2>{selected.project.title}</h2><p>Current head: {selected.currentRevision.revisionId}</p><p>Read back exact revision: {revision.revisionId}</p><p>Timelines: {revision.timelines.length}</p></section>}
+      {selected && revision && client && access === "resolved" && selectedWorkspaceId === context?.selectedAuthorizedWorkspaceId && selected.project.workspaceId === selectedWorkspaceId
+        && <MediaStudioProjectWorkspace client={client} accessToken={token} tenantId={context?.tenantId ?? null}
+          principalId={context?.principalId ?? null} project={selected.project} revision={revision} onRevisionObserved={onRevisionObserved} />}
       {context?.capabilities.artifactUpload && selectedWorkspaceId === context.selectedAuthorizedWorkspaceId && access === "resolved" && <section aria-label="Upload policy selection"><label>Classification <select value={classification} onChange={(event) => setClassification(event.target.value as typeof classification)}><option value="">Select classification</option><option value="PUBLIC">PUBLIC</option><option value="INTERNAL">INTERNAL</option><option value="CONFIDENTIAL">CONFIDENTIAL</option><option value="RESTRICTED">RESTRICTED</option></select></label><label>Retention duration (ISO-8601) <input value={retention} onChange={(event) => setRetention(event.target.value)} placeholder="e.g. PT24H" /></label></section>}
       <ArtifactIntakeScreen data={workflowData} context={contextPort} actionPort={actionPort} intake={intake} uploadCapability={uploadCapability} onArtifactCompleted={(artifact) => { setCompletedArtifact(artifact); setUploadMessage("Upload completed and artifact identity was read from the owner response."); }} onUploadStateChange={(state) => { if (state === "reconciliation-required") setUploadMessage("Upload outcome is unknown. Reopen the same transfer to reconcile before retrying."); }} />
       {completedArtifact && <p>Artifact {completedArtifact.artifactId} · SHA-256 {completedArtifact.sha256}</p>}

@@ -1,7 +1,7 @@
 import React from "react";
 import {
   DEV_REVIEW_SCOPES, DevOutputsHostError, decisionGate, describeReviewFailure, parseAssignmentChange, parseReviewReceipt, parseReviewView,
-  type DevCommentDisposition, type DevProjectOutputsPort, type DevReviewDecision, type DevReviewScope, type DevReviewSubject,
+  type DevCommentDisposition, type DevReviewPort, type DevReviewDecision, type DevReviewScope, type DevReviewSubject,
   type Outcome, type ReviewAssignmentView, type ReviewView,
 } from "./devProjectOutputs";
 
@@ -16,7 +16,7 @@ export interface DevReviewSubjectChoice {
 }
 
 export interface DevReviewSectionProps {
-  readonly outputs: DevProjectOutputsPort;
+  readonly outputs: DevReviewPort;
   readonly locked: boolean;
   readonly newRequestId: () => string;
   /** Project a reopened PROJECT_REVISION case must belong to; null for a reviewer who cannot read the project. */

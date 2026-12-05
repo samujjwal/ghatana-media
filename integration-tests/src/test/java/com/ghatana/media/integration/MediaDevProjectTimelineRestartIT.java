@@ -2,6 +2,7 @@ package com.ghatana.media.integration;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Disabled;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.localstack.LocalStackContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -807,6 +808,7 @@ class MediaDevProjectTimelineRestartIT {
     }
 
     @Test
+    @Disabled("Requires a Shared upload-operation scope and immutable source-owner workspace readback; upload-backed project inspection is not currently authorized")
     void realExplorerUploadKeepsProductInspectionNotAdmittedAcrossLauncherRestart() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-artifact-browser-" + run;
@@ -920,6 +922,7 @@ class MediaDevProjectTimelineRestartIT {
     }
 
     @Test
+    @Disabled("Requires a Shared upload-operation scope and immutable source-owner workspace readback; upload-backed timeline linking is not currently authorized")
     void realExplorerUploadsThenLinksExactArtifactVersionAcrossLauncherRestart() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-artifact-timeline-" + run;
@@ -1122,6 +1125,7 @@ class MediaDevProjectTimelineRestartIT {
     }
 
     @Test
+    @Disabled("Requires a Shared upload-operation scope and immutable source-owner workspace readback; resumable browser intake is not currently authorized")
     void realExplorerResumesUploadAfterReloadAndLauncherRestart() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-upload-recovery-" + run;

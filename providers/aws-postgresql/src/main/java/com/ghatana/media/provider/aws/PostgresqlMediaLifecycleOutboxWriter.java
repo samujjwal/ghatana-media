@@ -515,6 +515,11 @@ final class PostgresqlMediaLifecycleOutboxWriter {
             if (suppliedWorkspaceId != null && !suppliedWorkspaceId.equals(ownerWorkspace)) {
                 throw new SQLException("supplied lifecycle workspace does not match immutable source owner");
             }
+            if (NATIVE_EVENT_TYPES.contains(eventType)
+                    && (ownerWorkspace == null || ownerWorkspace.isBlank())) {
+                throw new SQLException(
+                        "workspace-native lifecycle event requires persisted source-owner workspace attribution");
+            }
             return ownerWorkspace;
         }
         if (NATIVE_EVENT_TYPES.contains(eventType)) {

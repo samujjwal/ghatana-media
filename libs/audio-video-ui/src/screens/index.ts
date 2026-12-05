@@ -38,6 +38,7 @@ export type { DevRightsSectionProps } from "./DevRightsSection";
 export { confirmGate, revokeGate, describeRightsFailure, parseRightsAttestation, parseRightsVersionView, DEV_RIGHTS_SCOPES, DEV_RIGHTS_STATEMENT_KINDS } from "./devRights";
 export type { DevRightsPort, DevRightsAttestRequest, DevRightsAttestation, DevRightsScope, DevRightsStatementKind, DevRightsVersionView } from "./devRights";
 export type { DevReviewSectionProps, DevReviewSubjectChoice } from "./DevReviewSection";
+export type { DevReviewPort } from "./devProjectOutputs";
 export { CaptionCorrectionEditor } from "./CaptionCorrectionEditor";
 export type { CaptionCorrectionEditorProps } from "./CaptionCorrectionEditor";
 export { buildCorrectionRequest, describeCaptionFailure, draftFrom, draftToCues, formatTimecode, parseCaptionVersion, parseTimecode, sameCues, validateDraft } from "./devCaptions";

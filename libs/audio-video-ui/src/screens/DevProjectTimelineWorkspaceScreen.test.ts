@@ -72,6 +72,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     let head = initial;
     let requestNumber = 0;
     const revisions = new Map([[initial.revisionId, initial], [timelineRevision.revisionId, timelineRevision], [restoredRevision.revisionId, restoredRevision]]);
+    const onRevisionObserved = vi.fn();
     const current = (): DevProjectRead => ({ project: { ...project, headRevisionId: head.revisionId }, currentRevision: head, scope: "DEV_ONLY" });
     const client: DevProjectTimelineWorkspacePort = {
       getProjectSourceArtifact: vi.fn(async () => sourceArtifact),
@@ -95,6 +96,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     render(React.createElement(MediaProductRenderer, {
       kind: "dev-project-timeline", client, project, revision: initial,
       newRequestId: () => `timeline-command-${++requestNumber}`,
+      onRevisionObserved,
     }));
 
     expect(screen.getByText("No timelines yet.")).toBeTruthy();
@@ -107,6 +109,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     expect(screen.getByText(/0 scenes, 0 tracks, 0 clips/)).toBeTruthy();
     expect(screen.getByLabelText("Project head revision").textContent).toBe("revision-2");
     expect(screen.getByLabelText("Displayed project revision").textContent).toBe("revision-2");
+    expect(onRevisionObserved).toHaveBeenLastCalledWith({ ...project, headRevisionId: "revision-2" }, timelineRevision);
     expect(client.createTimeline).toHaveBeenCalledTimes(1);
     expect(client.getProject).toHaveBeenCalledTimes(1);
 
@@ -120,6 +123,7 @@ describe("DevProjectTimelineWorkspaceScreen", () => {
     expect(screen.getByText("No timelines yet.")).toBeTruthy();
     expect(screen.getByLabelText("Project head revision").textContent).toBe("revision-3");
     expect(screen.getByLabelText("Displayed project revision").textContent).toBe("revision-3");
+    expect(onRevisionObserved).toHaveBeenLastCalledWith({ ...project, headRevisionId: "revision-3" }, restoredRevision);
   });
 
   it("undoes and redoes an exact graph edit through server revisions", async () => {

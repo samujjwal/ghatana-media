@@ -2319,6 +2319,11 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
             return canonicalRenderRejection(request, transportFingerprint,
                     "INVALID_REQUEST", "submit-render did not match the owner-resolved plan and profile");
         }
+        if (workspaceId != null && !workspaceId.equals(resolved.workspaceId())) {
+            return canonicalRenderRejection(request, transportFingerprint,
+                    "WORKSPACE_CONTEXT_MISMATCH",
+                    "retained workspace preference does not match the exact source project workspace");
+        }
         if (!authenticated.tenantId().equals(resolved.plan().projectRevision().tenantId())) {
             return canonicalRenderRejection(request, transportFingerprint,
                     "SOURCE_NOT_FOUND_OR_NOT_VISIBLE", "the resolved project revision is outside the authenticated tenant");
@@ -2434,9 +2439,10 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                                 "jobId", candidate.jobId(),
                                 "operationRef", "media.operation-slice.submit-job",
                                 "admissionState", "ACCEPTED"));
-                accepted = jobStore.createRenderJob(candidate, rawFingerprint, snapshot, acceptedEvent, workspaceId);
+                accepted = jobStore.createRenderJob(
+                        candidate, rawFingerprint, snapshot, acceptedEvent, resolved.workspaceId());
             } else {
-                accepted = jobStore.createRenderJob(candidate, rawFingerprint, snapshot, workspaceId);
+                accepted = jobStore.createRenderJob(candidate, rawFingerprint, snapshot, resolved.workspaceId());
             }
         } catch (RuntimeException unavailable) {
             permit.close();

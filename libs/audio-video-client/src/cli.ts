@@ -940,8 +940,7 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
   }
   if (channel === 'production'
     && (command === 'job list' || command === 'job reconcile-recovered-outcome')) {
-    // The SDK exposes source-bound contracts, but these production CLI operations
-    // remain closed until their current host identity and qualification contracts pass.
+    // Source-bound production readback/reconciliation remains closed until the exact host contract is admitted.
     writeError(
       'NOT_ADMITTED',
       'This production CLI operation is not admitted for the current runtime.',

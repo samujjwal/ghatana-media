@@ -71,13 +71,14 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
                     "another-principal", intent.correlationId(), intent.causationId(), intent.aggregateType(),
                     intent.aggregateId(), intent.aggregateVersion(), intent.occurredAt(),
                     intent.dataClassification(), intent.payload());
-            assertThatThrownBy(() -> streams.createWithLifecycleIntent(session, TOKEN_HASH, wrongOwner))
+            String workspaceId = "workspace-" + session.tenantId();
+            assertThatThrownBy(() -> streams.createWithLifecycleIntent(session, TOKEN_HASH, wrongOwner, workspaceId))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessage("Stream-open lifecycle event must exactly match the new OPEN session and P1 payload");
             assertThat(streams.find(session.tenantId(), sessionId)).isEmpty();
             assertThat(countOutbox(intent.eventId())).isZero();
 
-            StreamSession committed = streams.createWithLifecycleIntent(session, TOKEN_HASH, intent);
+            StreamSession committed = streams.createWithLifecycleIntent(session, TOKEN_HASH, intent, workspaceId);
             assertThat(committed.sessionId()).isEqualTo(sessionId);
             assertThat(streams.find(session.tenantId(), sessionId)).contains(committed);
             assertThat(readOutboxPayload(intent.eventId()))
@@ -104,7 +105,8 @@ class PostgresqlMediaStreamFrameLeaseExpiryTest {
              PostgresqlMediaStreamSessionStore streams = new PostgresqlMediaStreamSessionStore()) {
             seedOutboxIntent(intent);
 
-            assertThatThrownBy(() -> streams.createWithLifecycleIntent(session, TOKEN_HASH, intent))
+            assertThatThrownBy(() -> streams.createWithLifecycleIntent(
+                    session, TOKEN_HASH, intent, "workspace-" + session.tenantId()))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage("Media stream session or lifecycle event identity already exists");
             assertThat(streams.find(session.tenantId(), sessionId)).isEmpty();

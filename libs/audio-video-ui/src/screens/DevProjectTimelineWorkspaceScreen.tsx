@@ -21,6 +21,8 @@ export interface DevProjectTimelineWorkspaceScreenProps {
   readonly client: DevProjectTimelineWorkspacePort;
   readonly project: DevProject;
   readonly revision: DevProjectRevision;
+  /** Reports an exact server-observed head so the authenticated host can bind adjacent review UI to it. */
+  readonly onRevisionObserved?: (project: DevProject, revision: DevProjectRevision) => void;
   /** Optional DEV_ONLY render/review host. Absent means render and review are shown as unavailable. */
   readonly outputs?: DevProjectOutputsPort;
   readonly newRequestId?: () => string;
@@ -90,11 +92,11 @@ function clientKey(client: DevProjectTimelineWorkspacePort): number {
 }
 
 /** Reusable local workspace; its route and all host effects remain DEV_ONLY/NOT_ADMITTED. */
-export function DevProjectTimelineWorkspaceScreen({ client, project, revision, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
-  return <DevProjectTimelineWorkspaceInstance key={`${clientKey(client)}:${project.tenantId}:${project.projectId}`} client={client} project={project} revision={revision} outputs={outputs} newRequestId={newRequestId} />;
+export function DevProjectTimelineWorkspaceScreen({ client, project, revision, onRevisionObserved, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
+  return <DevProjectTimelineWorkspaceInstance key={`${clientKey(client)}:${project.tenantId}:${project.projectId}`} client={client} project={project} revision={revision} onRevisionObserved={onRevisionObserved} outputs={outputs} newRequestId={newRequestId} />;
 }
 
-function DevProjectTimelineWorkspaceInstance({ client, project, revision, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
+function DevProjectTimelineWorkspaceInstance({ client, project, revision, onRevisionObserved, outputs, newRequestId }: DevProjectTimelineWorkspaceScreenProps): React.ReactElement {
   const scopeKey = `${project.tenantId}\u0000${project.projectId}`;
   const initial: ViewState = isCurrentHead(project, revision)
     ? { kind: "ready", project, revision, message: "Project head observed." }
@@ -145,6 +147,12 @@ function DevProjectTimelineWorkspaceInstance({ client, project, revision, output
   const selectedTimelineId = activeTimelineId && graphFor(view.revision, activeTimelineId)
     ? activeTimelineId : view.revision.timelines[0]?.graph.timelineId ?? null;
   const graph = selectedTimelineId ? graphFor(view.revision, selectedTimelineId) : undefined;
+
+  React.useEffect(() => {
+    if (view.kind === "ready" && isCurrentHead(view.project, view.revision)) {
+      onRevisionObserved?.(view.project, view.revision);
+    }
+  }, [view.kind, view.project, view.revision, onRevisionObserved]);
 
   React.useEffect(() => {
     setObservedRecord(null);

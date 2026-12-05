@@ -160,6 +160,31 @@ class MediaNativeLifecycleFeedAuthorizationTest {
         assertThat(store.acknowledgeCalls()).isZero();
     }
 
+    @Test
+    void completedStoreReadsAreNotDisclosedAfterMembershipCurrentnessExpires() {
+        MutableClock clock = new MutableClock(START);
+        List<String> trace = new ArrayList<>();
+        RecordingStore store = new RecordingStore(trace);
+        RecordingPolicy policy = new RecordingPolicy(trace);
+        MediaNativeLifecycleFeedService feed = readyFeed(store, policy, clock);
+        store.afterRead = () -> clock.advanceSeconds(6);
+
+        assertUnavailable(() -> feed.pull(scope(Operation.FEED_READ,
+                clock.instant(), clock.instant().plusSeconds(5)), 10, ""));
+
+        clock.reset(START);
+        assertUnavailable(() -> feed.readCheckpoint(scope(Operation.CHECKPOINT_READ,
+                clock.instant(), clock.instant().plusSeconds(5))));
+
+        clock.reset(START);
+        assertUnavailable(() -> feed.readTerminalJob(scope(Operation.TERMINAL_JOB_READBACK,
+                clock.instant(), clock.instant().plusSeconds(5)), "r1_" + "a".repeat(64)));
+
+        assertThat(store.operations()).contains("pull:10:", "readCheckpoint");
+        assertThat(store.operations()).anySatisfy(operation ->
+                assertThat(operation).startsWith("readTerminalJob:"));
+    }
+
     private static MediaNativeLifecycleFeedService readyFeed(
             RecordingStore store, RecordingPolicy policy, Clock clock) {
         MediaNativeLifecycleFeedService feed = new MediaNativeLifecycleFeedService(store, policy, clock);
@@ -228,18 +253,21 @@ class MediaNativeLifecycleFeedAuthorizationTest {
         private final List<String> operations = new ArrayList<>();
         private int readyCalls;
         private int acknowledgeCalls;
+        private Runnable afterRead = () -> { };
 
         private RecordingStore(List<String> trace) { this.trace = trace; }
 
         @Override public FeedPage pull(Scope scope, int limit, String cursor) {
             trace.add("store.pull");
             operations.add("pull:" + limit + ":" + cursor);
+            afterRead.run();
             return new FeedPage(List.of(), 0, "", "");
         }
 
         @Override public Checkpoint readCheckpoint(Scope scope) {
             trace.add("store.readCheckpoint");
             operations.add("readCheckpoint");
+            afterRead.run();
             return new Checkpoint("media.lifecycle.v1", 0, 0, "");
         }
 
@@ -259,6 +287,7 @@ class MediaNativeLifecycleFeedAuthorizationTest {
         @Override public JobReadback readTerminalJob(Scope scope, String aggregateRef, String canonicalJobId) {
             trace.add("store.readTerminalJob");
             operations.add("readTerminalJob:" + aggregateRef + ":" + canonicalJobId);
+            afterRead.run();
             return new JobReadback(aggregateRef, "COMPLETED", 1, true);
         }
 
@@ -278,6 +307,7 @@ class MediaNativeLifecycleFeedAuthorizationTest {
 
         private MutableClock(Instant initial) { current = new AtomicReference<>(initial); }
         private void advanceSeconds(long seconds) { current.updateAndGet(value -> value.plusSeconds(seconds)); }
+        private void reset(Instant instant) { current.set(instant); }
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }
         @Override public Clock withZone(ZoneId zone) { return this; }
         @Override public Instant instant() { return current.get(); }

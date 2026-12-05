@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { isAllowedMediaStudioRequest } from "../src/route-policy";
+
+describe("Media Studio development proxy route policy", () => {
+  it("retains the existing authenticated workspace and upload operations", () => {
+    expect(isAllowedMediaStudioRequest("PUT", "/api/v1/workspace-context")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v1/projects?workspaceId=w1&pageToken=p1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/api/v1/artifacts/uploads")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v1/artifacts/uploads/u1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("PUT", "/api/v1/artifacts/uploads/u1/chunks/0")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/api/v1/artifacts/uploads/u1/complete")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/api/v1/projects?workspaceId=w1&workspaceId=w2")).toBe(false);
+  });
+
+  it("admits the exact timeline edit, receipt, restore and source metadata operations", () => {
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/timelines")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/p%3A1/source-artifacts/a%3A1/metadata")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/timelines/t1/edits")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/timelines/t1/edits/receipt")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/restore")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/p1/source-artifacts/a1/metadata")).toBe(true);
+  });
+
+  it("rejects extra methods, query strings and unlisted development routes", () => {
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/p1/timelines/t1/edits")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/timelines/t1/edits?debug=true")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/p1/credentials")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1%2Fother/timelines")).toBe(false);
+  });
+
+  it("allows exact review operations and canonical encoded opaque IDs only", () => {
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/reviews")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/reviews/review%3Acase-1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/reviews/review%3Acase-1/comments")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/reviews/review-1/assignments/reviewer%3A1/revoke")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/reviews/review%2Fforeign")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/reviews/review-1/decisions?debug=true")).toBe(false);
+  });
+
+  it("allows only the existing project render, export and exact artifact content operations", () => {
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/renders")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p%3A1/renders")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/projects/p1/renders/render-1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/exports")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/exports/export-1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/a1/content?versionId=version-1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/a%3A1/content?versionId=v%3A1")).toBe(true);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/a1/content?versionId=version-1&other=x")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/a1/content?versionId=v1&versionId=v2")).toBe(false);
+    expect(isAllowedMediaStudioRequest("GET", "/dev/v1/artifacts/a1/content")).toBe(false);
+    expect(isAllowedMediaStudioRequest("POST", "/dev/v1/projects/p1/renders")).toBe(true);
+    expect(isAllowedMediaStudioRequest("DELETE", "/dev/v1/exports/export-1")).toBe(false);
+  });
+});

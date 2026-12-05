@@ -48,7 +48,8 @@ class PostgresqlMediaCleanupCancellationOutboxTest {
                             "jobId", jobId,
                             "operationRef", "media.operation-slice.submit-job",
                             "admissionState", "ACCEPTED"));
-            store.create(accepted, REQUEST_FINGERPRINT, null, null, acceptedEvent);
+            store.create(accepted, REQUEST_FINGERPRINT, null, null, acceptedEvent,
+                    "workspace-" + tenantId);
 
             Instant startedAt = Instant.now();
             ProcessingJob running = copy(accepted, JobStatus.RUNNING, startedAt, null, Map.of(), "", 2);

@@ -94,6 +94,17 @@ export interface DevProjectOutputsPort extends Partial<DevRightsPort> {
   readArtifactContent?: DevArtifactContentReader["readArtifactContent"];
 }
 
+/** Minimal host surface required by the exact-version review section. */
+export type DevReviewPort = Pick<DevProjectOutputsPort,
+  | "principalId"
+  | "openReview"
+  | "getReview"
+  | "addReviewComment"
+  | "recordReviewDecision"
+  | "assignReviewer"
+  | "revokeReviewAssignment"
+>;
+
 export interface DevExportRequest {
   readonly requestId: string;
   readonly artifactId: string;

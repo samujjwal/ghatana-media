@@ -259,6 +259,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
 
     record Resolved(
             PlanSnapshot plan,
+            String workspaceId,
             RenderPlanVersionRef planVersion,
             RenderSourceSnapshot sourceSnapshot,
             DevRenderProfile profile,
@@ -274,6 +275,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             Map<String, Object> expectedProfileValue) {
         Resolved {
             Objects.requireNonNull(plan, "plan");
+            workspaceId = text(workspaceId, "workspaceId");
             Objects.requireNonNull(planVersion, "planVersion");
             Objects.requireNonNull(sourceSnapshot, "sourceSnapshot");
             Objects.requireNonNull(profile, "profile");
@@ -294,6 +296,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
 
     record OwnerResolved(
             PlanSnapshot plan,
+            String workspaceId,
             RenderPlanVersionRef planVersion,
             RenderSourceSnapshot sourceSnapshot,
             DevRenderProfile profile,
@@ -303,6 +306,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
             Map<String, Object> expectedSourceSnapshotValue,
             Map<String, Object> expectedProfileValue) {
         OwnerResolved {
+            workspaceId = text(workspaceId, "workspaceId");
             typedInputs = immutableMapList(typedInputs);
             requiredCompanionArtifacts = List.copyOf(requiredCompanionArtifacts);
             expectedExactTargetRef = immutableMap(expectedExactTargetRef);
@@ -380,7 +384,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 plan.orderedRoleSources(), plan.orderedSourceVersionRefs());
         Map<String, Object> purposeFields = Map.of(
                 "purpose", sourceRights.purpose(), "purposeRef", sourceRights.purposeRef());
-        return new Resolved(plan, ownerResolved.planVersion(), ownerResolved.sourceSnapshot(),
+        return new Resolved(plan, ownerResolved.workspaceId(), ownerResolved.planVersion(), ownerResolved.sourceSnapshot(),
                 ownerResolved.profile(), ownerResolved.typedInputs(), ownerResolved.requiredCompanionArtifacts(),
                 immutableInputFingerprint, receipt, renderer, sourceRights, purposeFields,
                 ownerResolved.expectedExactTargetRef(), ownerResolved.expectedSourceSnapshotValue(),
@@ -638,7 +642,7 @@ final class MediaCanonicalRecorderRenderPlanResolver {
                 projection.exactOrderedCaptionClipRefs(), projection.creditSlate(), List.of(), projection.finalDuration(),
                 projection.finalDurationFrames(), !projection.exactOrderedCaptionClipRefs().isEmpty(),
                 List.of(new OutputSlot(OUTPUT_SLOT, "final-playable-recording")), canonicalMaterial);
-        return new OwnerResolved(plan, planVersion, sourceSnapshot, profile, typedInputs, companions,
+        return new OwnerResolved(plan, workspaceId, planVersion, sourceSnapshot, profile, typedInputs, companions,
                 expectedTargetRef, sourceSnapshotValue, profile.requestValue());
     }
 

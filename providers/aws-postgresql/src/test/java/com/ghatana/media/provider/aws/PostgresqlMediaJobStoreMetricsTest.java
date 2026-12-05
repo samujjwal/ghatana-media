@@ -150,7 +150,8 @@ class PostgresqlMediaJobStoreMetricsTest {
              PostgresqlMediaJobStore store = new PostgresqlMediaJobStore();
              PostgresqlMediaLifecycleOutboxSource outbox = new PostgresqlMediaLifecycleOutboxSource()) {
             seedArtifact(accepted.tenantId(), accepted.artifactId(), "INTERNAL");
-            store.create(accepted, REQUEST_FINGERPRINT, null, null, acceptedEvent);
+            store.create(accepted, REQUEST_FINGERPRINT, null, null, acceptedEvent,
+                    "workspace-" + accepted.tenantId());
             seedUnsupportedLifecycleEvent(unsupportedEventId, runId);
 
             AtomicInteger publishCalls = new AtomicInteger();

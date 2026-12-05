@@ -1251,33 +1251,39 @@ class PostgresqlMediaTerminalOutputManifestTest {
             Instant at = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
             ProcessingJob accepted = typedTranscodeJob("job-" + suffix, requestId, tenant, principal, artifactId, sourceSha, at);
             var retained = transcodeSnapshot(accepted, sourceVersion, "destination@v1");
+            String workspaceId = workspaceForTenant(tenant);
 
             assertThatThrownBy(() -> store.create(accepted, FINGERPRINT))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> store.createTranscodeJob(accepted, FINGERPRINT,
-                    transcodeSnapshot(accepted, "different-source-version", "destination@v1"), acceptedEventFor(accepted)))
+                    transcodeSnapshot(accepted, "different-source-version", "destination@v1"),
+                    acceptedEventFor(accepted), workspaceId))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("exact owned source version");
             assertThat(store.findByRequest(tenant, requestId)).isEmpty();
 
-            assertThat(store.createTranscodeJob(accepted, FINGERPRINT, retained, acceptedEventFor(accepted))).isEqualTo(accepted);
+            assertThat(store.createTranscodeJob(accepted, FINGERPRINT, retained, acceptedEventFor(accepted),
+                    workspaceId)).isEqualTo(accepted);
             ProcessingJob retry = typedTranscodeJob("replay-" + suffix, requestId, tenant, principal, artifactId, sourceSha, at);
             var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
                     "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("approval-observation:test"));
             assertThatThrownBy(() -> store.createTranscodeJob(retry, FINGERPRINT,
-                    transcodeSnapshot(retry, sourceVersion, "destination@v1"), reservation, acceptedEventFor(retry)))
+                    transcodeSnapshot(retry, sourceVersion, "destination@v1"), reservation,
+                    acceptedEventFor(retry), workspaceId))
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("reservation is unavailable");
             assertThat(store.createTranscodeJob(retry, FINGERPRINT,
-                    transcodeSnapshot(retry, sourceVersion, "destination@v1"), acceptedEventFor(retry))).isEqualTo(accepted);
+                    transcodeSnapshot(retry, sourceVersion, "destination@v1"), acceptedEventFor(retry),
+                    workspaceId)).isEqualTo(accepted);
             assertThatThrownBy(() -> store.createTranscodeJob(retry, FINGERPRINT,
-                    transcodeSnapshot(retry, sourceVersion, "destination@v2"), acceptedEventFor(retry)))
+                    transcodeSnapshot(retry, sourceVersion, "destination@v2"),
+                    acceptedEventFor(retry), workspaceId))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("different transcode submission snapshot");
 
             ProcessingJob legacy = new ProcessingJob("legacy-" + suffix, requestId, tenant, principal,
                     artifactId, JobType.TRANSCODE, "provider-local", JobStatus.ACCEPTED, at, null, null, Map.of(), "",
                     1, "sha256:" + sourceSha, accepted.requestFingerprint());
-            assertThatThrownBy(() -> store.create(legacy, FINGERPRINT))
+            assertThatThrownBy(() -> store.create(legacy, FINGERPRINT, workspaceId))
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("different submission");
             assertThat(store.findTranscodeSubmissionSnapshot("foreign-tenant", accepted.jobId())).isEmpty();
             try (PostgresqlMediaJobStore restarted = new PostgresqlMediaJobStore()) {
@@ -1316,7 +1322,9 @@ class PostgresqlMediaTerminalOutputManifestTest {
             var reservation = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
                     "sha256:" + FINGERPRINT, 1000, 2000, 1, 0, List.of("approval-observation:test"));
 
-            assertThat(store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation, acceptedEventFor(accepted)))
+            String workspaceId = workspaceForTenant(tenant);
+            assertThat(store.createTranscodeJob(accepted, FINGERPRINT, snapshot, reservation,
+                    acceptedEventFor(accepted), workspaceId))
                     .isEqualTo(accepted);
             assertThat(store.findTranscodeSubmissionSnapshot(tenant, accepted.jobId())).contains(snapshot);
             ProcessingJob rejectedFailure = terminal(
@@ -1337,14 +1345,14 @@ class PostgresqlMediaTerminalOutputManifestTest {
             var retrySnapshot = transcodeSnapshot(retry, sourceVersion, "private-destination@v1");
             try (var restarted = new PostgresqlMediaJobStore()) {
                 assertThat(restarted.createTranscodeJob(retry, FINGERPRINT, retrySnapshot, reservation,
-                        acceptedEventFor(retry))).isEqualTo(accepted);
+                        acceptedEventFor(retry), workspaceId)).isEqualTo(accepted);
                 assertThat(restarted.recoverable(1_000)).noneMatch(job -> job.jobId().equals(accepted.jobId()));
                 assertThatThrownBy(() -> restarted.claim(accepted, "generic-worker", at.plusSeconds(30)))
                         .isInstanceOf(IllegalStateException.class).hasMessageContaining("owner activation");
                 var changed = new MediaTranscodeSubmissionSnapshot.ReservationFacts(
                         "sha256:" + FINGERPRINT, 1000, 2001, 1, 0, List.of("approval-observation:test"));
                 assertThatThrownBy(() -> restarted.createTranscodeJob(retry, FINGERPRINT, retrySnapshot, changed,
-                        acceptedEventFor(retry))).isInstanceOf(IllegalStateException.class)
+                        acceptedEventFor(retry), workspaceId)).isInstanceOf(IllegalStateException.class)
                         .hasMessageContaining("different transcode reservation");
             }
 

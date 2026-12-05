@@ -109,9 +109,11 @@ class MediaCanonicalRecorderRenderPlanResolverTest {
                     fixture.authenticated(), projects, attachAuthority)).hasMessageContaining("current authority");
             var resolved = MediaCanonicalRecorderRenderPlanResolver.resolveOwnerWithRegisteredCredit(requested,
                     fixture.authenticated(), projects, renderAuthority);
+            assertThat(resolved.workspaceId()).isEqualTo(projects.workspaceId(TENANT, PRINCIPAL));
             var render = MediaCanonicalRecorderRenderPlanResolver.resolve(
                     validRequest(resolved, fixture.authenticated(), "render-attached-credit"),
                     fixture.authenticated(), projects, OBSERVED_AT, renderAuthority);
+            assertThat(render.workspaceId()).isEqualTo(resolved.workspaceId());
             assertThat(render.rendererRequest().creditSlate().sourceVersion().versionId())
                     .isEqualTo(version.versionId());
             assertThat(render.rendererRequest().creditSlate().storyStart()).isEqualTo(new RationalTime(5, 1, 1, Clock.STORY));

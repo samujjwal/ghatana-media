@@ -2,16 +2,22 @@ package com.ghatana.media.integration;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Disabled;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.localstack.LocalStackContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
+import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,18 +39,19 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
 /**
- * Real Chromium drives the Explorer "Resumable upload and versions" page against a real launcher process (PostgreSQL +
- * S3). The browser uploads a real few-MB MP4 in checksummed chunks, pauses and resumes, and while it is uploading this
- * test SIGKILLs the launcher and restarts it: the page waits, reads the server offset and finishes without re-sending
- * acknowledged chunks. It then shows the ffprobe result, the missing-rights state, a rights statement for that exact
- * version, version 2 of a revised file with a parent link, and dedupe of a repeated upload. The Java side verifies the
- * stored bytes, the immutable ledger rows and the probe independently. TEST identity and synthetic media only.
+ * The active test checks that upload registration is refused before PostgreSQL, outbox or S3 effects when current
+ * workspace producer authority is unavailable. The prior Chromium resumable flow remains as a disabled recipe until
+ * Shared exposes an upload-operation scope and Media can read back immutable source-owner workspace attribution.
+ * Local DEV identity and synthetic media do not establish Shared authorization.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
 class MediaDevExplorerResumableUploadLiveIT {
     private static final long CHUNK = 512 * 1024;
     private static final long RESUMED_CHUNK = 256 * 1024;
+    private static final List<String> EFFECT_TABLES = List.of(
+            "media_upload_sessions", "media_upload_chunks", "media_artifacts", "media_processing_jobs",
+            "media_processing_attempts", "media_lifecycle_outbox", "media_processing_lifecycle_outbox");
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -54,6 +61,7 @@ class MediaDevExplorerResumableUploadLiveIT {
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
     @Test
+    @Disabled("Requires a Shared upload-operation scope and immutable source-owner workspace readback; retained as a local resumable-flow recipe, not current verification")
     void browserUploadResumesAcrossLauncherKillAndRegistersProbedVersions() throws Exception {
         assumeTrue(ffmpeg() != null && ffprobe() != null, "FFmpeg/FFprobe tool paths are required");
         String run = UUID.randomUUID().toString().replace("-", "");
@@ -191,6 +199,91 @@ class MediaDevExplorerResumableUploadLiveIT {
             deleteTree(work);
             if (passed) Files.deleteIfExists(log);
             else System.out.println("J02_UI_PROCESS_LOG " + log);
+        }
+    }
+
+    @Test
+    void uploadRegistrationFailsClosedBeforeDurableOrProviderEffects() throws Exception {
+        String run = UUID.randomUUID().toString().replace("-", "");
+        String tenant = "tenant-dev-ru-boundary-" + run;
+        String owner = "test-principal-owner-" + run;
+        String bucket = "media-dev-ru-boundary-" + run.substring(0, 12);
+        String schema = "media_dev_ru_boundary_" + run.substring(0, 12);
+        int port;
+        try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
+        Path services = Files.createTempDirectory("media-dev-ru-boundary-services-");
+        Path log = Files.createTempFile("media-dev-ru-boundary-process-", ".log");
+        Process launcher = null;
+        boolean passed = false;
+        try {
+            try (S3Client store = s3(LOCALSTACK)) {
+                store.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
+            }
+            installDescriptors(services);
+            String childClasspath = System.getProperty("media.child.classpath", "");
+            assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
+            String classpath = services + java.io.File.pathSeparator + childClasspath;
+            Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
+            environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
+            launcher = startLauncher(classpath, environment, log);
+            awaitReady(launcher, port);
+
+            String token = issueDevToken(tenant, owner);
+            byte[] content = "boundary-test-source-bytes".getBytes(StandardCharsets.UTF_8);
+            Map<String, Object> registration = Map.of(
+                    "tenantId", tenant,
+                    "principalId", owner,
+                    "fileName", "boundary.wav",
+                    "contentType", "audio/wav",
+                    "expectedSizeBytes", content.length,
+                    "expectedSha256", sha256(content),
+                    "classification", "INTERNAL",
+                    "retention", "P30D",
+                    "metadata", Map.of("scope", "DEV_ONLY", "fixture", "workspace-authority-boundary"));
+            HttpResponse<String> response = HttpClient.newHttpClient().send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/artifacts/uploads"))
+                            .header("Authorization", "Bearer " + token)
+                            .header("X-Tenant-Id", tenant)
+                            .header("Idempotency-Key", "boundary-upload-" + run)
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(registration),
+                                    StandardCharsets.UTF_8))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+            JsonNode error = JSON.readTree(response.body()).path("error");
+            assertThat(error.path("code").asString()).isEqualTo("WORKSPACE_AUTHORITY_UNAVAILABLE");
+            for (String table : EFFECT_TABLES) {
+                assertThat(countTenantRows(tenant, table)).as("no producer effect in %s", table).isZero();
+            }
+            try (S3Client store = s3(LOCALSTACK)) {
+                assertThat(store.listObjectsV2(request -> request.bucket(bucket)).contents())
+                        .as("registration did not write to the provider bucket")
+                        .isEmpty();
+            }
+            passed = true;
+        } finally {
+            if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            deleteBucket(LOCALSTACK, bucket);
+            dropSchema(POSTGRES, schema);
+            deleteTree(services);
+            if (passed) Files.deleteIfExists(log);
+            else System.out.println("J02_UPLOAD_BOUNDARY_PROCESS_LOG " + log);
+        }
+    }
+
+    private static long countTenantRows(String tenant, String table) throws Exception {
+        if (!EFFECT_TABLES.contains(table)) throw new IllegalArgumentException("Unlisted effects table");
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("SELECT COUNT(*) FROM " + table + " WHERE tenant_id=?")) {
+            statement.setString(1, tenant);
+            try (var rows = statement.executeQuery()) {
+                rows.next();
+                return rows.getLong(1);
+            }
         }
     }
 

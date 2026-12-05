@@ -120,7 +120,9 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
             ensureReady();
             if (limit < 1 || limit > 100) throw invalid("limit must be between 1 and 100");
             requireScope(scope, Operation.FEED_READ);
-            try (Connection connection = state.connection()) {
+            try (Connection connection = state.connection();
+                 AuthorityNetworkTimeout deadline = boundByAuthorityDeadline(
+                         connection, scope, Operation.FEED_READ)) {
                 CheckpointRow checkpoint = readCheckpoint(connection, scope);
                 FeedHead head = feedHead(connection, scope);
                 ensureCheckpointWithinHead(checkpoint, head);
@@ -158,6 +160,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                     fingerprints.add(sha256(row.payload()));
                 }
                 if (records.isEmpty()) {
+                    requireScope(scope, Operation.FEED_READ);
                     return new FeedPage(List.of(), checkpoint.version(), "", "");
                 }
                 String next = more ? sign(new CursorClaims(
@@ -170,6 +173,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                         scope.membershipRevision(), scope.identityEpoch(), FAMILY,
                         records.getFirst().nativePosition(), records.getLast().nativePosition(),
                         checkpoint.version(), REVISION, expiresAt(scope), String.join(",", fingerprints)));
+                requireScope(scope, Operation.FEED_READ);
                 return new FeedPage(records, checkpoint.version(), next, receipt);
             } catch (FeedException failure) {
                 throw failure;
@@ -183,7 +187,9 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
         public Checkpoint readCheckpoint(Scope scope) {
             ensureReady();
             requireScope(scope, Operation.CHECKPOINT_READ);
-            try (Connection connection = state.connection()) {
+            try (Connection connection = state.connection();
+                 AuthorityNetworkTimeout deadline = boundByAuthorityDeadline(
+                         connection, scope, Operation.CHECKPOINT_READ)) {
                 ensureNoUnmappedP1(connection, scope.tenantId());
                 CheckpointRow checkpoint = readCheckpoint(connection, scope);
                 FeedHead head = feedHead(connection, scope);
@@ -198,6 +204,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                         Operation.FEED_READ.membershipScope(),
                         scope.membershipRevision(), scope.identityEpoch(), FAMILY, 50, REVISION,
                         checkpoint.position(), head.lastPosition(), expiresAt(scope)));
+                requireScope(scope, Operation.CHECKPOINT_READ);
                 return new Checkpoint(FAMILY, checkpoint.version(), checkpoint.position(), cursor);
             } catch (FeedException failure) {
                 throw failure;
@@ -214,7 +221,9 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
             ReceiptClaims receipt = verify(ack.deliveryReceipt(), ReceiptClaims.class);
             validateReceipt(receipt, scope);
             String receiptHash = sha256(ack.deliveryReceipt());
-            try (Connection connection = state.connection()) {
+            try (Connection connection = state.connection();
+                 AuthorityNetworkTimeout deadline = boundByAuthorityDeadline(
+                         connection, scope, Operation.CHECKPOINT_ACK)) {
                 connection.setAutoCommit(false);
                 try {
                     CheckpointRow checkpoint = lockCheckpoint(connection, scope);
@@ -237,6 +246,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                                 || checkpoint.position() - receipt.to() < checkpoint.version() - applied) {
                             throw unavailable("applied delivery receipt is inconsistent with the durable checkpoint");
                         }
+                        requireScope(scope, Operation.CHECKPOINT_ACK);
                         connection.commit();
                         return checkpoint(scope, checkpoint.version(), checkpoint.position(), head.lastPosition());
                     }
@@ -252,6 +262,9 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                     if (receipt.from() != expectedFrom || receipt.to() < receipt.from()) {
                         throw new FeedException(Failure.CONFLICT, "delivery receipt is not the next contiguous range");
                     }
+                    // This check occurs after the checkpoint lock and receipt-row reads. A request
+                    // that waited past its bounded Shared membership observation cannot mutate it.
+                    requireScope(scope, Operation.CHECKPOINT_ACK);
                     long version = Math.addExact(checkpoint.version(), 1);
                     try (PreparedStatement update = connection.prepareStatement(
                             "UPDATE media_lifecycle_workspace_checkpoints SET checkpoint_version=?,native_position=?,"
@@ -284,7 +297,8 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                         insert.setLong(10, version);
                         insert.executeUpdate();
                     }
-                    connection.commit();
+                    requireScope(scope, Operation.CHECKPOINT_ACK);
+                    commitWithinAuthorityDeadline(connection, scope);
                     return checkpoint(scope, version, receipt.to(), head.lastPosition());
                 } catch (RuntimeException | SQLException failure) {
                     rollback(connection, failure);
@@ -303,7 +317,9 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
             ensureReady();
             requireScope(scope, Operation.TERMINAL_JOB_READBACK);
             if (aggregateRef == null || !aggregateRef.matches("r1_[0-9a-f]{64}")) throw invalid("aggregateRef is invalid");
-            try (Connection connection = state.connection()) {
+            try (Connection connection = state.connection();
+                 AuthorityNetworkTimeout deadline = boundByAuthorityDeadline(
+                         connection, scope, Operation.TERMINAL_JOB_READBACK)) {
                 FeedHead head = feedHead(connection, scope);
                 ensureNoUnmappedP1(connection, scope.tenantId());
                 ensureWorkspaceAliasIndexComplete(connection, scope, head.lastPosition());
@@ -336,6 +352,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                         }
                     }
                 }
+                requireScope(scope, Operation.TERMINAL_JOB_READBACK);
                 return jobId;
             } catch (FeedException failure) {
                 throw failure;
@@ -350,7 +367,9 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
             requireScope(scope, Operation.TERMINAL_JOB_READBACK);
             if (aggregateRef == null || !aggregateRef.matches("r1_[0-9a-f]{64}")
                     || canonicalJobId == null || canonicalJobId.isBlank()) throw invalid("job readback target is invalid");
-            try (Connection connection = state.connection()) {
+            try (Connection connection = state.connection();
+                 AuthorityNetworkTimeout deadline = boundByAuthorityDeadline(
+                         connection, scope, Operation.TERMINAL_JOB_READBACK)) {
                 String status = null;
                 String jobType = null;
                 String resultJson = null;
@@ -385,6 +404,7 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                 if (!terminal) throw new FeedException(Failure.NOT_FOUND, "job has no canonical terminal readback");
                 Map<String, Object> transcodeResult = "TRANSCODE".equals(jobType) && "COMPLETED".equals(status)
                         ? persistedTranscodeResult(connection, scope.tenantId(), canonicalJobId, resultJson) : Map.of();
+                requireScope(scope, Operation.TERMINAL_JOB_READBACK);
                 return new JobReadback(aggregateRef, status, version, true, transcodeResult);
             } catch (FeedException failure) {
                 throw failure;
@@ -795,6 +815,80 @@ public final class PostgresqlMediaNativeLifecycleStoreFactory implements StoreFa
                     || scope.checkedAt().plusSeconds(30).isBefore(now)
                     || !scope.membershipExpiresAt().isAfter(now)) {
                 throw unavailable("workspace lifecycle membership evidence is stale or expired");
+            }
+        }
+
+        private AuthorityNetworkTimeout boundByAuthorityDeadline(
+                Connection connection, Scope scope, Operation operation) throws SQLException {
+            requireScope(scope, operation);
+            int priorTimeout;
+            int boundedTimeout = authorityDeadlineMillis(scope);
+            try {
+                priorTimeout = connection.getNetworkTimeout();
+                if (priorTimeout > 0) boundedTimeout = Math.min(priorTimeout, boundedTimeout);
+                connection.setNetworkTimeout(Runnable::run, boundedTimeout);
+            } catch (SQLException | RuntimeException unsupported) {
+                throw unavailable("unable to bound lifecycle database work by membership validity", unsupported);
+            }
+            return new AuthorityNetworkTimeout(connection, priorTimeout);
+        }
+
+        private static int authorityDeadlineMillis(Scope scope) {
+            Instant now = Instant.now();
+            Instant deadline = scope.membershipExpiresAt();
+            Instant currentnessDeadline;
+            try {
+                currentnessDeadline = scope.checkedAt().plusSeconds(30);
+            } catch (RuntimeException overflow) {
+                currentnessDeadline = Instant.MAX;
+            }
+            if (currentnessDeadline.isBefore(deadline)) deadline = currentnessDeadline;
+            long remainingMillis;
+            try {
+                remainingMillis = java.time.Duration.between(now, deadline).toMillis();
+            } catch (ArithmeticException overflow) {
+                remainingMillis = Integer.MAX_VALUE;
+            }
+            if (remainingMillis <= 0) {
+                throw unavailable("workspace lifecycle authority expired before database work");
+            }
+            return (int) Math.min(Integer.MAX_VALUE, remainingMillis);
+        }
+
+        private void commitWithinAuthorityDeadline(Connection connection, Scope scope) throws SQLException {
+            long remainingMillis = authorityDeadlineMillis(scope);
+            // A COMMIT that starts too close to expiry cannot be safely canceled before the
+            // authority deadline. Leave the transaction uncommitted so the caller can retry
+            // after resolving current membership.
+            if (remainingMillis <= 50) {
+                throw unavailable("workspace lifecycle authority is too close to expiry for checkpoint commit");
+            }
+            MediaAwsPostgresqlRuntimeState.CommitCancelTask cancellation = state.scheduleCommitCancel(connection,
+                    java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(remainingMillis - 25));
+            try {
+                requireScope(scope, Operation.CHECKPOINT_ACK);
+                connection.commit();
+            } finally {
+                if (cancellation != null) cancellation.finish(connection);
+            }
+        }
+
+        private final class AuthorityNetworkTimeout implements AutoCloseable {
+            private final Connection connection;
+            private final int previousTimeoutMillis;
+
+            private AuthorityNetworkTimeout(Connection connection, int previousTimeoutMillis) {
+                this.connection = connection;
+                this.previousTimeoutMillis = previousTimeoutMillis;
+            }
+
+            @Override public void close() {
+                try {
+                    connection.setNetworkTimeout(Runnable::run, previousTimeoutMillis);
+                } catch (SQLException | RuntimeException restoreFailure) {
+                    try { state.evictConnection(connection); }
+                    catch (RuntimeException ignored) { }
+                }
             }
         }
 

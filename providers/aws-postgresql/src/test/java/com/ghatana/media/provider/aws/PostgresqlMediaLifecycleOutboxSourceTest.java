@@ -84,8 +84,13 @@ class PostgresqlMediaLifecycleOutboxSourceTest {
                     assertThat(store.find("tenant-accepted", "job-accepted")).isEmpty();
                     assertThat(countV011Accepted("tenant-accepted")).isZero();
                     assertThat(countCanonicalEvents(event.eventId())).isZero();
-                    assertThat(store.create(job, digest, null, null, event)).isEqualTo(job);
-                    assertThat(store.create(job, digest, null, null, event)).isEqualTo(job);
+                    assertThatThrownBy(() -> store.create(job, digest, null, null, event))
+                            .isInstanceOf(IllegalStateException.class);
+                    assertThat(store.find(job.tenantId(), job.jobId())).isEmpty();
+                    assertThat(countCanonicalEvents(event.eventId())).isZero();
+                    String workspaceId = workspaceFor(job.tenantId());
+                    assertThat(store.create(job, digest, null, null, event, workspaceId)).isEqualTo(job);
+                    assertThat(store.create(job, digest, null, null, event, workspaceId)).isEqualTo(job);
                     assertThat(countV011Accepted("tenant-accepted")).isEqualTo(1);
                     assertThat(readCanonicalEvent(event.eventId())).isEqualTo(event);
                     assertThat(countCanonicalEvents(event.eventId())).isEqualTo(1);
@@ -99,7 +104,8 @@ class PostgresqlMediaLifecycleOutboxSourceTest {
                         "tenant-accepted", "request-tampered", "job-tampered");
                 MediaLifecycleEvent tamperedEvent = acceptedEvent(tamperedJob, "INTERNAL");
                 try (PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
-                    assertThat(store.create(tamperedJob, digest, null, null, tamperedEvent)).isEqualTo(tamperedJob);
+                    assertThat(store.create(tamperedJob, digest, null, null, tamperedEvent,
+                            workspaceFor(tamperedJob.tenantId()))).isEqualTo(tamperedJob);
                 }
                 addUnexpectedAcceptedEventAttribute(tamperedEvent.eventId());
 
@@ -168,7 +174,8 @@ class PostgresqlMediaLifecycleOutboxSourceTest {
                 MediaLifecycleEvent rollbackEvent = acceptedEvent(rollbackJob, "INTERNAL");
                 seedConflictingCanonicalEvent(rollbackEvent.eventId());
                 try (PostgresqlMediaJobStore store = new PostgresqlMediaJobStore()) {
-                    assertThatThrownBy(() -> store.create(rollbackJob, digest, null, null, rollbackEvent))
+                    assertThatThrownBy(() -> store.create(rollbackJob, digest, null, null, rollbackEvent,
+                            workspaceFor(rollbackJob.tenantId())))
                             .isInstanceOf(IllegalStateException.class);
                     assertThat(store.find("tenant-rollback", "job-rollback")).isEmpty();
                 }
@@ -222,7 +229,8 @@ class PostgresqlMediaLifecycleOutboxSourceTest {
                                 "job-floor-" + mapping.getKey());
                         seedArtifact(job.tenantId(), job.artifactId(), mapping.getKey());
                         MediaLifecycleEvent event = acceptedEvent(job, mapping.getValue());
-                        assertThat(store.create(job, digest, null, null, event)).isEqualTo(job);
+                        assertThat(store.create(job, digest, null, null, event,
+                                workspaceFor(job.tenantId()))).isEqualTo(job);
                         assertThat(readCanonicalEvent(event.eventId())).isEqualTo(event);
                         markCanonicalEventPublished(event.eventId());
                     }
@@ -263,7 +271,8 @@ class PostgresqlMediaLifecycleOutboxSourceTest {
                             "tenant-floor-publish", "request-floor-publish", "job-floor-publish");
                     seedArtifact(restrictedJob.tenantId(), restrictedJob.artifactId(), "RESTRICTED");
                     MediaLifecycleEvent restrictedEvent = acceptedEvent(restrictedJob, "RESTRICTED");
-                    store.create(restrictedJob, digest, null, null, restrictedEvent);
+                    store.create(restrictedJob, digest, null, null, restrictedEvent,
+                            workspaceFor(restrictedJob.tenantId()));
                     replaceCanonicalEventClassification(restrictedEvent.eventId(), "INTERNAL");
 
                     AtomicInteger publications = new AtomicInteger();
@@ -287,6 +296,10 @@ class PostgresqlMediaLifecycleOutboxSourceTest {
         return new ProcessingJob(jobId, requestId, tenantId, "principal-a", "artifact-a", JobType.TRANSCODE,
                 "local", JobStatus.ACCEPTED, Instant.parse("2026-11-22T12:00:00Z"), null, null,
                 Map.of(), "", 1, "sha256:" + "b".repeat(64), "c".repeat(64));
+    }
+
+    private static String workspaceFor(String tenantId) {
+        return "workspace-" + tenantId;
     }
 
     private static void seedArtifact(String tenantId, String artifactId, String classification) throws Exception {
