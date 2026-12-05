@@ -1211,6 +1211,30 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
         }
     }
 
+    @Override
+    public Optional<String> lifecycleWorkspaceId(String tenantId, String principalId, String uploadId) {
+        ensureOpen();
+        require(tenantId, "tenantId");
+        require(principalId, "principalId");
+        require(uploadId, "uploadId");
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT workspace_id FROM media_upload_sessions "
+                             + "WHERE tenant_id=? AND principal_id=? AND upload_id=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, principalId);
+            query.setString(3, uploadId);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) return Optional.empty();
+                String workspaceId = row.getString(1);
+                if (row.next()) throw new SQLException("Media upload owner attribution is ambiguous");
+                return workspaceId == null || workspaceId.isBlank() ? Optional.empty() : Optional.of(workspaceId);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read Media upload owner workspace", failure);
+        }
+    }
+
     /**
      * Reconciles a persisted upload by its tenant/principal scoped idempotency key. An empty result is a complete
      * readback of the upload table for this key only; the caller must still reconcile the durable job attempt before
@@ -1364,6 +1388,33 @@ public final class S3PostgresqlMediaArtifactStore implements MediaArtifactStore 
             }
         } catch (SQLException failure) {
             throw databaseFailure("resolve Media artifact version reference", failure);
+        }
+    }
+
+    @Override
+    public Optional<String> lifecycleWorkspaceId(
+            String tenantId, String principalId, String artifactId, String artifactVersionId) {
+        ensureOpen();
+        require(tenantId, "tenantId");
+        require(principalId, "principalId");
+        require(artifactId, "artifactId");
+        require(artifactVersionId, "artifactVersionId");
+        try (Connection connection = state.connection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT workspace_id FROM media_artifacts "
+                             + "WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND version_id=?")) {
+            query.setString(1, tenantId);
+            query.setString(2, principalId);
+            query.setString(3, artifactId);
+            query.setString(4, artifactVersionId);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) return Optional.empty();
+                String workspaceId = row.getString(1);
+                if (row.next()) throw new SQLException("Media artifact version owner attribution is ambiguous");
+                return workspaceId == null || workspaceId.isBlank() ? Optional.empty() : Optional.of(workspaceId);
+            }
+        } catch (SQLException failure) {
+            throw databaseFailure("read Media artifact version owner workspace", failure);
         }
     }
 

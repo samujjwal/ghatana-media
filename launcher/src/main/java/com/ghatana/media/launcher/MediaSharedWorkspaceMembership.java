@@ -25,6 +25,13 @@ import com.sun.net.httpserver.HttpExchange;
 final class MediaSharedWorkspaceMembership {
     static final String RETURN_TARGET = "media.return.first-use.project-list.v1";
     static final String LIST_PROJECTS_SCOPE = "media.operation-slice.list-projects.v1";
+    static final String CREATE_PROJECT_SCOPE = "media.operation-slice.create-project.v1";
+    static final String BEGIN_UPLOAD_SCOPE = "media.operation-slice.begin-upload.v1";
+    static final String APPEND_UPLOAD_CHUNK_SCOPE = "media.operation-slice.append-upload-chunk.v1";
+    static final String COMPLETE_UPLOAD_SCOPE = "media.operation-slice.complete-upload.v1";
+    static final String SUBMIT_JOB_SCOPE = "media.operation-slice.submit-job.v1";
+    static final String CANONICAL_JOB_SUBMIT_SCOPE = "media.operation.job.submit.v1";
+    static final String OPEN_STREAM_SCOPE = "media.operation.stream-session.v1";
     private static final Duration MAX_CHECK_AGE = Duration.ofSeconds(30);
     private static final Duration ALLOWED_CLOCK_SKEW = Duration.ofSeconds(5);
     private static final Duration MIN_CONTINUATION_LIFETIME = Duration.ofSeconds(30);
@@ -202,6 +209,13 @@ final class MediaSharedWorkspaceMembership {
 
     private static boolean supportedOperationScope(String operationScope) {
         return LIST_PROJECTS_SCOPE.equals(operationScope)
+                || CREATE_PROJECT_SCOPE.equals(operationScope)
+                || BEGIN_UPLOAD_SCOPE.equals(operationScope)
+                || APPEND_UPLOAD_CHUNK_SCOPE.equals(operationScope)
+                || COMPLETE_UPLOAD_SCOPE.equals(operationScope)
+                || SUBMIT_JOB_SCOPE.equals(operationScope)
+                || CANONICAL_JOB_SUBMIT_SCOPE.equals(operationScope)
+                || OPEN_STREAM_SCOPE.equals(operationScope)
                 || java.util.Arrays.stream(Operation.values())
                         .anyMatch(operation -> operation.membershipScope().equals(operationScope));
     }

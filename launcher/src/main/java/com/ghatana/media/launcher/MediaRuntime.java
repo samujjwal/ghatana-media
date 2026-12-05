@@ -987,6 +987,13 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 .filter(session -> !isLiveSessionOutput(session.metadata()));
     }
 
+    /** Reads immutable workspace attribution for one authenticated principal's persisted upload session. */
+    public Optional<String> uploadWorkspaceId(String tenantId, String principalId, String uploadId) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        return artifactStore.lifecycleWorkspaceId(tenantId, principalId, uploadId);
+    }
+
     private UploadSession requirePublicUpload(String tenantId, String principalId, String uploadId) {
         return upload(tenantId, principalId, uploadId)
                 .orElseThrow(() -> new IllegalArgumentException("Media upload not found: " + uploadId));
@@ -1018,6 +1025,14 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         && reference.versionId().equals(value.versionId())
                         && value.principalId().equals(principalId))
                 .filter(this::recorderOutputPublished);
+    }
+
+    /** Reads immutable workspace attribution for one exact artifact version and authenticated principal. */
+    public Optional<String> artifactWorkspaceId(
+            String tenantId, String principalId, String artifactId, String artifactVersionId) {
+        ensureOpen();
+        requirePrincipal(principalId);
+        return artifactStore.lifecycleWorkspaceId(tenantId, principalId, artifactId, artifactVersionId);
     }
 
     private boolean recorderOutputPublished(MediaArtifact artifact) {
