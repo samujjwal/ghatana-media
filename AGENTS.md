@@ -64,17 +64,15 @@ Do not use these source-history checks as acceptance evidence for unqualified mo
 
 ## 5. Logical completion standard for a selected backend package
 
-**The remaining 15 backend/support physical areas (Wave 3):** Do only disjoint-file tasks from `MEDIA-BACKEND-REMAINING-SURFACES-2026-10-30.md`, respecting Wave 2 source ownership and no repeated completion tests. The two stream frame helpers require strict untrusted-length checks; legacy JPA and cache must not create second job/data writers; Test/Explorer fixtures never certify real model/simulation or business finality. No gtool or PDP closure/status mutation for the 88+8 local engineering tasks. **Next five-surface Wave 2:** Apply the same actual-implementation, negative/fault/performance and real-provider-qualification tests to the five additional surfaces and 58 tasks in `docs/implementation/MEDIA-BACKEND-MODALITY-WAVE2-EXECUTION.md`. Do not infer a service's complete PDP capability from a typed NOT_ADMITTED fallback or a synthetic model. GH-90000 image-gated skipped tests, Checkstyle warnings, Track B stages and live legacy cutover are separately tracked residuals. Do not convert their skips to PASS or stop unrelated code implementation. The Shared `VerifyIntentionalPublicApiTask` NO-SOURCE issue is an owning-repository handoff; preserve targeted safe Media test-only workaround without disabling public API governance for publishable modules.
-
-
+Use the current feature register, not historical wave counts or plans. Stream framing must reject untrusted lengths; legacy persistence/cache must not introduce another writer; fixture or denied-only behavior is not real provider success. Skipped host/provider checks and live migration remain scoped residuals; never convert them to PASS or stop independent implementation. Preserve publishable-module public API guards.
 
 For the selected package, require all of:
 1. Its declared feature/function scope is coded and reachable through the selected canonical runtime or a correctly exposed public SPI, **not just DTOs/proposals/stubs**.
 2. Domain and wire contracts match owning PDP semantics with typed error, tenant, version, request and outcome handling. Every known material ambiguity has a safe explicit result and a traceable follow-up owner.
 3. Unit, invariants/property, boundary/negative, and **real integration** tests pass for changed behavior. Restart/failure/parallel-worker tests are mandatory where durable effects exist.
 4. No active duplicate contract, canonical writer, event publisher or migration; public compatibility checked. Missing downstream service capability is explicit and isolated rather than quietly mocked as successful.
-5. Resource caps, metrics, privacy, performance benchmarks, fault behavior and operations documentation are validated against recorded test environment and specified threshold/baseline.
-6. A concise per-package handoff names source paths, tested commit/cut, commands, pass/fail/skip details, feature coverage and residual exact blockers. A package is **LOGICALLY_BACKEND_DEV_COMPLETE** only when its tests/behavior actually meet these checks. Otherwise label it IN_PROGRESS or BLOCKED_EXTERNAL with precise independent work remaining.
+5. Validate applicable resource limits, metrics, privacy, performance and recovery against the feature's actual requirements. Run benchmarks only for changed performance-sensitive behavior or an explicit qualification request.
+6. Report the implemented feature, relevant test outcomes and exact remaining blockers in the existing task record; no separate handoff document. A package is **LOGICALLY_BACKEND_DEV_COMPLETE** only when its tests/behavior actually meet these checks. Otherwise label it IN_PROGRESS or BLOCKED_EXTERNAL with precise independent work remaining.
 
 This is **not** a gtool CLOSED/CURRENT or product release status. Package logical completion can precede and aid formal PDP acceptance and phase closure.
 
@@ -82,6 +80,6 @@ This is **not** a gtool CLOSED/CURRENT or product release status. Package logica
 
 Read affected README.md, BOUNDARY.md, docs/ARCHITECTURE.md, docs/TESTING.md and .product-experience/ contracts as relevant. For formal source or closure actions, additionally read the Media source-pinned PDP status files, config/closure/media-product-definition/, the Kernel lifecycle and the Lifecycle PhaseProgram; use the existing gtool structured I/O path rather than cloning it in this repo.
 
-**An implementation update should be concise and actionable:** selected backend package/surface IDs; current executable owner and baseline; task IDs done/left; exact file/contract changes; tests including negative and restart cases; performance/limits observed; real blockers and next independent implementation. Do **not** demand a 54-row phase matrix, formal KDEV transition, native receipt or proof just to edit backend code. For a **formal review/closure/stage-admission request**, retain the full source/currentness/denominator, authentic gate matrix and next lawful transition with exact trusted evidence.
+**An implementation update should be concise:** working behavior, actual focused tests, task status and real remaining blockers. Include performance or source provenance when relevant to the change. Do **not** demand a 54-row phase matrix, formal KDEV transition, native receipt or proof just to edit backend code. For a **formal review/closure/stage-admission request**, retain the full source/currentness/denominator, authentic gate matrix and next lawful transition with exact trusted evidence.
 
 No agent may counterfeit a security review, external contract admission, third-party model license, trusted verifier or owner signature. A documented decision/assumption is not a verifiable independent proof.
