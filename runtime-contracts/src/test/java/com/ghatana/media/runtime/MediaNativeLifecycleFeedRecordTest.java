@@ -114,6 +114,33 @@ class MediaNativeLifecycleFeedRecordTest {
     }
 
     @Test
+    void acceptsSignedFeedTokensUpToVerifierLimitAndRejectsLongerTokens() {
+        MediaLifecycleEvent source = new MediaLifecycleEvent(
+                "event-token-boundary", "media.job.accepted", "tenant-1", "principal-1", "corr-1", "",
+                "processing-job", "job-token-boundary", 1, "INTERNAL", Instant.parse("2026-01-01T00:00:00Z"),
+                Map.of("jobId", "job-token-boundary", "operationRef", "media.operation-slice.submit-job",
+                        "admissionState", "ACCEPTED"));
+        MediaNativeLifecycleFeedRecord record = MediaNativeLifecycleFeedRecord.fromInternal(
+                source, new HmacMediaLifecycleIdentifierRedactor(KEY));
+        String maximumToken = "x".repeat(16_384);
+
+        MediaNativeLifecycleFeedContracts.FeedPage page = new MediaNativeLifecycleFeedContracts.FeedPage(
+                java.util.List.of(new MediaNativeLifecycleFeedContracts.FeedRecord(1, record)),
+                0, "", maximumToken);
+
+        assertThat(page.deliveryReceipt()).hasSize(16_384);
+        assertThatThrownBy(() -> new MediaNativeLifecycleFeedContracts.FeedPage(
+                java.util.List.of(new MediaNativeLifecycleFeedContracts.FeedRecord(1, record)),
+                0, "", maximumToken + "x"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("deliveryReceipt must be bounded");
+        assertThatThrownBy(() -> new MediaNativeLifecycleFeedContracts.FeedPage(
+                java.util.List.of(), 0, maximumToken + "x", ""))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("nextCursor must be bounded");
+    }
+
+    @Test
     void projectsCancellationRequestAsNonfinalWithPurposeRedactedRequestIdentity() {
         HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(KEY);
         String cancellationRequestId = "cancel-request-1";

@@ -1784,7 +1784,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                         "media:media.job.accepted:" + jobId + ":1", "media.job.accepted", accepted.tenantId(),
                         accepted.principalId(), requestId, requestId, "processing-job", jobId, 1,
                         source.classification(), accepted.createdAt(), Map.of("jobId", jobId,
-                                "operationRef", MediaTranscodeSubmissionSnapshot.OPERATION_REF,
+                                "operationRef", "media.operation-slice.submit-job",
                                 "admissionState", "ACCEPTED"));
                 String submissionDigest = sha256Hex(MediaJobRequestFingerprint.canonicalJson(
                         Map.of("requestFingerprint", requestFingerprint, "snapshot", snapshot.originalSubmissionFingerprint(),

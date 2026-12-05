@@ -7,6 +7,8 @@ import java.util.Objects;
 
 /** Runtime ports and immutable values for tenant/principal-scoped native lifecycle delivery. */
 public final class MediaNativeLifecycleFeedContracts {
+    private static final int MAX_OPAQUE_TOKEN_LENGTH = 16_384;
+
     private MediaNativeLifecycleFeedContracts() { }
 
     public enum Operation {
@@ -186,7 +188,7 @@ public final class MediaNativeLifecycleFeedContracts {
     }
 
     private static String required(String value, String name) {
-        if (value == null || value.isBlank() || value.length() > 1024
+        if (value == null || value.isBlank() || value.length() > MAX_OPAQUE_TOKEN_LENGTH
                 || value.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException(name + " must be bounded and nonblank");
         }

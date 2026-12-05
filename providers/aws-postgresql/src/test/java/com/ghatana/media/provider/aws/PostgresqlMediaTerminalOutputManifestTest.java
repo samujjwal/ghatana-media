@@ -1528,14 +1528,11 @@ class PostgresqlMediaTerminalOutputManifestTest {
     }
 
     private static MediaLifecycleEvent acceptedEventFor(ProcessingJob job) {
-        String operationRef = job.jobType() == JobType.TRANSCODE
-                && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
-                ? MediaTranscodeSubmissionSnapshot.OPERATION_REF
-                : "media.operation-slice.submit-job";
         return new MediaLifecycleEvent("media:media.job.accepted:" + job.jobId() + ":" + job.version(),
                 "media.job.accepted", job.tenantId(), job.principalId(), "correlation-" + job.jobId(),
                 job.requestId(), "processing-job", job.jobId(), job.version(), "INTERNAL", job.createdAt(),
-                Map.of("jobId", job.jobId(), "operationRef", operationRef, "admissionState", "ACCEPTED"));
+                Map.of("jobId", job.jobId(), "operationRef", "media.operation-slice.submit-job",
+                        "admissionState", "ACCEPTED"));
     }
 
     private static String workspaceForTenant(String tenantId) {

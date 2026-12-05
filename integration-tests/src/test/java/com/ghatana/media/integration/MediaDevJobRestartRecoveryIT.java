@@ -1,12 +1,16 @@
 package com.ghatana.media.integration;
 
 import com.ghatana.audio.video.infrastructure.messaging.MediaLifecycleEventConsumer;
+import com.ghatana.media.launcher.MediaDevProjectTimelineRuntime;
 import com.ghatana.media.provider.aws.PostgresqlMediaLifecycleProjectionStore;
+import com.ghatana.media.provider.aws.PostgresqlMediaNativeLifecycleStoreFactory;
 import com.ghatana.media.provider.aws.TestAwsStateInstall;
 import com.ghatana.media.runtime.HmacMediaLifecycleIdentifierRedactor;
 import com.ghatana.media.runtime.MediaAttemptId;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
 import com.ghatana.media.runtime.MediaLifecycleProjection.LogicalJobStatus;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts;
+import com.ghatana.media.runtime.MediaNativeLifecycleFeedContracts.Operation;
 import com.ghatana.media.runtime.MediaPublicLifecycleEvent;
 import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
 import com.ghatana.messaging.EventEnvelope;
@@ -23,7 +27,6 @@ import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -190,15 +193,17 @@ class MediaDevJobRestartRecoveryIT {
     }
 
     @Test
-    @Disabled("Blocked: canonical typed transcode lacks a Shared submit-job scope and immutable artifact-owner workspace readback; the HTTP route now returns WORKSPACE_AUTHORITY_UNAVAILABLE before job/provider/outbox effects.")
-    void testOnlyProfileAuthorityRunsCanonicalPxd291WavToFlacAndCommitsExactPackage() throws Exception {
+    void testOnlyProfileAuthorityRunsCanonicalPxd291WavToFlacAndCommitsExactPackage(@TempDir Path cliWork)
+            throws Exception {
         Assumptions.assumeTrue(Files.isExecutable(Path.of(System.getenv().getOrDefault("MEDIA_FFMPEG", "/usr/bin/ffmpeg")))
                         && Files.isExecutable(Path.of(System.getenv().getOrDefault("MEDIA_FFPROBE", "/usr/bin/ffprobe"))),
                 "real FFmpeg and ffprobe are required for software-path evidence");
         Fixture f = null;
         HttpServer idp = null;
+        MediaSharedAuthGatewayFixture authGateway = null;
         Path ownerHarnessLog = Files.createTempFile("media-pxd291-source-owner-", ".log");
         Process launcher = null;
+        String sharedSchema = null;
         try {
             String run = UUID.randomUUID().toString().replace("-", "");
             String tenant = "tenant-pxd291-" + run;
@@ -218,12 +223,48 @@ class MediaDevJobRestartRecoveryIT {
             f.environment.put("MEDIA_OIDC_REQUIRED", "true");
             f.environment.put("MEDIA_DEV_SOURCE_RIGHTS_OPERATOR_PERMISSION", "media:source-rights:dev:provision");
 
+            String workspace = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
+            sharedSchema = "auth_j20_" + run;
+            createSchema(sharedSchema);
+            String sharedJdbcUrl = schemaJdbcUrl(sharedSchema);
+            MediaSharedAuthGatewayFixture.migrate(
+                    sharedJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+            Instant membershipNow = Instant.now();
+            MediaSharedAuthGatewayFixture.insertMembershipRevision(
+                    sharedJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), tenant, principal,
+                    workspace, UUID.randomUUID().toString(), 1, "ACTIVE", membershipNow.minusSeconds(1),
+                    membershipNow.plusSeconds(3_600), null, java.util.Set.of(
+                            "media.operation-slice.list-projects.v1",
+                            "media.operation-slice.begin-upload.v1",
+                            "media.operation-slice.append-upload-chunk.v1",
+                            "media.operation-slice.complete-upload.v1",
+                            "media.operation-slice.submit-job.v1",
+                            "media.operation.job.submit.v1",
+                            Operation.FEED_READ.membershipScope(),
+                            Operation.CHECKPOINT_READ.membershipScope(),
+                            Operation.CHECKPOINT_ACK.membershipScope(),
+                            Operation.TERMINAL_JOB_READBACK.membershipScope()));
+            Path sharedWork = f.gate.resolve("shared-auth");
+            authGateway = MediaSharedAuthGatewayFixture.start(sharedWork, sharedJdbcUrl,
+                    POSTGRES.getUsername(), POSTGRES.getPassword(), freePort(), issuer, jwksUri,
+                    "ghatana-media", "workspace-membership");
+            f.environment.put("AUTH_GATEWAY_URL", authGateway.baseUrl());
+            f.environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
+            f.environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspace);
+            installWorkspaceLifecyclePolicy(f, workspace);
+
+            String owner = issueOidcToken(signingKey, issuer, f.tenant, subject,
+                    List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                            "media:job:create", "media:job:read",
+                            "media:project:dev:write", "media:source-rights:dev:provision", "media:job:reconcile"));
+            launcher = start(f, false);
+            HttpResponse<String> selectedWorkspace = http(f, f.tenant, owner, "PUT", "/api/v1/workspace-context",
+                    JSON.writeValueAsString(Map.of("workspaceId", workspace)));
+            assertThat(selectedWorkspace.statusCode()).as(selectedWorkspace.body()).isEqualTo(204);
+
             // The Core source owner uses the checked-in DEV master/report and provisioning API. It records the
             // exact source-clock evidence in PostgreSQL and never treats the synthetic nonhuman fixture as a human
             // voice or as production authority.
-            String owner = issueOidcToken(signingKey, issuer, f.tenant, subject,
-                    List.of("media:artifact:create", "media:artifact:read", "media:job:create", "media:job:read",
-                            "media:project:dev:write", "media:source-rights:dev:provision", "media:job:reconcile"));
             JsonNode master = coreProvisionerResult(runCoreProvisioner(f.classpath, f.environment, owner,
                     ownerHarnessLog, "master", List.of(f.run)), "scope");
             assertThat(master.path("scope").asString()).isEqualTo("DEV_ONLY");
@@ -237,6 +278,10 @@ class MediaDevJobRestartRecoveryIT {
                     "--operation", "transcode", "--purpose", "delivery", "--region", "local",
                     "--provider-retention", "TRANSIENT", "--expires-at", Instant.now().plusSeconds(7_200).toString(),
                     "--correlation-id", "pxd291-source-owner-" + f.run);
+            owner = issueOidcToken(signingKey, issuer, f.tenant, subject,
+                    List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                            "media:job:create", "media:job:read",
+                            "media:project:dev:write", "media:source-rights:dev:provision", "media:job:reconcile"));
             JsonNode applied = coreProvisionerResult(runCoreProvisioner(
                     f.classpath, f.environment, owner, ownerHarnessLog, "apply", ownerScope), "status");
             assertThat(applied.path("status").asString()).isEqualTo("APPLIED");
@@ -253,12 +298,18 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(storedSource.versionId()).isEqualTo(wav.path("artifactVersionId").asString());
             assertThat(storedSource.contentType()).isEqualTo("audio/wav");
             assertThat(storedSource.sha256()).isEqualTo(wav.path("sha256").asString());
+            assertThat(storedArtifactWorkspaceId(f, wav.path("artifactId").asString(), storedSource.versionId()))
+                    .isEqualTo(workspace);
             byte[] sourceBytes = MediaDevLiveFixtures.s3Bytes(LOCALSTACK, f.bucket, storedSource);
             assertThat(sha256(sourceBytes)).isEqualTo(wav.path("sha256").asString());
             Source source = new Source(wav.path("artifactId").asString(), storedSource.versionId(), storedSource.sha256(),
                     sourceBytes);
             long sourceArtifactBaseline = artifactRows(f);
             assertThat(sourceArtifactBaseline).as("owner master artifacts are already registered").isPositive();
+            long lifecycleOutboxBaseline = lifecycleOutboxCount(f);
+
+            stop(launcher);
+            launcher = null;
 
             // The test profile authority is separately bound to this exact isolated identity.
             f.environment.put("MEDIA_FIXTURE_TRANSCODE_TENANT_ID", f.tenant);
@@ -309,7 +360,7 @@ class MediaDevJobRestartRecoveryIT {
             // Fresh exact owner/policy rights allow manual T04/T05 readback; no provider dispatch is repeated.
             stop(launcher);
             launcher = null;
-            installExactTranscodePolicy(f, source, "ALLOW");
+            installExactTranscodePolicy(f, source, "ALLOW", workspace, jobId);
             launcher = start(f, true);
             String reconciliationBody = JSON.writeValueAsString(Map.of(
                     "requestId", "canonical-reconcile-" + f.run,
@@ -335,14 +386,43 @@ class MediaDevJobRestartRecoveryIT {
             JsonNode terminal = awaitCanonicalTerminal(f, owner, jobId, 15);
             assertThat(terminal.path("status").asString()).isEqualTo("COMPLETED");
             assertThat(attemptStates(f, jobId)).containsExactly("SUCCEEDED");
+            long lifecycleOutboxAfterTerminal = lifecycleOutboxCount(f);
+            assertThat(lifecycleOutboxAfterTerminal)
+                    .as("canonical admission and reconciled completion commit lifecycle outbox records")
+                    .isGreaterThan(lifecycleOutboxBaseline);
             assertThat(terminal.path("result").path("outputVersionRefs")).hasSize(1);
             MediaArtifactVersionReference output = MediaArtifactVersionReference.parse(
                     terminal.path("result").path("outputVersionRefs").get(0).asString());
             var stored = MediaDevLiveFixtures.storedArtifact(POSTGRES, f.tenant, f.principal, output.artifactId());
             assertThat(stored.versionId()).isEqualTo(output.versionId());
             assertThat(stored.contentType()).isEqualTo("audio/flac");
+            assertThat(storedArtifactWorkspaceId(f, output.artifactId(), output.versionId())).isEqualTo(workspace);
             byte[] bytes = MediaDevLiveFixtures.s3Bytes(LOCALSTACK, f.bucket, stored);
             assertThat(stored.sha256()).isEqualTo(sha256(bytes));
+            assertThat(bytes).as("the immutable owner readback is the exact provider-committed FLAC")
+                    .containsExactly(committedProviderOutput);
+
+            MediaDevLiveFixtures.installPackedCli(repoRoot(), cliWork);
+            String lifecycleOwner = issueOidcToken(signingKey, issuer, f.tenant, subject,
+                    List.of("media:artifact:create", "media:artifact:read", "media:job:create", "media:job:read",
+                            "media:event:read", "media:event:checkpoint"));
+            HttpResponse<String> lifecycleMembership = authGateway.resolveMembership(lifecycleOwner, f.tenant,
+                    workspace, Operation.FEED_READ.membershipScope());
+            assertThat(lifecycleMembership.statusCode()).as(lifecycleMembership.body()).isEqualTo(200);
+            JsonNode lifecycleMembershipBody = JSON.readTree(lifecycleMembership.body());
+            assertThat(lifecycleMembershipBody.path("decision").asString()).isEqualTo("ALLOWED");
+            assertThat(lifecycleMembershipBody.path("grantedScopes").toString())
+                    .contains(Operation.FEED_READ.membershipScope());
+            assertNativeFeedStoreReadsWithResolvedMembership(
+                    f, lifecycleOwner, workspace, lifecycleMembershipBody);
+            assertCompletedTranscodeNativeReadback(f, cliWork, lifecycleOwner, jobId, requestId, terminal);
+            stop(launcher);
+            launcher = start(f, true);
+            assertInstalledSdkReplaysCheckpoint(f, cliWork, lifecycleOwner);
+            assertThat(lifecycleOutboxCount(f)).isEqualTo(lifecycleOutboxAfterTerminal);
+            owner = issueOidcToken(signingKey, issuer, f.tenant, subject,
+                    List.of("media:artifact:create", "media:artifact:read", "media:job:create", "media:job:read",
+                            "media:job:reconcile"));
 
             // Exact replay returns the same durable T04/T05 receipt and output reference without registering or
             // copying another output package or creating another processing attempt.
@@ -357,14 +437,17 @@ class MediaDevJobRestartRecoveryIT {
                     .isEqualTo(reconciliation.path("resolvedAttemptId").asString());
             assertThat(artifactRows(f)).isEqualTo(sourceArtifactBaseline + 1);
             assertThat(attemptStates(f, jobId)).containsExactly("SUCCEEDED");
+            assertThat(lifecycleOutboxCount(f)).isEqualTo(lifecycleOutboxAfterTerminal);
             assertThat(Files.readAllBytes(opDir(f, jobId).resolve("receipt.json")))
                     .containsExactly(committedProviderReceipt);
             assertThat(Files.readAllBytes(opDir(f, jobId).resolve("out.bin")))
                     .containsExactly(committedProviderOutput);
         } finally {
             if (launcher != null) stop(launcher);
+            if (authGateway != null) authGateway.close();
             if (idp != null) idp.stop(0);
             if (f != null) cleanup(f);
+            if (sharedSchema != null) dropSchema(sharedSchema);
             Files.deleteIfExists(ownerHarnessLog);
         }
     }
@@ -406,7 +489,11 @@ class MediaDevJobRestartRecoveryIT {
             MediaSharedAuthGatewayFixture.insertMembershipRevision(
                     sharedJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), tenant, principal,
                     workspace, UUID.randomUUID().toString(), 1, "ACTIVE", now.minusSeconds(1),
-                    now.plusSeconds(600), null, java.util.Set.of("media.operation-slice.list-projects.v1"));
+                    now.plusSeconds(600), null, java.util.Set.of(
+                            "media.operation-slice.list-projects.v1",
+                            "media.operation-slice.begin-upload.v1",
+                            "media.operation-slice.append-upload-chunk.v1",
+                            "media.operation-slice.complete-upload.v1"));
             sharedWork = f.gate.resolve("shared-auth");
             authGateway = MediaSharedAuthGatewayFixture.start(sharedWork, sharedJdbcUrl,
                     POSTGRES.getUsername(), POSTGRES.getPassword(), freePort(), issuer, jwksUri,
@@ -415,7 +502,7 @@ class MediaDevJobRestartRecoveryIT {
             f.environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
 
             String owner = issueOidcToken(signingKey, issuer, f.tenant, subject,
-                    List.of("media:artifact:create", "media:artifact:read", "media:job:create",
+                    List.of("media:artifact:create", "media:artifact:write", "media:artifact:read", "media:job:create",
                             "media:job:read", "media:project:dev:read"));
             launcher = start(f, true);
 
@@ -428,22 +515,44 @@ class MediaDevJobRestartRecoveryIT {
                     .isEqualTo("media.operation-slice.list-projects.v1");
             assertThat(authGateway.membershipResolveCount()).isEqualTo(1);
 
+            HttpResponse<String> selectedWorkspace = http(f, f.tenant, owner, "PUT", "/api/v1/workspace-context",
+                    JSON.writeValueAsString(Map.of("workspaceId", workspace)));
+            assertThat(selectedWorkspace.statusCode()).as(selectedWorkspace.body()).isEqualTo(204);
+
+            Source source = upload(f, owner, 1, "pxd291-denied-source-" + run);
+
             String requestId = "canonical-pxd291-denied-" + run;
-            Source source = new Source("unbound-source-" + run, "unbound-version-1", "0".repeat(64), new byte[0]);
             String requestBody = JSON.writeValueAsString(canonicalTranscodeRequest(source, requestId));
             long artifactsBefore = artifactRows(f);
             long outboxBefore = lifecycleOutboxCount(f);
             long providerEntriesBefore = directoryEntryCount(f.spool);
 
             HttpResponse<String> denied = http(f, f.tenant, owner, "POST", "/api/v2/jobs", requestBody);
-            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(503);
+            assertThat(denied.statusCode()).as(denied.body()).isEqualTo(403);
             assertThat(JSON.readTree(denied.body()).path("error").path("code").asString())
-                    .isEqualTo("WORKSPACE_AUTHORITY_UNAVAILABLE");
+                    .isEqualTo("WORKSPACE_ACCESS_DENIED");
             assertThat(jobCountByRequest(f, requestId)).isZero();
             assertThat(artifactRows(f)).isEqualTo(artifactsBefore);
             assertThat(lifecycleOutboxCount(f)).isEqualTo(outboxBefore);
             assertThat(directoryEntryCount(f.spool)).isEqualTo(providerEntriesBefore);
             assertThat(providerEntriesBefore).isZero();
+
+            try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                    POSTGRES.getPassword());
+                 var clearSelection = connection.prepareStatement("DELETE FROM \"media_dev_job_restart_"
+                         + f.run + "\".media_dev_workspace_context WHERE tenant_id=? AND principal_id=?")) {
+                clearSelection.setString(1, f.tenant);
+                clearSelection.setString(2, f.principal);
+                assertThat(clearSelection.executeUpdate()).isEqualTo(1);
+            }
+            HttpResponse<String> noWorkspace = http(f, f.tenant, owner, "POST", "/api/v2/jobs", requestBody);
+            assertThat(noWorkspace.statusCode()).as(noWorkspace.body()).isEqualTo(403);
+            assertThat(JSON.readTree(noWorkspace.body()).path("error").path("code").asString())
+                    .isEqualTo("WORKSPACE_ACCESS_DENIED");
+            assertThat(jobCountByRequest(f, requestId)).isZero();
+            assertThat(artifactRows(f)).isEqualTo(artifactsBefore);
+            assertThat(lifecycleOutboxCount(f)).isEqualTo(outboxBefore);
+            assertThat(directoryEntryCount(f.spool)).isEqualTo(providerEntriesBefore);
         } finally {
             if (launcher != null) stop(launcher);
             if (authGateway != null) authGateway.close();
@@ -878,17 +987,71 @@ class MediaDevJobRestartRecoveryIT {
 
     @Test
     void canonicalAttemptCancellationSurvivesRestartAndReachesNativeFeedAndReadback() throws Exception {
-        Fixture f = fixture(true, true);
+        Fixture f = null;
+        HttpServer idp = null;
+        MediaSharedAuthGatewayFixture authGateway = null;
+        String sharedSchema = null;
         Process launcher = null;
+        String run = UUID.randomUUID().toString().replace("-", "");
+        String tenant = "tenant-cancel-" + run;
+        String subject = "owner-cancel-" + run;
+        RSAKey signingKey = new RSAKeyGenerator(2048).keyID("cancel-" + run).generate();
         try {
+            idp = oidcJwksServer(signingKey);
+            String issuer = "http://127.0.0.1:" + idp.getAddress().getPort() + "/issuer";
+            String jwksUri = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
+            String principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
+            f = canonicalTranscodeFixture(tenant, principal);
+            f.environment.put("MEDIA_OIDC_ISSUER", issuer);
+            f.environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
+            f.environment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
+            f.environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
+            f.environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            f.environment.put("MEDIA_OIDC_REQUIRED", "true");
+
+            String workspace = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
+            sharedSchema = "auth_j20_" + run;
+            createSchema(sharedSchema);
+            String sharedJdbcUrl = schemaJdbcUrl(sharedSchema);
+            MediaSharedAuthGatewayFixture.migrate(
+                    sharedJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+            Instant membershipNow = Instant.now();
+            MediaSharedAuthGatewayFixture.insertMembershipRevision(
+                    sharedJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), tenant, principal,
+                    workspace, UUID.randomUUID().toString(), 1, "ACTIVE", membershipNow.minusSeconds(1),
+                    membershipNow.plusSeconds(3_600), null, java.util.Set.of(
+                            "media.operation-slice.list-projects.v1",
+                            "media.operation-slice.begin-upload.v1",
+                            "media.operation-slice.append-upload-chunk.v1",
+                            "media.operation-slice.complete-upload.v1",
+                            "media.operation-slice.submit-job.v1",
+                            "media.operation.job.submit.v1",
+                            Operation.FEED_READ.membershipScope(),
+                            Operation.CHECKPOINT_READ.membershipScope(),
+                            Operation.CHECKPOINT_ACK.membershipScope(),
+                            Operation.TERMINAL_JOB_READBACK.membershipScope()));
+            authGateway = MediaSharedAuthGatewayFixture.start(
+                    f.spool.resolve("shared-auth"), sharedJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(),
+                    freePort(), issuer, jwksUri, "ghatana-media", "workspace-membership");
+            f.environment.put("AUTH_GATEWAY_URL", authGateway.baseUrl());
+            f.environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
+            f.environment.put("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID", workspace);
+            installWorkspaceLifecyclePolicy(f, workspace);
+
             launcher = start(f, true);
-            String owner = token(f.tenant, f.principal);
+            String owner = issueOidcToken(signingKey, issuer, tenant, subject,
+                    List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                            "media:job:create", "media:job:read", "media:job:cancel", "media:job:reconcile"));
+            HttpResponse<String> selectedWorkspace = http(f, tenant, owner, "PUT", "/api/v1/workspace-context",
+                    JSON.writeValueAsString(Map.of("workspaceId", workspace)));
+            assertThat(selectedWorkspace.statusCode()).as(selectedWorkspace.body()).isEqualTo(204);
             Source source = upload(f, owner, 17);
             String submitRequestId = "native-cancel-submit-" + f.run;
             String cancellationRequestId = "native-cancel-request-" + f.run;
             hold(f, "after-ffmpeg", source);
             JsonNode submitted = submit(f, owner, source, submitRequestId, Map.of());
             String jobId = submitted.path("jobId").asString();
+            installWorkspaceLifecyclePolicy(f, workspace, jobId);
             assertThat(submitted.path("status").asString()).isIn("ACCEPTED", "RUNNING");
             awaitReached(f, "after-ffmpeg", source);
             JsonNode running = get(f, owner, jobId);
@@ -930,7 +1093,9 @@ class MediaDevJobRestartRecoveryIT {
 
             clearGate(f);
             launcher = start(f, true);
-            owner = token(f.tenant, f.principal);
+            owner = issueOidcToken(signingKey, issuer, tenant, subject,
+                    List.of("media:artifact:create", "media:artifact:write", "media:artifact:read",
+                            "media:job:create", "media:job:read", "media:job:cancel", "media:job:reconcile"));
             JsonNode cancelled = awaitStatus(f, owner, jobId, "CANCELLED", 150);
             assertThat(cancelled.path("failureCode").asString()).isEqualTo("CANCELLED");
             assertThat(cancelled.path("result").path("cancellationRequest").path("requestId").asString())
@@ -941,15 +1106,18 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(Files.exists(opDir(f, jobId).resolve("out.bin"))).isFalse();
             assertThat(Files.exists(opDir(f, jobId).resolve("receipt.json"))).isFalse();
 
+            String lifecycleOwner = issueOidcToken(signingKey, issuer, tenant, subject,
+                    List.of("media:artifact:read", "media:job:read", "media:event:read", "media:event:checkpoint"));
             ConsumedTerminalLifecycle consumed = consumeCancellationLifecycleEventsAfterRestart(
-                    f, jobId, cancellationRequestId);
+                    f, jobId, cancellationRequestId, lifecycleOwner);
 
             // Checkpoint and effect receipts survive another launcher/store reconstruction; the
             // acknowledged native events are not replayed as new records.
             stop(launcher);
             launcher = null;
             launcher = start(f, true);
-            String lifecycleOwner = lifecycleToken(f.tenant, f.principal);
+            lifecycleOwner = issueOidcToken(signingKey, issuer, tenant, subject,
+                    List.of("media:artifact:read", "media:job:read", "media:event:read", "media:event:checkpoint"));
             HttpResponse<String> checkpointResponse = http(f, f.tenant, lifecycleOwner, "GET",
                     "/api/v1/lifecycle-events/checkpoint", null);
             assertThat(checkpointResponse.statusCode()).as(checkpointResponse.body()).isEqualTo(200);
@@ -962,7 +1130,10 @@ class MediaDevJobRestartRecoveryIT {
             assertThat(JSON.readTree(emptyPage.body()).path("records").isEmpty()).isTrue();
         } finally {
             if (launcher != null) launcher.destroyForcibly();
-            cleanup(f);
+            if (authGateway != null) authGateway.close();
+            if (idp != null) idp.stop(0);
+            if (f != null) cleanup(f);
+            if (sharedSchema != null) dropSchema(sharedSchema);
         }
     }
 
@@ -1961,6 +2132,47 @@ class MediaDevJobRestartRecoveryIT {
         }
     }
 
+    private static void assertNativeFeedStoreReadsWithResolvedMembership(
+            Fixture f, String oidcToken, String workspace, JsonNode membership) throws Exception {
+        Instant checkedAt = Instant.parse(membership.path("checkedAt").asString());
+        Instant expiresAt = Instant.parse(membership.path("membershipExpiresAt").asString());
+        Instant issuedAt = SignedJWT.parse(oidcToken).getJWTClaimsSet().getIssueTime().toInstant();
+        var principal = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                f.tenant, f.principal, issuedAt,
+                MediaVerifiedIdentityContracts.AssuranceSource.OIDC_VERIFIED);
+        var scope = new MediaNativeLifecycleFeedContracts.Scope(
+                principal, issuedAt.getEpochSecond(), workspace, Operation.FEED_READ.membershipScope(),
+                membership.path("membershipRevision").asString(), checkedAt, expiresAt);
+        try (AutoCloseable installed = TestAwsStateInstall.install(f.environment);
+             MediaNativeLifecycleFeedContracts.Store store =
+                     new PostgresqlMediaNativeLifecycleStoreFactory().create(f.environment)) {
+            assertThat(store.ready()).isTrue();
+            MediaNativeLifecycleFeedContracts.FeedPage page = store.pull(scope, 100, "");
+            assertThat(page.records()).isNotEmpty();
+            assertThat(page.deliveryReceipt()).isNotBlank();
+        }
+    }
+
+    private static String storedArtifactWorkspaceId(Fixture f, String artifactId, String versionId) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(),
+                POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT workspace_id FROM media_artifacts "
+                             + "WHERE tenant_id=? AND principal_id=? AND artifact_id=? AND version_id=?")) {
+            statement.setString(1, f.tenant);
+            statement.setString(2, f.principal);
+            statement.setString(3, artifactId);
+            statement.setString(4, versionId);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).as("exact artifact version owner workspace readback").isTrue();
+                String workspaceId = rows.getString(1);
+                assertThat(workspaceId).isNotBlank();
+                assertThat(rows.next()).as("exact owner workspace row is unique").isFalse();
+                return workspaceId;
+            }
+        }
+    }
+
     private static long directoryEntryCount(Path directory) throws IOException {
         try (Stream<Path> entries = Files.list(directory)) { return entries.count(); }
     }
@@ -2662,10 +2874,10 @@ class MediaDevJobRestartRecoveryIT {
         String aggregateRef = redactor.redact("aggregate", jobId);
         String attemptRef = redactor.redact("attempt", attemptId);
         String outputVersionAlias = redactor.redact("output-version", outputVersionRef);
-
         HttpResponse<String> pageResponse = http(f, f.tenant, lifecycleOwner, "GET",
                 "/api/v1/lifecycle-events?limit=100", null);
-        assertThat(pageResponse.statusCode()).as(pageResponse.body()).isEqualTo(200);
+        String health = http(f, f.tenant, lifecycleOwner, "GET", "/health", null).body();
+        assertThat(pageResponse.statusCode()).as(pageResponse.body() + "\nhealth=" + health).isEqualTo(200);
         JsonNode page = JSON.readTree(pageResponse.body());
         assertThat(page.path("deliveryReceipt").asString()).isNotBlank();
         assertThat(page.path("records").isArray()).isTrue();
@@ -2776,9 +2988,10 @@ class MediaDevJobRestartRecoveryIT {
                     throw new TypeError('Test transport lost the committed checkpoint response');
                   },
                 });
-                const checkpointPosition = ({authorityRef, consumerGroup, version, nativePosition}) =>
-                  ({authorityRef, consumerGroup, version, nativePosition});
+                const checkpointPosition = ({consumerGroup, version, nativePosition}) =>
+                  ({consumerGroup, version, nativePosition});
                 const before = await client.getLifecycleCheckpoint();
+                assert.ok(before.authorityRef);
                 const page = await client.listLifecycleEvents({ limit: 100 });
                 assert.equal(page.checkpointVersion, before.version);
                 assert.ok(page.deliveryReceipt);
@@ -2802,7 +3015,9 @@ class MediaDevJobRestartRecoveryIT {
                 assert.equal(terminal.jobState, 'COMPLETED');
                 assert.equal(terminal.terminal, true);
                 assert.deepEqual(terminal.transcodeResult, result(outputVersionRef));
-                assert.deepEqual(checkpointPosition(await client.getLifecycleCheckpoint()), checkpointPosition(before));
+                const unchanged = await client.getLifecycleCheckpoint();
+                assert.ok(unchanged.authorityRef);
+                assert.deepEqual(checkpointPosition(unchanged), checkpointPosition(before));
 
                 const ack = Object.freeze({
                   expectedVersion: page.checkpointVersion, deliveryReceipt: page.deliveryReceipt,
@@ -2816,6 +3031,7 @@ class MediaDevJobRestartRecoveryIT {
                 assert.ok(committed.nativePosition > before.nativePosition);
                 assert.ok(committed.cursor);
                 const reopened = await client.getLifecycleCheckpoint();
+                assert.ok(reopened.authorityRef);
                 assert.equal(writes.length, 1);
                 assert.deepEqual(checkpointPosition(reopened), checkpointPosition(committed));
                 await writeFile(statePath, JSON.stringify({
@@ -2882,8 +3098,7 @@ class MediaDevJobRestartRecoveryIT {
     }
 
     private static ConsumedTerminalLifecycle consumeCancellationLifecycleEventsAfterRestart(
-            Fixture f, String jobId, String cancellationRequestId) throws Exception {
-        String lifecycleOwner = lifecycleToken(f.tenant, f.principal);
+            Fixture f, String jobId, String cancellationRequestId, String lifecycleOwner) throws Exception {
         HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
                 f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
         String expectedAggregateRef = redactor.redact("aggregate", jobId);
@@ -3262,7 +3477,10 @@ class MediaDevJobRestartRecoveryIT {
 
     private static void clearGate(Fixture f) throws Exception {
         try (Stream<Path> files = Files.list(f.gate)) {
-            for (Path file : files.toList()) Files.deleteIfExists(file);
+            for (Path file : files.toList()) {
+                String name = file.getFileName().toString();
+                if (name.startsWith("hold-") || name.startsWith("reached-")) Files.deleteIfExists(file);
+            }
         }
     }
 
@@ -3422,6 +3640,11 @@ class MediaDevJobRestartRecoveryIT {
     }
 
     private static void installExactTranscodePolicy(Fixture f, Source source, String decision) throws Exception {
+        installExactTranscodePolicy(f, source, decision, null, null);
+    }
+
+    private static void installExactTranscodePolicy(
+            Fixture f, Source source, String decision, String workspaceId, String terminalJobId) throws Exception {
         if (!"ALLOW".equals(decision) && !"DENY".equals(decision)) {
             throw new IllegalArgumentException("Transcode policy fixture supports only exact ALLOW or DENY");
         }
@@ -3449,11 +3672,20 @@ class MediaDevJobRestartRecoveryIT {
                         Map.entry("processingBoundary", "LOCAL"),
                         Map.entry("consentDisposition", "NOT_APPLICABLE_HUMAN_CONSENT")),
                 "enabled", true);
+        List<Map<String, Object>> rules = new ArrayList<>();
+        rules.add(rule);
+        if (workspaceId != null) {
+            if (!"ALLOW".equals(decision) || terminalJobId == null || terminalJobId.isBlank()) {
+                throw new IllegalArgumentException("Lifecycle readback policy requires an exact terminal job");
+            }
+            rules.addAll(exactLifecyclePolicyRules(f, workspaceId, terminalJobId));
+        }
         Files.write(snapshot, JSON.writeValueAsBytes(Map.of(
                 "schemaVersion", "media.policy-snapshot.v1",
                 "source", "test-fixture:canonical-pxd291-transcode",
-                "version", "media-pxd291-transcode-" + f.run + "-" + decision.toLowerCase(java.util.Locale.ROOT),
-                "rules", List.of(rule))));
+                "version", "media-pxd291-transcode-" + f.run + "-" + decision.toLowerCase(java.util.Locale.ROOT)
+                        + (workspaceId == null ? "" : "-lifecycle"),
+                "rules", rules)));
         f.environment.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshot.toAbsolutePath().toString());
         f.environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(snapshot)));
         Path fixturePolicy = f.gate.resolve("canonical-transcode-policy.flag");
@@ -3462,6 +3694,62 @@ class MediaDevJobRestartRecoveryIT {
         f.environment.put("MEDIA_FIXTURE_TRANSCODE_SOURCE_VERSION", source.versionId());
         f.environment.put("MEDIA_FIXTURE_TRANSCODE_SOURCE_SHA256", source.sha256());
         f.environment.put("MEDIA_FIXTURE_TRANSCODE_POLICY_FLAG", fixturePolicy.toAbsolutePath().toString());
+    }
+
+    private static List<Map<String, Object>> exactLifecyclePolicyRules(
+            Fixture f, String workspaceId, String terminalJobId) {
+        HmacMediaLifecycleIdentifierRedactor redactor = new HmacMediaLifecycleIdentifierRedactor(
+                f.environment.get("MEDIA_JOB_RESTART_REDACTION_KEY").getBytes(StandardCharsets.UTF_8));
+        String terminalAggregateRef = terminalJobId == null ? "" : redactor.redact("aggregate", terminalJobId);
+        List<Map<String, Object>> rules = new ArrayList<>();
+        int index = 0;
+        List<Operation> operations = terminalJobId == null
+                ? List.of(Operation.FEED_READ, Operation.CHECKPOINT_READ, Operation.CHECKPOINT_ACK)
+                : List.of(Operation.FEED_READ, Operation.CHECKPOINT_READ, Operation.CHECKPOINT_ACK,
+                        Operation.TERMINAL_JOB_READBACK);
+        for (Operation operation : operations) {
+            String targetType = switch (operation) {
+                case FEED_READ -> "MEDIA_LIFECYCLE_FEED";
+                case CHECKPOINT_READ, CHECKPOINT_ACK -> "MEDIA_LIFECYCLE_CHECKPOINT";
+                case TERMINAL_JOB_READBACK -> "MEDIA_JOB";
+            };
+            String action = operation == Operation.CHECKPOINT_ACK ? "WRITE_REVERSIBLE" : "READ";
+            String targetId = operation == Operation.TERMINAL_JOB_READBACK
+                    ? terminalAggregateRef : "media.lifecycle.v1";
+            rules.add(Map.of(
+                    "id", "pxd291-lifecycle-" + (++index) + "-" + f.run,
+                    "name", "Exact PXD-291 workspace lifecycle rule " + index,
+                    "priority", 1,
+                    "applicableActionClasses", List.of(action),
+                    "applicableCriticalities", List.of("HIGH"),
+                    "tenantScopes", List.of(f.tenant),
+                    "decision", "ALLOW",
+                    "conditions", Map.of(
+                            "actorPrincipalId", f.principal,
+                            "workspaceId", workspaceId,
+                            "operation", operation.operationId(),
+                            "policyTargetType", targetType,
+                            "policyTargetId", targetId),
+                    "enabled", true));
+        }
+        return List.copyOf(rules);
+    }
+
+    private static void installWorkspaceLifecyclePolicy(Fixture f, String workspaceId) throws Exception {
+        installWorkspaceLifecyclePolicy(f, workspaceId, null);
+    }
+
+    private static void installWorkspaceLifecyclePolicy(
+            Fixture f, String workspaceId, String terminalJobId) throws Exception {
+        Path snapshot = f.gate.resolve("media-transcode-policy.json");
+        Files.write(snapshot, JSON.writeValueAsBytes(Map.of(
+                "schemaVersion", "media.policy-snapshot.v1",
+                "source", "test-fixture:canonical-pxd291-workspace-lifecycle",
+                "version", "media-pxd291-lifecycle-bootstrap-" + f.run
+                        + (terminalJobId == null ? "" : "-" + terminalJobId),
+                "rules", exactLifecyclePolicyRules(f, workspaceId, terminalJobId))));
+        f.environment.put("MEDIA_POLICY_SNAPSHOT_PATH", snapshot.toAbsolutePath().toString());
+        f.environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(snapshot)));
     }
 
     /** One second of a seed-specific 16 kHz mono 16-bit sine tone, so every source has a distinct digest. */

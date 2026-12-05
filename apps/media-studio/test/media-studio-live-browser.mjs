@@ -245,7 +245,8 @@ try {
   await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).click();
   assert.equal((await projectRead).status(), 200);
   assert.equal((await exactRead).status(), 200);
-  await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
+  await contextPage.getByRole("region", { name: "Selected project workspace" })
+    .getByText(`Read back exact revision: ${revisionId}`).waitFor();
 
   if (process.env.MEDIA_J01_PROJECT_ONLY === "true") {
     const storedState = await contextPage.evaluate(() => JSON.stringify({ ...sessionStorage }) + JSON.stringify({ ...localStorage }));
@@ -323,7 +324,7 @@ try {
     await contextPage.getByRole("button", { name: `Open ${title}`, exact: true }).click();
     assert.equal((await reopenedProjectRead).status(), 200);
     assert.equal((await reopenedRevisionRead).status(), 200);
-    await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
+    await contextPage.getByRole("region", { name: "Selected project workspace" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
 
     await contextPage.getByLabel("Classification").selectOption("INTERNAL");
     await contextPage.getByLabel("Retention duration (ISO-8601)").fill("PT24H");
@@ -339,7 +340,7 @@ try {
     const artifactMatch = /Artifact (\S+) · SHA-256 ([a-f0-9]{64})/u.exec(artifactText ?? "");
     assert.ok(artifactMatch);
     assert.equal(artifactMatch[2], digest);
-    await contextPage.getByRole("region", { name: "Exact project revision" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
+    await contextPage.getByRole("region", { name: "Selected project workspace" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
     assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
     const workspaceConfirmations = observed.responses.filter(({ method, path }) =>
       method === "PUT" && path === "/api/v1/workspace-context");

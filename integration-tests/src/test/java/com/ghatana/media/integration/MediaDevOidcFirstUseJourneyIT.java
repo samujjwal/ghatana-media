@@ -74,6 +74,9 @@ class MediaDevOidcFirstUseJourneyIT {
     private static final String AUDIENCE = "ghatana-media";
     private static final String SHARED_PURPOSE = "workspace-membership";
     private static final String PROJECT_LIST_SCOPE = "media.operation-slice.list-projects.v1";
+    private static final String CREATE_PROJECT_SCOPE = "media.operation-slice.create-project.v1";
+    private static final String PROJECT_TIMELINE_READ_SCOPE = "media.operation.project-timeline.read.v1";
+    private static final String PROJECT_TIMELINE_WRITE_SCOPE = "media.operation.project-timeline.write.v1";
     private static final String EXPLORER_CLIENT = "ghatana-media-explorer";
     private static final String ADMIN_PASSWORD = randomSecret();
 
@@ -163,6 +166,25 @@ class MediaDevOidcFirstUseJourneyIT {
             environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
             String fixtureOwnerToken = token("media-test-direct", ownerUser, testPassword);
             JsonNode fixtureOwnerClaims = claims(fixtureOwnerToken);
+            assertThat(fixtureOwnerClaims.path("purpose").asString())
+                    .as("Keycloak access tokens carry Shared's configured workspace-membership purpose")
+                    .isEqualTo(SHARED_PURPOSE);
+            assertThat(fixtureOwnerClaims.path("tenantId").asString())
+                    .as("Keycloak access tokens carry Shared's exact tenantId claim")
+                    .isEqualTo(ownerTenant);
+            assertThat(fixtureOwnerClaims.path("typ").asString()).isEqualTo("Bearer");
+            assertThat(fixtureOwnerClaims.path("jti").asString()).isNotBlank();
+            assertThat(fixtureOwnerClaims.path("iat").asLong()).isPositive();
+            assertThat(fixtureOwnerClaims.path("nbf").asLong())
+                    .as("Shared OIDC requires a current not-before claim")
+                    .isPositive();
+            assertThat(fixtureOwnerClaims.path("exp").asLong()).isGreaterThan(fixtureOwnerClaims.path("iat").asLong());
+            JsonNode sharedAudience = fixtureOwnerClaims.path("aud");
+            assertThat(sharedAudience.isArray() ? sharedAudience.size() : 1)
+                    .as("Shared OIDC access tokens use exactly one audience")
+                    .isEqualTo(1);
+            assertThat(sharedAudience.isArray() ? sharedAudience.get(0).asString() : sharedAudience.asString())
+                    .isEqualTo(AUDIENCE);
             String fixturePrincipal = com.ghatana.media.runtime.MediaVerifiedIdentityContracts.oidcPrincipalId(
                     issuer, fixtureOwnerClaims.path("sub").asString());
             String fixtureWorkspace = developmentWorkspaceId(ownerTenant, fixturePrincipal);
@@ -177,7 +199,18 @@ class MediaDevOidcFirstUseJourneyIT {
             MediaSharedAuthGatewayFixture.insertMembershipRevision(
                     authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), ownerTenant,
                     fixturePrincipal, fixtureWorkspace, membershipRef, currentMembershipRevision, "ACTIVE",
-                    membershipIssuedAt, membershipExpiresAt, null, Set.of(PROJECT_LIST_SCOPE));
+                    membershipIssuedAt, membershipExpiresAt, null, Set.of(PROJECT_LIST_SCOPE, CREATE_PROJECT_SCOPE,
+                            PROJECT_TIMELINE_READ_SCOPE, PROJECT_TIMELINE_WRITE_SCOPE));
+            String otherTenantToken = token("media-test-direct", otherTenantUser, testPassword);
+            JsonNode otherTenantClaims = claims(otherTenantToken);
+            String otherTenantPrincipal = com.ghatana.media.runtime.MediaVerifiedIdentityContracts.oidcPrincipalId(
+                    issuer, otherTenantClaims.path("sub").asString());
+            String otherTenantWorkspace = developmentWorkspaceId(otherTenant, otherTenantPrincipal);
+            MediaSharedAuthGatewayFixture.insertMembershipRevision(
+                    authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), otherTenant,
+                    otherTenantPrincipal, otherTenantWorkspace, UUID.randomUUID().toString(), 1, "ACTIVE",
+                    membershipIssuedAt, membershipExpiresAt, null, Set.of(PROJECT_LIST_SCOPE, CREATE_PROJECT_SCOPE,
+                            PROJECT_TIMELINE_READ_SCOPE, PROJECT_TIMELINE_WRITE_SCOPE));
             int sharedPort;
             try (var sharedSocket = new java.net.ServerSocket(0)) { sharedPort = sharedSocket.getLocalPort(); }
             sharedAuthGateway = MediaSharedAuthGatewayFixture.start(
@@ -195,6 +228,17 @@ class MediaDevOidcFirstUseJourneyIT {
             environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
+            HttpResponse<String> directMembership = sharedAuthGateway.resolveMembership(
+                    fixtureOwnerToken, ownerTenant, fixtureWorkspace, PROJECT_LIST_SCOPE);
+            assertThat(directMembership.statusCode())
+                    .as("direct Shared workspace membership: " + directMembership.body()
+                            + "\nAuth Gateway log:\n"
+                            + Files.readString(services.resolve("shared-auth/auth-gateway.log")))
+                    .isEqualTo(200);
+            HttpResponse<String> selectedWorkspace = send(port, ownerTenant, fixtureOwnerToken, "PUT",
+                    "/api/v1/workspace-context", JSON.writeValueAsString(Map.of("workspaceId", fixtureWorkspace)));
+            assertThat(selectedWorkspace.statusCode()).as(selectedWorkspace.body() + "\nShared Gateway log:\n"
+                    + Files.readString(services.resolve("shared-auth/auth-gateway.log"))).isEqualTo(204);
 
             Path script = repoRoot.resolve("apps/media-experience-explorer/test/dev-oidc-first-use-live-browser.mjs");
             assertThat(Files.isRegularFile(script)).isTrue();
@@ -249,7 +293,7 @@ class MediaDevOidcFirstUseJourneyIT {
                 assertThat(sharedAuthGateway.membershipResolveCount())
                         .as("first-use project listing must resolve through the real Shared Auth Gateway")
                         .isPositive();
-                projectListRules.add(projectListAllowRule(ownerTenant, principal, workspaceId,
+                replaceProjectListAllowRule(projectListRules, projectListAllowRule(ownerTenant, principal, workspaceId,
                         Long.toString(currentMembershipRevision), projectId, headRevisionId));
                 writeProjectListPolicy(policySnapshot, "media-studio-live-test-v1", projectListRules);
                 environment.put("MEDIA_POLICY_SNAPSHOT_PATH", policySnapshot.toAbsolutePath().toString());
@@ -296,6 +340,12 @@ class MediaDevOidcFirstUseJourneyIT {
                 // ---- 5. Wrong tenant: 404, no leak, header cannot choose the tenant ----
                 String otherToken = token("media-test-direct", otherTenantUser, testPassword);
                 assertThat(claims(otherToken).path("media_tenant").get(0).asString()).isEqualTo(otherTenant);
+                String otherWorkspace = JSON.readTree(send(port, otherTenant, otherToken, "GET",
+                        "/dev/v1/context", null).body()).path("selectedAuthorizedWorkspaceId").asString();
+                assertThat(otherWorkspace).isNotBlank().isNotEqualTo(workspaceId);
+                HttpResponse<String> otherWorkspaceSelected = send(port, otherTenant, otherToken, "PUT",
+                        "/api/v1/workspace-context", JSON.writeValueAsString(Map.of("workspaceId", otherWorkspace)));
+                assertThat(otherWorkspaceSelected.statusCode()).as(otherWorkspaceSelected.body()).isEqualTo(204);
                 for (String path : new String[] {"/dev/v1/projects/" + projectId,
                         "/dev/v1/projects/" + projectId + "/revisions/" + headRevisionId}) {
                     HttpResponse<String> foreign = send(port, ownerTenant, otherToken, "GET", path, null);
@@ -317,9 +367,6 @@ class MediaDevOidcFirstUseJourneyIT {
                         .isEqualTo(1);
                 assertThat(projectRows(schema, otherTenant, title)).as("nothing was created for tenant B").isZero();
                 // The same request id from tenant B's own context is a different receipt: it creates B's project.
-                String otherWorkspace = JSON.readTree(send(port, "x", otherToken, "GET", "/dev/v1/context", null).body())
-                        .path("selectedAuthorizedWorkspaceId").asString();
-                assertThat(otherWorkspace).isNotEqualTo(workspaceId);
                 ObjectNode own = ((ObjectNode) createBody.deepCopy());
                 own.put("selectedAuthorizedWorkspaceId", otherWorkspace);
                 own.put("title", "Tenant B own project");
@@ -387,6 +434,24 @@ class MediaDevOidcFirstUseJourneyIT {
             assertThat(revokedList.statusCode()).as(revokedList.body()).isEqualTo(403);
             assertThat(revokedList.body()).contains("ACCESS_DENIED")
                     .doesNotContain(firstProjectId, firstHeadRevisionId, firstProjectTitle);
+            String revokedOwnerToken = token("media-test-direct", ownerUser, testPassword);
+            int revisionsBeforeDeniedEdit = revisionRows(schema, ownerTenant, firstProjectId);
+            HttpResponse<String> revokedProjectRead = send(port, ownerTenant, revokedOwnerToken, "GET",
+                    "/dev/v1/projects/" + firstProjectId, null);
+            assertThat(revokedProjectRead.statusCode()).as(revokedProjectRead.body()).isEqualTo(403);
+            assertThat(revokedProjectRead.body()).contains("WORKSPACE_ACCESS_DENIED")
+                    .doesNotContain(firstProjectId, firstHeadRevisionId, firstProjectTitle);
+            HttpResponse<String> revokedTimelineWrite = send(port, ownerTenant, revokedOwnerToken, "POST",
+                    "/dev/v1/projects/" + firstProjectId + "/timelines", JSON.writeValueAsString(Map.of(
+                            "expectedHeadRevisionId", firstHeadRevisionId,
+                            "timelineId", "revoked-membership-must-not-write",
+                            "requestId", "revoked-timeline-write-" + run)));
+            assertThat(revokedTimelineWrite.statusCode()).as(revokedTimelineWrite.body()).isEqualTo(403);
+            assertThat(revokedTimelineWrite.body()).contains("WORKSPACE_ACCESS_DENIED")
+                    .doesNotContain(firstProjectId, firstHeadRevisionId, firstProjectTitle);
+            assertThat(revisionRows(schema, ownerTenant, firstProjectId))
+                    .as("revoked workspace membership cannot append a timeline revision")
+                    .isEqualTo(revisionsBeforeDeniedEdit);
             assertThat(projectRows(schema, ownerTenant, firstProjectTitle)).isEqualTo(1);
 
             Instant renewedAt = Instant.now();
@@ -396,9 +461,11 @@ class MediaDevOidcFirstUseJourneyIT {
             MediaSharedAuthGatewayFixture.insertMembershipRevision(
                     authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), ownerTenant,
                     fixturePrincipal, fixtureWorkspace, membershipRef, currentMembershipRevision, "ACTIVE",
-                    membershipIssuedAt, membershipExpiresAt, null, Set.of(PROJECT_LIST_SCOPE));
-            projectListRules.add(projectListAllowRule(ownerTenant, fixturePrincipal, fixtureWorkspace,
-                    Long.toString(currentMembershipRevision), firstProjectId, firstHeadRevisionId));
+                    membershipIssuedAt, membershipExpiresAt, null,
+                    Set.of(PROJECT_LIST_SCOPE, CREATE_PROJECT_SCOPE,
+                            PROJECT_TIMELINE_READ_SCOPE, PROJECT_TIMELINE_WRITE_SCOPE));
+            replaceProjectListAllowRule(projectListRules, projectListAllowRule(ownerTenant, fixturePrincipal,
+                    fixtureWorkspace, Long.toString(currentMembershipRevision), firstProjectId, firstHeadRevisionId));
             writeProjectListPolicy(policySnapshot, "media-studio-live-test-v2", projectListRules);
             environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
             stopLauncher(launcher);
@@ -446,8 +513,8 @@ class MediaDevOidcFirstUseJourneyIT {
                 assertThat(studioProjectId).isNotBlank();
                 assertThat(studioWorkspaceId).isEqualTo(fixtureWorkspace);
                 assertThat(studioRevisionId).isNotBlank();
-                projectListRules.add(projectListAllowRule(ownerTenant, fixturePrincipal, fixtureWorkspace,
-                        Long.toString(currentMembershipRevision), studioProjectId, studioRevisionId));
+                replaceProjectListAllowRule(projectListRules, projectListAllowRule(ownerTenant, fixturePrincipal,
+                        fixtureWorkspace, Long.toString(currentMembershipRevision), studioProjectId, studioRevisionId));
                 writeProjectListPolicy(policySnapshot, "media-studio-live-test-v3", projectListRules);
                 environment.put("MEDIA_POLICY_SNAPSHOT_SHA256", sha256(Files.readAllBytes(policySnapshot)));
 
@@ -606,6 +673,17 @@ class MediaDevOidcFirstUseJourneyIT {
                         + "\".media_timeline_projects WHERE tenant_id=? AND title=?")) {
             statement.setString(1, tenant);
             statement.setString(2, title);
+            try (var rows = statement.executeQuery()) { rows.next(); return rows.getInt(1); }
+        }
+    }
+
+    private static int revisionRows(String schema, String tenant, String projectId) throws Exception {
+        try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                POSTGRES.getPassword());
+             var statement = connection.prepareStatement("SELECT count(*) FROM \"" + schema
+                     + "\".media_timeline_revisions WHERE tenant_id=? AND project_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, projectId);
             try (var rows = statement.executeQuery()) { rows.next(); return rows.getInt(1); }
         }
     }
@@ -919,6 +997,16 @@ class MediaDevOidcFirstUseJourneyIT {
                         "policyTargetId", projectId,
                         "headRevisionId", "bootstrap-no-head"),
                 "enabled", true);
+    }
+
+    private static void replaceProjectListAllowRule(
+            List<Map<String, Object>> rules, Map<String, Object> replacement) {
+        String replacementId = (String) replacement.get("id");
+        if (replacementId == null || replacementId.isBlank()) {
+            throw new IllegalArgumentException("Project-list policy replacement requires a stable ID");
+        }
+        rules.removeIf(existing -> replacementId.equals(existing.get("id")));
+        rules.add(replacement);
     }
 
     private static void writeProjectListPolicy(

@@ -199,6 +199,51 @@
             "introspection.token.claim": "true",
             "userinfo.token.claim": "false"
           }
+        },
+        {
+          "name": "workspace-membership-purpose",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "purpose",
+            "claim.value": "workspace-membership",
+            "jsonType.label": "String",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "workspace-membership-not-before",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "nbf",
+            "claim.value": "1700000000",
+            "jsonType.label": "long",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "workspace-membership-tenant-id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "tenantId",
+            "user.attribute": "tenantId",
+            "jsonType.label": "String",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
         }
       ]
     },
@@ -235,6 +280,51 @@
           "config": {
             "claim.name": "media_tenant",
             "full.path": "false",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "workspace-membership-purpose",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "purpose",
+            "claim.value": "workspace-membership",
+            "jsonType.label": "String",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "workspace-membership-not-before",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "nbf",
+            "claim.value": "1700000000",
+            "jsonType.label": "long",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "workspace-membership-tenant-id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "tenantId",
+            "user.attribute": "tenantId",
+            "jsonType.label": "String",
             "id.token.claim": "false",
             "access.token.claim": "true",
             "introspection.token.claim": "true",
@@ -283,6 +373,21 @@
             "introspection.token.claim": "true",
             "userinfo.token.claim": "false"
           }
+        },
+        {
+          "name": "workspace-membership-purpose",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "purpose",
+            "claim.value": "workspace-membership",
+            "jsonType.label": "String",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
         }
       ]
     },
@@ -324,6 +429,21 @@
             "introspection.token.claim": "true",
             "userinfo.token.claim": "false"
           }
+        },
+        {
+          "name": "workspace-membership-purpose",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "purpose",
+            "claim.value": "workspace-membership",
+            "jsonType.label": "String",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
         }
       ]
     }
@@ -342,6 +462,7 @@
     {
       "username": "test-owner-tenant-a",
       "enabled": true,
+      "attributes": { "tenantId": ["tenant-a-test"] },
       "emailVerified": true,
       "email": "test-owner-tenant-a@example.test",
       "firstName": "TEST",
@@ -363,6 +484,7 @@
     {
       "username": "test-colleague-tenant-a",
       "enabled": true,
+      "attributes": { "tenantId": ["tenant-a-test"] },
       "emailVerified": true,
       "email": "test-colleague-tenant-a@example.test",
       "firstName": "TEST",
@@ -384,6 +506,7 @@
     {
       "username": "test-owner-tenant-b",
       "enabled": true,
+      "attributes": { "tenantId": ["tenant-b-test"] },
       "emailVerified": true,
       "email": "test-owner-tenant-b@example.test",
       "firstName": "TEST",
@@ -405,6 +528,7 @@
     {
       "username": "test-removable-tenant-a",
       "enabled": true,
+      "attributes": { "tenantId": ["tenant-a-test"] },
       "emailVerified": true,
       "email": "test-removable-tenant-a@example.test",
       "firstName": "TEST",

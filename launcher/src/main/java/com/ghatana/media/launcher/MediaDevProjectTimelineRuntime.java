@@ -11,6 +11,7 @@ import com.ghatana.media.runtime.MediaProjectTimelineContracts.Created;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Project;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectNotFoundException;
+import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectAccessDeniedException;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.Revision;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.CanonicalProjectListContext;
 import com.ghatana.media.runtime.MediaProjectTimelineContracts.ProjectListResult;
@@ -91,7 +92,17 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
 
     public Project project(String tenantId, String principalId, String projectId) {
         ensureOpen();
-        return engine.project(actor(tenantId, principalId), projectId);
+        try {
+            return engine.project(actor(tenantId, principalId), projectId);
+        } catch (ProjectAccessDeniedException foreignOwner) {
+            throw new ProjectNotFoundException();
+        } catch (IllegalStateException scopeMismatch) {
+            if ("project timeline store returned a project outside the requested identity scope"
+                    .equals(scopeMismatch.getMessage())) {
+                throw new ProjectNotFoundException();
+            }
+            throw scopeMismatch;
+        }
     }
 
     /** Lists metadata only inside this verified local principal's deterministic private DEV workspace. */

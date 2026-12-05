@@ -2,7 +2,10 @@ package com.ghatana.media.integration;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Disabled;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
+import com.sun.net.httpserver.HttpServer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.localstack.LocalStackContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -22,10 +25,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -38,12 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 
-/**
- * The active test checks that upload registration is refused before PostgreSQL, outbox or S3 effects when current
- * workspace producer authority is unavailable. The prior Chromium resumable flow remains as a disabled recipe until
- * Shared exposes an upload-operation scope and Media can read back immutable source-owner workspace attribution.
- * Local DEV identity and synthetic media do not establish Shared authorization.
- */
+/** Positive, Shared-authorized browser upload recovery plus a fail-closed authority boundary. */
 @Testcontainers(disabledWithoutDocker = true)
 @Tag("integration")
 class MediaDevExplorerResumableUploadLiveIT {
@@ -61,14 +61,15 @@ class MediaDevExplorerResumableUploadLiveIT {
             DockerImageName.parse("localstack/localstack:3.8")).withServices(S3);
 
     @Test
-    @Disabled("Requires a Shared upload-operation scope and immutable source-owner workspace readback; retained as a local resumable-flow recipe, not current verification")
     void browserUploadResumesAcrossLauncherKillAndRegistersProbedVersions() throws Exception {
         assumeTrue(ffmpeg() != null && ffprobe() != null, "FFmpeg/FFprobe tool paths are required");
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-ru-ui-" + run;
-        String owner = "test-principal-owner-" + run;
+        String subject = "media-dev-upload-owner-" + run;
+        String owner = "";
         String bucket = "media-dev-ru-ui-" + run.substring(0, 12);
         String schema = "media_dev_ru_ui_" + run.substring(0, 12);
+        String authSchema = "media_auth_" + run;
         int port;
         try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
         Path services = Files.createTempDirectory("media-dev-ru-ui-services-");
@@ -77,6 +78,8 @@ class MediaDevExplorerResumableUploadLiveIT {
         Path repoRoot = findMediaRepoRoot();
         Process launcher = null;
         Process browser = null;
+        HttpServer idp = null;
+        MediaSharedAuthGatewayFixture authGateway = null;
         boolean passed = false;
         try {
             try (var s3 = s3(LOCALSTACK)) { s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build()); }
@@ -85,12 +88,61 @@ class MediaDevExplorerResumableUploadLiveIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            RSAKey signingKey = new RSAKeyGenerator(2048).keyID("media-dev-ru-" + run)
+                    .algorithm(com.nimbusds.jose.JWSAlgorithm.RS256).generate();
+            idp = MediaDevProjectTimelineRestartIT.oidcJwksServer(signingKey);
+            String issuer = "http://127.0.0.1:" + idp.getAddress().getPort() + "/issuer";
+            String jwksUri = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
+            owner = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
+            String workspaceId = com.ghatana.media.launcher.MediaDevProjectTimelineRuntime
+                    .developmentWorkspaceId(tenant, owner);
+            try (var connection = DriverManager.getConnection(
+                         POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                 var statement = connection.createStatement()) {
+                statement.execute("CREATE SCHEMA \"" + authSchema + "\"");
+            }
+            String authJdbcUrl = POSTGRES.getJdbcUrl() + (POSTGRES.getJdbcUrl().contains("?") ? "&" : "?")
+                    + "currentSchema=" + authSchema;
+            MediaSharedAuthGatewayFixture.migrate(authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+            Instant membershipIssuedAt = Instant.now().minusSeconds(1);
+            MediaSharedAuthGatewayFixture.insertMembershipRevision(
+                    authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), tenant, owner, workspaceId,
+                    UUID.randomUUID().toString(), 1, "ACTIVE", membershipIssuedAt,
+                    membershipIssuedAt.plusSeconds(900), null, Set.of(
+                            "media.operation-slice.list-projects.v1",
+                            "media.operation-slice.begin-upload.v1",
+                            "media.operation-slice.append-upload-chunk.v1",
+                            "media.operation-slice.complete-upload.v1"));
+            authGateway = MediaSharedAuthGatewayFixture.start(
+                    services.resolve("shared-auth"), authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(),
+                    MediaDevProjectTimelineRestartIT.freePort(), issuer, jwksUri, "ghatana-media",
+                    "workspace-membership");
+            String token = MediaDevProjectTimelineRestartIT.issueOidcToken(signingKey, issuer, tenant, subject, List.of(
+                    "media:project:dev:read", "media:project:dev:write", "media:project:dev:create",
+                    "media:artifact:create", "media:artifact:read", "media:artifact:write"));
+            environment.put("MEDIA_OIDC_ISSUER", issuer);
+            environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
+            environment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
+            environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
+            environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
+            environment.put("MEDIA_OIDC_REQUIRED", "true");
+            environment.put("AUTH_GATEWAY_URL", authGateway.baseUrl());
+            environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_RIGHTS_DEV_ENABLED", "true");
             environment.put("MEDIA_DEV_INTAKE_ENABLED", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", ffmpeg());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
+            var membership = authGateway.resolveMembership(
+                    token, tenant, workspaceId, "media.operation-slice.list-projects.v1");
+            assertThat(membership.statusCode())
+                    .as("Shared owner membership response=%s; gateway log=%s", membership.body(),
+                            Files.readString(services.resolve("shared-auth/auth-gateway.log")))
+                    .isEqualTo(200);
+            MediaDevProjectTimelineRestartIT.selectWorkspaceContext(port, tenant, token, workspaceId);
 
             byte[] v1 = MediaDevResumableIntakeIT.generateMp4(work, "browser-v1.mp4", 440, 8);
             byte[] v2 = MediaDevResumableIntakeIT.generateMp4(work, "browser-v2.mp4", 880, 7);
@@ -105,7 +157,7 @@ class MediaDevExplorerResumableUploadLiveIT {
             builder.directory(repoRoot.toFile());
             builder.redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()));
             Map<String, String> env = builder.environment();
-            env.put("MEDIA_DEV_RU_BROWSER_TOKEN", issueDevToken(tenant, owner));
+            env.put("MEDIA_DEV_RU_BROWSER_TOKEN", token);
             env.put("MEDIA_DEV_RU_FILE_V1", work.resolve("browser-v1.mp4").toString());
             env.put("MEDIA_DEV_RU_FILE_V2", work.resolve("browser-v2.mp4").toString());
             env.put("MEDIA_DEV_PROJECT_TIMELINE_PROXY_PORT", Integer.toString(port));
@@ -154,7 +206,6 @@ class MediaDevExplorerResumableUploadLiveIT {
             assertThat(event.path("lostAtBytes").asLong()).isGreaterThanOrEqualTo(2 * CHUNK).isLessThan(v1.length);
 
             // ---- independent readback of what the browser produced ----
-            String token = issueDevToken(tenant, owner);
             JsonNode lineage = get(port, tenant, token, "/dev/v1/intakes/browser-media", 200);
             assertThat(lineage.path("versions")).hasSize(2);
             JsonNode first = lineage.path("versions").get(0);
@@ -193,8 +244,11 @@ class MediaDevExplorerResumableUploadLiveIT {
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            if (authGateway != null) authGateway.close();
+            if (idp != null) idp.stop(0);
             deleteBucket(LOCALSTACK, bucket);
             dropSchema(POSTGRES, schema);
+            dropSchema(POSTGRES, authSchema);
             deleteTree(services);
             deleteTree(work);
             if (passed) Files.deleteIfExists(log);

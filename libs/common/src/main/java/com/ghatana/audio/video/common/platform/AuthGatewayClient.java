@@ -392,7 +392,12 @@ public final class AuthGatewayClient implements IdentityContinuationGateway {
                     .build();
             HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
             try (InputStream stream = response.body()) {
-                if (response.statusCode() != 200 || !isNoStore(response)) return Optional.empty();
+                if (!isNoStore(response)) return Optional.empty();
+                if (response.statusCode() == 401 || response.statusCode() == 403) {
+                    return Optional.of(new WorkspaceMembershipResolutionOutcome(
+                            MembershipDecision.DENIED, null, List.of(), null, null));
+                }
+                if (response.statusCode() != 200) return Optional.empty();
                 return parseMembershipResolution(
                         readBounded(stream, MAX_CONTINUATION_RESPONSE_BYTES), membershipRequest);
             }

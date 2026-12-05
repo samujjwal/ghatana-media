@@ -33,6 +33,7 @@ class AuthGatewayClientTest {
         AtomicReference<String> resolveTenant = new AtomicReference<>();
         AtomicReference<String> resolveRequestCacheControl = new AtomicReference<>();
         AtomicReference<String> resolveResponseCacheControl = new AtomicReference<>("no-store");
+        AtomicReference<Integer> resolveResponseStatus = new AtomicReference<>(200);
         AtomicReference<String> resolveResponseBody = new AtomicReference<>("{\"decision\":\"ALLOWED\","
                 + "\"membershipRevision\":\"revision-8\","
                 + "\"grantedScopes\":[\"media.operation-slice.list-projects.v1\"],"
@@ -65,7 +66,7 @@ class AuthGatewayClientTest {
             resolveAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
             resolveTenant.set(exchange.getRequestHeaders().getFirst("X-Tenant-ID"));
             resolveRequestCacheControl.set(exchange.getRequestHeaders().getFirst("Cache-Control"));
-            respond(exchange, 200, resolveResponseBody.get(), resolveResponseCacheControl.get());
+            respond(exchange, resolveResponseStatus.get(), resolveResponseBody.get(), resolveResponseCacheControl.get());
         });
         server.start();
         try {
@@ -149,6 +150,17 @@ class AuthGatewayClientTest {
             resolveResponseCacheControl.set("private, max-age=1");
             assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a")).isEmpty();
             resolveResponseCacheControl.set("no-store");
+            for (int deniedStatus : java.util.List.of(401, 403)) {
+                resolveResponseStatus.set(deniedStatus);
+                assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a").orElseThrow().decision())
+                        .as("HTTP %s from the authenticated Shared gateway is an authorization denial", deniedStatus)
+                        .isEqualTo(AuthGatewayClient.MembershipDecision.DENIED);
+            }
+            resolveResponseStatus.set(503);
+            assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a"))
+                    .as("gateway outage remains unavailable, not a denial")
+                    .isEmpty();
+            resolveResponseStatus.set(200);
             resolveResponseBody.set("x".repeat(32 * 1024 + 1));
             assertThat(client.resolveMembership(resolve, "signed-user-token", "tenant-a")).isEmpty();
         } finally {

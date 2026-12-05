@@ -1,5 +1,17 @@
 package com.ghatana.media.integration;
 
+import com.ghatana.media.launcher.MediaDevProjectTimelineRuntime;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts;
+import com.sun.net.httpserver.HttpServer;
+import com.nimbusds.jose.JOSEObjectType;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Disabled;
@@ -17,28 +29,33 @@ import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.io.BufferedReader;
-import java.io.BufferedWriter;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.DriverManager;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -608,15 +625,19 @@ class MediaDevProjectTimelineRestartIT {
     void realExplorerBrowserCreatesReplaysAndReopensExactTimelineAcrossLauncherRestart() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-browser-" + run;
-        String principal = "media-dev-owner-" + run;
+        String subject = "media-dev-owner-" + run;
+        String principal = null;
         String bucket = "media-dev-browser-" + run;
         String schema = "media_dev_" + run;
+        String authSchema = "media_auth_" + run;
         int port;
         try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
         Path services = Files.createTempDirectory("media-dev-browser-services-");
         Path log = Files.createTempFile("media-dev-browser-process-", ".log");
         Process launcher = null;
         Process browser = null;
+        HttpServer idp = null;
+        MediaSharedAuthGatewayFixture authGateway = null;
         try {
             try (S3Client s3 = s3()) {
                 s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
@@ -626,9 +647,47 @@ class MediaDevProjectTimelineRestartIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = environment(bucket, port, schema, run);
-            String token = issueDevToken(tenant, principal, true);
+            RSAKey signingKey = new RSAKeyGenerator(2048).keyID("media-dev-timeline-" + run)
+                    .algorithm(JWSAlgorithm.RS256).generate();
+            idp = oidcJwksServer(signingKey);
+            String issuer = "http://127.0.0.1:" + idp.getAddress().getPort() + "/issuer";
+            String jwksUri = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
+            principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
+            String workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
+            environment.put("MEDIA_OIDC_ISSUER", issuer);
+            environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
+            environment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
+            environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
+            environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
+            environment.put("MEDIA_OIDC_REQUIRED", "true");
+            createSchema(authSchema);
+            String authJdbcUrl = schemaJdbcUrl(authSchema);
+            MediaSharedAuthGatewayFixture.migrate(authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+            Instant membershipIssuedAt = Instant.now().minusSeconds(1);
+            MediaSharedAuthGatewayFixture.insertMembershipRevision(
+                    authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), tenant, principal, workspaceId,
+                    UUID.randomUUID().toString(), 1, "ACTIVE", membershipIssuedAt,
+                    membershipIssuedAt.plusSeconds(900), null, Set.of(
+                            "media.operation-slice.list-projects.v1",
+                            "media.operation-slice.create-project.v1",
+                            "media.operation-slice.begin-upload.v1",
+                            "media.operation-slice.append-upload-chunk.v1",
+                            "media.operation-slice.complete-upload.v1",
+                            "media.operation.project-timeline.read.v1",
+                            "media.operation.project-timeline.write.v1"));
+            Path sharedWork = services.resolve("shared-auth");
+            authGateway = MediaSharedAuthGatewayFixture.start(sharedWork, authJdbcUrl,
+                    POSTGRES.getUsername(), POSTGRES.getPassword(), freePort(), issuer, jwksUri,
+                    "ghatana-media", "workspace-membership");
+            environment.put("AUTH_GATEWAY_URL", authGateway.baseUrl());
+            environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
+            String token = issueOidcToken(signingKey, issuer, tenant, subject,
+                    List.of("media:project:dev:read", "media:project:dev:write", "media:project:dev:create",
+                            "media:artifact:create", "media:artifact:read", "media:artifact:write"));
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
+            selectWorkspaceContext(port, tenant, token, workspaceId);
 
             byte[] clipArtifactBytes = deterministicClipArtifactBytes();
             String clipArtifactSha256 = sha256(clipArtifactBytes);
@@ -796,7 +855,10 @@ class MediaDevProjectTimelineRestartIT {
         } finally {
             if (browser != null && browser.isAlive()) stopProcessTree(browser);
             if (launcher != null && launcher.isAlive()) stopLauncher(launcher);
+            if (authGateway != null) authGateway.close();
+            if (idp != null) idp.stop(0);
             dropSchema(schema);
+            dropSchema(authSchema);
             deleteBucket(bucket);
             Files.deleteIfExists(log);
             if (Files.exists(services)) try (var paths = Files.walk(services)) {
@@ -1125,20 +1187,24 @@ class MediaDevProjectTimelineRestartIT {
     }
 
     @Test
-    @Disabled("Requires a Shared upload-operation scope and immutable source-owner workspace readback; resumable browser intake is not currently authorized")
     void realExplorerResumesUploadAfterReloadAndLauncherRestart() throws Exception {
         String run = UUID.randomUUID().toString().replace("-", "");
         String tenant = "tenant-dev-upload-recovery-" + run;
-        String principal = "media-dev-owner-" + run;
+        String subject = "media-dev-owner-" + run;
         String bucket = "media-dev-recovery-" + run;
         String schema = "media_dev_" + run;
+        String authSchema = "media_auth_" + run;
         int port;
         try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
         Path services = Files.createTempDirectory("media-dev-recovery-services-");
         Path log = Files.createTempFile("media-dev-recovery-process-", ".log");
         Process launcher = null;
         Process browser = null;
+        HttpServer idp = null;
+        MediaSharedAuthGatewayFixture authGateway = null;
         String token = null;
+        String principal = null;
+        String workspaceId = null;
         byte[] expectedBytes = deterministicBrowserUploadBytes();
         String expectedSha256 = sha256(expectedBytes);
         String expectedFileName = "dev-recovery-source-" + run + ".wav";
@@ -1152,9 +1218,46 @@ class MediaDevProjectTimelineRestartIT {
             assertThat(childClasspath).as("Gradle-resolved child runtime classpath").isNotBlank();
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             Map<String, String> environment = environment(bucket, port, schema, run);
-            token = issueDevToken(tenant, principal, true);
+            RSAKey signingKey = new RSAKeyGenerator(2048).keyID("media-dev-recovery-" + run)
+                    .algorithm(JWSAlgorithm.RS256).generate();
+            idp = oidcJwksServer(signingKey);
+            String issuer = "http://127.0.0.1:" + idp.getAddress().getPort() + "/issuer";
+            String jwksUri = "http://127.0.0.1:" + idp.getAddress().getPort() + "/jwks";
+            principal = MediaVerifiedIdentityContracts.oidcPrincipalId(issuer, subject);
+            workspaceId = MediaDevProjectTimelineRuntime.developmentWorkspaceId(tenant, principal);
+            environment.put("MEDIA_OIDC_ISSUER", issuer);
+            environment.put("MEDIA_OIDC_AUDIENCE", "ghatana-media");
+            environment.put("MEDIA_OIDC_JWKS_URI", jwksUri);
+            environment.put("MEDIA_OIDC_TENANT_CLAIM", "tenant_id");
+            environment.put("MEDIA_OIDC_PERMISSION_CLAIMS", "permissions");
+            environment.put("MEDIA_OIDC_CLOCK_SKEW_SECONDS", "0");
+            environment.put("MEDIA_OIDC_REQUIRED", "true");
+
+            createSchema(authSchema);
+            String authJdbcUrl = schemaJdbcUrl(authSchema);
+            MediaSharedAuthGatewayFixture.migrate(
+                    authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword());
+            Instant membershipIssuedAt = Instant.now().minusSeconds(1);
+            MediaSharedAuthGatewayFixture.insertMembershipRevision(
+                    authJdbcUrl, POSTGRES.getUsername(), POSTGRES.getPassword(), tenant, principal, workspaceId,
+                    UUID.randomUUID().toString(), 1, "ACTIVE", membershipIssuedAt,
+                    membershipIssuedAt.plusSeconds(900), null, Set.of(
+                            "media.operation-slice.list-projects.v1",
+                            "media.operation-slice.begin-upload.v1",
+                            "media.operation-slice.append-upload-chunk.v1",
+                            "media.operation-slice.complete-upload.v1"));
+            Path sharedWork = services.resolve("shared-auth");
+            authGateway = MediaSharedAuthGatewayFixture.start(sharedWork, authJdbcUrl,
+                    POSTGRES.getUsername(), POSTGRES.getPassword(), freePort(), issuer, jwksUri,
+                    "ghatana-media", "workspace-membership");
+            environment.put("AUTH_GATEWAY_URL", authGateway.baseUrl());
+            environment.put("JAVA_TOOL_OPTIONS", authGateway.javaToolOptions());
+            token = issueOidcToken(signingKey, issuer, tenant, subject,
+                    List.of("media:project:dev:read", "media:artifact:create", "media:artifact:read",
+                            "media:artifact:write"));
             launcher = startLauncher(classpath, environment, log);
             awaitReady(launcher, port);
+            selectWorkspaceContext(port, tenant, token, workspaceId);
 
             Path repoRoot = findMediaRepoRoot();
             Path browserScript = repoRoot.resolve(
@@ -1226,6 +1329,14 @@ class MediaDevProjectTimelineRestartIT {
 
                 assertArtifactRowAndObject(tenant, principal, artifactId, expectedFileName,
                         "INTERNAL", expectedBytes, expectedSha256, null, bucket);
+                ArtifactOwnerReadback ownerReadback = artifactOwnerReadback(tenant, principal, artifactId);
+                assertThat(ownerReadback.versionId()).isNotBlank();
+                assertThat(ownerReadback.workspaceId())
+                        .as("immutable PostgreSQL artifact owner attribution")
+                        .isEqualTo(workspaceId);
+                assertThat(authGateway.membershipResolveCount())
+                        .as("begin, append, and complete must resolve current Shared producer membership")
+                        .isGreaterThanOrEqualTo(4);
                 journeyPassed = true;
             }
         } finally {
@@ -1235,7 +1346,10 @@ class MediaDevProjectTimelineRestartIT {
             } finally {
                 if (browser != null && browser.isAlive()) browser.destroyForcibly();
                 if (launcher != null && launcher.isAlive()) launcher.destroyForcibly();
+                if (authGateway != null) authGateway.close();
+                if (idp != null) idp.stop(0);
                 dropSchema(schema);
+                dropSchema(authSchema);
                 deleteBucket(bucket);
                 if (journeyPassed) Files.deleteIfExists(log);
                 else {
@@ -1470,6 +1584,7 @@ class MediaDevProjectTimelineRestartIT {
         env.put("MEDIA_RUNTIME_ENABLED", "true");
         env.put("MEDIA_RUNTIME_ENVIRONMENT", "dev");
         env.put("MEDIA_PROFILE", "dev");
+        env.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
         env.put("MEDIA_DEV_IDENTITY_ENABLED", "true");
         env.put("MEDIA_DEV_JWT_HMAC_SECRET", DEV_SECRET);
         env.put("MEDIA_HTTP_PORT", Integer.toString(port));
@@ -1576,8 +1691,73 @@ class MediaDevProjectTimelineRestartIT {
         }
     }
 
+    static HttpServer oidcJwksServer(RSAKey key) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        byte[] document = new JWKSet(List.of(key.toPublicJWK())).toString().getBytes(StandardCharsets.UTF_8);
+        server.createContext("/jwks", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, document.length);
+            try (OutputStream output = exchange.getResponseBody()) { output.write(document); }
+        });
+        server.start();
+        return server;
+    }
+
+    static int freePort() throws IOException {
+        try (var socket = new java.net.ServerSocket(0)) { return socket.getLocalPort(); }
+    }
+
+    static String issueOidcToken(
+            RSAKey key, String issuer, String tenant, String subject, List<String> permissions) throws Exception {
+        Instant now = Instant.now();
+        JWTClaimsSet claims = new JWTClaimsSet.Builder().issuer(issuer).audience("ghatana-media").subject(subject)
+                .issueTime(java.util.Date.from(now)).expirationTime(java.util.Date.from(now.plusSeconds(300)))
+                .notBeforeTime(java.util.Date.from(now.minusSeconds(1)))
+                .claim("typ", "Bearer").claim("tenant_id", tenant).claim("tenantId", tenant)
+                .claim("media_tenant", List.of(tenant)).claim("purpose", "workspace-membership")
+                .claim("jti", UUID.randomUUID().toString()).claim("permissions", permissions).build();
+        SignedJWT signed = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256)
+                .type(JOSEObjectType.JWT).keyID(key.getKeyID()).build(), claims);
+        signed.sign(new RSASSASigner(key));
+        return signed.serialize();
+    }
+
+    static void selectWorkspaceContext(int port, String tenant, String token, String workspaceId)
+            throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/api/v1/workspace-context"))
+                .header("Authorization", "Bearer " + token)
+                .header("X-Tenant-Id", tenant)
+                .header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("workspaceId", workspaceId)),
+                        StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<String> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("Shared-confirmed workspace selection: " + response.body())
+                .isEqualTo(204);
+    }
+
+    private static void createSchema(String schema) throws Exception {
+        if (schema == null || !schema.matches("media_(?:dev|auth)_[a-f0-9]{32}")) {
+            throw new IllegalArgumentException("Invalid Media integration schema");
+        }
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("CREATE SCHEMA \"" + schema + "\"");
+        }
+    }
+
+    private static String schemaJdbcUrl(String schema) {
+        if (schema == null || !schema.matches("media_auth_[a-f0-9]{32}")) {
+            throw new IllegalArgumentException("Invalid Media Auth Gateway schema");
+        }
+        return POSTGRES.getJdbcUrl() + (POSTGRES.getJdbcUrl().contains("?") ? "&" : "?")
+                + "currentSchema=" + schema;
+    }
+
     private static void dropSchema(String schema) {
-        if (schema == null || !schema.matches("media_dev_[a-z0-9_]{1,48}")) return;
+        if (schema == null || !schema.matches("media_(?:dev|auth)_[a-f0-9]{32}")) return;
         try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
                 POSTGRES.getPassword()); var statement = connection.createStatement()) {
             statement.execute("DROP SCHEMA IF EXISTS \"" + schema + "\" CASCADE");
@@ -1734,4 +1914,28 @@ class MediaDevProjectTimelineRestartIT {
         }
         return objectReference;
     }
+
+    private static ArtifactOwnerReadback artifactOwnerReadback(
+            String tenant, String principal, String artifactId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                     POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement(
+                     "SELECT version_id,workspace_id FROM media_artifacts "
+                             + "WHERE tenant_id=? AND principal_id=? AND artifact_id=?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, principal);
+            statement.setString(3, artifactId);
+            try (var row = statement.executeQuery()) {
+                assertThat(row.next()).as("exact immutable artifact version owner row").isTrue();
+                ArtifactOwnerReadback owner = new ArtifactOwnerReadback(row.getString("version_id"),
+                        row.getString("workspace_id"));
+                assertThat(row.next()).as("one exact artifact version owner row").isFalse();
+                assertThat(owner.versionId()).isNotBlank();
+                assertThat(owner.workspaceId()).isNotBlank();
+                return owner;
+            }
+        }
+    }
+
+    private record ArtifactOwnerReadback(String versionId, String workspaceId) { }
 }

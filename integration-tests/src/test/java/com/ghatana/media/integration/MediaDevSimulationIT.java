@@ -94,6 +94,7 @@ class MediaDevSimulationIT {
             String classpath = services + java.io.File.pathSeparator + childClasspath;
             MediaDevFaultInjector.ModeScript wrapper = MediaDevFaultInjector.ModeScript.ffmpeg(work, Path.of(ffmpeg()));
             Map<String, String> environment = new HashMap<>(environment(POSTGRES, LOCALSTACK, bucket, port, schema));
+            environment.put("MEDIA_ISOLATED_DEVELOPMENT_EXECUTION", "true");
             environment.put("MEDIA_DEV_RENDER_FFMPEG", wrapper.path().toString());
             environment.put("MEDIA_DEV_RENDER_FFPROBE", ffprobe());
             launcher = startLauncher(classpath, environment, log);

@@ -1,17 +1,25 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.launcher.oidc.OidcAccessTokenVerifier;
-import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
-import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
-import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import com.ghatana.media.runtime.MediaArtifactVersionReference;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaJobStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaStreamSessionStore;
+import com.ghatana.media.runtime.MediaRuntimeContracts.ProviderDataRetention;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
+import com.ghatana.media.runtime.MediaSourceRightsAdministration;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.HashMap;
@@ -42,7 +50,7 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
                 throw new IllegalArgumentException("VERIFIED_SOURCE_OWNER_OPERATOR_REQUIRED");
             }
             if (args.length > 0 && "master".equals(args[0])) {
-                runMaster(args, verified);
+                runMaster(args, verified, token);
                 return;
             }
             Parsed parsed = parse(args);
@@ -85,7 +93,8 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
      * Generates the fixture's DEV master through the checked-in runtime against ephemeral Postgres/S3 stores.
      * This intentionally bypasses MediaRuntime.compose/readiness; its native policy/feed remains unavailable.
      */
-    private static void runMaster(String[] args, OidcAccessTokenVerifier.Result verified) throws Exception {
+    private static void runMaster(String[] args, OidcAccessTokenVerifier.Result verified, String ownerBearer)
+            throws Exception {
         if (args.length != 2 || !args[1].matches("[a-f0-9]{32}")) {
             throw new IllegalArgumentException("MASTER_FIXTURE_RUN_ID_REQUIRED");
         }
@@ -96,6 +105,8 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
         var identity = verified.identity();
         String tenant = identity.tenantId();
         String principal = identity.principalId();
+        String expectedWorkspace = requiredEnvironment("MEDIA_FIXTURE_EXPECTED_WORKSPACE_ID");
+        String baseUrl = "http://127.0.0.1:" + requiredEnvironment("MEDIA_HTTP_PORT");
         Map<String, String> environment = new HashMap<>(System.getenv());
         MediaRuntimeConfig config = MediaRuntimeConfig.fromEnvironment(environment);
         if (!config.runtimeEnabled() || !"dev".equals(config.profile()) || config.productionLike()) {
@@ -126,8 +137,15 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
             if (runtime.nativeLifecycleFeed().ready()) {
                 throw new IllegalStateException("NATIVE_POLICY_FEED_MUST_REMAIN_UNAVAILABLE");
             }
-            MediaDevMasterRuntime master = MediaDevMasterRuntime.compose(runtime, environment,
-                    com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver.unavailable(), ledger);
+            String configuredFfmpeg = environment.get(MediaDevProjectRenderRuntime.FFMPEG_ENV);
+            Path ffmpeg = configuredFfmpeg == null || configuredFfmpeg.isBlank()
+                    ? null : Path.of(configuredFfmpeg);
+            MediaDevMasterRuntime master = new MediaDevMasterRuntime(runtime, ffmpeg,
+                    com.ghatana.media.runtime.MediaRightsConsentContracts.RightsConsentResolver.unavailable(),
+                    (requestTenant, requestPrincipal, request, idempotencyKey, bytes) ->
+                            registerThroughAuthenticatedHttp(runtime, artifacts, baseUrl, ownerBearer,
+                                    expectedWorkspace, requestTenant, requestPrincipal, request, idempotencyKey, bytes),
+                    ledger);
             MediaDevMasterRuntime.StemResult stem = master.generateStem(tenant, principal,
                     MediaDevMasterSpec.parseStemRequest(Map.of(
                             "requestId", "source-rights-stem-" + run,
@@ -149,6 +167,125 @@ public final class MediaDevSourceRightsProvisioningIntegrationHarness {
                     "report", result.document());
             System.out.println(JSON.writeValueAsString(output));
         }
+    }
+
+    /**
+     * Registers DEV master outputs through the same authenticated, workspace-bound upload routes used by clients.
+     * The completion response intentionally omits the immutable version ID, so the harness reads that exact owner
+     * artifact back from the runtime store and checks its persisted workspace attribution before returning it.
+     */
+    private static MediaDevProjectRenderRuntime.Registered registerThroughAuthenticatedHttp(
+            MediaRuntime runtime, MediaArtifactStore artifacts, String baseUrl, String ownerBearer,
+            String expectedWorkspace, String tenant, String principal, UploadRequest request,
+            String idempotencyKey, byte[] bytes) {
+        if (!tenant.equals(request.tenantId()) || !principal.equals(request.principalId())
+                || request.expectedSizeBytes() != bytes.length) {
+            throw new IllegalArgumentException("MASTER_UPLOAD_IDENTITY_OR_SIZE_MISMATCH");
+        }
+        try {
+            HttpClient client = HttpClient.newBuilder().build();
+            Map<String, Object> body = Map.of(
+                    "tenantId", request.tenantId(),
+                    "principalId", request.principalId(),
+                    "fileName", request.fileName(),
+                    "contentType", request.contentType(),
+                    "expectedSizeBytes", request.expectedSizeBytes(),
+                    "expectedSha256", request.expectedSha256(),
+                    "classification", request.classification(),
+                    "retention", request.retention().toString(),
+                    "metadata", request.metadata());
+            HttpResponse<String> begun = client.send(HttpRequest.newBuilder(URI.create(baseUrl
+                            + "/api/v1/artifacts/uploads"))
+                    .header("X-Tenant-Id", tenant)
+                    .header("Authorization", "Bearer " + ownerBearer)
+                    .header("Content-Type", "application/json")
+                    .header("Idempotency-Key", idempotencyKey)
+                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            requireStatus(begun, 201, "MASTER_UPLOAD_BEGIN_FAILED");
+            var beginBody = JSON.readTree(begun.body());
+            String uploadId = beginBody.path("uploadId").asString();
+            if (uploadId.isBlank()) throw new IllegalStateException("MASTER_UPLOAD_ID_MISSING");
+            boolean replayed = UploadStatus.COMPLETED.name().equals(beginBody.path("status").asString());
+
+            if (UploadStatus.OPEN.name().equals(beginBody.path("status").asString())) {
+                int chunkBytes = Math.max(1, runtime.config().maximumChunkBytes());
+                int chunkIndex = 0;
+                for (int offset = 0; offset < bytes.length; offset += chunkBytes, chunkIndex++) {
+                    byte[] part = java.util.Arrays.copyOfRange(bytes, offset,
+                            Math.min(bytes.length, offset + chunkBytes));
+                    HttpResponse<String> appended = client.send(HttpRequest.newBuilder(URI.create(baseUrl
+                                    + "/api/v1/artifacts/uploads/" + uploadId + "/chunks/" + chunkIndex))
+                            .header("X-Tenant-Id", tenant)
+                            .header("Authorization", "Bearer " + ownerBearer)
+                            .header("Content-Type", "application/octet-stream")
+                            .header("X-Chunk-SHA256", sha256Hex(part))
+                            .PUT(HttpRequest.BodyPublishers.ofByteArray(part)).build(),
+                            HttpResponse.BodyHandlers.ofString());
+                    requireStatus(appended, 200, "MASTER_UPLOAD_CHUNK_FAILED");
+                }
+            } else if (!replayed) {
+                throw new IllegalStateException("MASTER_UPLOAD_STATUS_UNSUPPORTED");
+            }
+
+            HttpResponse<String> completed = client.send(HttpRequest.newBuilder(URI.create(baseUrl
+                            + "/api/v1/artifacts/uploads/" + uploadId + "/complete"))
+                    .header("X-Tenant-Id", tenant)
+                    .header("Authorization", "Bearer " + ownerBearer)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.noBody()).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            requireStatus(completed, 201, "MASTER_UPLOAD_COMPLETE_FAILED");
+            var completionBody = JSON.readTree(completed.body());
+            String artifactId = completionBody.path("artifactId").asString();
+            if (artifactId.isBlank()) throw new IllegalStateException("MASTER_ARTIFACT_ID_MISSING");
+            var receipt = artifacts.findUploadReceipt(tenant, principal, idempotencyKey)
+                    .orElseThrow(() -> new IllegalStateException("MASTER_UPLOAD_RECEIPT_READBACK_UNAVAILABLE"));
+            if (receipt.session().status() != UploadStatus.COMPLETED || !artifactId.equals(receipt.artifactId())) {
+                throw new IllegalStateException("MASTER_UPLOAD_RECEIPT_IDENTITY_MISMATCH");
+            }
+            MediaArtifact artifact = receipt.artifact()
+                    .orElseThrow(() -> new IllegalStateException("MASTER_ARTIFACT_OWNER_READBACK_UNAVAILABLE"));
+            if (!artifact.fileName().equals(request.fileName())
+                    || !artifact.contentType().equals(request.contentType())
+                    || artifact.sizeBytes() != bytes.length
+                    || !artifact.sha256().equals(request.expectedSha256())
+                    || !artifactId.equals(completionBody.path("artifactId").asString())
+                    || !artifact.sha256().equals(completionBody.path("sha256").asString())) {
+                throw new IllegalStateException("MASTER_ARTIFACT_EXACT_READBACK_MISMATCH");
+            }
+            String persistedWorkspace = runtime.artifactWorkspaceId(
+                    tenant, principal, artifact.artifactId(), artifact.versionId())
+                    .orElseThrow(() -> new IllegalStateException("MASTER_ARTIFACT_WORKSPACE_READBACK_UNAVAILABLE"));
+            if (!expectedWorkspace.equals(persistedWorkspace)) {
+                throw new IllegalStateException("MASTER_ARTIFACT_WORKSPACE_READBACK_MISMATCH");
+            }
+            return new MediaDevProjectRenderRuntime.Registered(artifact, replayed);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("MASTER_AUTHENTICATED_UPLOAD_INTERRUPTED", interrupted);
+        } catch (Exception failure) {
+            if (failure instanceof RuntimeException runtimeFailure) throw runtimeFailure;
+            throw new IllegalStateException("MASTER_AUTHENTICATED_UPLOAD_FAILED", failure);
+        }
+    }
+
+    private static void requireStatus(HttpResponse<String> response, int expected, String errorCode) {
+        if (response.statusCode() != expected) {
+            throw new IllegalStateException(errorCode + ":HTTP_" + response.statusCode());
+        }
+    }
+
+    private static String requiredEnvironment(String name) {
+        String value = System.getenv(name);
+        if (value == null || value.isBlank() || !value.equals(value.strip())) {
+            throw new IllegalArgumentException(name + " is required");
+        }
+        return value;
+    }
+
+    private static String sha256Hex(byte[] value) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(value));
     }
 
     private static <T> T exactlyOneReady(List<T> candidates, java.util.function.Predicate<T> ready, String name) {

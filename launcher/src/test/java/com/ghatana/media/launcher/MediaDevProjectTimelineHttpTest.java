@@ -152,8 +152,8 @@ class MediaDevProjectTimelineHttpTest {
                     "Foreign source metadata project");
 
             byte[] sourceBytes = "source-content-not-to-be-returned".getBytes(StandardCharsets.UTF_8);
-            Map<String, Object> uploaded = createArtifact(base, PRINCIPAL, TENANT,
-                    Set.of("media:artifact:create"), sourceBytes, "project-source-metadata-own");
+            Map<String, Object> uploaded = registerFixtureArtifact(mediaRuntime, projectRuntime,
+                    PRINCIPAL, TENANT, sourceBytes, "project-source-metadata-own");
             String artifactId = (String) uploaded.get("artifactId");
             var expectedArtifact = mediaRuntime.artifact(TENANT, PRINCIPAL, artifactId).orElseThrow();
 
@@ -204,11 +204,11 @@ class MediaDevProjectTimelineHttpTest {
             HttpResponse<String> foreignProject = send(base, "GET",
                     foreignProjectPath,
                     null, PRINCIPAL, TENANT, projectAndArtifactRead, true);
-            assertThat(foreignProject.statusCode()).isEqualTo(403);
+            assertThat(foreignProject.statusCode()).isEqualTo(404);
             assertThat(foreignProject.body()).doesNotContain(foreignProjectId, artifactId);
 
-            Map<String, Object> foreignArtifact = createArtifact(base, "principal-other", TENANT,
-                    Set.of("media:artifact:create"), sourceBytes, "project-source-metadata-foreign");
+            Map<String, Object> foreignArtifact = registerFixtureArtifact(mediaRuntime, projectRuntime,
+                    "principal-other", TENANT, sourceBytes, "project-source-metadata-foreign");
             HttpResponse<String> foreignArtifactResponse = send(base, "GET",
                     "/dev/v1/projects/" + projectId + "/source-artifacts/"
                             + foreignArtifact.get("artifactId") + "/metadata",
@@ -287,9 +287,8 @@ class MediaDevProjectTimelineHttpTest {
             assertThat(invalidRequest.body()).contains("INVALID_REQUEST").doesNotContain("attacker-tenant");
 
             byte[] sourceBytes = "exact-artifact-metadata-only".getBytes(StandardCharsets.UTF_8);
-            Map<String, Object> uploaded = createArtifact(base, PRINCIPAL, TENANT,
-                    Set.of("media:artifact:create", "media:artifact:write"), sourceBytes,
-                    "scenegraph-artifact-upload");
+            Map<String, Object> uploaded = registerFixtureArtifact(mediaRuntime, projectRuntime,
+                    PRINCIPAL, TENANT, sourceBytes, "scenegraph-artifact-upload");
             String artifactId = (String) uploaded.get("artifactId");
             String artifactVersionId = mediaRuntime.artifact(TENANT, PRINCIPAL, artifactId).orElseThrow().versionId();
             store.setSceneGraphArtifact(artifactId, artifactVersionId);
@@ -687,12 +686,12 @@ class MediaDevProjectTimelineHttpTest {
 
             HttpResponse<String> otherOwner = send(base, "GET", "/dev/v1/projects/" + projectId,
                     null, "principal-other", TENANT, PROJECT_PERMISSIONS, true);
-            assertThat(otherOwner.statusCode()).isEqualTo(403);
+            assertThat(otherOwner.statusCode()).isEqualTo(404);
             HttpResponse<String> otherOwnerRestore = send(base, "POST", "/dev/v1/projects/" + projectId + "/restore",
                     JSON.writeValueAsString(Map.of("expectedHeadRevisionId", currentRevisionId,
                             "targetRevisionId", timelineRevision.get("revisionId"), "requestId", "timeline-restore-other-owner")),
                     "principal-other", TENANT, PROJECT_PERMISSIONS, true);
-            assertThat(otherOwnerRestore.statusCode()).isEqualTo(403);
+            assertThat(otherOwnerRestore.statusCode()).isEqualTo(404);
             HttpResponse<String> otherTenant = send(base, "GET", "/dev/v1/projects/" + projectId,
                     null, PRINCIPAL, "tenant-other", PROJECT_PERMISSIONS, true);
             assertThat(otherTenant.statusCode()).isEqualTo(404);
@@ -874,11 +873,10 @@ class MediaDevProjectTimelineHttpTest {
             String base = base(server);
             String bytes = "clip source fixture";
             byte[] sourceBytes = bytes.getBytes(StandardCharsets.UTF_8);
-            Set<String> artifactPermissions = Set.of("media:artifact:create", "media:artifact:write", "media:artifact:read");
-            Map<String, Object> artifact = createArtifact(base, PRINCIPAL, TENANT, artifactPermissions,
-                    sourceBytes, "clip-source-upload");
+            Map<String, Object> artifact = registerFixtureArtifact(mediaRuntime, projectRuntime,
+                    PRINCIPAL, TENANT, sourceBytes, "clip-source-upload");
             String artifactId = (String) artifact.get("artifactId");
-            String artifactVersionId = "sha256:" + artifact.get("sha256");
+            String artifactVersionId = (String) artifact.get("artifactVersionId");
             HttpResponse<String> noArtifactRead = send(base, "GET", "/api/v1/artifacts/" + artifactId,
                     null, PRINCIPAL, TENANT, PROJECT_PERMISSIONS, true);
             assertThat(noArtifactRead.statusCode()).isEqualTo(403);
@@ -942,12 +940,13 @@ class MediaDevProjectTimelineHttpTest {
             assertThat(remove.statusCode()).as(remove.body()).isEqualTo(201);
             String removedRevisionId = (String) object(read(remove.body()).get("revision")).get("revisionId");
 
-            Map<String, Object> foreignArtifact = createArtifact(base, "principal-other", TENANT, artifactPermissions,
-                    "foreign source".getBytes(StandardCharsets.UTF_8), "foreign-clip-source-upload");
+            Map<String, Object> foreignArtifact = registerFixtureArtifact(mediaRuntime, projectRuntime,
+                    "principal-other", TENANT, "foreign source".getBytes(StandardCharsets.UTF_8),
+                    "foreign-clip-source-upload");
             Map<String, Object> foreignSourceClip = new java.util.LinkedHashMap<>(clip);
             foreignSourceClip.put("clipId", "clip-foreign");
             foreignSourceClip.put("source", Map.of("artifactId", foreignArtifact.get("artifactId"),
-                    "artifactVersionId", "sha256:" + foreignArtifact.get("sha256")));
+                    "artifactVersionId", foreignArtifact.get("artifactVersionId")));
             HttpResponse<String> wrongPrincipal = send(base, "POST", clipEditPath,
                     JSON.writeValueAsString(Map.of("expectedHeadRevisionId", removedRevisionId,
                             "requestId", "clip-put-foreign-owner",
@@ -964,7 +963,7 @@ class MediaDevProjectTimelineHttpTest {
                     PRINCIPAL, TENANT, editorPermissions, true);
             assertThat(missingArtifact.statusCode()).isEqualTo(404);
             Map<String, Object> staleSourceClip = new java.util.LinkedHashMap<>(clip);
-            staleSourceClip.put("source", Map.of("artifactId", artifactId, "artifactVersionId", "sha256:" + "0".repeat(64)));
+            staleSourceClip.put("source", Map.of("artifactId", artifactId, "artifactVersionId", "stale-version"));
             HttpResponse<String> staleVersion = send(base, "POST", clipEditPath,
                     JSON.writeValueAsString(Map.of("expectedHeadRevisionId", removedRevisionId,
                             "requestId", "clip-put-stale-source",
@@ -1151,18 +1150,6 @@ class MediaDevProjectTimelineHttpTest {
         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
-    private static HttpResponse<String> sendBytes(String base, String method, String path, byte[] body,
-            String principal, String tenant, Set<String> permissions, String contentType, String idempotencyKey)
-            throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(base + path))
-                .header("Authorization", "Bearer " + token(principal, tenant, permissions, true))
-                .header("X-Tenant-Id", tenant);
-        if (contentType != null) request.header("Content-Type", contentType);
-        if (idempotencyKey != null) request.header("Idempotency-Key", idempotencyKey);
-        request.method(method, HttpRequest.BodyPublishers.ofByteArray(body));
-        return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-    }
-
     private static String createProject(String base, String principal, String tenant,
             Set<String> permissions, String title) throws Exception {
         Map<String, Object> context = read(send(base, "GET", "/dev/v1/context", null,
@@ -1175,24 +1162,28 @@ class MediaDevProjectTimelineHttpTest {
         return (String) object(read(created.body()).get("project")).get("projectId");
     }
 
-    private static Map<String, Object> createArtifact(String base, String principal, String tenant,
-            Set<String> permissions, byte[] sourceBytes, String idempotencyKey) throws Exception {
+    private static Map<String, Object> registerFixtureArtifact(
+            MediaRuntime runtime, MediaDevProjectTimelineRuntime projectRuntime,
+            String principal, String tenant, byte[] sourceBytes, String idempotencyKey) throws Exception {
         String digest = java.util.HexFormat.of().formatHex(
                 java.security.MessageDigest.getInstance("SHA-256").digest(sourceBytes));
-        HttpResponse<String> upload = sendBytes(base, "POST", "/api/v1/artifacts/uploads", JSON.writeValueAsBytes(Map.of(
-                "tenantId", tenant, "principalId", principal, "fileName", "source.mov",
-                "contentType", "video/quicktime", "expectedSizeBytes", sourceBytes.length,
-                "expectedSha256", digest, "classification", "INTERNAL", "retention", "PT10M", "metadata", Map.of())),
-                principal, tenant, permissions, "application/json", idempotencyKey);
-        assertThat(upload.statusCode()).as(upload.body()).isEqualTo(201);
-        String uploadId = (String) read(upload.body()).get("uploadId");
-        HttpResponse<String> chunk = sendBytes(base, "PUT", "/api/v1/artifacts/uploads/" + uploadId + "/chunks/0",
-                sourceBytes, principal, tenant, Set.of("media:artifact:write"), "application/octet-stream", null);
-        assertThat(chunk.statusCode()).as(chunk.body()).isEqualTo(200);
-        HttpResponse<String> completed = sendBytes(base, "POST", "/api/v1/artifacts/uploads/" + uploadId + "/complete",
-                new byte[0], principal, tenant, Set.of("media:artifact:write"), null, null);
-        assertThat(completed.statusCode()).as(completed.body()).isEqualTo(201);
-        return read(completed.body());
+        var actor = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                tenant, principal, CLOCK.instant(),
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
+        var request = new com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest(
+                tenant, principal, "source.mov", "video/quicktime", sourceBytes.length, digest,
+                "INTERNAL", Duration.ofMinutes(10), Map.of());
+        String workspaceId = projectRuntime.workspaceId(tenant, principal);
+        var session = runtime.beginUpload(request, idempotencyKey, actor, idempotencyKey, workspaceId);
+        int chunkIndex = 0;
+        for (int offset = 0; offset < sourceBytes.length; offset += runtime.config().maximumChunkBytes()) {
+            byte[] chunk = java.util.Arrays.copyOfRange(sourceBytes, offset,
+                    Math.min(sourceBytes.length, offset + runtime.config().maximumChunkBytes()));
+            runtime.appendUploadChunk(actor, session.uploadId(), chunkIndex++, chunk);
+        }
+        var artifact = runtime.completeUpload(actor, session.uploadId());
+        return Map.of("artifactId", artifact.artifactId(), "artifactVersionId", artifact.versionId(),
+                "sha256", artifact.sha256());
     }
 
     private static String token(String principal, String tenant, Set<String> permissions, boolean devOnly) throws Exception {

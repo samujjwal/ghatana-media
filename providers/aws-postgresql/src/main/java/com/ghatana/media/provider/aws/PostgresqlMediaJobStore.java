@@ -4054,13 +4054,9 @@ public final class PostgresqlMediaJobStore implements MediaJobStore {
 
     private static void validateAcceptedEventMatchesJob(ProcessingJob job, MediaLifecycleEvent event) {
         String expectedEventId = "media:media.job.accepted:" + job.jobId() + ":" + job.version();
-        String operationRef = job.jobType() == JobType.TRANSCODE
-                && MediaTranscodeSubmissionSnapshot.OPERATION_REF.equals(job.canonicalTargetOperationRef())
-                ? MediaTranscodeSubmissionSnapshot.OPERATION_REF
-                : "media.operation-slice.submit-job";
         Map<String, Object> expectedPayload = Map.of(
                 "jobId", job.jobId(),
-                "operationRef", operationRef,
+                "operationRef", "media.operation-slice.submit-job",
                 "admissionState", "ACCEPTED");
         if (job.status() != JobStatus.ACCEPTED
                 || !event.eventId().equals(expectedEventId)

@@ -1180,12 +1180,15 @@ public final class MediaHttpHandler implements HttpHandler {
                 boolean artifactCreate = MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:create");
                 boolean artifactWrite = MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:write");
                 boolean artifactRead = MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read");
+                String authority = MediaSecurityFilter.verifiedOidcBearer(exchange) == null
+                        ? "synthetic-local-owner-scope; no Shared membership or production authority"
+                        : "verified OIDC identity; current Shared membership is required per workspace operation; DEV_ONLY";
                 json(exchange, 200, Map.of(
                         "tenantId", tenantId,
                         "principalId", principalId,
                         "selectedAuthorizedWorkspaceId", devProjectTimeline.workspaceId(tenantId, principalId),
                         "workspaceName", "Private DEV_ONLY workspace",
-                        "authority", "synthetic-local-owner-scope; no Shared membership or production authority",
+                        "authority", authority,
                         "capabilities", Map.of(
                                 "artifactUpload", artifactCreate && artifactWrite,
                                 "artifactRead", artifactRead),
@@ -1210,12 +1213,14 @@ public final class MediaHttpHandler implements HttpHandler {
                 String requestedWorkspace = requiredString(
                         body.get("selectedAuthorizedWorkspaceId"), "selectedAuthorizedWorkspaceId");
                 String selectedWorkspace = selectedWorkspacePreference(tenantId, principalId);
+                if (selectedWorkspace == null && localDevOwnerAuthority(exchange)) {
+                    selectedWorkspace = devProjectTimeline.workspaceId(tenantId, principalId);
+                }
                 if (selectedWorkspace == null) throw new WorkspaceProducerAuthorityUnavailableException();
                 if (!selectedWorkspace.equals(requestedWorkspace)) {
                     throw new WorkspaceProducerAuthorityDeniedException();
                 }
-                requireCurrentWorkspaceProducerAuthority(
-                        exchange, selectedWorkspace, MediaSharedWorkspaceMembership.CREATE_PROJECT_SCOPE);
+                requireProjectCreateAuthority(exchange, selectedWorkspace);
                 var created = devProjectTimeline.createProject(tenantId, principalId,
                         selectedWorkspace,
                         requiredString(body.get("title"), "title"), requiredString(body.get("requestId"), "requestId"));
@@ -1242,13 +1247,8 @@ public final class MediaHttpHandler implements HttpHandler {
                 if (!OPAQUE_ARTIFACT_ID.matcher(artifactId).matches()) {
                     throw new IllegalArgumentException("artifactId must be a bounded opaque identifier");
                 }
-                Project project = devProjectTimeline.project(tenantId, principalId, projectId);
-                if (!tenantId.equals(project.tenantId())
-                        || !projectId.equals(project.projectId())
-                        || !principalId.equals(project.ownerPrincipalId())
-                        || !devProjectTimeline.workspaceId(tenantId, principalId).equals(project.workspaceId())) {
-                    throw new ProjectNotFoundException();
-                }
+                Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                        projectId, MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
                 MediaArtifact artifact = runtime.artifact(tenantId, principalId, artifactId).orElse(null);
                 if (artifact == null
                         || !tenantId.equals(artifact.tenantId())
@@ -1284,6 +1284,9 @@ public final class MediaHttpHandler implements HttpHandler {
                 if (body == null) throw new IllegalArgumentException("timeline edit request is required");
                 requireExactKeys(body, Set.of("expectedHeadRevisionId", "edits", "requestId"), "timeline edit receipt request");
                 String requestId = requiredString(body.get("requestId"), "requestId");
+                requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                        decodePathSegment(editReceipt.group(1)),
+                        MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
                 Map<String, Object> observation = new LinkedHashMap<>(Map.of("scope", "DEV_ONLY", "requestId", requestId));
                 try {
                     Revision revision = devProjectTimeline.readEditReceipt(tenantId, principalId,
@@ -1313,6 +1316,9 @@ public final class MediaHttpHandler implements HttpHandler {
                 if (body == null) throw new IllegalArgumentException("timeline edit request is required");
                 requireExactKeys(body, Set.of("expectedHeadRevisionId", "edits", "requestId"), "timeline edit request");
                 List<Edit> edits = toTimelineEdits(body.get("edits"));
+                requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                        decodePathSegment(timelineEdits.group(1)),
+                        MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
                 List<Clip> putClips = edits.stream().filter(PutClip.class::isInstance)
                         .map(PutClip.class::cast).map(PutClip::clip).toList();
                 if (!putClips.isEmpty()) {
@@ -1337,6 +1343,9 @@ public final class MediaHttpHandler implements HttpHandler {
                         boundedBody(exchange, runtime.config().maximumBodyBytes()), new TypeReference<>() { });
                 if (body == null) throw new IllegalArgumentException("restore body is required");
                 requireExactKeys(body, Set.of("expectedHeadRevisionId", "targetRevisionId", "requestId"), "restore request");
+                requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                        decodePathSegment(restoreProject.group(1)),
+                        MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
                 Revision revision = devProjectTimeline.restoreRevision(tenantId, principalId,
                         decodePathSegment(restoreProject.group(1)),
                         requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"),
@@ -1351,8 +1360,10 @@ public final class MediaHttpHandler implements HttpHandler {
             if (project.matches()) {
                 if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
                 String projectId = decodePathSegment(project.group(1));
+                Project ownerProject = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                        projectId, MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
                 json(exchange, 200, Map.of(
-                        "project", devProjectTimeline.project(tenantId, principalId, projectId),
+                        "project", ownerProject,
                         "currentRevision", devRevisionView(devProjectTimeline.currentRevision(tenantId, principalId, projectId)),
                         "scope", "DEV_ONLY"));
                 return;
@@ -1364,6 +1375,9 @@ public final class MediaHttpHandler implements HttpHandler {
                         boundedBody(exchange, runtime.config().maximumBodyBytes()), new TypeReference<>() { });
                 if (body == null) throw new IllegalArgumentException("timeline creation request is required");
                 requireExactKeys(body, Set.of("expectedHeadRevisionId", "timelineId", "requestId"), "timeline creation request");
+                requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                        decodePathSegment(timelines.group(1)),
+                        MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
                 var revision = devProjectTimeline.createTimeline(tenantId, principalId,
                         decodePathSegment(timelines.group(1)),
                         requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"),
@@ -1421,6 +1435,9 @@ public final class MediaHttpHandler implements HttpHandler {
             Matcher revision = Pattern.compile("^/dev/v1/projects/([^/]+)/revisions/([^/]+)$").matcher(path);
             if (revision.matches()) {
                 if (!"GET".equals(method)) { methodNotAllowed(exchange, "GET"); return; }
+                requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                        decodePathSegment(revision.group(1)),
+                        MediaSharedWorkspaceMembership.PROJECT_TIMELINE_READ_SCOPE);
                 json(exchange, 200, Map.of("revision", devRevisionView(devProjectTimeline.revision(tenantId, principalId,
                         decodePathSegment(revision.group(1)), decodePathSegment(revision.group(2)))),
                         "scope", "DEV_ONLY"));
@@ -1623,6 +1640,10 @@ public final class MediaHttpHandler implements HttpHandler {
         if (session == null) {
             error(exchange, 404, "UPLOAD_NOT_FOUND", "Upload session not found"); return;
         }
+        // The source contract defines this read-only query as tenant-and-owning-principal scoped.
+        // runtime.upload filters by that verified host identity; mutation routes separately read
+        // the persisted owner workspace and require their operation-specific Shared scopes.
+        // Do not borrow append authority for inspect-upload: Shared has no approved inspect scope.
         json(exchange, 200, UploadSessionObservation.from(session));
     }
 
@@ -2794,6 +2815,53 @@ public final class MediaHttpHandler implements HttpHandler {
         if (devProjectTimeline == null) return Optional.empty();
         try { return devProjectTimeline.workspaceSelectionStore(); }
         catch (RuntimeException unavailable) { return Optional.empty(); }
+    }
+
+    /**
+     * Reads the exact owner project row before checking current operation membership. A local fallback is accepted
+     * only for a signed non-OIDC DEV_ONLY owner when the handler has no Shared membership integration at all; it is
+     * never available to an OIDC request or a production-like runtime.
+     */
+    private Project requirePersistedProjectWorkspaceAuthority(
+            HttpExchange exchange, String tenantId, String principalId, String projectId, String operationScope) {
+        final Project project;
+        try {
+            project = devProjectTimeline.project(tenantId, principalId, projectId);
+        } catch (ProjectNotFoundException missing) {
+            throw missing;
+        } catch (RuntimeException unavailable) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        if (project == null || !tenantId.equals(project.tenantId())
+                || !principalId.equals(project.ownerPrincipalId()) || !projectId.equals(project.projectId())) {
+            throw new ProjectNotFoundException();
+        }
+        String ownerWorkspace = project.workspaceId();
+        if (ownerWorkspace == null || ownerWorkspace.isBlank() || !ownerWorkspace.equals(ownerWorkspace.strip())) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        if (localDevOwnerAuthority(exchange)) {
+            if (!ownerWorkspace.equals(devProjectTimeline.workspaceId(tenantId, principalId))) {
+                throw new ProjectNotFoundException();
+            }
+            return project;
+        }
+        requireCurrentWorkspaceProducerAuthority(exchange, ownerWorkspace, operationScope);
+        return project;
+    }
+
+    private void requireProjectCreateAuthority(HttpExchange exchange, String workspaceId) {
+        if (localDevOwnerAuthority(exchange)) return;
+        requireCurrentWorkspaceProducerAuthority(
+                exchange, workspaceId, MediaSharedWorkspaceMembership.CREATE_PROJECT_SCOPE);
+    }
+
+    private boolean localDevOwnerAuthority(HttpExchange exchange) {
+        return runtime.config().profile().equals("dev")
+                && !runtime.config().productionLike()
+                && !sharedWorkspaceMembership.ready()
+                && MediaSecurityFilter.verifiedOidcBearer(exchange) == null
+                && MediaSecurityFilter.isDevOnlyIdentity(exchange);
     }
 
     /** Resolves the selected target through Shared before creating a new workspace-owned resource. */

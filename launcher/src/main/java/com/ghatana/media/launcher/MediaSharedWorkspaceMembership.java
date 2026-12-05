@@ -19,8 +19,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import com.sun.net.httpserver.HttpExchange;
 
 /**
- * Request-scoped Shared membership check for the PXD-293 first-use project-list destination.
- * The result is membership evidence only; Media still performs its own project/read policy checks.
+ * Request-scoped Shared membership check for approved Media project, producer, and DEV_ONLY timeline operations.
+ * The result is membership evidence only; Media still enforces exact resource ownership and its own policy checks.
  */
 final class MediaSharedWorkspaceMembership {
     static final String RETURN_TARGET = "media.return.first-use.project-list.v1";
@@ -32,6 +32,8 @@ final class MediaSharedWorkspaceMembership {
     static final String SUBMIT_JOB_SCOPE = "media.operation-slice.submit-job.v1";
     static final String CANONICAL_JOB_SUBMIT_SCOPE = "media.operation.job.submit.v1";
     static final String OPEN_STREAM_SCOPE = "media.operation.stream-session.v1";
+    static final String PROJECT_TIMELINE_READ_SCOPE = "media.operation.project-timeline.read.v1";
+    static final String PROJECT_TIMELINE_WRITE_SCOPE = "media.operation.project-timeline.write.v1";
     private static final Duration MAX_CHECK_AGE = Duration.ofSeconds(30);
     private static final Duration ALLOWED_CLOCK_SKEW = Duration.ofSeconds(5);
     private static final Duration MIN_CONTINUATION_LIFETIME = Duration.ofSeconds(30);
@@ -216,6 +218,8 @@ final class MediaSharedWorkspaceMembership {
                 || SUBMIT_JOB_SCOPE.equals(operationScope)
                 || CANONICAL_JOB_SUBMIT_SCOPE.equals(operationScope)
                 || OPEN_STREAM_SCOPE.equals(operationScope)
+                || PROJECT_TIMELINE_READ_SCOPE.equals(operationScope)
+                || PROJECT_TIMELINE_WRITE_SCOPE.equals(operationScope)
                 || java.util.Arrays.stream(Operation.values())
                         .anyMatch(operation -> operation.membershipScope().equals(operationScope));
     }
