@@ -3085,6 +3085,10 @@ public final class MediaRuntimeContracts {
             throw new SecurityException("Authenticated principal is required to finalize an upload");
         }
         Optional<UploadSession> upload(String tenantId, String uploadId);
+        /** Reads the immutable owner workspace assigned when this exact upload session was registered. */
+        default Optional<String> lifecycleWorkspaceId(String tenantId, String principalId, String uploadId) {
+            return Optional.empty();
+        }
         /**
          * Read an upload receipt using tenant, authenticated principal and stable idempotency key. Implementations must
          * verify the persisted request fingerprint and exact completed artifact row. Empty means only that no matching
@@ -3096,6 +3100,14 @@ public final class MediaRuntimeContracts {
             throw new UnsupportedOperationException("Durable upload receipt readback is not supported by this store");
         }
         Optional<MediaArtifact> artifact(String tenantId, String artifactId);
+        /**
+         * Reads the immutable workspace persisted for one exact artifact version and principal. This is owner
+         * attribution only; current membership and source rights remain separate authorization checks.
+         */
+        default Optional<String> lifecycleWorkspaceId(
+                String tenantId, String principalId, String artifactId, String artifactVersionId) {
+            return Optional.empty();
+        }
         /**
          * Resolve the current artifact row for an exact opaque artifact version reference. This is identity/version
          * resolution only: it does not authorize rights, consent, or disclosure, and it must not read artifact bytes.
