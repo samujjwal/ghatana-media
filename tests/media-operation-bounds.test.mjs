@@ -151,7 +151,14 @@ test("P0-02 profile labels and proposed performance budgets do not become produc
   const performance = nfr.requirements.find(({ id }) => id === "NFR-PERF-001");
   assert.match(nfr.measurementRule, /proposed-budgets-are-not-observed-results-or-production-SLOs/iu);
   assert.match(performance.acceptance, /proposals-until-environment-corpus-load-method-and-owner-approval-are-recorded/iu);
-  assert.ok(performance.initialProposedBudgets.every(({ environment }) => environment === "not-yet-named"));
+  const definedControlPlaneBudgets = new Set([
+    "media.nfr-perf.small-status-metadata-request.v1",
+    "media.nfr-perf.bounded-job-admission.v1",
+  ]);
+  assert.ok(performance.initialProposedBudgets.filter(({ id }) => definedControlPlaneBudgets.has(id))
+    .every(({ environment }) => environment === "media.control-plane-reference.cpu-v1-not-yet-provisioned"));
+  assert.ok(performance.initialProposedBudgets.filter(({ id }) => !definedControlPlaneBudgets.has(id))
+    .every(({ environment }) => environment === "not-yet-named"));
   const resourceSafety = nfr.requirements.find(({ id }) => id === "NFR-COST-001");
   assert.match(resourceSafety.statement,
     /finite CPU, system-memory, video-memory, GPU-time, storage, network-transfer, process-count, wall-time, retry-count, and monetary bounds for each applicable dimension before dispatch/u);

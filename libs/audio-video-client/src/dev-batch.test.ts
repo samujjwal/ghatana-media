@@ -7,6 +7,7 @@ import {
   runBatch,
   type BatchItem,
   type BatchItemOutcome,
+  type BatchItemResult,
 } from './dev-batch.js';
 
 const validItem = (id: string, requestId: string) => ({
@@ -142,8 +143,11 @@ describe('DEV_ONLY J-24 job submission batch', () => {
       { status: 'OUTCOME_UNKNOWN', finality: 'UNKNOWN', resume: { requestId: 'request-2' } },
       { status: 'NOT_RUN' },
     ]);
-    expect(report.document.items[1]).not.toHaveProperty('jobId');
-    expect(report.document.items[1]).not.toHaveProperty('result');
+    // runBatch builds this field from BatchItemResult[]; the public report's
+    // generic record type loses the schema when narrowing the second item.
+    const resultItems = report.document.items as BatchItemResult[];
+    expect(resultItems[1]).not.toHaveProperty('jobId');
+    expect(resultItems[1]).not.toHaveProperty('result');
   });
 
   it('reports terminal FAILED and CANCELLED as typed non-success and stops later items', async () => {

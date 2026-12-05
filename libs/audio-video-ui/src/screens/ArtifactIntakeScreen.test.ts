@@ -862,10 +862,21 @@ describe("ArtifactIntakeScreen admitted upload capability", () => {
     expect(capability.client.completeUploadSession).not.toHaveBeenCalled();
   });
 
-  it.each(["COMPLETED", "EXPIRED", "FINALIZING"] as const)("does not offer recovery for a non-OPEN %s upload", async (status) => {
+  it.each(["COMPLETED", "EXPIRED", "FINALIZING", "ABORTED"] as const)("does not offer recovery for a non-OPEN %s upload", async (status) => {
     const capability = recoveryCapability(recoverySession({ status }));
     await prepareRecovery(capability);
     await screen.findByText(new RegExp(`observed upload is ${status}`));
+    expect(capability.client.createUploadSession).not.toHaveBeenCalled();
+    expect(capability.client.uploadPart).not.toHaveBeenCalled();
+    expect(capability.client.completeUploadSession).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Resume from observed upload" })).toBeNull();
+  });
+
+  it("does not mutate an upload when the host returns an unknown status", async () => {
+    const unknownStatus = "UNKNOWN_STATUS" as unknown as TestArtifactUploadSession["status"];
+    const capability = recoveryCapability(recoverySession({ status: unknownStatus }));
+    await prepareRecovery(capability);
+    await screen.findByText(/observed upload is UNKNOWN_STATUS/);
     expect(capability.client.createUploadSession).not.toHaveBeenCalled();
     expect(capability.client.uploadPart).not.toHaveBeenCalled();
     expect(capability.client.completeUploadSession).not.toHaveBeenCalled();

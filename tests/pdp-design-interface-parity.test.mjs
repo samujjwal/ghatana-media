@@ -272,7 +272,12 @@ test("HTTP identities carry exact route, request/result, role, and bounded-or-ca
     if (transport.has(contract.identity)) {
       assert.equal(contract.bindingStatus, "TRANSPORT_ONLY");
       assert.equal(contract.fieldParityStatus, "SOURCE_BACKED_NON_OPERATION; canonical-operation-field-parity-not-applicable");
-      assert.equal(contract.role, "transport-diagnostic");
+      if (contract.identity === "selectAndConfirmWorkspaceContext") {
+        assert.equal(contract.role, null, "the PXD-293 host adapter has no Media domain-operation role");
+        assert.match(contract.bindingBasis, /PXD-293.*external Shared identity handoff.*non-authoritative workspace preference.*no Media domain operation or mutation/u);
+      } else {
+        assert.equal(contract.role, "transport-diagnostic");
+      }
       assert.equal(contract.canonicalOperationRef, null);
     } else if (readinessReadModel.has(contract.identity)) {
       assert.equal(contract.bindingStatus, "SOURCE_BACKED_NON_OPERATION");
@@ -307,17 +312,25 @@ test("HTTP identities carry exact route, request/result, role, and bounded-or-ca
       assert.ok(contract.canonicalOperationRef === null || operationIds.has(contract.canonicalOperationRef),
         `${contract.identity} candidate ref must resolve or stay explicitly null`);
       assert.match(contract.bindingBasis, /does not establish exact leaf parity/u);
+      if (contract.identity === "listMediaProjects") {
+        assert.equal(contract.canonicalOperationRef, "media.operation-slice.list-projects");
+        assert.match(contract.bindingBasis, /PXD-294.*current Shared membership is re-resolved for each page.*runtime admission remains NOT_ADMITTED/u);
+      }
     } else {
       assert.equal(contract.bindingStatus, "UNRESOLVED");
       assert.equal(contract.fieldParityStatus, "UNRESOLVED_ROLE_AND_FIELD_PARITY");
       assert.equal(contract.canonicalOperationRef, null);
+      if (["submitCanonicalMediaJob", "inspectCanonicalMediaJob"].includes(contract.identity)) {
+        assert.match(contract.bindingBasis, /P3 API registry explicitly omits it.*NOT_ADMITTED/u);
+      }
     }
   }
   assert.deepEqual(fieldParityCounts, {
-    "SOURCE_BACKED_NON_OPERATION; canonical-operation-field-parity-not-applicable": 9,
-    "FAMILY_CANDIDATE_ONLY; leaf-and-field-parity-not-asserted": 16,
+    "SOURCE_BACKED_NON_OPERATION; canonical-operation-field-parity-not-applicable": 10,
+    "FAMILY_CANDIDATE_ONLY; leaf-and-field-parity-not-asserted": 17,
     "BOUNDED_DEFINITION_ONLY; full-wire-field-parity-not-asserted": 5,
     "SOURCE_BOUND_NOT_ADMITTED; exact-route-and-schema-source-only; no-domain-operation-field-parity": 4,
+    "UNRESOLVED_ROLE_AND_FIELD_PARITY": 2,
   });
 });
 

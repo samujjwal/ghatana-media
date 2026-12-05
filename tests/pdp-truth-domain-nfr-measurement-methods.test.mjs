@@ -92,9 +92,15 @@ test("every declared NFR has one complete owner measurement method without imply
   }
 });
 
-test("performance method binds all six proposed budgets while preserving unnamed environments as a gate", () => {
+test("performance method binds all six proposed budgets and names only the owner-defined control-plane target", () => {
   const method = protocolByRequirement.get("NFR-PERF-001");
   const perf = requirements.get("NFR-PERF-001");
+  const capacity = perf.ownerDefinedCapacityBudget;
+  const profileEnvironment = capacity.referenceProfile.environmentRef;
+  const controlPlaneBudgetIds = new Set([
+    "media.nfr-perf.small-status-metadata-request.v1",
+    "media.nfr-perf.bounded-job-admission.v1",
+  ]);
   assert.equal(perf.initialProposedBudgets.length, 6);
   const budgetIds = perf.initialProposedBudgets.map((budget) => budget.id);
   const surfaceProtocolIds = method.surfaceProtocols.map((surface) => surface.proposedBudgetRef);
@@ -106,9 +112,62 @@ test("performance method binds all six proposed budgets while preserving unnamed
   assert.match(method.quantileRule, /ceil\(0\.95\*N\)-1/);
   assert.match(method.protocol.join(" "), /30 warm-up observations.*1000 initiated measured operations/);
   assert.ok(method.surfaceProtocols.some((surface) => surface.load.includes("five measured minutes")));
-  assert.ok(perf.initialProposedBudgets.every((budget) => budget.environment === "not-yet-named"));
+  assert.ok(perf.initialProposedBudgets.filter((budget) => controlPlaneBudgetIds.has(budget.id))
+    .every((budget) => budget.environment === profileEnvironment));
+  assert.ok(perf.initialProposedBudgets.filter((budget) => !controlPlaneBudgetIds.has(budget.id))
+    .every((budget) => budget.environment === "not-yet-named"));
   assert.match(method.invalidOrAbstain, /not-yet-named/);
   assert.equal(method.observationStatus, "NOT_EVALUATED");
+});
+
+test("PXD-296 defines bounded c1/c16/c64 control-plane reservations without closing production SLO", () => {
+  const perf = requirements.get("NFR-PERF-001");
+  const capacity = perf.ownerDefinedCapacityBudget;
+  const profile = capacity.referenceProfile;
+  const baseline = profile.fixedServiceBaselineReservation;
+  const perJob = profile.perInFlightJobReservation;
+  const tiers = profile.concurrencyProfiles;
+  assert.equal(capacity.ownerDecisionRef, ".product-experience/decision-log.md#PXD-296");
+  assert.equal(profile.id, "media.control-plane-reference.cpu-v1");
+  assert.equal(profile.status, "owner-target-not-yet-provisioned-or-qualified");
+  assert.equal(profile.requestTaskModel,
+    "bounded-fixed-service-thread-pool-in-baseline; durable-in-flight-job-records-add-no-os-tasks");
+  assert.deepEqual(tiers.map(({ concurrency }) => concurrency), [1, 16, 64]);
+  assert.deepEqual(profile.offeredLoad.activeJobConcurrencyLevels, [1, 16, 64]);
+  assert.equal(profile.offeredLoad.statusMetadataRequestsPerSecond, 50);
+  assert.equal(profile.offeredLoad.boundedJobAdmissionsPerSecond, 50);
+  assert.deepEqual(baseline, { cpuCores: 0.5, memoryMiB: 1024, taskCount: 64, openFileDescriptors: 128 });
+  assert.deepEqual(perJob, {
+    cpuCores: 0.1,
+    memoryMiB: 128,
+    processCount: 0,
+    taskCount: 0,
+    openFileDescriptors: 8,
+    taskRationale: "durable-control-plane-job-records-do-not-create-os-tasks; worker-and-provider-tasks-use-separate-profiles",
+  });
+  assert.deepEqual(tiers.map(({ hardLimits }) => hardLimits), [
+    { cpuCores: 2, memoryMiB: 4096, taskCount: 128, openFileDescriptorsPerServiceProcess: 4096 },
+    { cpuCores: 4, memoryMiB: 8192, taskCount: 128, openFileDescriptorsPerServiceProcess: 4096 },
+    { cpuCores: 10, memoryMiB: 16384, taskCount: 256, openFileDescriptorsPerServiceProcess: 4096 },
+  ]);
+
+  for (const { concurrency, hardLimits } of tiers) {
+    const reservations = {
+      cpuCores: baseline.cpuCores + perJob.cpuCores * concurrency,
+      memoryMiB: baseline.memoryMiB + perJob.memoryMiB * concurrency,
+      taskCount: baseline.taskCount + perJob.taskCount * concurrency,
+      openFileDescriptors: baseline.openFileDescriptors + perJob.openFileDescriptors * concurrency,
+    };
+    assert.ok(reservations.cpuCores <= hardLimits.cpuCores * 0.8, `c${concurrency} CPU reserve`);
+    assert.ok(reservations.memoryMiB <= hardLimits.memoryMiB * 0.8, `c${concurrency} memory reserve`);
+    assert.ok(reservations.taskCount <= hardLimits.taskCount * 0.8, `c${concurrency} task reserve`);
+    assert.ok(reservations.openFileDescriptors <= hardLimits.openFileDescriptorsPerServiceProcess * 0.8,
+      `c${concurrency} descriptor reserve`);
+  }
+
+  assert.equal(requirements.get("NFR-SLO-001").status, "open-owner-decision");
+  assert.equal(capacity.referenceProfile.status, "owner-target-not-yet-provisioned-or-qualified");
+  assert.match(readFileSync(resolve(root, ".product-experience/decision-log.md"), "utf8"), /### PXD-296/);
 });
 
 test("missing method material and attempted qualification promotion fail validation", () => {

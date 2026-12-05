@@ -44,6 +44,21 @@ describe("FirstUseProjectScreen protected project data", () => {
     expect(unavailable).toContain('disabled=""');
   });
 
+  it("keeps project creation unavailable when the request workspace differs from the selected workspace", () => {
+    const html = renderToStaticMarkup(React.createElement(FirstUseProjectScreen, {
+      ...baseProps,
+      actions: [{ id: "media.action.create-project", label: "Create project", enabled: true,
+        payload: { selectedAuthorizedWorkspaceId: "workspace-other", title: "Rough cut", requestId: "create-1" },
+        subjectRefs: ["workspace:workspace-other", "project-create:create-1"] }],
+      project: { view: "find-projects", accessState: "resolved", workspaceName: "Studio",
+        selectedAuthorizedWorkspaceId: "workspace-1", projectNameDraft: "Rough cut" },
+    }));
+
+    expect(html).toContain('aria-describedby="create-project-unavailable"');
+    expect(html).toContain('disabled=""');
+    expect(html).not.toContain("create-project-confirmation");
+  });
+
   it("does not evaluate accessor properties in the host create payload", () => {
     let getterCalls = 0;
     const payload: Record<string, string> = {

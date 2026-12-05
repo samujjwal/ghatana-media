@@ -185,7 +185,14 @@ test("P0-06 profiles and proposed budgets do not claim capability availability o
   const serviceLevel = nfr.requirements.find(({ id }) => id === "NFR-SLO-001");
   assert.match(nfr.measurementRule, /proposed-budgets-are-not-observed-results-or-production-SLOs/u);
   assert.equal(performance.initialProposedBudgets.length, 6);
-  assert.ok(performance.initialProposedBudgets.every(({ environment }) => environment === "not-yet-named"));
+  const definedControlPlaneBudgets = new Set([
+    "media.nfr-perf.small-status-metadata-request.v1",
+    "media.nfr-perf.bounded-job-admission.v1",
+  ]);
+  assert.ok(performance.initialProposedBudgets.filter(({ id }) => definedControlPlaneBudgets.has(id))
+    .every(({ environment }) => environment === "media.control-plane-reference.cpu-v1-not-yet-provisioned"));
+  assert.ok(performance.initialProposedBudgets.filter(({ id }) => !definedControlPlaneBudgets.has(id))
+    .every(({ environment }) => environment === "not-yet-named"));
   assert.equal(serviceLevel.status, "open-owner-decision");
   assert.ok(nfr.openDecisions.some(({ id }) => id === "NFR-DEC-REF-ENV"));
   assert.ok(nfr.openDecisions.some(({ id }) => id === "NFR-DEC-SLO"));

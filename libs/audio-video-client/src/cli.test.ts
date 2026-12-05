@@ -293,6 +293,28 @@ describe('ghatanamedia-api production executable', () => {
     }
   });
 
+  it('keeps source-defined recovered-outcome reconciliation not admitted before auth or fetch', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-cli-production-reconcile-not-admitted-'));
+    const requestLogPath = join(directory, 'requests.jsonl');
+    try {
+      const result = await invoke([
+        'job', 'reconcile-recovered-outcome',
+        '--endpoint', 'https://media.example.test', '--tenant', 'tenant-a', '--principal', 'principal-a',
+        '--request-json', '{"jobId":"job-1","requestId":"reconcile-1","expectedJobVersion":7}',
+      ], '', fixtureEnvironment('success', requestLogPath), fetchFixture);
+      expect(result.status).toBe(3);
+      expect(result.stdout).toBe('');
+      expect(JSON.parse(result.stderr)).toMatchObject({
+        schemaVersion: 'media.cli-error.v1',
+        commandId: 'media.cli.job.reconcile-recovered-outcome',
+        code: 'NOT_ADMITTED',
+      });
+      await expect(readFile(requestLogPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('shows the source-bound job-list request shape in production usage without admitting it', async () => {
     const result = await invoke(['unknown', 'command'], '');
     expect(result.status).toBe(2);
@@ -302,6 +324,9 @@ describe('ghatanamedia-api production executable', () => {
     });
     expect(JSON.parse(result.stderr).message).toContain(
       'job list --endpoint URL --tenant ID --principal ID --request-json JSON_OBJECT (NOT_ADMITTED)',
+    );
+    expect(JSON.parse(result.stderr).message).toContain(
+      'job reconcile-recovered-outcome --request-json JSON_OBJECT (NOT_ADMITTED)',
     );
   });
 

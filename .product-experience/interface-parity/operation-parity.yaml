@@ -212,7 +212,7 @@ surfaces:
       remain unchanged; zero cross-interface bindings are accepted and runtime
       reachability is not implied.
   - surface: HTTP
-    denominator: 34
+    denominator: 38
     source: contracts/openapi/media.yaml
     identities:
       [
@@ -224,6 +224,8 @@ surfaces:
         getMediaMetrics,
         getMediaInfo,
         getMediaVersionedHealth,
+        selectAndConfirmWorkspaceContext,
+        listMediaProjects,
         grantMediaConsent,
         listMediaConsents,
         getMediaConsent,
@@ -235,6 +237,8 @@ surfaces:
         getMediaArtifact,
         submitMediaJob,
         listMediaJobs,
+        submitCanonicalMediaJob,
+        inspectCanonicalMediaJob,
         getMediaJob,
         cancelMediaJob,
         openMediaStream,
@@ -267,7 +271,8 @@ surfaces:
         - registerMediaCaptionVersion
         - listMediaCaptionVersions
         - getMediaCaptionVersion
-    unresolved: []
+      project-list: [ listMediaProjects ]
+    unresolved: [ submitCanonicalMediaJob, inspectCanonicalMediaJob ]
     sourceBoundNotAdmitted: [ listMediaLifecycleEvents, getMediaLifecycleCheckpoint, acknowledgeMediaLifecycleEvents, getMediaJobByLifecycleRef ]
     sourceBoundNotAdmittedBindings:
       decisionRef: .product-experience/decision-log.md#PXD-268
@@ -296,23 +301,25 @@ surfaces:
         - getMediaMetrics
         - getMediaInfo
         - getMediaVersionedHealth
+        - selectAndConfirmWorkspaceContext
       READINESS_READ_MODEL:
         - getMediaProviders
     dispositionCounts:
       {
-        mappedProposal: 16,
+        mappedProposal: 17,
         boundedDefinition: 5,
-        transportOnly: 8,
+        transportOnly: 9,
         readinessReadModel: 1,
         sourceBoundNotAdmitted: 4,
-        unresolved: 0
+        unresolved: 2
       }
     canonicalRefs: .product-experience/pdp-1-domain-data/operations.yaml#/observedBindings.httpOperations
     bindingStatus: five-existing-upload-artifact-routes-have-bounded-PDP1-definition-crosslinks;
-      sixteen-domain-candidate-bindings-remain-proposed;
-      eight-health-or-runtime-diagnostic-identities-are-transport-only;
+      seventeen-domain-candidate-bindings-remain-proposed-including-the-PXD-294-project-list-query;
+      eight-health-or-runtime-diagnostic-identities-and-the-PXD-293-host-adapter-are-transport-only;
       getMediaProviders-is-a-source-backed-service-readiness-read-model-not-a-domain-operation-or-provider-qualification;
       four-PXD-268-native-lifecycle-routes-are-source-bound-to-additive-P1-event-contracts-with-runtime-NOT_ADMITTED;
+      two-v2-job-routes-are-source-observed-but-absent-from-the-P3-API-registry-and-remain-UNRESOLVED-and-NOT_ADMITTED;
       runtime-and-independent-review-open
   - surface: gRPC
     denominator: 45
@@ -1281,10 +1288,11 @@ typedInterfaceIdentityDispositions:
         getMediaReadyAlias,
         getMediaMetrics,
         getMediaInfo,
-        getMediaVersionedHealth
+        getMediaVersionedHealth,
+        selectAndConfirmWorkspaceContext
       ]
     readinessReadModel: [ getMediaProviders ]
-    unresolved: []
+    unresolved: [ submitCanonicalMediaJob, inspectCanonicalMediaJob ]
     domainCommands:
       [
         grantMediaConsent,
@@ -1307,11 +1315,14 @@ typedInterfaceIdentityDispositions:
         getMediaArtifact,
         listMediaJobs,
         getMediaJob,
-        getMediaStream
+        getMediaStream,
+        listMediaProjects
       ]
-    semanticOperationBinding: eight-protocol-diagnostic-identities-are-transport-only;
+    semanticOperationBinding: eight-protocol-diagnostic-identities-and-the-PXD-293-host-adapter-are-transport-only;
       provider-readiness-is-a-source-backed-non-domain-read-model-without-provider-admission-or-qualification-meaning;
       five-upload-artifact-identities-have-bounded-definition-crosslinks;
+      PXD-294-list-projects-is-a-source-only-query-candidate-with-current-Shared-membership-required-per-page;
+      the-two-v2-job-routes-remain-unresolved-and-NOT_ADMITTED;
       no-full-cross-interface-or-runtime-binding-is-accepted
   grpc:
     domainCommands:
@@ -4429,6 +4440,12 @@ typedHttpOperationContracts:
         schemas: []
         mediaTypes: []
         requiredHeaders: []
+      - status: "404"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
       - status: "503"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -4479,6 +4496,12 @@ typedHttpOperationContracts:
                     $ref: "#/components/schemas/ConsentRecord"
         mediaTypes:
           - application/json
+        requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
         requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
@@ -4531,6 +4554,12 @@ typedHttpOperationContracts:
         mediaTypes:
           - application/json
         requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -4581,6 +4610,12 @@ typedHttpOperationContracts:
               $ref: "#/components/schemas/ConsentRecord"
         mediaTypes:
           - application/json
+        requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
         requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
@@ -4657,6 +4692,12 @@ typedHttpOperationContracts:
         schemas: []
         mediaTypes: []
         requiredHeaders: []
+      - status: "404"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
       - status: "503"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -4703,6 +4744,12 @@ typedHttpOperationContracts:
         mediaTypes:
           - application/json
         requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -4716,10 +4763,15 @@ typedHttpOperationContracts:
         mediaTypes: []
         requiredHeaders: []
       - status: "503"
-        responseRef: "#/components/responses/Error"
-        schemaRefs: []
-        schemas: []
-        mediaTypes: []
+        responseRef: null
+        schemaRefs:
+          - "#/components/schemas/ErrorEnvelope"
+        schemas:
+          - mediaType: application/json
+            schema:
+              $ref: "#/components/schemas/ErrorEnvelope"
+        mediaTypes:
+          - application/json
         requiredHeaders: []
     security: *a1
     requestSchemas: []
@@ -4762,6 +4814,12 @@ typedHttpOperationContracts:
         mediaTypes: []
         requiredHeaders: []
       - status: "401"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "404"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
         schemas: []
@@ -4825,7 +4883,19 @@ typedHttpOperationContracts:
         mediaTypes:
           - application/json
         requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
       - status: "401"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "404"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
         schemas: []
@@ -4883,6 +4953,12 @@ typedHttpOperationContracts:
               $ref: "#/components/schemas/MediaArtifact"
         mediaTypes:
           - application/json
+        requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
         requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
@@ -4962,6 +5038,12 @@ typedHttpOperationContracts:
         schemas: []
         mediaTypes: []
         requiredHeaders: []
+      - status: "422"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
       - status: "503"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -5022,6 +5104,12 @@ typedHttpOperationContracts:
         mediaTypes:
           - application/json
         requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -5075,6 +5163,12 @@ typedHttpOperationContracts:
               $ref: "#/components/schemas/ProcessingJob"
         mediaTypes:
           - application/json
+        requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
         requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
@@ -5292,6 +5386,12 @@ typedHttpOperationContracts:
         mediaTypes:
           - application/json
         requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -5342,6 +5442,12 @@ typedHttpOperationContracts:
         mediaTypes:
           - application/json
         requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -5349,6 +5455,12 @@ typedHttpOperationContracts:
         mediaTypes: []
         requiredHeaders: []
       - status: "403"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "404"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
         schemas: []
@@ -5405,6 +5517,12 @@ typedHttpOperationContracts:
         requiredHeaders:
           - Location
           - Retry-After
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -5412,6 +5530,12 @@ typedHttpOperationContracts:
         mediaTypes: []
         requiredHeaders: []
       - status: "403"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "404"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
         schemas: []
@@ -5482,6 +5606,12 @@ typedHttpOperationContracts:
         mediaTypes:
           - application/json
         requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
@@ -5489,6 +5619,12 @@ typedHttpOperationContracts:
         mediaTypes: []
         requiredHeaders: []
       - status: "403"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "404"
         responseRef: "#/components/responses/Error"
         schemaRefs: []
         schemas: []
@@ -5538,6 +5674,12 @@ typedHttpOperationContracts:
               $ref: "#/components/schemas/MediaProviderResponse"
         mediaTypes:
           - application/json
+        requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
         requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"
@@ -5764,6 +5906,315 @@ typedHttpOperationContracts:
         - $ref: "#/components/parameters/CaptionVersionId"
     idempotencyContract: null
 
+  - identity: selectAndConfirmWorkspaceContext
+    sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1workspace-context/put
+    method: PUT
+    path: /api/v1/workspace-context
+    role: null
+    bindingStatus: TRANSPORT_ONLY
+    fieldParityStatus: SOURCE_BACKED_NON_OPERATION; canonical-operation-field-parity-not-applicable
+    canonicalOperationRef: null
+    bindingBasis: PXD-293 defines a Media HTTP host adapter for the external Shared identity handoff; it stores
+      only a non-authoritative workspace preference and introduces no Media domain operation or mutation.
+      Runtime admission remains NOT_ADMITTED; no cross-interface operation or runtime acceptance is claimed
+    requestSchemaRefs: []
+    requestMediaTypes:
+      - application/json
+    responseContracts:
+      - status: "204"
+        responseRef: null
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "400"
+        responseRef: null
+        schemaRefs:
+          - "#/components/schemas/ErrorEnvelope"
+        schemas:
+          - mediaType: application/json
+            schema:
+              $ref: "#/components/schemas/ErrorEnvelope"
+        mediaTypes:
+          - application/json
+        requiredHeaders: []
+      - status: "401"
+        responseRef: null
+        schemaRefs:
+          - "#/components/schemas/ErrorEnvelope"
+        schemas:
+          - mediaType: application/json
+            schema:
+              $ref: "#/components/schemas/ErrorEnvelope"
+        mediaTypes:
+          - application/json
+        requiredHeaders: []
+      - status: "403"
+        responseRef: null
+        schemaRefs:
+          - "#/components/schemas/ErrorEnvelope"
+        schemas:
+          - mediaType: application/json
+            schema:
+              $ref: "#/components/schemas/ErrorEnvelope"
+        mediaTypes:
+          - application/json
+        requiredHeaders: []
+      - status: "503"
+        responseRef: null
+        schemaRefs:
+          - "#/components/schemas/ErrorEnvelope"
+        schemas:
+          - mediaType: application/json
+            schema:
+              $ref: "#/components/schemas/ErrorEnvelope"
+        mediaTypes:
+          - application/json
+        requiredHeaders: []
+    security:
+      - bearerAuth: []
+    requestSchemas:
+      - mediaType: application/json
+        schema:
+          type: object
+          additionalProperties: false
+          required:
+            - workspaceId
+          properties:
+            workspaceId:
+              type: string
+              format: opaque-id
+              pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+              minLength: 1
+              maxLength: 128
+    parameterContracts:
+      pathLevel: []
+      operationLevel:
+        - $ref: "#/components/parameters/TenantHeader"
+    idempotencyContract: null
+  - identity: listMediaProjects
+    sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1projects/get
+    method: GET
+    path: /api/v1/projects
+    role: domain-query-candidate
+    bindingStatus: CANDIDATE_ONLY
+    fieldParityStatus: FAMILY_CANDIDATE_ONLY; leaf-and-field-parity-not-asserted
+    canonicalOperationRef: media.operation-slice.list-projects
+    bindingBasis: PXD-294 source-binds this Media HTTP route to the existing PDP-1 list-projects query; current
+      Shared membership is re-resolved for each page. This family candidate does not establish exact leaf parity
+      or accepted wire/field parity; independent PDP review remains open and runtime admission remains NOT_ADMITTED
+    requestSchemaRefs: []
+    requestMediaTypes: []
+    responseContracts:
+      - status: "200"
+        responseRef: null
+        schemaRefs:
+          - "#/components/schemas/MediaProjectListResult"
+        schemas:
+          - mediaType: application/json
+            schema:
+              $ref: "#/components/schemas/MediaProjectListResult"
+        mediaTypes:
+          - application/json
+        requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/ProjectListInvalidRequest"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "401"
+        responseRef: "#/components/responses/ProjectListUnauthenticated"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "403"
+        responseRef: "#/components/responses/ProjectListAccessDenied"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "503"
+        responseRef: "#/components/responses/ProjectListUnavailable"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+    security:
+      - bearerAuth: []
+    requestSchemas: []
+    parameterContracts:
+      pathLevel: []
+      operationLevel:
+        - $ref: "#/components/parameters/TenantHeader"
+        - name: workspaceId
+          in: query
+          required: true
+          description: Exact host-retained selected workspace preference assertion; never an authority source.
+          schema:
+            type: string
+            format: opaque-id
+            pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+            minLength: 1
+            maxLength: 128
+        - name: pageToken
+          in: query
+          required: false
+          description: Opaque continuation cursor; preserve exactly and never treat possession as permission.
+          schema:
+            type: string
+            format: opaque-id
+            pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]*$
+            minLength: 1
+            maxLength: 2048
+    idempotencyContract: null
+  - identity: submitCanonicalMediaJob
+    sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v2~1jobs/post
+    method: POST
+    path: /api/v2/jobs
+    role: null
+    bindingStatus: UNRESOLVED
+    fieldParityStatus: UNRESOLVED_ROLE_AND_FIELD_PARITY
+    canonicalOperationRef: null
+    bindingBasis: OpenAPI and the runtime route manifest observe this exact v2 submit route, but the P3 API
+      registry explicitly omits it; route-to-operation binding and runtime parity remain BUILD work.
+      NOT_ADMITTED; no domain equivalence or acceptance is claimed
+    requestSchemaRefs:
+      - "#/components/schemas/MediaCanonicalJobSubmitRequest"
+    requestMediaTypes:
+      - application/json
+    responseContracts:
+      - status: "202"
+        responseRef: null
+        schemaRefs:
+          - "#/components/schemas/MediaCanonicalJobSubmitResponse"
+        schemas:
+          - mediaType: application/json
+            schema:
+              $ref: "#/components/schemas/MediaCanonicalJobSubmitResponse"
+        mediaTypes:
+          - application/json
+        requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "401"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "403"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "409"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "422"
+        responseRef: null
+        schemaRefs:
+          - "#/components/schemas/MediaCanonicalJobSubmitResponse"
+        schemas:
+          - mediaType: application/json
+            schema:
+              $ref: "#/components/schemas/MediaCanonicalJobSubmitResponse"
+        mediaTypes:
+          - application/json
+        requiredHeaders: []
+      - status: "503"
+        responseRef: null
+        schemaRefs:
+          - "#/components/schemas/MediaCanonicalJobSubmitResponse"
+        schemas:
+          - mediaType: application/json
+            schema:
+              $ref: "#/components/schemas/MediaCanonicalJobSubmitResponse"
+        mediaTypes:
+          - application/json
+        requiredHeaders: []
+    security: *a1
+    requestSchemas:
+      - mediaType: application/json
+        schema:
+          $ref: "#/components/schemas/MediaCanonicalJobSubmitRequest"
+    parameterContracts:
+      pathLevel: []
+      operationLevel: []
+    idempotencyContract:
+      required: true
+      payloadHashRequired: true
+      scopeTemplate: authenticatedTenantId|authenticatedPrincipalId|requestId
+  - identity: inspectCanonicalMediaJob
+    sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v2~1jobs~1{jobId}/get
+    method: GET
+    path: /api/v2/jobs/{jobId}
+    role: null
+    bindingStatus: UNRESOLVED
+    fieldParityStatus: UNRESOLVED_ROLE_AND_FIELD_PARITY
+    canonicalOperationRef: null
+    bindingBasis: OpenAPI and the runtime route manifest observe this exact v2 inspect route, but the P3 API
+      registry explicitly omits it; route-to-operation binding and runtime parity remain BUILD work.
+      NOT_ADMITTED; no domain equivalence or acceptance is claimed
+    requestSchemaRefs: []
+    requestMediaTypes: []
+    responseContracts:
+      - status: "200"
+        responseRef: null
+        schemaRefs:
+          - "#/components/schemas/MediaCanonicalInspectJobResponse"
+        schemas:
+          - mediaType: application/json
+            schema:
+              $ref: "#/components/schemas/MediaCanonicalInspectJobResponse"
+        mediaTypes:
+          - application/json
+        requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "401"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+      - status: "404"
+        responseRef: null
+        schemaRefs:
+          - "#/components/schemas/MediaCanonicalInspectJobNotFound"
+        schemas:
+          - mediaType: application/json
+            schema:
+              $ref: "#/components/schemas/MediaCanonicalInspectJobNotFound"
+        mediaTypes:
+          - application/json
+        requiredHeaders: []
+      - status: "503"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
+        requiredHeaders: []
+    security: *a1
+    requestSchemas: []
+    parameterContracts:
+      pathLevel: []
+      operationLevel:
+        - $ref: "#/components/parameters/JobId"
+    idempotencyContract: null
   - identity: listMediaLifecycleEvents
     sourceRef: contracts/openapi/media.yaml#/paths/~1api~1v1~1lifecycle-events/get
     method: GET
@@ -5871,6 +6322,12 @@ typedHttpOperationContracts:
               $ref: "#/components/schemas/MediaLifecycleCheckpoint"
         mediaTypes:
           - application/json
+        requiredHeaders: []
+      - status: "400"
+        responseRef: "#/components/responses/Error"
+        schemaRefs: []
+        schemas: []
+        mediaTypes: []
         requiredHeaders: []
       - status: "401"
         responseRef: "#/components/responses/Error"

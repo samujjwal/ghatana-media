@@ -39,6 +39,7 @@ const PRODUCTION_COMMAND_IDS: Readonly<Record<string, string>> = {
   'job submit': 'media.cli.job.submit',
   'job list': 'media.cli.job.list',
   'job cancel': 'media.cli.job.cancel',
+  'job reconcile-recovered-outcome': 'media.cli.job.reconcile-recovered-outcome',
 };
 const LOCAL_DEVELOPMENT_COMMAND_IDS: Readonly<Record<string, string>> = {
   'artifact upload': 'media.cli.local-development.artifact.upload',
@@ -64,7 +65,7 @@ const DEV_TYPED_ERROR_CODES: Readonly<Record<number, ReadonlySet<string>>> = {
   503: new Set(['RENDER_CODEC_UNAVAILABLE', 'DELIVERY_DESTINATION_UNAVAILABLE', 'EXPORT_AUTHORIZATION_UNAVAILABLE', 'DELIVERY_STATE_UNAVAILABLE']),
 };
 const DEV_TYPED_422_PATTERN = /^(?:RENDER|EXPORT|TIMELINE|TRACK|SOURCE)_[A-Z0-9_]{1,56}$/u;
-const PRODUCTION_USAGE = 'Usage: ghatanamedia-api artifact inspect --endpoint URL --tenant ID --principal ID --artifact ID | job get --endpoint URL --tenant ID --principal ID --job ID [--request-id ID] | job list --endpoint URL --tenant ID --principal ID --request-json JSON_OBJECT (NOT_ADMITTED) | job submit --endpoint URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] | job cancel --endpoint URL --tenant ID --principal ID --job ID --request-id ID --expected-version N [--reason USER_REQUEST|POLICY_CHANGE|ADMINISTRATIVE_STOP]';
+const PRODUCTION_USAGE = 'Usage: ghatanamedia-api artifact inspect --endpoint URL --tenant ID --principal ID --artifact ID | job get --endpoint URL --tenant ID --principal ID --job ID [--request-id ID] | job list --endpoint URL --tenant ID --principal ID --request-json JSON_OBJECT (NOT_ADMITTED) | job reconcile-recovered-outcome --request-json JSON_OBJECT (NOT_ADMITTED) | job submit --endpoint URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] | job cancel --endpoint URL --tenant ID --principal ID --job ID --request-id ID --expected-version N [--reason USER_REQUEST|POLICY_CHANGE|ADMINISTRATIVE_STOP]';
 const LOCAL_DEVELOPMENT_USAGE = 'Usage: ghatanamedia-api-dev artifact upload --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --content-type TYPE --classification CLASS --retention PERIOD --idempotency-key KEY | artifact inspect --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID | artifact get --endpoint LOOPBACK_URL --tenant ID --principal ID --request-json {"artifactId":"ID","artifactVersionId":"OPAQUE_VERSION_ID"} | job get --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID [--request-id ID] [--await-finality-ms N] | job submit --endpoint LOOPBACK_URL --tenant ID --principal ID --artifact ID --request-id ID [--job-type TYPE] [--provider-hint ID] [--await-finality-ms N] | job cancel --endpoint LOOPBACK_URL --tenant ID --principal ID --job ID --request-id ID [--expected-version N] | batch run --endpoint LOOPBACK_URL --tenant ID --principal ID --file PATH --confirm-sha256 sha256:HEX';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_REQUEST_TIMEOUT_MS = 300_000;
@@ -903,9 +904,10 @@ async function run(argv: readonly string[], token: string | undefined, channel: 
     writeError('INVALID_INVOCATION', `Unknown command. ${usage}`, {}, 2, command, commandIds);
     return;
   }
-  if (channel === 'production' && command === 'job list') {
-    // The SDK now projects the owner-defined snapshot metadata, but CLI runtime admission
-    // remains closed until the host identity and qualification contract is current.
+  if (channel === 'production'
+    && (command === 'job list' || command === 'job reconcile-recovered-outcome')) {
+    // The SDK exposes source-bound contracts, but these production CLI operations
+    // remain closed until their current host identity and qualification contracts pass.
     writeError(
       'NOT_ADMITTED',
       'This production CLI operation is not admitted for the current runtime.',

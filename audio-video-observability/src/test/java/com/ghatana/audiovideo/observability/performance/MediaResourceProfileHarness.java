@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -70,7 +71,13 @@ public final class MediaResourceProfileHarness {
         VIDEO_FRAMES_PER_SECOND,
         CONTAINER_MEMORY_LIMIT_BYTES,
         CONTAINER_CPU_LIMIT_CORES,
-        CONTAINER_PROCESS_LIMIT
+        CONTAINER_TASK_LIMIT,
+        CONTAINER_MEMORY_CURRENT_SAMPLED_PEAK_BYTES,
+        CONTAINER_MEMORY_UTILIZATION_RATIO,
+        CONTAINER_CPU_USAGE_NANOS,
+        CONTAINER_CPU_UTILIZATION_RATIO,
+        CONTAINER_TASK_COUNT_SAMPLED_PEAK,
+        CONTAINER_TASK_UTILIZATION_RATIO
     }
 
     public enum State {
@@ -207,7 +214,7 @@ public final class MediaResourceProfileHarness {
                     render(resources.get(Resource.VIDEO_FRAMES_PER_SECOND)),
                     render(resources.get(Resource.CONTAINER_MEMORY_LIMIT_BYTES)),
                     render(resources.get(Resource.CONTAINER_CPU_LIMIT_CORES)),
-                    render(resources.get(Resource.CONTAINER_PROCESS_LIMIT)),
+                    render(resources.get(Resource.CONTAINER_TASK_LIMIT)),
                     tsvField(environment.javaVersion()),
                     tsvField(environment.javaVendor()),
                     tsvField(environment.runtimeName()),
@@ -216,7 +223,13 @@ public final class MediaResourceProfileHarness {
                     tsvField(environment.architecture()),
                     Integer.toString(environment.availableProcessors()),
                     tsvField(environment.modelProfile()),
-                    tsvField(environment.corpusProfile()));
+                    tsvField(environment.corpusProfile()),
+                    render(resources.get(Resource.CONTAINER_MEMORY_CURRENT_SAMPLED_PEAK_BYTES)),
+                    render(resources.get(Resource.CONTAINER_MEMORY_UTILIZATION_RATIO)),
+                    render(resources.get(Resource.CONTAINER_CPU_USAGE_NANOS)),
+                    render(resources.get(Resource.CONTAINER_CPU_UTILIZATION_RATIO)),
+                    render(resources.get(Resource.CONTAINER_TASK_COUNT_SAMPLED_PEAK)),
+                    render(resources.get(Resource.CONTAINER_TASK_UTILIZATION_RATIO)));
         }
 
         public static String tsvHeader() {
@@ -230,9 +243,12 @@ public final class MediaResourceProfileHarness {
                     "gpu_memory_bytes", "native_memory_bytes", "connection_pool_size", "network_bytes",
                     "ffmpeg_child_processes",
                     "model_real_time_factor", "video_frames_per_second", "container_memory_limit_bytes",
-                    "container_cpu_limit_cores", "container_process_limit", "java_version", "java_vendor",
+                    "container_cpu_limit_cores", "container_task_limit", "java_version", "java_vendor",
                     "runtime_name", "os", "os_version", "architecture", "available_processors",
-                    "model_profile", "corpus_profile");
+                    "model_profile", "corpus_profile", "container_memory_current_sampled_peak_bytes",
+                    "container_memory_utilization_ratio", "container_cpu_usage_nanos",
+                    "container_cpu_utilization_ratio", "container_task_count_sampled_peak",
+                    "container_task_utilization_ratio");
         }
 
         private static double successfulThroughputUpperBound(
@@ -250,12 +266,64 @@ public final class MediaResourceProfileHarness {
     private record ResourceSnapshot(long heapUsedBytes, int threadCount, OptionalLong processCpuNanos) {}
 
     /** Values collected together by the existing 250 ms process-resource sampler. */
-    private record ProcessResourceSample(OptionalLong rssBytes, OptionalLong openFileDescriptors) {
+    private record ProcessResourceSample(OptionalLong rssBytes, OptionalLong openFileDescriptors,
+                                         long sampledAtNanos, CgroupSnapshot cgroup) {
         private ProcessResourceSample {
             Objects.requireNonNull(rssBytes, "rssBytes");
             Objects.requireNonNull(openFileDescriptors, "openFileDescriptors");
+            Objects.requireNonNull(cgroup, "cgroup");
         }
     }
+
+    static record CgroupSnapshot(Reading memoryCurrentBytes, Reading memoryLimitBytes,
+                                 Reading cpuUsageNanos, Reading cpuLimitCores,
+                                 Reading taskCurrentCount, Reading taskLimit) {
+        CgroupSnapshot {
+            Objects.requireNonNull(memoryCurrentBytes, "memoryCurrentBytes");
+            Objects.requireNonNull(memoryLimitBytes, "memoryLimitBytes");
+            Objects.requireNonNull(cpuUsageNanos, "cpuUsageNanos");
+            Objects.requireNonNull(cpuLimitCores, "cpuLimitCores");
+            Objects.requireNonNull(taskCurrentCount, "taskCurrentCount");
+            Objects.requireNonNull(taskLimit, "taskLimit");
+        }
+
+        static CgroupSnapshot unavailable(String reason) {
+            return new CgroupSnapshot(
+                    Reading.notMeasured("bytes", reason),
+                    Reading.notMeasured("bytes", reason),
+                    Reading.notMeasured("ns", reason),
+                    Reading.notMeasured("cores", reason),
+                    Reading.notMeasured("tasks", reason),
+                    Reading.notMeasured("tasks", reason));
+        }
+    }
+
+    static record CgroupUsage(Reading memoryCurrentSampledPeakBytes, Reading memoryLimitBytes,
+                              Reading memoryUtilizationRatio, Reading cpuUsageNanos,
+                              Reading cpuLimitCores, Reading cpuUtilizationRatio,
+                              Reading taskCountSampledPeak, Reading taskLimit,
+                              Reading taskUtilizationRatio) {}
+
+    private record CgroupV2Location(Path directory, String unavailableReason) {
+        private CgroupV2Location {
+            Objects.requireNonNull(unavailableReason, "unavailableReason");
+        }
+
+        CgroupSnapshot sample() {
+            if (directory == null) return CgroupSnapshot.unavailable(unavailableReason);
+            // cgroup-v2 counters are hierarchical: children that inherit this cgroup contribute to these
+            // values. This deliberately remains separate from PROCESS_RSS_BYTES, which is JVM-only.
+            return parseCgroupSnapshot(
+                    readCgroupFile(directory.resolve("memory.current")),
+                    readCgroupFile(directory.resolve("memory.max")),
+                    readCgroupFile(directory.resolve("cpu.stat")),
+                    readCgroupFile(directory.resolve("cpu.max")),
+                    readCgroupFile(directory.resolve("pids.current")),
+                    readCgroupFile(directory.resolve("pids.max")));
+        }
+    }
+
+    private record CgroupMount(Path root, Path mountPoint) {}
 
     private MediaResourceProfileHarness() {}
 
@@ -294,12 +362,13 @@ public final class MediaResourceProfileHarness {
         workers.prestartAllCoreThreads();
         ScheduledExecutorService sampler = java.util.concurrent.Executors.newScheduledThreadPool(2,
                 daemonFactory("media-profile-sampler-"));
+        CgroupV2Location cgroup = locateCgroupV2();
         ResourceSnapshot before = snapshot();
         snapshots.add(before);
-        processSamples.add(readProcessResourceSample());
+        processSamples.add(readProcessResourceSample(cgroup));
         sampler.scheduleAtFixedRate(() -> snapshots.add(snapshot()), 0, SAMPLE_PERIOD_NANOS,
                 TimeUnit.NANOSECONDS);
-        sampler.scheduleAtFixedRate(() -> processSamples.add(readProcessResourceSample()),
+        sampler.scheduleAtFixedRate(() -> processSamples.add(readProcessResourceSample(cgroup)),
                 PROCESS_RESOURCE_SAMPLE_PERIOD_NANOS, PROCESS_RESOURCE_SAMPLE_PERIOD_NANOS, TimeUnit.NANOSECONDS);
 
         long started = System.nanoTime();
@@ -382,7 +451,7 @@ public final class MediaResourceProfileHarness {
         long finished = System.nanoTime();
         ResourceSnapshot after = snapshot();
         snapshots.add(after);
-        processSamples.add(readProcessResourceSample());
+        processSamples.add(readProcessResourceSample(cgroup));
 
         List<Long> orderedLatencies = new ArrayList<>(latencies);
         orderedLatencies.sort(Comparator.naturalOrder());
@@ -428,14 +497,29 @@ public final class MediaResourceProfileHarness {
             result.put(resource, Reading.notMeasured(unit(resource),
                     "No owning modality, provider, native-process, or connection-pool probe was registered."));
         }
-        result.put(Resource.CONTAINER_MEMORY_LIMIT_BYTES, readCgroupMemoryLimit());
-        result.put(Resource.CONTAINER_CPU_LIMIT_CORES, readCgroupCpuLimit());
-        result.put(Resource.CONTAINER_PROCESS_LIMIT, readCgroupProcessLimit());
+        CgroupUsage cgroupUsage = summarizeCgroupUsage(processSamples.stream()
+                .map(sample -> new CgroupSample(sample.sampledAtNanos(), sample.cgroup()))
+                .toList());
+        result.put(Resource.CONTAINER_MEMORY_LIMIT_BYTES, cgroupUsage.memoryLimitBytes());
+        result.put(Resource.CONTAINER_MEMORY_CURRENT_SAMPLED_PEAK_BYTES,
+                cgroupUsage.memoryCurrentSampledPeakBytes());
+        result.put(Resource.CONTAINER_MEMORY_UTILIZATION_RATIO, cgroupUsage.memoryUtilizationRatio());
+        result.put(Resource.CONTAINER_CPU_LIMIT_CORES, cgroupUsage.cpuLimitCores());
+        result.put(Resource.CONTAINER_CPU_USAGE_NANOS, cgroupUsage.cpuUsageNanos());
+        result.put(Resource.CONTAINER_CPU_UTILIZATION_RATIO, cgroupUsage.cpuUtilizationRatio());
+        result.put(Resource.CONTAINER_TASK_LIMIT, cgroupUsage.taskLimit());
+        result.put(Resource.CONTAINER_TASK_COUNT_SAMPLED_PEAK, cgroupUsage.taskCountSampledPeak());
+        result.put(Resource.CONTAINER_TASK_UTILIZATION_RATIO, cgroupUsage.taskUtilizationRatio());
         return result;
     }
 
-    private static ProcessResourceSample readProcessResourceSample() {
-        return new ProcessResourceSample(readProcessRssBytes(), readOpenFileDescriptorCount());
+    static record CgroupSample(long sampledAtNanos, CgroupSnapshot snapshot) {}
+
+    private static ProcessResourceSample readProcessResourceSample(CgroupV2Location cgroup) {
+        CgroupSnapshot snapshot = cgroup.sample();
+        long cgroupSampledAtNanos = System.nanoTime();
+        return new ProcessResourceSample(readProcessRssBytes(), readOpenFileDescriptorCount(),
+                cgroupSampledAtNanos, snapshot);
     }
 
     private static ResourceSnapshot snapshot() {
@@ -598,39 +682,174 @@ public final class MediaResourceProfileHarness {
                 "NOT_CONFIGURED", "NOT_CONFIGURED");
     }
 
-    /**
-     * Read Linux cgroup-v2 limits when exposed to this JVM. Missing, unlimited, or unreadable
-     * limits stay NOT_MEASURED; host RSS and availableProcessors are not substituted for them.
-     */
-    private static Reading readCgroupMemoryLimit() {
-        return readCgroupValue(Path.of("/sys/fs/cgroup/memory.max"),
-                MediaResourceProfileHarness::parseMemoryLimit);
-    }
-
-    private static Reading readCgroupCpuLimit() {
-        return readCgroupValue(Path.of("/sys/fs/cgroup/cpu.max"),
-                MediaResourceProfileHarness::parseCpuLimit);
-    }
-
-    private static Reading readCgroupProcessLimit() {
-        return readCgroupValue(Path.of("/sys/fs/cgroup/pids.max"),
-                MediaResourceProfileHarness::parseProcessLimit);
-    }
-
-    @FunctionalInterface
-    private interface CgroupParser {
-        Reading parse(String value);
-    }
-
-    private static Reading readCgroupValue(Path path, CgroupParser parser) {
+    /** Resolve the current process's unified cgroup so hierarchical counters include its children. */
+    private static CgroupV2Location locateCgroupV2() {
+        if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux")) {
+            return new CgroupV2Location(null, "Linux cgroup-v2 is unavailable on this operating system.");
+        }
         try {
-            return parser.parse(Files.readString(path).trim());
+            Optional<Path> directory = resolveCgroupV2Directory(
+                    Files.readString(Path.of("/proc/self/cgroup")),
+                    Files.readString(Path.of("/proc/self/mountinfo")));
+            return directory.map(path -> new CgroupV2Location(path, ""))
+                    .orElseGet(() -> new CgroupV2Location(null,
+                            "The current process has no resolvable unified cgroup-v2 mount."));
         } catch (java.io.IOException | SecurityException unavailable) {
-            return Reading.notMeasured(unitForCgroup(path), "Linux cgroup-v2 limit is not exposed to this process.");
+            return new CgroupV2Location(null, "Linux process cgroup-v2 membership is not exposed.");
+        }
+    }
+
+    /**
+     * Map the unified membership path to its cgroup2 mount. Inputs are procfs records, not caller paths;
+     * normalization and prefix checks still keep a malformed membership from escaping the mount.
+     */
+    static Optional<Path> resolveCgroupV2Directory(String processCgroup, String mountInfo) {
+        if (processCgroup == null || mountInfo == null) return Optional.empty();
+        Path cgroupPath = null;
+        for (String line : processCgroup.split("\\R")) {
+            String[] fields = line.split(":", 3);
+            if (fields.length != 3 || !"0".equals(fields[0]) || !fields[1].isEmpty()) continue;
+            if (cgroupPath != null) return Optional.empty();
+            try {
+                Path candidate = Path.of(fields[2]);
+                if (!candidate.isAbsolute() || containsParentTraversal(candidate)) return Optional.empty();
+                cgroupPath = candidate.normalize();
+            } catch (java.nio.file.InvalidPathException invalid) {
+                return Optional.empty();
+            }
+        }
+        if (cgroupPath == null) return Optional.empty();
+
+        CgroupMount best = null;
+        for (String line : mountInfo.split("\\R")) {
+            String[] halves = line.split(" - ", 2);
+            if (halves.length != 2) continue;
+            String[] mountFields = halves[0].trim().split("\\s+");
+            String[] filesystemFields = halves[1].trim().split("\\s+");
+            if (mountFields.length < 5 || filesystemFields.length < 2
+                    || !"cgroup2".equals(filesystemFields[0])) continue;
+            try {
+                Path root = Path.of(decodeMountInfoPath(mountFields[3]));
+                Path mountPoint = Path.of(decodeMountInfoPath(mountFields[4]));
+                if (!root.isAbsolute() || !mountPoint.isAbsolute()
+                        || containsParentTraversal(root) || containsParentTraversal(mountPoint)) continue;
+                root = root.normalize();
+                mountPoint = mountPoint.normalize();
+                if (!cgroupPath.startsWith(root)) continue;
+                if (best == null || root.getNameCount() > best.root().getNameCount()) {
+                    best = new CgroupMount(root, mountPoint);
+                }
+            } catch (java.nio.file.InvalidPathException invalid) {
+                // Ignore malformed mount records and keep looking for a valid cgroup2 mount.
+            }
+        }
+        if (best == null) return Optional.empty();
+        Path resolved = best.mountPoint().resolve(best.root().relativize(cgroupPath)).normalize();
+        return resolved.startsWith(best.mountPoint()) ? Optional.of(resolved) : Optional.empty();
+    }
+
+    private static boolean containsParentTraversal(Path path) {
+        for (Path component : path) {
+            if ("..".equals(component.toString())) return true;
+        }
+        return false;
+    }
+
+    private static String decodeMountInfoPath(String value) {
+        StringBuilder decoded = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char current = value.charAt(i);
+            if (current == '\\' && i + 3 < value.length()
+                    && isOctal(value.charAt(i + 1)) && isOctal(value.charAt(i + 2))
+                    && isOctal(value.charAt(i + 3))) {
+                int code = (value.charAt(i + 1) - '0') * 64
+                        + (value.charAt(i + 2) - '0') * 8 + value.charAt(i + 3) - '0';
+                decoded.append((char) code);
+                i += 3;
+            } else {
+                decoded.append(current);
+            }
+        }
+        return decoded.toString();
+    }
+
+    private static boolean isOctal(char value) {
+        return value >= '0' && value <= '7';
+    }
+
+    private static String readCgroupFile(Path path) {
+        try {
+            return Files.readString(path, StandardCharsets.UTF_8).trim();
+        } catch (java.io.IOException | SecurityException unavailable) {
+            return null;
+        }
+    }
+
+    static CgroupSnapshot parseCgroupSnapshot(String memoryCurrent, String memoryLimit,
+                                              String cpuStat, String cpuLimit,
+                                              String taskCurrent, String taskLimit) {
+        return new CgroupSnapshot(parseMemoryCurrent(memoryCurrent), parseMemoryLimit(memoryLimit),
+                parseCgroupCpuUsage(cpuStat), parseCpuLimit(cpuLimit),
+                parseTaskCurrent(taskCurrent), parseTaskLimit(taskLimit));
+    }
+
+    static Reading parseMemoryCurrent(String value) {
+        return parseCgroupCounter(value, "bytes", "The cgroup memory.current value is");
+    }
+
+    static Reading parseTaskCurrent(String value) {
+        return parseCgroupCounter(value, "tasks", "The cgroup pids.current value is");
+    }
+
+    private static Reading parseCgroupCounter(String value, String unit, String description) {
+        if (value == null || value.isBlank()) {
+            return Reading.notMeasured(unit, description + " unavailable.");
+        }
+        try {
+            long counter = Long.parseLong(value.trim());
+            return counter >= 0 ? Reading.measured(counter, unit)
+                    : Reading.notMeasured(unit, description + " invalid.");
+        } catch (NumberFormatException invalid) {
+            return Reading.notMeasured(unit, description + " invalid.");
+        }
+    }
+
+    static Reading parseCgroupCpuUsage(String cpuStat) {
+        if (cpuStat == null || cpuStat.isBlank()) {
+            return Reading.notMeasured("ns", "The cgroup cpu.stat usage is unavailable.");
+        }
+        boolean usageFound = false;
+        long usageMicros = -1;
+        for (String line : cpuStat.split("\\R")) {
+            if (line.isBlank()) continue;
+            String[] fields = line.trim().split("\\s+");
+            if (fields.length != 2) return Reading.notMeasured("ns", "The cgroup cpu.stat is invalid.");
+            final long value;
+            try {
+                value = Long.parseLong(fields[1]);
+            } catch (NumberFormatException invalid) {
+                return Reading.notMeasured("ns", "The cgroup cpu.stat is invalid.");
+            }
+            if (value < 0) return Reading.notMeasured("ns", "The cgroup cpu.stat is invalid.");
+            if ("usage_usec".equals(fields[0])) {
+                if (usageFound) return Reading.notMeasured("ns", "The cgroup cpu.stat usage is duplicated.");
+                usageFound = true;
+                usageMicros = value;
+            }
+        }
+        if (!usageFound) return Reading.notMeasured("ns", "The cgroup cpu.stat usage is unavailable.");
+        try {
+            return Reading.measured(Math.multiplyExact(usageMicros, 1_000L), "ns");
+        } catch (ArithmeticException overflow) {
+            return Reading.notMeasured("ns", "The cgroup cpu.stat usage exceeds the supported range.");
         }
     }
 
     static Reading parseMemoryLimit(String value) {
+        if (value == null || value.isBlank()) {
+            return Reading.notMeasured("bytes", "The cgroup memory limit is unavailable.");
+        }
+        value = value.trim();
         if ("max".equals(value)) return Reading.notMeasured("bytes", "The cgroup memory limit is unlimited.");
         try {
             long bytes = Long.parseLong(value);
@@ -642,6 +861,9 @@ public final class MediaResourceProfileHarness {
     }
 
     static Reading parseCpuLimit(String value) {
+        if (value == null || value.isBlank()) {
+            return Reading.notMeasured("cores", "The cgroup CPU limit is unavailable.");
+        }
         String[] fields = value.trim().split("\\s+");
         if (fields.length == 2 && "max".equals(fields[0])) {
             return Reading.notMeasured("cores", "The cgroup CPU limit is unlimited.");
@@ -650,34 +872,132 @@ public final class MediaResourceProfileHarness {
             if (fields.length != 2) throw new NumberFormatException();
             long quota = Long.parseLong(fields[0]);
             long period = Long.parseLong(fields[1]);
-            // cgroup v2 cpu.max accepts a positive quota or "max"; a zero quota is
-            // not a valid measured CPU capacity and must not become a successful 0-core report.
             if (quota <= 0 || period <= 0) throw new NumberFormatException();
-            return Reading.measured((double) quota / period, "cores");
+            double cores = (double) quota / period;
+            return Double.isFinite(cores) && cores > 0
+                    ? Reading.measured(cores, "cores")
+                    : Reading.notMeasured("cores", "The cgroup CPU limit is invalid.");
         } catch (NumberFormatException invalid) {
             return Reading.notMeasured("cores", "The cgroup CPU limit is invalid.");
         }
     }
 
-    static Reading parseProcessLimit(String value) {
+    static Reading parseTaskLimit(String value) {
+        if (value == null || value.isBlank()) {
+            return Reading.notMeasured("tasks", "The cgroup task limit is unavailable.");
+        }
+        value = value.trim();
         if ("max".equals(value)) {
-            return Reading.notMeasured("processes", "The cgroup process limit is unlimited.");
+            return Reading.notMeasured("tasks", "The cgroup task limit is unlimited.");
         }
         try {
-            long processes = Long.parseLong(value);
-            return processes >= 0 ? Reading.measured(processes, "processes")
-                    : Reading.notMeasured("processes", "The cgroup process limit is invalid.");
+            long tasks = Long.parseLong(value);
+            return tasks >= 0 ? Reading.measured(tasks, "tasks")
+                    : Reading.notMeasured("tasks", "The cgroup task limit is invalid.");
         } catch (NumberFormatException invalid) {
-            return Reading.notMeasured("processes", "The cgroup process limit is invalid.");
+            return Reading.notMeasured("tasks", "The cgroup task limit is invalid.");
         }
     }
 
-    private static String unitForCgroup(Path path) {
-        return switch (path.getFileName().toString()) {
-            case "memory.max" -> "bytes";
-            case "cpu.max" -> "cores";
-            default -> "processes";
-        };
+    static CgroupUsage summarizeCgroupUsage(List<CgroupSample> samples) {
+        List<CgroupSample> ordered = samples.stream()
+                .sorted(Comparator.comparingLong(CgroupSample::sampledAtNanos)).toList();
+        Reading memoryPeak = summarizeCgroupPeak(ordered, CgroupSnapshot::memoryCurrentBytes, "bytes");
+        Reading memoryLimit = summarizeStableCgroupLimit(ordered, CgroupSnapshot::memoryLimitBytes, "bytes");
+        Reading memoryRatio = utilizationRatio(memoryPeak, memoryLimit, "memory");
+        Reading cpuUsage = summarizeCgroupCpuUsage(ordered);
+        Reading cpuLimit = summarizeStableCgroupLimit(ordered, CgroupSnapshot::cpuLimitCores, "cores");
+        long intervalNanos = ordered.size() < 2
+                ? 0
+                : ordered.getLast().sampledAtNanos() - ordered.getFirst().sampledAtNanos();
+        Reading cpuRatio = cpuUtilizationRatio(cpuUsage, intervalNanos, cpuLimit);
+        Reading taskPeak = summarizeCgroupPeak(ordered, CgroupSnapshot::taskCurrentCount, "tasks");
+        Reading taskLimit = summarizeStableCgroupLimit(ordered, CgroupSnapshot::taskLimit, "tasks");
+        Reading taskRatio = utilizationRatio(taskPeak, taskLimit, "task count");
+        return new CgroupUsage(memoryPeak, memoryLimit, memoryRatio, cpuUsage, cpuLimit, cpuRatio,
+                taskPeak, taskLimit, taskRatio);
+    }
+
+    private static Reading summarizeCgroupPeak(List<CgroupSample> samples,
+                                                java.util.function.Function<CgroupSnapshot, Reading> reading,
+                                                String unit) {
+        if (samples.isEmpty()) return Reading.notMeasured(unit, "No cgroup-v2 samples were collected.");
+        double peak = 0;
+        for (CgroupSample sample : samples) {
+            Reading current = reading.apply(sample.snapshot());
+            if (current.state() != State.MEASURED) {
+                return Reading.notMeasured(unit, current.reason());
+            }
+            peak = Math.max(peak, current.value());
+        }
+        return Reading.measured(peak, unit);
+    }
+
+    private static Reading summarizeStableCgroupLimit(List<CgroupSample> samples,
+                                                       java.util.function.Function<CgroupSnapshot, Reading> reading,
+                                                       String unit) {
+        if (samples.isEmpty()) return Reading.notMeasured(unit, "No cgroup-v2 samples were collected.");
+        Reading first = reading.apply(samples.getFirst().snapshot());
+        if (first.state() != State.MEASURED) return first;
+        for (int i = 1; i < samples.size(); i++) {
+            Reading next = reading.apply(samples.get(i).snapshot());
+            if (next.state() != State.MEASURED) return Reading.notMeasured(unit, next.reason());
+            if (Double.compare(first.value(), next.value()) != 0) {
+                return Reading.notMeasured(unit, "The cgroup limit changed during the profile.");
+            }
+        }
+        return first;
+    }
+
+    private static Reading summarizeCgroupCpuUsage(List<CgroupSample> samples) {
+        if (samples.size() < 2) return Reading.notMeasured("ns", "At least two cgroup CPU samples are required.");
+        double first = -1;
+        double previous = -1;
+        for (CgroupSample sample : samples) {
+            Reading current = sample.snapshot().cpuUsageNanos();
+            if (current.state() != State.MEASURED) return Reading.notMeasured("ns", current.reason());
+            if (previous >= 0 && current.value() < previous) {
+                return Reading.notMeasured("ns", "The cgroup CPU counter decreased during the profile.");
+            }
+            if (first < 0) first = current.value();
+            previous = current.value();
+        }
+        return Reading.measured(previous - first, "ns");
+    }
+
+    static Reading utilizationRatio(Reading usage, Reading limit, String resourceName) {
+        if (usage.state() != State.MEASURED) {
+            return Reading.notMeasured("ratio", resourceName + " usage is unavailable: " + usage.reason());
+        }
+        if (limit.state() != State.MEASURED) {
+            return Reading.notMeasured("ratio", resourceName + " limit is unavailable: " + limit.reason());
+        }
+        if (limit.value() <= 0) {
+            return Reading.notMeasured("ratio", resourceName + " limit must be positive to compute utilization.");
+        }
+        double ratio = usage.value() / limit.value();
+        return Double.isFinite(ratio)
+                ? Reading.measured(ratio, "ratio")
+                : Reading.notMeasured("ratio", resourceName + " utilization is outside the supported range.");
+    }
+
+    static Reading cpuUtilizationRatio(Reading cpuUsageNanos, long elapsedNanos, Reading cpuLimitCores) {
+        if (elapsedNanos <= 0) {
+            return Reading.notMeasured("ratio", "The cgroup CPU sample interval is unavailable.");
+        }
+        if (cpuUsageNanos.state() != State.MEASURED) {
+            return Reading.notMeasured("ratio", "CPU usage is unavailable: " + cpuUsageNanos.reason());
+        }
+        if (cpuLimitCores.state() != State.MEASURED) {
+            return Reading.notMeasured("ratio", "CPU limit is unavailable: " + cpuLimitCores.reason());
+        }
+        if (cpuLimitCores.value() <= 0) {
+            return Reading.notMeasured("ratio", "CPU limit must be positive to compute utilization.");
+        }
+        double ratio = cpuUsageNanos.value() / ((double) elapsedNanos * cpuLimitCores.value());
+        return Double.isFinite(ratio)
+                ? Reading.measured(ratio, "ratio")
+                : Reading.notMeasured("ratio", "CPU utilization is outside the supported range.");
     }
 
     private static double percentileMillis(List<Long> sortedNanos, double percentile) {
@@ -704,14 +1024,15 @@ public final class MediaResourceProfileHarness {
     private static String unit(Resource resource) {
         return switch (resource) {
             case GPU_MEMORY_BYTES, NATIVE_MEMORY_BYTES, NETWORK_BYTES, CONTAINER_MEMORY_LIMIT_BYTES,
-                    PROCESS_RSS_BYTES -> "bytes";
+                    CONTAINER_MEMORY_CURRENT_SAMPLED_PEAK_BYTES, PROCESS_RSS_BYTES -> "bytes";
             case PROCESS_OPEN_FILE_DESCRIPTORS_PEAK, PROCESS_FILE_DESCRIPTOR_LIMIT -> "descriptors";
             case CONNECTION_POOL_SIZE, FFMPEG_CHILD_PROCESSES -> "count";
-            case MODEL_REAL_TIME_FACTOR -> "ratio";
+            case MODEL_REAL_TIME_FACTOR, CONTAINER_MEMORY_UTILIZATION_RATIO, CONTAINER_CPU_UTILIZATION_RATIO,
+                    CONTAINER_TASK_UTILIZATION_RATIO -> "ratio";
             case VIDEO_FRAMES_PER_SECOND -> "frames/s";
             case CONTAINER_CPU_LIMIT_CORES -> "cores";
-            case CONTAINER_PROCESS_LIMIT -> "processes";
-            case PROCESS_CPU_TIME_NANOS -> "ns";
+            case CONTAINER_TASK_LIMIT, CONTAINER_TASK_COUNT_SAMPLED_PEAK -> "tasks";
+            case PROCESS_CPU_TIME_NANOS, CONTAINER_CPU_USAGE_NANOS -> "ns";
             case HEAP_PEAK_BYTES -> "bytes";
             case THREAD_PEAK -> "threads";
         };

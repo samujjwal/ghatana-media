@@ -78,7 +78,13 @@ class MediaResourceProfileHarnessTest {
             for (MediaResourceProfileHarness.Resource resource : EnumSet.of(
                     MediaResourceProfileHarness.Resource.CONTAINER_MEMORY_LIMIT_BYTES,
                     MediaResourceProfileHarness.Resource.CONTAINER_CPU_LIMIT_CORES,
-                    MediaResourceProfileHarness.Resource.CONTAINER_PROCESS_LIMIT)) {
+                    MediaResourceProfileHarness.Resource.CONTAINER_TASK_LIMIT,
+                    MediaResourceProfileHarness.Resource.CONTAINER_MEMORY_CURRENT_SAMPLED_PEAK_BYTES,
+                    MediaResourceProfileHarness.Resource.CONTAINER_MEMORY_UTILIZATION_RATIO,
+                    MediaResourceProfileHarness.Resource.CONTAINER_CPU_USAGE_NANOS,
+                    MediaResourceProfileHarness.Resource.CONTAINER_CPU_UTILIZATION_RATIO,
+                    MediaResourceProfileHarness.Resource.CONTAINER_TASK_COUNT_SAMPLED_PEAK,
+                    MediaResourceProfileHarness.Resource.CONTAINER_TASK_UTILIZATION_RATIO)) {
                 MediaResourceProfileHarness.Reading reading = report.resources().get(resource);
                 if (reading.state() == MediaResourceProfileHarness.State.NOT_MEASURED) {
                     assertThat(reading.reason()).as("unavailable cgroup value has a reason").isNotBlank();
@@ -96,7 +102,8 @@ class MediaResourceProfileHarnessTest {
         assertThat(MediaResourceProfileHarness.Report.tsvHeader())
                 .contains("heap_sampled_peak_bytes", "process_rss_sampled_peak_bytes",
                         "process_open_file_descriptors_sampled_peak", "process_file_descriptor_limit",
-                        "thread_sampled_peak")
+                        "thread_sampled_peak", "container_memory_current_sampled_peak_bytes",
+                        "container_cpu_usage_nanos", "container_task_count_sampled_peak")
                 .doesNotContain("heap_peak_bytes", "process_rss_bytes", "thread_peak");
 
         String artifactPath = System.getenv("MEDIA_RESOURCE_PROFILE_OUTPUT");
@@ -360,10 +367,120 @@ class MediaResourceProfileHarnessTest {
                 .isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
         assertThat(MediaResourceProfileHarness.parseCpuLimit("0 100000").reason()).isNotBlank();
 
-        assertThat(MediaResourceProfileHarness.parseProcessLimit("256").value()).isEqualTo(256.0);
-        assertThat(MediaResourceProfileHarness.parseProcessLimit("max").state())
+        assertThat(MediaResourceProfileHarness.parseTaskLimit("256").value()).isEqualTo(256.0);
+        assertThat(MediaResourceProfileHarness.parseTaskLimit("max").state())
                 .isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
-        assertThat(MediaResourceProfileHarness.parseProcessLimit("not-a-limit").reason()).isNotBlank();
+        assertThat(MediaResourceProfileHarness.parseTaskLimit("not-a-limit").reason()).isNotBlank();
+    }
+
+    @Test
+    void resolvesTheCurrentProcessCgroupV2MountIncludingEscapedMountPaths() {
+        var resolved = MediaResourceProfileHarness.resolveCgroupV2Directory(
+                "12:memory:/legacy\n0::/tenant/workers/media",
+                "29 23 0:26 /tenant /sys/fs/cgroup\\040pool rw,nosuid - cgroup2 cgroup rw,nsdelegate");
+
+        assertThat(resolved).contains(Path.of("/sys/fs/cgroup pool/workers/media"));
+        assertThat(MediaResourceProfileHarness.resolveCgroupV2Directory(
+                "0::/tenant/../host", "29 23 0:26 /tenant /sys/fs/cgroup rw - cgroup2 cgroup rw"))
+                .isEmpty();
+        assertThat(MediaResourceProfileHarness.resolveCgroupV2Directory(
+                "0::/tenant/workers/media", "not a mount record")).isEmpty();
+    }
+
+    @Test
+    void parsesCurrentCgroupV2UsageAndExactFiniteLimits() {
+        var snapshot = MediaResourceProfileHarness.parseCgroupSnapshot(
+                "4096", "8192", "usage_usec 1250\nuser_usec 800\nsystem_usec 450",
+                "200000 100000", "5", "10");
+
+        assertThat(snapshot.memoryCurrentBytes().value()).isEqualTo(4096.0);
+        assertThat(snapshot.memoryLimitBytes().value()).isEqualTo(8192.0);
+        assertThat(snapshot.cpuUsageNanos().value()).isEqualTo(1_250_000.0);
+        assertThat(snapshot.cpuLimitCores().value()).isEqualTo(2.0);
+        assertThat(snapshot.taskCurrentCount().value()).isEqualTo(5.0);
+        assertThat(snapshot.taskLimit().value()).isEqualTo(10.0);
+        assertThat(snapshot.taskCurrentCount().unit()).isEqualTo("tasks");
+    }
+
+    @Test
+    void malformedAndUnavailableCgroupValuesRemainNotMeasured() {
+        assertThat(MediaResourceProfileHarness.parseMemoryCurrent("not-bytes").state())
+                .isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(MediaResourceProfileHarness.parseMemoryCurrent(null).state())
+                .isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(MediaResourceProfileHarness.parseTaskCurrent("-1").state())
+                .isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(MediaResourceProfileHarness.parseTaskCurrent(null).state())
+                .isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(MediaResourceProfileHarness.parseCgroupCpuUsage("usage_usec many").state())
+                .isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(MediaResourceProfileHarness.parseCgroupCpuUsage("user_usec 5").state())
+                .isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(MediaResourceProfileHarness.parseCgroupCpuUsage(null).state())
+                .isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+
+        var unavailable = MediaResourceProfileHarness.parseCgroupSnapshot(
+                null, null, null, null, null, null);
+        assertThat(unavailable.memoryCurrentBytes().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(unavailable.memoryLimitBytes().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(unavailable.cpuUsageNanos().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(unavailable.cpuLimitCores().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(unavailable.taskCurrentCount().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(unavailable.taskLimit().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+    }
+
+    @Test
+    void unlimitedCgroupLimitsDoNotProduceUtilizationRatios() {
+        var first = MediaResourceProfileHarness.parseCgroupSnapshot(
+                "100", "max", "usage_usec 100", "max 100000", "2", "max");
+        var second = MediaResourceProfileHarness.parseCgroupSnapshot(
+                "120", "max", "usage_usec 200", "max 100000", "3", "max");
+        var usage = MediaResourceProfileHarness.summarizeCgroupUsage(List.of(
+                new MediaResourceProfileHarness.CgroupSample(1_000, first),
+                new MediaResourceProfileHarness.CgroupSample(1_000_001_000, second)));
+
+        assertThat(usage.memoryLimitBytes().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(usage.cpuLimitCores().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(usage.taskLimit().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(usage.memoryUtilizationRatio().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(usage.cpuUtilizationRatio().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(usage.taskUtilizationRatio().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+    }
+
+    @Test
+    void changingFiniteCgroupLimitsDoNotProduceUtilizationRatios() {
+        var first = MediaResourceProfileHarness.parseCgroupSnapshot(
+                "100", "1000", "usage_usec 100", "100000 100000", "2", "10");
+        var second = MediaResourceProfileHarness.parseCgroupSnapshot(
+                "120", "2000", "usage_usec 200", "200000 100000", "3", "20");
+        var usage = MediaResourceProfileHarness.summarizeCgroupUsage(List.of(
+                new MediaResourceProfileHarness.CgroupSample(1_000, first),
+                new MediaResourceProfileHarness.CgroupSample(1_000_001_000, second)));
+
+        assertThat(usage.memoryLimitBytes().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(usage.cpuLimitCores().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(usage.taskLimit().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(usage.memoryUtilizationRatio().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(usage.cpuUtilizationRatio().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+        assertThat(usage.taskUtilizationRatio().state()).isEqualTo(MediaResourceProfileHarness.State.NOT_MEASURED);
+    }
+
+    @Test
+    void cgroupUsageOverFiniteLimitsRemainsVisibleAboveOneHundredPercent() {
+        var first = MediaResourceProfileHarness.parseCgroupSnapshot(
+                "120", "100", "usage_usec 0", "100000 100000", "12", "10");
+        var second = MediaResourceProfileHarness.parseCgroupSnapshot(
+                "90", "100", "usage_usec 150000", "100000 100000", "8", "10");
+        var usage = MediaResourceProfileHarness.summarizeCgroupUsage(List.of(
+                new MediaResourceProfileHarness.CgroupSample(1_000, first),
+                new MediaResourceProfileHarness.CgroupSample(100_001_000, second)));
+
+        assertThat(usage.memoryCurrentSampledPeakBytes().value()).isEqualTo(120.0);
+        assertThat(usage.memoryUtilizationRatio().value()).isEqualTo(1.2);
+        assertThat(usage.cpuUsageNanos().value()).isEqualTo(150_000_000.0);
+        assertThat(usage.cpuUtilizationRatio().value()).isEqualTo(1.5);
+        assertThat(usage.taskCountSampledPeak().value()).isEqualTo(12.0);
+        assertThat(usage.taskUtilizationRatio().value()).isEqualTo(1.2);
     }
 
     @Test

@@ -854,6 +854,266 @@
           "legendFormat": "{{instance}} /"
         }
       ]
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 41
+      },
+      "id": 50,
+      "title": "Media Replica Resource Limits",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "lineWidth": 1
+          },
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 80
+              },
+              {
+                "color": "red",
+                "value": 100
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 42
+      },
+      "id": 51,
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "title": "Replica CPU quota used",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "100 * rate(media_runtime_cgroup_cpu_usage_seconds_total{service=~\"launcher|stt|tts|vision|multimodal|ai-voice\"}[5m]) / media_runtime_cgroup_cpu_quota_cores{service=~\"launcher|stt|tts|vision|multimodal|ai-voice\"}",
+          "legendFormat": "{{service}} / {{instance}}"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "lineWidth": 1
+          },
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 80
+              },
+              {
+                "color": "red",
+                "value": 100
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 42
+      },
+      "id": 52,
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "title": "Replica memory limit used",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "100 * media_runtime_cgroup_memory_current_bytes{service=~\"launcher|stt|tts|vision|multimodal|ai-voice\"} / media_runtime_cgroup_memory_limit_bytes{service=~\"launcher|stt|tts|vision|multimodal|ai-voice\"}",
+          "legendFormat": "{{service}} / {{instance}}"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "lineWidth": 1
+          },
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 80
+              },
+              {
+                "color": "red",
+                "value": 100
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 50
+      },
+      "id": 53,
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "title": "Replica task limit used",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "100 * media_runtime_cgroup_tasks{service=~\"launcher|stt|tts|vision|multimodal|ai-voice\"} / media_runtime_cgroup_task_limit{service=~\"launcher|stt|tts|vision|multimodal|ai-voice\"}",
+          "legendFormat": "{{service}} / {{instance}}"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "lineWidth": 1
+          },
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 80
+              },
+              {
+                "color": "red",
+                "value": 100
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 50
+      },
+      "id": 54,
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "title": "Process descriptor limit used",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "100 * media_runtime_process_file_descriptors_open{service=~\"launcher|stt|tts|vision|multimodal|ai-voice\"} / media_runtime_process_file_descriptors_soft_limit{service=~\"launcher|stt|tts|vision|multimodal|ai-voice\"}",
+          "legendFormat": "{{service}} / {{instance}}"
+        }
+      ]
     }
   ],
   "refresh": "30s",
@@ -912,5 +1172,5 @@
   "timezone": "browser",
   "title": "Audio-Video Platform — STT / TTS / Vision / Multimodal / AI Voice",
   "uid": "audio-video-platform-001",
-  "version": 1
+  "version": 2
 }

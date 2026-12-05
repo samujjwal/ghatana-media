@@ -44,6 +44,25 @@ function job(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   };
 }
 
+function projectListResult(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    operationRef: "media.operation-slice.list-projects",
+    outcome: "OBSERVED",
+    tenantId: "tenant-1",
+    principalId: "principal-1",
+    workspaceId: "workspace-1",
+    queryFingerprint: `sha256:${"c".repeat(64)}`,
+    snapshotRef: "snapshot-projects-1",
+    observedAt: timestamp,
+    records: [{
+      projectId: "project-1", workspaceId: "workspace-1", title: "First cut",
+      projectState: "ACTIVE", headRevisionId: "revision-1",
+    }],
+    nextPageToken: "cursor-2",
+    ...overrides,
+  };
+}
+
 function artifact(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     tenantId: "tenant-1", principalId: "principal-1", artifactId: "art-1",
@@ -1151,6 +1170,95 @@ describe("MediaCanonicalClient job operations", () => {
     await expect(client.listJobs({ limit: 0 })).rejects.toThrow(/limit/u);
     await expect(client.listJobs({ limit: 1001 })).rejects.toThrow(/limit/u);
     expect(calls).toHaveLength(1);
+  });
+
+  it("listProjects sends the closed selector query with bearer identity only and parses the exact P1 page", async () => {
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse(projectListResult()));
+    const client = clientWith(fetchImpl);
+    const result = await client.listProjects("workspace-1", "cursor:2");
+
+    expect(result).toEqual({
+      operationRef: "media.operation-slice.list-projects",
+      outcome: "OBSERVED",
+      tenantId: "tenant-1",
+      principalId: "principal-1",
+      workspaceId: "workspace-1",
+      queryFingerprint: `sha256:${"c".repeat(64)}`,
+      snapshotRef: "snapshot-projects-1",
+      observedAt: timestamp,
+      records: [{
+        projectId: "project-1", workspaceId: "workspace-1", title: "First cut",
+        projectState: "ACTIVE", headRevisionId: "revision-1",
+      }],
+      nextPageToken: "cursor-2",
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("https://media.example.test/api/v1/projects?workspaceId=workspace-1&pageToken=cursor%3A2");
+    expect(calls[0]!.init.method).toBe("GET");
+    expect(calls[0]!.init.body).toBeUndefined();
+    const headers = new Headers(calls[0]!.init.headers);
+    expect(headers.get("Authorization")).toBe("Bearer bearer-secret");
+    expect(headers.get("X-Tenant-ID")).toBe("tenant-1");
+    expect(headers.get("X-Principal-ID")).toBeNull();
+    expect(headers.get("X-API-Key")).toBeNull();
+    expect(headers.get("X-Ghatana-Delegation")).toBeNull();
+  });
+
+  it("listProjects preserves the source UNKNOWN_OBSERVATION without inventing rows or a cursor", async () => {
+    const unknown = {
+      operationRef: "media.operation-slice.list-projects",
+      outcome: "UNKNOWN_OBSERVATION",
+      reason: "AUTHORITY_UNAVAILABLE",
+    };
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse(unknown));
+    const client = clientWith(fetchImpl);
+    await expect(client.listProjects("workspace-1")).resolves.toEqual(unknown);
+    expect(calls[0]!.url).toBe("https://media.example.test/api/v1/projects?workspaceId=workspace-1");
+    expect(calls[0]!.init.body).toBeUndefined();
+  });
+
+  it.each([
+    ["foreign tenant", projectListResult({ tenantId: "tenant-other" })],
+    ["foreign principal", projectListResult({ principalId: "principal-other" })],
+    ["foreign workspace", projectListResult({ workspaceId: "workspace-other" })],
+    ["foreign row workspace", projectListResult({ records: [{
+      projectId: "project-1", workspaceId: "workspace-other", title: "First cut",
+      projectState: "ACTIVE", headRevisionId: "revision-1",
+    }] })],
+    ["extra result field", projectListResult({ totalCount: 1 })],
+    ["extra record field", projectListResult({ records: [{
+      projectId: "project-1", workspaceId: "workspace-1", title: "First cut",
+      projectState: "ACTIVE", headRevisionId: "revision-1", ownerId: "principal-1",
+    }] })],
+    ["invalid query fingerprint", projectListResult({ queryFingerprint: "not-a-digest" })],
+    ["empty continuation cursor", projectListResult({ nextPageToken: "" })],
+    ["unknown reason", { operationRef: "media.operation-slice.list-projects", outcome: "UNKNOWN_OBSERVATION", reason: "DENIED" }],
+  ] as const)("listProjects rejects %s without returning a partial page", async (_label, body) => {
+    const { fetchImpl } = recordedFetch(() => jsonResponse(body));
+    const client = clientWith(fetchImpl);
+    await expect(client.listProjects("workspace-1")).rejects.toThrow();
+  });
+
+  it("listProjects rejects invalid selectors and non-200 observations before returning a page", async () => {
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse(projectListResult(), 201));
+    const client = clientWith(fetchImpl);
+    await expect(client.listProjects("workspace/other")).rejects.toThrow(/workspaceId/u);
+    await expect(client.listProjects("workspace-1", "!bad-token")).rejects.toThrow(/pageToken/u);
+    expect(calls).toHaveLength(0);
+    await expect(client.listProjects("workspace-1")).rejects.toThrow(/HTTP 200/u);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("listProjects requires bearer authentication and does not fall back to caller API-key scope", async () => {
+    const { fetchImpl, calls } = recordedFetch(() => jsonResponse(projectListResult()));
+    const client = createMediaCanonicalClient({
+      baseUrl: "https://media.example.test",
+      tenantId: "tenant-1",
+      defaultHeaders: { "X-Principal-Id": "principal-1", "X-API-Key": "caller-key" },
+      fetchImpl,
+    });
+    await expect(client.listProjects("workspace-1")).rejects.toThrow(/authentication/u);
+    expect(calls).toHaveLength(0);
   });
 
   it.each([

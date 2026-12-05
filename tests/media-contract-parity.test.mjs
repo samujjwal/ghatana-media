@@ -693,10 +693,11 @@ test("semantic candidates never contradict the HTTP and gRPC typed role disposit
   const sourceReadinessReadModel = [...sourceReadinessReadModelBlock.matchAll(/^        - ([^\n]+)$/gmu)].map(([, id]) => id);
   assert.deepEqual(httpReadinessReadModel, sourceReadinessReadModel, "typed provider-readiness read model reconciles to its exact source disposition");
   assert.deepEqual(httpReadinessReadModel, ["getMediaProviders"]);
-  assert.deepEqual(httpUnresolved, [], "provider inventory has a source-backed non-domain disposition");
+  assert.deepEqual(httpUnresolved.sort(), ["inspectCanonicalMediaJob", "submitCanonicalMediaJob"],
+    "canonical v2 job routes stay unresolved until their P3 API-registry bindings exist");
   assert.equal(httpRoleOnly.some((identity) => candidateIds(httpSurface).includes(identity)), false,
     "transport-only HTTP identities cannot be proposed as domain operations");
-  assert.match(httpSurface, /dispositionCounts:\s*\{\s*mappedProposal: 16,\s*boundedDefinition: 5,\s*transportOnly: 8,\s*readinessReadModel: 1,\s*unresolved: 0\s*\}/u);
+  assert.match(httpSurface, /dispositionCounts:\s*\{\s*mappedProposal: 17,\s*boundedDefinition: 5,\s*transportOnly: 9,\s*readinessReadModel: 1,\s*sourceBoundNotAdmitted: 4,\s*unresolved: 2\s*\}/u);
 
   const grpcRoleOnly = [
     ...inlineList(typedGrpc, "transportOnly"),

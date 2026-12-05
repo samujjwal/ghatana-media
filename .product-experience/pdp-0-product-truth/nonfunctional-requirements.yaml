@@ -61,11 +61,15 @@ requirements:
       - surface: small-status-or-metadata-request
         id: media.nfr-perf.small-status-metadata-request.v1
         target: p95-300ms-at-50-requests-per-second-excluding-external-model-execution
-        environment: not-yet-named
+        environment: media.control-plane-reference.cpu-v1-not-yet-provisioned
+        ownerDecisionRef: .product-experience/decision-log.md#PXD-296
+        offeredJobConcurrency: [1, 16, 64]
       - surface: bounded-job-admission
         id: media.nfr-perf.bounded-job-admission.v1
         target: p95-500ms-when-store-policy-and-capacity-are-healthy-and-source-references-are-registered
-        environment: not-yet-named
+        environment: media.control-plane-reference.cpu-v1-not-yet-provisioned
+        ownerDecisionRef: .product-experience/decision-log.md#PXD-296
+        offeredJobConcurrency: [1, 16, 64]
       - surface: visible-web-control-feedback
         id: media.nfr-perf.visible-web-control-feedback.v1
         target: within-100ms-on-reference-project
@@ -82,7 +86,74 @@ requirements:
         id: media.nfr-perf.cancel-request-ack.v1
         target: within-1s-on-healthy-control-plane; provider-termination-measured-separately
         environment: not-yet-named
-    acceptance: targets-are-proposals-until-environment-corpus-load-method-and-owner-approval-are-recorded
+    acceptance: control-plane-targets-are-owner-defined-for-the-named-reference-profile-but-remain-unqualified-until-that-profile-is-provisioned-and-measured; other-modality-targets-remain-proposals-until-environment-corpus-load-method-and-owner-approval-are-recorded
+    ownerDefinedCapacityBudget:
+      id: media.nfr-perf.capacity-budget-1-16-64.v1
+      ownerDecisionRef: .product-experience/decision-log.md#PXD-296
+      status: owner-target-defined-environment-and-measurement-pending
+      concurrencyLevels: [1, 16, 64]
+      referenceProfile:
+        id: media.control-plane-reference.cpu-v1
+        environmentRef: media.control-plane-reference.cpu-v1-not-yet-provisioned
+        status: owner-target-not-yet-provisioned-or-qualified
+        scope: single-replica-durable-control-plane-status-metadata-and-job-admission; excludes-provider-model-rendering-encoding-and-native-worker-execution
+        runtime: temurin-jre-27-pinned-image-digest-required-at-qualification
+        requestTaskModel: bounded-fixed-service-thread-pool-in-baseline; durable-in-flight-job-records-add-no-os-tasks
+        offeredLoad:
+          statusMetadataRequestsPerSecond: 50
+          boundedJobAdmissionsPerSecond: 50
+          activeJobConcurrencyLevels: [1, 16, 64]
+        fixedServiceBaselineReservation:
+          cpuCores: 0.5
+          memoryMiB: 1024
+          taskCount: 64
+          openFileDescriptors: 128
+        perInFlightJobReservation:
+          cpuCores: 0.1
+          memoryMiB: 128
+          processCount: 0
+          taskCount: 0
+          openFileDescriptors: 8
+          taskRationale: durable-control-plane-job-records-do-not-create-os-tasks; worker-and-provider-tasks-use-separate-profiles
+        concurrencyProfiles:
+          - concurrency: 1
+            hardLimits:
+              cpuCores: 2
+              memoryMiB: 4096
+              taskCount: 128
+              openFileDescriptorsPerServiceProcess: 4096
+          - concurrency: 16
+            hardLimits:
+              cpuCores: 4
+              memoryMiB: 8192
+              taskCount: 128
+              openFileDescriptorsPerServiceProcess: 4096
+          - concurrency: 64
+            hardLimits:
+              cpuCores: 10
+              memoryMiB: 16384
+              taskCount: 256
+              openFileDescriptorsPerServiceProcess: 4096
+        controlPlaneReservationOnly: provider-profile-resource-and-cost-budgets-remain-separate
+      controlPlaneTargets:
+        statusMetadataP95: media.nfr-perf.small-status-metadata-request.v1
+        boundedJobAdmissionP95: media.nfr-perf.bounded-job-admission.v1
+      resourceReservation:
+        maximumHardLimitUtilizationPercent: 80
+        appliesTo: [cpu-quota, system-memory, linux-pids-task-count, open-file-descriptors]
+        headroomRationale: reserve-for-gc-background-threads-traffic-variance-and-recovery-jitter
+        formula: >-
+          At each concurrency level, the fixed service baseline plus the sum of the
+          reference profile's per-job reservations for all in-flight jobs must remain at
+          or below 80 percent of each hard limit in that tier's profile. The per-service-
+          process open-file reservation is measured in the single control-plane process.
+          Do not pass a tier by silently reducing admitted concurrency.
+        perJobBudgetRequirementRef: NFR-COST-001
+        unknownMeasurementOrBudget: blocks-admission-and-qualification
+        separateProviderProfileBudgetsRequired: [video-memory, gpu-time, storage, network-transfer, wall-time, retry-count, monetary-cost]
+        providerBudgetStatus: required-per-exact-provider-profile-before-provider-dispatch
+      processingCompletionLatency: provider-profile-specific-not-one-media-wide-slo
+      productionSloStatus: runtime-operations-approval-and-deployment-observation-pending
     related: [P0-007, P0-009]
   - id: NFR-COST-001
     area: cost-and-resource-safety
@@ -90,6 +161,7 @@ requirements:
     priority: must
     owner: Media runtime and quality owners
     acceptance: unknown-applicable-bound-blocks-before-dispatch; adversarial-resource-and-budget-exhaustion-fixtures-terminate-or-remain-explicitly-uncertain-without-unbounded-work
+    ownerDecisionRef: .product-experience/decision-log.md#PXD-296
     related: [STATE-ATTEMPT, QUALITY-BOUNDS]
   - id: NFR-TIME-001
     area: temporal-correctness
@@ -126,18 +198,19 @@ requirements:
     owner: Media SRE and runtime operations owner
     acceptance: no-number-is-claimed-until-service-owner-freezes-target-environment-measurement-and-evidence
     status: open-owner-decision
+    productOwnerTargetDecisionRef: .product-experience/decision-log.md#PXD-296
     related: [P0-009, GAP-13]
 openDecisions:
   - id: NFR-DEC-REF-ENV
-    question: Which supported CPU/GPU/browser/OS/storage/reference environments define the proposed interactive and control-plane budgets?
+    question: Which supported GPU/browser/OS/storage/reference environments define the remaining interactive and modality budgets beyond the owner-defined control-plane reference profile?
     owner: Media performance owner
-    blocks: qualification-of-performance-targets
+    blocks: qualification-of-remaining-performance-targets
   - id: NFR-DEC-LOCALES
     question: Which UI, speech, subtitle, and voice locale sets are admitted for each release profile?
     owner: Media product and localization owners
     blocks: locale-support-claims
   - id: NFR-DEC-SLO
-    question: Which production SLO, RPO, RTO, and restore/soak objectives are accepted by runtime operations?
+    question: Which named production deployment, observation window, and runtime-operations approval adopt the owner-defined PXD-296 control-plane targets, and what availability, RPO, RTO, restore, and soak objectives apply?
     owner: Media SRE and runtime operations owner
     blocks: production-activation
 ownerMeasurementDefinitions:

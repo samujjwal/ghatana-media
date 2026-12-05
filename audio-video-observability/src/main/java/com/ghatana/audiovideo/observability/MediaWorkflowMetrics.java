@@ -233,6 +233,8 @@ public final class MediaWorkflowMetrics {
 
     private final Map<Stage, Timer> stageTimers = new EnumMap<>(Stage.class);
     private final MeterRegistry registry;
+    private final CgroupV2ResourceProbe cgroupV2Resources = new CgroupV2ResourceProbe();
+    private final ProcessFileDescriptorProbe processFileDescriptors = new ProcessFileDescriptorProbe();
     private final ConcurrentMap<ModalityMetricKey, Timer> modalityTimers = new ConcurrentHashMap<>();
     private final ConcurrentMap<ProviderProfileKey, ProviderProfileGauges> providerProfiles =
             new ConcurrentHashMap<>();
@@ -379,12 +381,62 @@ public final class MediaWorkflowMetrics {
                         ignored -> processCpuLoad())
                 .description("Current process CPU utilization from the JVM operating-system probe; NaN when unsupported")
                 .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
+        Gauge.builder("media.runtime.cgroup.cpu.quota.cores", cgroupV2Resources,
+                        probe -> probe.snapshot().cpuQuotaCores())
+                .description("Finite CPU quota applied to this cgroup in cores; NaN when unlimited or unavailable")
+                .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
+        Gauge.builder("media.runtime.cgroup.cpu.usage.seconds.total", cgroupV2Resources,
+                        probe -> probe.snapshot().cpuUsageSeconds())
+                .description("Cumulative cgroup-v2 CPU usage in seconds; NaN when unavailable")
+                .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
+        Gauge.builder("media.runtime.cgroup.memory.current.bytes", cgroupV2Resources,
+                        probe -> probe.snapshot().memoryCurrentBytes())
+                .description("Current memory charged to this cgroup in bytes; NaN when unavailable")
+                .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
+        Gauge.builder("media.runtime.cgroup.memory.limit.bytes", cgroupV2Resources,
+                        probe -> probe.snapshot().memoryLimitBytes())
+                .description("Finite memory.max for this cgroup in bytes; NaN when unlimited or unavailable")
+                .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
+        Gauge.builder("media.runtime.cgroup.memory.utilization.ratio", cgroupV2Resources,
+                        probe -> {
+                            var usage = probe.snapshot();
+                            return utilizationRatio(usage.memoryCurrentBytes(), usage.memoryLimitBytes());
+                        })
+                .description("Current cgroup memory use divided by memory.max; NaN when the limit is unavailable")
+                .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
+        Gauge.builder("media.runtime.cgroup.tasks", cgroupV2Resources,
+                        probe -> probe.snapshot().taskCount())
+                .description("Current Linux tasks (TIDs, including threads) charged to this cgroup and descendants; NaN when unavailable")
+                .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
+        Gauge.builder("media.runtime.cgroup.task.limit", cgroupV2Resources,
+                        probe -> probe.snapshot().taskLimit())
+                .description("Finite pids.max task limit for this cgroup; NaN when unlimited or unavailable")
+                .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
+        Gauge.builder("media.runtime.process.file_descriptors.open", processFileDescriptors,
+                        probe -> probe.snapshot().openCount())
+                .description("Current open file descriptors for this JVM process; NaN when unavailable")
+                .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
+        Gauge.builder("media.runtime.process.file_descriptors.soft_limit", processFileDescriptors,
+                        probe -> probe.snapshot().softLimit())
+                .description("Process soft RLIMIT_NOFILE; NaN when unlimited or unavailable")
+                .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
+        Gauge.builder("media.runtime.process.file_descriptors.hard_limit", processFileDescriptors,
+                        probe -> probe.snapshot().hardLimit())
+                .description("Process hard RLIMIT_NOFILE; NaN when unlimited or unavailable")
+                .tag("service", safeService).tag("contract_version", CONTRACT_VERSION).register(registry);
     }
 
     /** Ratio of observed JVM heap use to its declared maximum; absent limits remain UNKNOWN. */
     static double heapUtilizationRatio(long usedBytes, long maximumBytes) {
         if (usedBytes < 0 || maximumBytes <= 0) return Double.NaN;
         return (double) usedBytes / (double) maximumBytes;
+    }
+
+    private static double utilizationRatio(double used, double maximum) {
+        if (!Double.isFinite(used) || used < 0 || !Double.isFinite(maximum) || maximum <= 0) {
+            return Double.NaN;
+        }
+        return used / maximum;
     }
 
     private static double processCpuLoad() {

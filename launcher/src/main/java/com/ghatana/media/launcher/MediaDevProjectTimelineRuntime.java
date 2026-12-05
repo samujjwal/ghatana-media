@@ -154,20 +154,24 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
     public Revision createTimeline(String tenantId, String principalId, String projectId,
                                    String expectedHeadRevisionId, String timelineId, String requestId) {
         ensureOpen();
-        return engine.createTimeline(actor(tenantId, principalId), projectId, expectedHeadRevisionId, timelineId, requestId);
+        Actor actor = actor(tenantId, principalId);
+        requireDevWorkspaceOwner(actor, projectId);
+        return engine.createTimeline(actor, projectId, expectedHeadRevisionId, timelineId, requestId);
     }
 
     public Revision editTimeline(String tenantId, String principalId, String projectId, String timelineId,
                                  String expectedHeadRevisionId, List<Edit> edits) {
         ensureOpen();
-        return engine.edit(actor(tenantId, principalId), projectId, timelineId, expectedHeadRevisionId, edits);
+        Actor actor = actor(tenantId, principalId);
+        requireDevWorkspaceOwner(actor, projectId);
+        return engine.edit(actor, projectId, timelineId, expectedHeadRevisionId, edits);
     }
 
     public Revision editTimeline(String tenantId, String principalId, String projectId, String timelineId,
                                  String expectedHeadRevisionId, List<Edit> edits, String requestId) {
         ensureOpen();
         Actor actor = actor(tenantId, principalId);
-        requireEditWorkspace(actor, projectId);
+        requireDevWorkspaceOwner(actor, projectId);
         return engine.edit(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId);
     }
 
@@ -185,11 +189,11 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
                              String expectedHeadRevisionId, List<Edit> edits, String requestId) {
         ensureOpen();
         Actor actor = actor(tenantId, principalId);
-        requireEditWorkspace(actor, projectId);
+        requireDevWorkspaceOwner(actor, projectId);
         return engine.readEditReceipt(actor, projectId, timelineId, expectedHeadRevisionId, edits, requestId);
     }
 
-    private void requireEditWorkspace(Actor actor, String projectId) {
+    private void requireDevWorkspaceOwner(Actor actor, String projectId) {
         Project project = engine.project(actor, projectId);
         if (!actor.principalId().equals(project.ownerPrincipalId())
                 || !developmentWorkspaceId(actor).equals(project.workspaceId())) {
@@ -213,8 +217,9 @@ public final class MediaDevProjectTimelineRuntime implements AutoCloseable {
                              String targetRevisionId, String requestId,
                              java.util.function.Consumer<Revision> validateTarget) {
         ensureOpen();
-        return engine.restore(actor(tenantId, principalId), projectId, expectedHeadRevisionId, targetRevisionId,
-                requestId, validateTarget);
+        Actor actor = actor(tenantId, principalId);
+        requireDevWorkspaceOwner(actor, projectId);
+        return engine.restore(actor, projectId, expectedHeadRevisionId, targetRevisionId, requestId, validateTarget);
     }
 
     public static String developmentWorkspaceId(String tenantId, String principalId) {

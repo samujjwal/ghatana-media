@@ -740,3 +740,89 @@ groups:
         annotations:
           summary: "A canonical Media capture frame has unknown outcome"
           description: "The launcher observed an audio/video frame that did not reach acknowledged finality for {{ $labels.kind }} capture. Reconcile the canonical stream state before retrying; UNKNOWN does not establish that the frame failed or was accepted."
+
+  - name: media.runtime.resource_pressure
+    rules:
+      - alert: MediaRuntimeCgroupCpuQuotaPressure
+        expr: |
+          max by (service) (
+            (
+              max by (service, instance) (rate(media_runtime_cgroup_cpu_usage_seconds_total[5m]))
+              /
+              on (service, instance)
+              max by (service, instance) (media_runtime_cgroup_cpu_quota_cores)
+            )
+            and on (service, instance)
+            (max by (service, instance) (media_runtime_cgroup_cpu_quota_cores) > 0)
+          ) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          product: audio-video
+          component: runtime
+        annotations:
+          summary: "Media control-plane CPU quota pressure is high"
+          description: "A Media control-plane instance is using {{ $value | humanizePercentage }} of its finite cgroup CPU quota over the 5-minute rate window. Verify admission load and reserve headroom before increasing the profile."
+
+      - alert: MediaRuntimeCgroupMemoryPressure
+        expr: |
+          max by (service) (
+            (
+              max by (service, instance) (media_runtime_cgroup_memory_current_bytes)
+              /
+              on (service, instance)
+              max by (service, instance) (media_runtime_cgroup_memory_limit_bytes)
+            )
+            and on (service, instance)
+            (max by (service, instance) (media_runtime_cgroup_memory_limit_bytes) > 0)
+          ) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          product: audio-video
+          component: runtime
+        annotations:
+          summary: "Media control-plane cgroup memory pressure is high"
+          description: "A Media control-plane instance is using {{ $value | humanizePercentage }} of its finite cgroup memory limit. Check retained work and recovery headroom before increasing the profile."
+
+      - alert: MediaRuntimeCgroupTaskPressure
+        expr: |
+          max by (service) (
+            (
+              max by (service, instance) (media_runtime_cgroup_tasks)
+              /
+              on (service, instance)
+              max by (service, instance) (media_runtime_cgroup_task_limit)
+            )
+            and on (service, instance)
+            (max by (service, instance) (media_runtime_cgroup_task_limit) > 0)
+          ) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          product: audio-video
+          component: runtime
+        annotations:
+          summary: "Media control-plane cgroup task pressure is high"
+          description: "A Media control-plane instance is using {{ $value | humanizePercentage }} of its finite cgroup task limit. Check JVM thread growth and profile reservations before increasing the limit."
+
+      - alert: MediaRuntimeProcessFileDescriptorPressure
+        expr: |
+          max by (service) (
+            (
+              max by (service, instance) (media_runtime_process_file_descriptors_open)
+              /
+              on (service, instance)
+              max by (service, instance) (media_runtime_process_file_descriptors_soft_limit)
+            )
+            and on (service, instance)
+            (max by (service, instance) (media_runtime_process_file_descriptors_soft_limit) > 0)
+          ) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          product: audio-video
+          component: runtime
+        annotations:
+          summary: "Media control-plane process file descriptor pressure is high"
+          description: "A Media control-plane process is using {{ $value | humanizePercentage }} of its finite soft file descriptor limit. Check open-resource leaks and process-level headroom before increasing the limit."

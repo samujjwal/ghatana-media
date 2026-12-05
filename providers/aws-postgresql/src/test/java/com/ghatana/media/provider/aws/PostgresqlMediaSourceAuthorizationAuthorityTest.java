@@ -132,23 +132,26 @@ class PostgresqlMediaSourceAuthorizationAuthorityTest {
     }
 
     @Test
-    void runtimeBoundPolicyFailsClosedWithoutAuthoritativeWorkspaceMembership() throws Exception {
+    void runtimeBoundSourcePolicyDoesNotRequireUndeclaredWorkspaceMembership() throws Exception {
         try (Fixture fixture = openFixture()) {
-            fixture.administration().register(register("tenant-workspace-gap", "principal-a", "artifact-a"),
-                    authenticated("tenant-workspace-gap", "principal-a"));
+            String tenant = "tenant-source-scope";
+            var principal = authenticated(tenant, "principal-a");
+            var request = request(tenant, "principal-a", "artifact-a");
+            fixture.administration().register(register(tenant, "principal-a", "artifact-a"), principal);
             try (var bound = new PostgresqlMediaSourceAuthorizationAuthority(fixture.engine(), "policy-v1")) {
-                assertThat(bound.ready()).isFalse();
-                assertThat(bound.resolve(request("tenant-workspace-gap", "principal-a", "artifact-a"),
-                        authenticated("tenant-workspace-gap", "principal-a")).status())
-                        .isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
+                assertThat(bound.ready()).isTrue();
+                var decision = bound.resolve(request, principal);
+                assertThat(decision.status()).isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
+                assertThat(decision.evidence()).isNotNull();
+                assertThat(fixture.engine().lastRequest().attributes()).doesNotContainKey("workspaceId");
+                assertThat(bound.revalidate(request, decision.evidence(), principal).status())
+                        .isEqualTo(MediaSourceAuthorizationContracts.Status.ALLOWED);
             }
             try (var legacy = new PostgresqlMediaSourceAuthorizationAuthority(fixture.engine())) {
                 assertThat(legacy.ready()).isFalse();
-                assertThat(legacy.resolve(request("tenant-workspace-gap", "principal-a", "artifact-a"),
-                        authenticated("tenant-workspace-gap", "principal-a")).status())
+                assertThat(legacy.resolve(request, principal).status())
                         .isEqualTo(MediaSourceAuthorizationContracts.Status.UNAVAILABLE);
             }
-            assertThat(fixture.engine().lastRequest()).isNull();
         }
     }
 

@@ -265,6 +265,38 @@ export interface CanonicalJobListResult {
   readonly readVersion: string;
 }
 
+/** Exact PDP-1 project summary row returned by the PXD-294 list query. */
+export interface CanonicalProjectListRecord {
+  readonly projectId: string;
+  readonly workspaceId: string;
+  readonly title: string;
+  readonly projectState: string;
+  readonly headRevisionId: string;
+}
+
+/** One time-scoped, current-authority project-list observation. */
+export interface CanonicalProjectListObserved {
+  readonly operationRef: "media.operation-slice.list-projects";
+  readonly outcome: "OBSERVED";
+  readonly tenantId: string;
+  readonly principalId: string;
+  readonly workspaceId: string;
+  readonly queryFingerprint: string;
+  readonly snapshotRef: string;
+  readonly observedAt: string;
+  readonly records: readonly CanonicalProjectListRecord[];
+  readonly nextPageToken: string | null;
+}
+
+/** The closed PDP-1 unavailable observation; it contains no rows or cursor. */
+export interface CanonicalProjectListUnknown {
+  readonly operationRef: "media.operation-slice.list-projects";
+  readonly outcome: "UNKNOWN_OBSERVATION";
+  readonly reason: "AUTHORITY_UNAVAILABLE" | "SNAPSHOT_UNAVAILABLE" | "PAGE_TOKEN_INVALID" | "QUERY_UNAVAILABLE";
+}
+
+export type CanonicalProjectListResult = CanonicalProjectListObserved | CanonicalProjectListUnknown;
+
 export type CanonicalLifecycleEventType = MediaLifecycleEventType;
 export type CanonicalPublicLifecycleEvent = MediaPublicLifecycleEvent;
 export type CanonicalNativeLifecycleFeedRecord = MediaNativeLifecycleFeedRecord;
@@ -805,6 +837,110 @@ function parseCanonicalJobListResult(
   const observedAt = requiredDateTime(value.observedAt, "observedAt");
   const readVersion = requiredBoundedText(value, "readVersion", "Canonical Media job list", 256);
   return { jobs, observedAt, readVersion };
+}
+
+const PROJECT_LIST_OPERATION_REF = "media.operation-slice.list-projects" as const;
+const PROJECT_LIST_OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u;
+const PROJECT_LIST_HEAD_REVISION_ID = /^[A-Za-z0-9][A-Za-z0-9._:+-]*$/u;
+const PROJECT_LIST_REASONS = new Set([
+  "AUTHORITY_UNAVAILABLE", "SNAPSHOT_UNAVAILABLE", "PAGE_TOKEN_INVALID", "QUERY_UNAVAILABLE",
+]);
+
+function projectListOpaqueId(value: unknown, label: string, maximumLength: number): string {
+  if (typeof value !== "string" || value.length < 1 || value.length > maximumLength
+    || !PROJECT_LIST_OPAQUE_ID.test(value)) {
+    throw new TypeError(`PDP-1 project-list ${label} must be a bounded opaque identifier.`);
+  }
+  return value;
+}
+
+function parseCanonicalProjectListRecord(input: unknown, workspaceId: string): CanonicalProjectListRecord {
+  const value = asRecord(input, "PDP-1 project-list record");
+  exactFields(value, ["projectId", "workspaceId", "title", "projectState", "headRevisionId"], [],
+    "PDP-1 project-list record");
+  const recordWorkspaceId = projectListOpaqueId(value.workspaceId, "record workspaceId", 128);
+  if (recordWorkspaceId !== workspaceId) {
+    throw new TypeError("PDP-1 project-list record is outside the requested workspace.");
+  }
+  const headRevisionId = value.headRevisionId;
+  if (typeof headRevisionId !== "string" || headRevisionId.length < 1 || headRevisionId.length > 128
+    || !PROJECT_LIST_HEAD_REVISION_ID.test(headRevisionId)) {
+    throw new TypeError("PDP-1 project-list record headRevisionId must be a bounded opaque version identifier.");
+  }
+  return {
+    projectId: projectListOpaqueId(value.projectId, "record projectId", 128),
+    workspaceId: recordWorkspaceId,
+    title: requiredBoundedText(value, "title", "PDP-1 project-list record", 255),
+    projectState: requiredBoundedText(value, "projectState", "PDP-1 project-list record", 64),
+    headRevisionId,
+  };
+}
+
+function parseCanonicalProjectListResult(
+  input: unknown,
+  expected: { readonly tenantId: string; readonly workspaceId: string; readonly principalId?: string },
+  status: number,
+): CanonicalProjectListResult {
+  if (status !== 200) {
+    throw new TypeError("PDP-1 project-list response must use HTTP 200 for its typed observation.");
+  }
+  const value = asRecord(input, "PDP-1 project-list result");
+  if (value.operationRef !== PROJECT_LIST_OPERATION_REF) {
+    throw new TypeError("PDP-1 project-list result operationRef does not match the source contract.");
+  }
+  if (value.outcome === "UNKNOWN_OBSERVATION") {
+    exactFields(value, ["operationRef", "outcome", "reason"], [], "PDP-1 unknown project-list result");
+    if (typeof value.reason !== "string" || !PROJECT_LIST_REASONS.has(value.reason)) {
+      throw new TypeError("PDP-1 project-list unknown reason is outside the source enum.");
+    }
+    return {
+      operationRef: PROJECT_LIST_OPERATION_REF,
+      outcome: "UNKNOWN_OBSERVATION",
+      reason: value.reason as CanonicalProjectListUnknown["reason"],
+    };
+  }
+  if (value.outcome !== "OBSERVED") {
+    throw new TypeError("PDP-1 project-list result outcome is outside the source contract.");
+  }
+
+  exactFields(value, [
+    "operationRef", "outcome", "tenantId", "principalId", "workspaceId", "queryFingerprint",
+    "snapshotRef", "observedAt", "records", "nextPageToken",
+  ], [], "PDP-1 observed project-list result");
+  const tenantId = projectListOpaqueId(value.tenantId, "tenantId", 128);
+  const principalId = projectListOpaqueId(value.principalId, "principalId", 128);
+  const workspaceId = projectListOpaqueId(value.workspaceId, "workspaceId", 128);
+  if (tenantId !== expected.tenantId || workspaceId !== expected.workspaceId
+    || (expected.principalId !== undefined && principalId !== expected.principalId)) {
+    throw new TypeError("PDP-1 project-list result is outside the caller's tenant, principal, or requested workspace scope.");
+  }
+  const queryFingerprint = requiredText(value, "queryFingerprint", "PDP-1 project-list result");
+  if (!/^sha256:[a-f0-9]{64}$/u.test(queryFingerprint)) {
+    throw new TypeError("PDP-1 project-list queryFingerprint must be sha256:<hex>.");
+  }
+  const snapshotRef = projectListOpaqueId(value.snapshotRef, "snapshotRef", 256);
+  const observedAt = requiredDateTime(value.observedAt, "observedAt", "PDP-1 project-list result");
+  if (!Array.isArray(value.records) || value.records.length > 1000) {
+    throw new TypeError("PDP-1 project-list records must fit the bounded source result.");
+  }
+  const records = value.records.map((record) => parseCanonicalProjectListRecord(record, workspaceId));
+  const rawNextPageToken = value.nextPageToken;
+  if (rawNextPageToken !== null && (typeof rawNextPageToken !== "string" || rawNextPageToken.length > 2048
+    || rawNextPageToken.length < 1 || !PROJECT_LIST_OPAQUE_ID.test(rawNextPageToken))) {
+    throw new TypeError("PDP-1 project-list nextPageToken must be null or a bounded opaque cursor.");
+  }
+  return {
+    operationRef: PROJECT_LIST_OPERATION_REF,
+    outcome: "OBSERVED",
+    tenantId,
+    principalId,
+    workspaceId,
+    queryFingerprint,
+    snapshotRef,
+    observedAt,
+    records,
+    nextPageToken: rawNextPageToken,
+  };
 }
 
 /** Runtime ProcessingJob: required fields exact, unknown properties tolerated. */
@@ -1594,9 +1730,19 @@ function safePathSegment(name: string, value: string): string {
  */
 export class MediaCanonicalClient {
   private readonly transport: MediaHttpTransport;
+  /** Direct-user project listing excludes caller principal, role, delegation, and API-key headers. */
+  private readonly projectListTransport: MediaHttpTransport;
 
   public constructor(config: MediaTransportConfig) {
     this.transport = new MediaHttpTransport(config);
+    this.projectListTransport = new MediaHttpTransport({
+      baseUrl: config.baseUrl,
+      tenantId: config.tenantId,
+      ...(config.fetchImpl === undefined ? {} : { fetchImpl: config.fetchImpl }),
+      ...(config.getAccessToken === undefined ? {} : { getAccessToken: config.getAccessToken }),
+      ...(config.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: config.requestTimeoutMs }),
+      ...(config.pollIntervalMs === undefined ? {} : { pollIntervalMs: config.pollIntervalMs }),
+    });
   }
 
   /**
@@ -1936,6 +2082,49 @@ export class MediaCanonicalClient {
       "GET", `${canonicalMediaHttpRoutes.listJobs}?limit=${limit}`, undefined,
       { parse: (input: unknown) => parseCanonicalJobListResult(input, this.tenantId, principalId, limit) },
       options.signal,
+    );
+  }
+
+  /**
+   * GET /api/v1/projects — observe the exact host-authorized project page.
+   * The workspace is a selector assertion only; identity, current Shared
+   * membership, and per-project READ policy remain host responsibilities.
+   */
+  public async listProjects(
+    workspaceId: string,
+    pageToken?: string,
+    signal?: AbortSignal,
+  ): Promise<CanonicalProjectListResult> {
+    const requestedWorkspaceId = projectListOpaqueId(workspaceId, "request workspaceId", 128);
+    if (pageToken !== undefined) projectListOpaqueId(pageToken, "request pageToken", 2048);
+    const query = new URLSearchParams({ workspaceId: requestedWorkspaceId });
+    if (pageToken !== undefined) query.set("pageToken", pageToken);
+
+    // The configured principal header is used only as an optional local
+    // response-scope assertion. The dedicated transport above never sends it.
+    const configuredPrincipalId = new Headers(this.transport.callerDefaultHeaders()).get("X-Principal-Id") ?? undefined;
+    if (configuredPrincipalId !== undefined
+      && !PROJECT_LIST_OPAQUE_ID.test(configuredPrincipalId)) {
+      throw new Error("Canonical project-list local principal assertion must be an opaque identity.");
+    }
+
+    return this.projectListTransport.request(
+      "GET",
+      `/api/v1/projects?${query.toString()}`,
+      undefined,
+      {
+        parse: (input) => parseCanonicalProjectListResult(input, {
+          tenantId: this.transport.tenantId,
+          workspaceId: requestedWorkspaceId,
+          ...(configuredPrincipalId === undefined ? {} : { principalId: configuredPrincipalId }),
+        }, 200),
+        parseWithStatus: (input, status) => parseCanonicalProjectListResult(input, {
+          tenantId: this.transport.tenantId,
+          workspaceId: requestedWorkspaceId,
+          ...(configuredPrincipalId === undefined ? {} : { principalId: configuredPrincipalId }),
+        }, status),
+      },
+      signal,
     );
   }
 
