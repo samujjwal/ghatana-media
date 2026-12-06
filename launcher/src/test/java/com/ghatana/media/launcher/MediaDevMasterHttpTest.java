@@ -58,6 +58,8 @@ class MediaDevMasterHttpTest {
     private static Path ffmpeg;
     private static Path root;
 
+    private String ownerWorkspaceId;
+
     private final Set<String> admitted = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean revoked = new AtomicBoolean();
     private final RightsConsentResolver resolver = new RightsConsentResolver() {
@@ -98,6 +100,8 @@ class MediaDevMasterHttpTest {
             assertThat(first.statusCode()).as(first.body()).isEqualTo(201);
             Map<String, Object> view = read(first.body());
             Map<String, Object> artifact = object(view.get("artifact"));
+            assertThat(runtime.artifactWorkspaceId(TENANT, OWNER, (String) artifact.get("artifactId"),
+                    (String) artifact.get("artifactVersionId"))).contains(ownerWorkspaceId);
             assertThat(artifact).containsEntry("contentType", "audio/wav");
             Map<String, Object> lineage = object(view.get("lineage"));
             assertThat(object(lineage.get("generator"))).containsEntry("origin", "ORIGINAL_PROCEDURAL_SYNTHESIS")
@@ -198,6 +202,11 @@ class MediaDevMasterHttpTest {
 
             String wavId = (String) object(view.get("wav")).get("artifactId");
             String flacId = (String) object(view.get("flac")).get("artifactId");
+            for (Map<String, Object> output : List.of(object(view.get("wav")), object(view.get("flac")),
+                    object(view.get("reportArtifact")))) {
+                assertThat(runtime.artifactWorkspaceId(TENANT, OWNER, (String) output.get("artifactId"),
+                        (String) output.get("artifactVersionId"))).contains(ownerWorkspaceId);
+            }
             byte[] wav = content(runtime, wavId);
             byte[] flac = content(runtime, flacId);
             assertThat(object(view.get("wav"))).containsEntry("contentType", "audio/wav");
@@ -502,6 +511,63 @@ class MediaDevMasterHttpTest {
         }
     }
 
+    @Test
+    void masterRejectsMixedWorkspaceStemsBeforeRightsResolutionOrRegistration() throws Exception {
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            Map<String, Object> local = stem(base, "workspace-local", tone(440.0, 1_000));
+            MediaArtifact foreignWorkspace = upload(runtime, "foreign-workspace.wav", "audio/wav",
+                    MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(48_000, 1, tonePcm(48_000, 220, 72_000))),
+                    Map.of(), "workspace-other");
+            admitted.add(foreignWorkspace.artifactId());
+            int before = artifactCount(runtime);
+
+            HttpResponse<String> response = send(base, "POST", MASTERS,
+                    masterBody("mixed-workspace", List.of(placement(local, 0, 0.0, 0, 0, 0),
+                            placementOf(foreignWorkspace, 0, 0.0, 0, 0, 0)), null, -16.0, -1.0),
+                    OWNER, PERMISSIONS);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(404);
+            assertThat(response.body()).contains("SOURCE_VERSION_NOT_FOUND");
+            assertThat(artifactCount(runtime)).as("no output is registered for a cross-workspace mix").isEqualTo(before);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
+    @Test
+    void masterDoesNotInferWorkspaceForAnUnattributedHistoricalStem() throws Exception {
+        MediaRuntime runtime = runtime();
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            byte[] wav = MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(48_000, 1, tonePcm(48_000, 220, 72_000)));
+            String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(wav));
+            var session = runtime.beginUpload(new UploadRequest(TENANT, OWNER, "historical.wav", "audio/wav",
+                    wav.length, digest, "INTERNAL", Duration.ofMinutes(30), Map.of()), "legacy-fixture-" + digest);
+            for (int offset = 0, index = 0; offset < wav.length; offset += runtime.config().maximumChunkBytes(), index++) {
+                runtime.appendChunk(TENANT, OWNER, session.uploadId(), index,
+                        Arrays.copyOfRange(wav, offset, Math.min(wav.length,
+                                offset + runtime.config().maximumChunkBytes())));
+            }
+            MediaArtifact unattributed = runtime.completeUpload(TENANT, OWNER, session.uploadId());
+            int before = artifactCount(runtime);
+
+            HttpResponse<String> response = send(base, "POST", MASTERS,
+                    masterBody("unattributed-workspace", List.of(placementOf(unattributed, 0, 0.0, 0, 0, 0)),
+                            null, -16.0, -1.0), OWNER, PERMISSIONS);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
+            assertThat(response.body()).contains("WORKSPACE_AUTHORITY_UNAVAILABLE");
+            assertThat(artifactCount(runtime)).as("no output is registered without exact source ownership")
+                    .isEqualTo(before);
+        } finally {
+            server.stop(0);
+            runtime.close();
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------- helpers: requests
 
     private Map<String, Object> stem(String base, String id, Map<String, Object> spec) throws Exception {
@@ -672,6 +738,7 @@ class MediaDevMasterHttpTest {
 
     private HttpServer server(MediaRuntime runtime) throws Exception {
         MediaDevProjectTimelineRuntime projects = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
+        ownerWorkspaceId = projects.workspaceId(TENANT, OWNER);
         HttpServer server = MediaDevProjectRenderHttpTest.server(runtime, projects, null);
         server.removeContext("/");
         MediaDevMasterRuntime masters = new MediaDevMasterRuntime(runtime, ffmpeg, resolver,
@@ -701,21 +768,30 @@ class MediaDevMasterHttpTest {
         }
     }
 
-    private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes) throws Exception {
-        return upload(runtime, name, contentType, bytes, Map.of());
+    private MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes) throws Exception {
+        return upload(runtime, name, contentType, bytes, Map.of(), ownerWorkspaceId);
     }
 
-    private static MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes, Map<String, Object> metadata) throws Exception {
+    private MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes, Map<String, Object> metadata) throws Exception {
+        return upload(runtime, name, contentType, bytes, metadata, ownerWorkspaceId);
+    }
+
+    private MediaArtifact upload(MediaRuntime runtime, String name, String contentType, byte[] bytes,
+                                 Map<String, Object> metadata, String workspaceId) throws Exception {
         String digest = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        var actor = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
+                TENANT, OWNER, java.time.Instant.now(),
+                com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource.DEV_ISSUED);
         var session = runtime.beginUpload(new UploadRequest(TENANT, OWNER, name, contentType, bytes.length, digest,
-                "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + digest);
+                "INTERNAL", Duration.ofMinutes(30), metadata), "fixture-" + digest, actor,
+                "fixture-" + digest, workspaceId);
         int chunk = runtime.config().maximumChunkBytes();
         int index = 0;
         for (int offset = 0; offset < bytes.length; offset += chunk, index++) {
-            runtime.appendChunk(TENANT, OWNER, session.uploadId(), index,
+            runtime.appendUploadChunk(actor, session.uploadId(), index,
                     Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk)));
         }
-        return runtime.completeUpload(TENANT, OWNER, session.uploadId());
+        return runtime.completeUpload(actor, session.uploadId());
     }
 
     private static byte[] content(MediaRuntime runtime, String artifactId) throws Exception {

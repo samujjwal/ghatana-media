@@ -40,10 +40,22 @@ final class MediaDevMasterRoutes {
 
     private final MediaDevMasterRuntime masters;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
 
-    MediaDevMasterRoutes(MediaDevMasterRuntime masters, MediaRuntime runtime) {
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+
+        MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+                HttpExchange exchange, String tenantId, String principalId, String requestId,
+                String artifactId, String artifactVersionId);
+    }
+
+    MediaDevMasterRoutes(MediaDevMasterRuntime masters, MediaRuntime runtime,
+                         RegistrationContextResolver registrationContextResolver) {
         this.masters = masters;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
     }
 
     static boolean handles(String path) {
@@ -62,6 +74,14 @@ final class MediaDevMasterRoutes {
             runtime.recordDeniedRequest();
             out.error(exchange, 404, "SOURCE_VERSION_NOT_FOUND",
                     "The exact stem artifact version is not available to this DEV_ONLY principal", Map.of());
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException failure) {
+            boolean denied = failure instanceof MediaHttpHandler.WorkspaceProducerAuthorityDeniedException;
+            if (denied) runtime.recordDeniedRequest();
+            out.error(exchange, denied ? 403 : 503,
+                    denied ? "WORKSPACE_ACCESS_DENIED" : "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    denied ? "Current workspace membership does not authorize this operation"
+                            : "Current workspace authorization and canonical source ownership are unavailable",
+                    Map.of());
         } catch (MediaDevMasterRuntime.MasterRefusedException failure) {
             if (failure.status() == 403) runtime.recordDeniedRequest();
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
@@ -98,10 +118,17 @@ final class MediaDevMasterRoutes {
             if (!requireArtifactPermissions(exchange, true, out)) return;
             Object body = body(exchange, maxBody);
             if (STEMS.equals(path)) {
-                var result = masters.generateStem(tenantId, principalId, MediaDevMasterSpec.parseStemRequest(body));
+                var request = MediaDevMasterSpec.parseStemRequest(body);
+                var context = registrationContextResolver.selectedWorkspace(
+                        exchange, tenantId, principalId, request.requestId());
+                var result = masters.generateStem(context, tenantId, principalId, request);
                 out.json(exchange, result.replayed() ? 200 : 201, stemView(result));
             } else {
-                var result = masters.master(tenantId, principalId, MediaDevMasterSpec.parseMaster(body));
+                var request = MediaDevMasterSpec.parseMaster(body);
+                var firstSource = request.placements().getFirst();
+                var context = registrationContextResolver.sourceWorkspace(exchange, tenantId, principalId,
+                        request.requestId(), firstSource.artifactId(), firstSource.artifactVersionId());
+                var result = masters.master(context, tenantId, principalId, request);
                 out.json(exchange, result.replayed() ? 200 : 201, masterView(result));
             }
             return;

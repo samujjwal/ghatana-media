@@ -357,7 +357,22 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Installs the optional DEV_ONLY audio restoration and measured comparison routes (J-07). */
     MediaHttpHandler withDevMasters(MediaDevMasterRuntime masters) {
-        this.devMasters = masters == null ? null : new MediaDevMasterRoutes(masters, runtime);
+        this.devMasters = masters == null ? null : new MediaDevMasterRoutes(masters, runtime,
+                new MediaDevMasterRoutes.RegistrationContextResolver() {
+                    @Override
+                    public MediaDevProjectRenderRuntime.RegistrationContext selectedWorkspace(
+                            HttpExchange exchange, String tenantId, String principalId, String requestId) {
+                        return simulationRegistrationContext(exchange, tenantId, principalId, requestId);
+                    }
+
+                    @Override
+                    public MediaDevProjectRenderRuntime.RegistrationContext sourceWorkspace(
+                            HttpExchange exchange, String tenantId, String principalId, String requestId,
+                            String artifactId, String artifactVersionId) {
+                        return sourceArtifactRegistrationContext(exchange, tenantId, principalId, requestId,
+                                artifactId, artifactVersionId);
+                    }
+                });
         return this;
     }
 
@@ -2935,6 +2950,40 @@ public final class MediaHttpHandler implements HttpHandler {
             workspaceId = devProjectTimeline.workspaceId(tenantId, principalId);
         }
         if (workspaceId == null) throw new WorkspaceProducerAuthorityUnavailableException();
+        return workspaceRegistrationContext(exchange, tenantId, principalId, requestId, workspaceId);
+    }
+
+    /** Derives an output target from the immutable workspace owner of an exact source version. */
+    private MediaDevProjectRenderRuntime.RegistrationContext sourceArtifactRegistrationContext(
+            HttpExchange exchange, String tenantId, String principalId, String requestId,
+            String artifactId, String artifactVersionId) {
+        try {
+            runtime.artifact(tenantId, principalId, artifactId)
+                    .filter(artifact -> artifact.versionId().equals(artifactVersionId))
+                    .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+        } catch (MediaDevProjectRenderRuntime.SourceVersionUnavailableException missing) {
+            throw missing;
+        } catch (RuntimeException unavailable) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        final String workspaceId;
+        try {
+            workspaceId = runtime.artifactWorkspaceId(tenantId, principalId, artifactId, artifactVersionId)
+                    .orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        if (workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
+        return workspaceRegistrationContext(exchange, tenantId, principalId, requestId, workspaceId);
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext workspaceRegistrationContext(
+            HttpExchange exchange, String tenantId, String principalId, String requestId, String workspaceId) {
+        if (workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) {
+            throw new WorkspaceProducerAuthorityUnavailableException();
+        }
         MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
         if (!tenantId.equals(principal.tenantId()) || !principalId.equals(principal.principalId())) {
             throw new WorkspaceProducerAuthorityDeniedException();

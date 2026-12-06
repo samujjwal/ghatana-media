@@ -1125,6 +1125,18 @@ class MediaDevProjectTimelineHttpTest {
                     PRINCIPAL, TENANT, editorPermissions, true).body()).get("currentRevision"))
                     .get("revisionId")).isEqualTo(legacyRevision.revisionId());
 
+            HttpResponse<String> restoreWorkspaceReadFailure = send(base, "POST",
+                    "/dev/v1/projects/" + projectId + "/restore",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", legacyRevision.revisionId(),
+                            "targetRevisionId", putRevisionId, "requestId", "restore-workspace-read-failure")),
+                    PRINCIPAL, TENANT, editorPermissions, true);
+            assertThat(restoreWorkspaceReadFailure.statusCode()).as(restoreWorkspaceReadFailure.body()).isEqualTo(503);
+            assertThat(restoreWorkspaceReadFailure.body()).contains("WORKSPACE_AUTHORITY_UNAVAILABLE")
+                    .doesNotContain("SOURCE_VERSION_NOT_FOUND");
+            assertThat(object(read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
+                    PRINCIPAL, TENANT, editorPermissions, true).body()).get("currentRevision"))
+                    .get("revisionId")).isEqualTo(legacyRevision.revisionId());
+
             Map<String, Object> wrongClockClip = new java.util.LinkedHashMap<>(clip);
             wrongClockClip.put("sourceIn", Map.of("ticks", "1", "rateNumerator", "1", "rateDenominator", "1", "clock", "STORY"));
             HttpResponse<String> wrongClock = send(base, "POST", clipEditPath,

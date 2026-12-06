@@ -945,9 +945,12 @@ public final class MediaDevProjectRenderRuntime {
                 Objects.requireNonNull(context, "context");
                 Objects.requireNonNull(request, "request");
                 Objects.requireNonNull(bytes, "bytes");
+                // Content-addressed outputs may be shared by distinct request-ledger entries. The context remains the
+                // authoritative origin correlation and workspace; if metadata declares requestId, it must agree.
                 if (!context.tenantId().equals(request.tenantId())
                         || !context.principalId().equals(request.principalId())
-                        || !context.requestId().equals(request.metadata().get("requestId"))) {
+                        || (request.metadata().get("requestId") != null
+                        && !context.requestId().equals(request.metadata().get("requestId")))) {
                     throw new SecurityException("output request does not match its server-resolved registration context");
                 }
                 var principal = context.authenticatedPrincipal();

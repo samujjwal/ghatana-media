@@ -114,6 +114,16 @@ final class MediaDevMasterRuntime {
         }
     }
 
+    /** Exact workspace ownership could not be read for an input or registered output. */
+    static final class MasterWorkspaceAuthorityUnavailableException
+            extends MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException {
+        private static final long serialVersionUID = 1L;
+
+        MasterWorkspaceAuthorityUnavailableException() {
+            super("the exact master artifact workspace could not be confirmed");
+        }
+    }
+
     record StemResult(MediaArtifact artifact, Map<String, Object> lineage, boolean replayed)
             implements MediaDevRenderAdmission.ReplayAware {
         @Override public boolean replayedResult() { return replayed; }
@@ -188,20 +198,25 @@ final class MediaDevMasterRuntime {
 
     // ------------------------------------------------------------------ stems
 
-    StemResult generateStem(String tenantId, String principalId, MediaDevMasterSpec.StemRequest request) {
+    StemResult generateStem(MediaDevProjectRenderRuntime.RegistrationContext context,
+                            String tenantId, String principalId, MediaDevMasterSpec.StemRequest request) {
         Objects.requireNonNull(request, "request");
+        requireRequestContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "audio_stem", tenantId, () -> {
             String specSha = MediaDevProjectRenderRuntime.sha256Hex(json(request.stem().canonical()));
-            String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.master.stem.v1", specSha);
+            String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.master.stem.v1", specSha,
+                    context.workspaceId());
             return ledger.run(tenantId, principalId, LANE_STEM, request.requestId(), fingerprint,
-                    outputs -> replayStem(tenantId, principalId, outputs),
-                    () -> produceStem(tenantId, principalId, request.stem(), specSha),
+                    outputs -> replayStem(context, tenantId, principalId, outputs),
+                    () -> produceStem(context, tenantId, principalId, request.stem(), specSha),
                     result -> List.of(new OutputRef("stem", result.artifact().artifactId(), result.artifact().versionId())),
                     MasterRequestReusedException::new);
         });
     }
 
-    private StemResult produceStem(String tenantId, String principalId, MediaDevMasterSpec.Stem stem, String specSha) {
+    private StemResult produceStem(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId,
+                                   String principalId, MediaDevMasterSpec.Stem stem, String specSha) {
         short[] pcm = MediaDevMasterDsp.synthesize(stem);
         byte[] wav = MediaDevAudioWav.write(new MediaDevAudioWav.Pcm(MediaDevMasterSpec.RATE, stem.channels(), pcm),
                 ownerComment("original procedural stem", tenantId, principalId));
@@ -238,16 +253,27 @@ final class MediaDevMasterRuntime {
         rightsDecision.put("productionGrant", false);
         lineage.put("rightsDecision", rightsDecision);
         lineage.put("claims", "DEV_ONLY original procedural audio; no rights clearance, quality, approval or production claim");
-        MediaArtifact artifact = registerOne(tenantId, principalId, "dev-stem:" + specSha, wav, "audio/wav",
+        MediaArtifact artifact = registerOne(context, tenantId, principalId, "dev-stem:" + specSha, wav, "audio/wav",
                 "stem-" + stem.kind().name().toLowerCase(Locale.ROOT) + ".wav", lineage);
         return new StemResult(artifact, lineage, false);
     }
 
-    private StemResult replayStem(String tenantId, String principalId, List<OutputRef> outputs) {
+    private StemResult replayStem(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                  String tenantId, String principalId, List<OutputRef> outputs) {
         OutputRef ref = outputs.getFirst();
-        return reopenStem(tenantId, principalId, ref.artifactId())
+        return reopenStem(context, tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_STEM));
+    }
+
+    private Optional<StemResult> reopenStem(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                            String tenantId, String principalId, String artifactId) {
+        Optional<MediaArtifact> found = runtime.artifact(tenantId, principalId, artifactId)
+                .filter(artifact -> SCHEMA_STEM.equals(artifact.metadata().get("stemSchema"))
+                        && KIND_STEM.equals(artifact.metadata().get("kind")));
+        if (found.isEmpty()) return Optional.empty();
+        requireArtifactWorkspace(context, found.orElseThrow());
+        return Optional.of(new StemResult(found.orElseThrow(), lineageOf(found.orElseThrow()), true));
     }
 
     Optional<StemResult> reopenStem(String tenantId, String principalId, String artifactId) {
@@ -259,18 +285,22 @@ final class MediaDevMasterRuntime {
 
     // ------------------------------------------------------------------ master
 
-    MasterResult master(String tenantId, String principalId, MediaDevMasterSpec.Master request) {
+    MasterResult master(MediaDevProjectRenderRuntime.RegistrationContext context,
+                        String tenantId, String principalId, MediaDevMasterSpec.Master request) {
         Objects.requireNonNull(request, "request");
+        requireRequestContext(context, tenantId, principalId, request.requestId());
+        context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "audio_master", tenantId,
-                () -> masterAdmitted(tenantId, principalId, request));
+                () -> masterAdmitted(context, tenantId, principalId, request));
     }
 
-    private MasterResult masterAdmitted(String tenantId, String principalId, MediaDevMasterSpec.Master request) {
+    private MasterResult masterAdmitted(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                        String tenantId, String principalId, MediaDevMasterSpec.Master request) {
         if (ffmpeg == null) {
             throw new MasterRefusedException(503, "AUDIO_ENGINE_UNAVAILABLE",
                     "no absolute FFmpeg path is configured for the DEV_ONLY master encode", Map.of());
         }
-        Map<String, Resolved> resolved = resolve(tenantId, principalId, request);
+        Map<String, Resolved> resolved = resolve(context, tenantId, principalId, request);
         List<Loaded> loaded = new ArrayList<>();
         Map<String, Loaded> byKey = new LinkedHashMap<>();
         for (Map.Entry<String, Resolved> entry : resolved.entrySet()) {
@@ -314,10 +344,11 @@ final class MediaDevMasterRuntime {
         String specSha = MediaDevProjectRenderRuntime.sha256Hex(json(canonical));
         StringBuilder digests = new StringBuilder();
         for (Loaded stem : loaded) digests.append(stem.resolved().artifact().sha256()).append(';');
-        String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.master.v1", specSha, digests.toString());
+        String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.master.v1", specSha, digests.toString(),
+                context.workspaceId());
         return ledger.run(tenantId, principalId, LANE_MASTER, request.requestId(), fingerprint,
-                outputs -> replayMaster(tenantId, principalId, outputs),
-                () -> produceMaster(tenantId, principalId, request, byKey, masterFrames, specSha, fingerprint),
+                outputs -> replayMaster(context, tenantId, principalId, outputs),
+                () -> produceMaster(context, tenantId, principalId, request, byKey, masterFrames, specSha, fingerprint),
                 result -> List.of(
                         new OutputRef("report", result.report().artifactId(), result.report().versionId()),
                         new OutputRef("wav", result.wav().artifactId(), result.wav().versionId()),
@@ -330,16 +361,25 @@ final class MediaDevMasterRuntime {
     }
 
     /** Exact visible version, type, size and origin or rights admission; no content is read before all pass. */
-    private Map<String, Resolved> resolve(String tenantId, String principalId, MediaDevMasterSpec.Master request) {
+    private Map<String, Resolved> resolve(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                          String tenantId, String principalId,
+                                          MediaDevMasterSpec.Master request) {
+        Map<String, MediaArtifact> exactSources = new LinkedHashMap<>();
+        for (MediaDevMasterSpec.Placement placement : request.placements()) {
+            if (exactSources.containsKey(key(placement))) continue;
+            MediaArtifact artifact = runtime.artifact(tenantId, principalId, placement.artifactId())
+                    .filter(found -> found.versionId().equals(placement.artifactVersionId()))
+                    .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+            requireArtifactWorkspace(context, artifact);
+            exactSources.put(key(placement), artifact);
+        }
         Map<String, Resolved> out = new LinkedHashMap<>();
         long aggregate = 0;
         for (int i = 0; i < request.placements().size(); i++) {
             MediaDevMasterSpec.Placement p = request.placements().get(i);
             String path = "$.stems[" + i + "]";
             if (out.containsKey(key(p))) continue;
-            MediaArtifact artifact = runtime.artifact(tenantId, principalId, p.artifactId())
-                    .filter(found -> found.versionId().equals(p.artifactVersionId()))
-                    .orElseThrow(MediaDevProjectRenderRuntime.SourceVersionUnavailableException::new);
+            MediaArtifact artifact = exactSources.get(key(p));
             if (!WAV_TYPES.contains(artifact.contentType().toLowerCase(Locale.ROOT))) {
                 throw new MasterRefusedException(422, "STEM_FORMAT_NOT_SUPPORTED",
                         "a stem must be an audio/wav (PCM16) artifact version", Map.of("path", path + ".artifactId"));
@@ -434,7 +474,8 @@ final class MediaDevMasterRuntime {
         return new Loaded(resolved, pcm);
     }
 
-    private MasterResult produceMaster(String tenantId, String principalId, MediaDevMasterSpec.Master request,
+    private MasterResult produceMaster(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                       String tenantId, String principalId, MediaDevMasterSpec.Master request,
                                        Map<String, Loaded> loaded, int frames, String specSha, String fingerprint) {
         List<MediaDevMasterDsp.Placed> placed = new ArrayList<>();
         List<Map<String, Object>> stemLineage = new ArrayList<>();
@@ -566,10 +607,10 @@ final class MediaDevMasterRuntime {
         wavLineage.put("sourceClockTicksPerSecond", MediaDevSourceClockEvidence.PCM_RATE_HZ);
         wavLineage.put("sourceDurationTicks", frames);
         wavLineage.put("sourceClockEvidenceRef", sourceClockEvidenceRef);
-        MediaArtifact wavArtifact = registerOne(tenantId, principalId, keyBase + ":wav", wav, "audio/wav", "master.wav", wavLineage);
+        MediaArtifact wavArtifact = registerOne(context, tenantId, principalId, keyBase + ":wav", wav, "audio/wav", "master.wav", wavLineage);
         Map<String, Object> flacLineage = new LinkedHashMap<>(shared);
         flacLineage.put("kind", KIND_FLAC);
-        MediaArtifact flacArtifact = registerOne(tenantId, principalId, keyBase + ":flac", flac, "audio/flac", "master.flac", flacLineage);
+        MediaArtifact flacArtifact = registerOne(context, tenantId, principalId, keyBase + ":flac", flac, "audio/flac", "master.flac", flacLineage);
 
         Map<String, Object> document = new LinkedHashMap<>();
         document.put("schema", SCHEMA_REPORT);
@@ -600,18 +641,19 @@ final class MediaDevMasterRuntime {
         reportLineage.put("sourceClockEvidence", Map.copyOf(clockReceipt));
         reportLineage.put("sourceClockEvidenceRef", sourceClockEvidenceRef);
         reportLineage.put("siblings", Map.of("wav", MediaDevDubSupport.ref(wavArtifact), "flac", MediaDevDubSupport.ref(flacArtifact)));
-        MediaArtifact report = registerOne(tenantId, principalId, keyBase + ":report", json(document),
+        MediaArtifact report = registerOne(context, tenantId, principalId, keyBase + ":report", json(document),
                 "application/json", "master-report.json", reportLineage);
         return new MasterResult(wavArtifact, flacArtifact, report, document, false);
     }
 
-    private MasterResult replayMaster(String tenantId, String principalId, List<OutputRef> outputs) {
+    private MasterResult replayMaster(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                      String tenantId, String principalId, List<OutputRef> outputs) {
         if (outputs.size() != 3 || outputs.stream().map(OutputRef::role).distinct().count() != 3) {
             throw MediaDevRequestLedger.outputUnavailable(LANE_MASTER);
         }
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("report")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_MASTER));
-        return reopenMaster(tenantId, principalId, ref.artifactId())
+        return reopenMaster(context, tenantId, principalId, ref.artifactId())
                 .filter(found -> outputs.stream().allMatch(output -> switch (output.role()) {
                     case "report" -> MediaDevRequestLedger.matchesOutput(found.report(), output);
                     case "wav" -> MediaDevRequestLedger.matchesOutput(found.wav(), output);
@@ -619,6 +661,32 @@ final class MediaDevMasterRuntime {
                     default -> false;
                 }))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE_MASTER));
+    }
+
+    private Optional<MasterResult> reopenMaster(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                                String tenantId, String principalId, String reportArtifactId) {
+        Optional<MediaArtifact> report = runtime.artifact(tenantId, principalId, reportArtifactId)
+                .filter(artifact -> SCHEMA_MASTER.equals(artifact.metadata().get("masterSchema"))
+                        && KIND_REPORT.equals(artifact.metadata().get("kind")));
+        if (report.isEmpty()) return Optional.empty();
+        MediaArtifact saved = report.orElseThrow();
+        requireArtifactWorkspace(context, saved);
+        if (!(saved.metadata().get("siblings") instanceof Map<?, ?> siblings)
+                || !(saved.metadata().get("specSha256") instanceof String specSha)
+                || !specSha.matches("[0-9a-f]{64}")) return Optional.empty();
+        Optional<MediaArtifact> wav = sibling(context, tenantId, principalId, siblings.get("wav"), KIND_WAV, specSha);
+        Optional<MediaArtifact> flac = sibling(context, tenantId, principalId, siblings.get("flac"), KIND_FLAC, specSha);
+        if (wav.isEmpty() || flac.isEmpty()) return Optional.empty();
+
+        Map<String, Object> document = readDocument(tenantId, principalId, saved);
+        if (!SCHEMA_REPORT.equals(document.get("schema")) || !specSha.equals(document.get("specSha256"))
+                || !(document.get("outputs") instanceof Map<?, ?> outputs)
+                || !matchesDocumentOutput(outputs.get("wav"), wav.orElseThrow())
+                || !matchesDocumentOutput(outputs.get("flac"), flac.orElseThrow())
+                || !matchesPublishedMeasurement(document, saved, wav.orElseThrow(), flac.orElseThrow())) {
+            return Optional.empty();
+        }
+        return Optional.of(new MasterResult(wav.orElseThrow(), flac.orElseThrow(), saved, document, true));
     }
 
     Optional<MasterResult> reopenMaster(String tenantId, String principalId, String reportArtifactId) {
@@ -664,6 +732,14 @@ final class MediaDevMasterRuntime {
                 .filter(artifact -> matchesArtifactReference(map, artifact) && kind.equals(artifact.metadata().get("kind"))
                         && SCHEMA_MASTER.equals(artifact.metadata().get("masterSchema"))
                         && specSha.equals(artifact.metadata().get("specSha256")));
+    }
+
+    private Optional<MediaArtifact> sibling(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                            String tenantId, String principalId, Object ref, String kind,
+                                            String specSha) {
+        Optional<MediaArtifact> found = sibling(tenantId, principalId, ref, kind, specSha);
+        found.ifPresent(artifact -> requireArtifactWorkspace(context, artifact));
+        return found;
     }
 
     private static boolean matchesDocumentOutput(Object value, MediaArtifact artifact) {
@@ -785,7 +861,8 @@ final class MediaDevMasterRuntime {
 
     // ------------------------------------------------------------------ registration
 
-    private MediaArtifact registerOne(String tenantId, String principalId, String keyPart, byte[] bytes, String contentType,
+    private MediaArtifact registerOne(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                      String tenantId, String principalId, String keyPart, byte[] bytes, String contentType,
                                       String fileName, Map<String, Object> lineage) {
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
@@ -793,12 +870,16 @@ final class MediaDevMasterRuntime {
         UploadRequest upload = new UploadRequest(tenantId, principalId, fileName, contentType, bytes.length, sha256,
                 "INTERNAL", Duration.ofDays(30), metadata);
         // Content-derived key: the same request always maps to the same registration (exactly once, across retries and
-        // launcher restarts); the durable ledger separately maps each requestId to its outputs.
-        String idempotencyKey = keyPart.startsWith("dev-master:") ? keyPart
-                : keyPart + ":" + MediaDevProjectRenderRuntime.sha256Hex(tenantId + "\u0000" + principalId);
+        // launcher restarts); workspace is included so a changed target cannot reuse or relocate an earlier output.
+        String idempotencyKey = keyPart + ":" + MediaDevProjectRenderRuntime.sha256Hex(
+                tenantId + "\u0000" + principalId + "\u0000" + context.workspaceId());
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
+        } catch (MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException authorityFailure) {
+            throw authorityFailure;
+        } catch (SecurityException denied) {
+            throw denied;
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new MasterRequestReusedException();
@@ -812,6 +893,32 @@ final class MediaDevMasterRuntime {
             throw new MasterRegistrationFailedException(new IllegalStateException("registered artifact digest does not match produced bytes"));
         }
         return artifact;
+    }
+
+    private void requireArtifactWorkspace(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                          MediaArtifact artifact) {
+        final String workspaceId;
+        try {
+            workspaceId = runtime.artifactWorkspaceId(artifact.tenantId(), artifact.principalId(),
+                    artifact.artifactId(), artifact.versionId()).orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw new MasterWorkspaceAuthorityUnavailableException();
+        }
+        if (workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) {
+            throw new MasterWorkspaceAuthorityUnavailableException();
+        }
+        if (!context.workspaceId().equals(workspaceId)) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+    }
+
+    private static void requireRequestContext(MediaDevProjectRenderRuntime.RegistrationContext context,
+                                              String tenantId, String principalId, String requestId) {
+        Objects.requireNonNull(context, "registration context");
+        if (!tenantId.equals(context.tenantId()) || !principalId.equals(context.principalId())
+                || !requestId.equals(context.requestId())) {
+            throw new SecurityException("master request does not match its server-resolved registration context");
+        }
     }
 
     /** Owner-specific comment: the store keeps one artifact per (tenant, digest, size), so two owners must not share bytes. */
