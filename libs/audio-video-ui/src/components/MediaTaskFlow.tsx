@@ -100,6 +100,9 @@ export interface MediaTaskFlowProps {
   readonly operation?: MediaTaskOperation;
   readonly children: React.ReactNode;
   readonly className?: string;
+  /** Use a named section when this workflow is composed inside a host's main landmark. */
+  readonly landmark?: "main" | "section";
+  readonly landmarkLabel?: string;
   /** Optional presentation preferences; they do not alter projected workflow meaning. */
   readonly density?: MediaTaskDensity;
   readonly colorScheme?: MediaTaskColorScheme;
@@ -123,7 +126,7 @@ export function MediaTaskFlow({
   title, description, steps, currentStepId, summary, currentProjection,
   onStepSelect, availableActions = [], nextSafeActions, operationObservation,
   primaryAction, secondaryActions = [], operation, children, className,
-  density = "standard", colorScheme,
+  landmark = "main", landmarkLabel, density = "standard", colorScheme,
 }: MediaTaskFlowProps): React.ReactElement {
   const idPrefix = React.useId();
   const scopedId = (id: string): string => `${idPrefix}-${id}`;
@@ -155,10 +158,13 @@ export function MediaTaskFlow({
   const progress = observation?.progress;
   const measured = progress?.kind === "determinate" && Number.isFinite(progress.value);
   const boundedProgress = measured ? Math.max(0, Math.min(100, progress.value)) : undefined;
+  const Landmark = landmark === "section" ? "section" : "main";
 
   return (
-    <main className={`media-task-flow ${className ?? ""}`} data-density={density}
-      data-color-scheme={colorScheme} aria-labelledby={scopedId("media-task-flow-title")}>
+    <Landmark className={`media-task-flow ${className ?? ""}`} data-density={density}
+      data-color-scheme={colorScheme}
+      aria-label={landmark === "section" ? landmarkLabel : undefined}
+      aria-labelledby={landmark === "section" && landmarkLabel ? undefined : scopedId("media-task-flow-title")}>
       <header >
         <h1 id={scopedId("media-task-flow-title")} >{projection.title}</h1>
         <p >{projection.description}</p>
@@ -239,6 +245,6 @@ export function MediaTaskFlow({
           </section>}
         </aside>
       </div>
-    </main>
+    </Landmark>
   );
 }

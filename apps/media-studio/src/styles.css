@@ -1,3 +1,5 @@
-.media-studio { max-width: 1100px; margin: 0 auto; padding: 2rem; }
+.media-studio { max-width: 1100px; min-width: 0; margin: 0 auto; padding: 2rem; overflow-wrap: anywhere; }
 .media-studio > header { margin-bottom: 2rem; }
 .media-studio button { margin: .35rem; }
+.media-studio [aria-label="Exact artifact version"] { min-width: 0; max-width: 100%; }
+.media-studio [aria-label="Exact artifact version"] dd { min-width: 0; overflow-wrap: anywhere; }

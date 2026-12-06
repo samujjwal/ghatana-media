@@ -116,6 +116,14 @@ async function signIn(page, baseUrl, contextResponse) {
   return context;
 }
 
+async function assertStudioLandmarks(page) {
+  assert.equal(await page.locator("main.media-studio").count(), 1, "the host exposes one main landmark");
+  assert.equal(await page.getByRole("region", { name: "Project workspace" }).count(), 1,
+    "the project flow is a named region inside the host main landmark");
+  assert.equal(await page.getByRole("region", { name: "Artifact intake" }).count(), 1,
+    "the upload flow is a named region inside the host main landmark");
+}
+
 function observeApi(page) {
   const requests = [];
   const responses = [];
@@ -190,6 +198,7 @@ try {
   const contextResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
     && new URL(response.url()).pathname === "/dev/v1/context");
   const verifiedContext = await signIn(contextPage, baseUrl, contextResponse);
+  await assertStudioLandmarks(contextPage);
   const workspaceId = verifiedContext.selectedAuthorizedWorkspaceId;
   const workspaceSelectionResponse = contextPage.waitForResponse((response) => response.request().method() === "PUT"
     && new URL(response.url()).pathname === "/api/v1/workspace-context");
@@ -201,6 +210,10 @@ try {
   assert.equal(canonicalList.status(), 200);
   assert.equal(new URL(canonicalList.url()).searchParams.get("workspaceId"), workspaceId);
   await contextPage.getByRole("heading", { name: "Create an empty project" }).waitFor();
+  assert.equal(await contextPage.getByLabel("Workspace ID").count(), 1,
+    "the workspace selector has a programmatic label");
+  assert.equal(await contextPage.getByRole("button", { name: "Confirm workspace", exact: true }).count(), 1,
+    "the workspace confirmation action has an accessible name");
   await contextPage.setViewportSize({ width: 375, height: 812 });
   const narrowLayout = await contextPage.evaluate(() => ({
     viewportWidth: document.documentElement.clientWidth,
@@ -218,6 +231,16 @@ try {
   const createProjectButton = contextPage.getByRole("button", { name: "Create project", exact: true });
   assert.equal(await createProjectButton.evaluate((button) => button === document.activeElement), true,
     "keyboard tab order exposes the named create action immediately after its project-name input");
+  const focusIndicator = await createProjectButton.evaluate((button) => {
+    const style = getComputedStyle(button);
+    return { outlineStyle: style.outlineStyle, outlineWidth: Number.parseFloat(style.outlineWidth) };
+  });
+  assert.equal(focusIndicator.outlineStyle, "solid", "keyboard focus is visibly outlined");
+  assert.ok(focusIndicator.outlineWidth >= 2,
+    `keyboard focus outline is at least 2px: ${JSON.stringify(focusIndicator)}`);
+  const createButtonBox = await createProjectButton.boundingBox();
+  assert.ok(createButtonBox && createButtonBox.width > 0 && createButtonBox.height > 0,
+    "the keyboard-focused project action is visible at the narrow viewport");
   const createResponse = contextPage.waitForResponse((response) => response.request().method() === "POST"
     && new URL(response.url()).pathname === "/dev/v1/projects");
   const listAfterCreateResponse = contextPage.waitForResponse((response) => response.request().method() === "GET"
@@ -235,6 +258,7 @@ try {
   assert.equal(listAfterCreate.status(), 200);
   assert.equal((await listAfterCreate.json()).outcome, "UNKNOWN_OBSERVATION",
     "the newly created project stays hidden until its exact test policy is provisioned");
+  await contextPage.getByRole("status").filter({ hasText: "The project list is unknown." }).waitFor();
   emit({ event: "studio-project-created", principal: verifiedContext.principalId, workspaceId, projectId, revisionId, title });
   await awaitLine("studio-project-authorized");
   await contextPage.reload();
@@ -357,9 +381,14 @@ try {
     assert.ok(artifactMatch);
     assert.equal(artifactMatch[2], digest);
     const exactVersionRegion = contextPage.getByRole("region", { name: "Exact artifact version inspection" });
+    assert.equal(await exactVersionRegion.getByRole("heading", { name: "Inspect exact artifact version", level: 2 }).count(), 1,
+      "the exact-version action is grouped under a named section heading");
     const inspectVersionButton = exactVersionRegion.getByRole("button", { name: "Inspect exact artifact version", exact: true });
     await inspectVersionButton.click();
     await exactVersionRegion.getByText("Exact artifact-version metadata was observed. Integrity and lifecycle dispositions remain UNKNOWN.", { exact: true }).waitFor({ timeout: 30_000 });
+    assert.equal(await exactVersionRegion.getByRole("status")
+      .filter({ hasText: "Exact artifact-version metadata was observed." }).count(), 1,
+    "the exact-version result is announced through a status region");
     const exactVersionDetails = exactVersionRegion.locator('dl[aria-label="Exact artifact version"]');
     const observedArtifactId = await exactVersionDetails.locator("dd").nth(0).textContent();
     const artifactVersionId = await exactVersionDetails.locator("dd").nth(1).textContent();
@@ -368,6 +397,14 @@ try {
     assert.ok(!/^(?:sha256:)?[a-f0-9]{64}$/u.test(artifactVersionId), "the immutable version is owner-issued and is not derived from the digest");
     assert.equal(await exactVersionDetails.getByText("UNKNOWN", { exact: true }).count(), 2,
       "inspection retains unknown integrity and lifecycle dispositions");
+    const uploadLayout = await contextPage.evaluate(() => ({
+      viewportWidth: document.documentElement.clientWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      bodyWidth: document.body.scrollWidth,
+    }));
+    assert.equal(uploadLayout.viewportWidth, 375);
+    assert.ok(uploadLayout.documentWidth <= uploadLayout.viewportWidth && uploadLayout.bodyWidth <= uploadLayout.viewportWidth,
+      `the completed-upload and exact-version screen must not overflow at 375px: ${JSON.stringify(uploadLayout)}`);
     await contextPage.getByRole("region", { name: "Selected project workspace" }).getByText(`Read back exact revision: ${revisionId}`).waitFor();
     assert.deepEqual(observed.pageErrors, [], `Media Studio browser page errors: ${JSON.stringify(observed.pageErrors)}`);
     const workspaceConfirmations = observed.responses.filter(({ method, path }) =>

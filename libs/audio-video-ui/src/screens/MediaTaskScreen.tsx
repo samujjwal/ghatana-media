@@ -40,6 +40,8 @@ export interface MediaTaskScreenProps {
   readonly context: MediaContextPort;
   readonly children: MediaScreenBody;
   readonly className?: string;
+  readonly landmark?: "main" | "section";
+  readonly landmarkLabel?: string;
 }
 
 /**
@@ -49,7 +51,7 @@ export interface MediaTaskScreenProps {
  */
 export function MediaTaskScreen({
   data, actions = [], nextSafeActionIds = [], actionPort, navigationPort,
-  context, children, className,
+  context, children, className, landmark, landmarkLabel,
 }: MediaTaskScreenProps): React.ReactElement {
   const [pendingActionId, setPendingActionId] = React.useState<string | undefined>();
   const [actionStatus, setActionStatus] = React.useState<MediaActionFeedbackValue | undefined>();
@@ -99,6 +101,8 @@ export function MediaTaskScreen({
       operationObservation={data.operationObservation}
       onStepSelect={onSelectStep}
       className={className}
+      landmark={landmark}
+      landmarkLabel={landmarkLabel}
     >
       <>{children}{actionStatus && mediaActionFeedbackElement(actionStatus)}</>
     </MediaTaskFlow>
