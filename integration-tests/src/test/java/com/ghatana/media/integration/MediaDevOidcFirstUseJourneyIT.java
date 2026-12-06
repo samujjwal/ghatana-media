@@ -552,6 +552,27 @@ class MediaDevOidcFirstUseJourneyIT {
                 assertThat(openUpload.status()).isEqualTo("OPEN");
                 assertThat(openUpload.bytesReceived()).isEqualTo(acknowledgedBytes);
                 assertThat(openUpload.expectedSizeBytes()).isEqualTo(expectedSizeBytes);
+                assertThat(openUpload.nextChunkIndex()).isEqualTo(1);
+                String uploadOwnerToken = token("media-test-direct", ownerUser, testPassword);
+                HttpResponse<String> uploadPolicyResponse = send(port, ownerTenant, uploadOwnerToken, "GET",
+                        "/dev/v1/artifact-upload-policy", null);
+                assertThat(uploadPolicyResponse.statusCode()).as(uploadPolicyResponse.body()).isEqualTo(200);
+                int maximumChunkBytes = JSON.readTree(uploadPolicyResponse.body()).path("maxChunkBytes").asInt();
+                assertThat(maximumChunkBytes).isPositive();
+                int nextChunkBytes = (int) Math.min(maximumChunkBytes, expectedSizeBytes - acknowledgedBytes);
+                assertThat(nextChunkBytes).isPositive();
+                byte[] declaredChunk = new byte[nextChunkBytes];
+                java.util.Arrays.fill(declaredChunk, (byte) 0x35);
+                byte[] corruptedChunk = declaredChunk.clone();
+                corruptedChunk[corruptedChunk.length / 2] ^= 0x5a;
+                HttpResponse<String> corruptedChunkResponse = sendUploadChunk(port, ownerTenant, uploadOwnerToken,
+                        uploadId, openUpload.nextChunkIndex(), corruptedChunk, sha256(declaredChunk));
+                assertThat(corruptedChunkResponse.statusCode()).as(corruptedChunkResponse.body()).isEqualTo(422);
+                assertThat(JSON.readTree(corruptedChunkResponse.body()).path("error").path("code").asString())
+                        .isEqualTo("CHUNK_CHECKSUM_MISMATCH");
+                assertThat(uploadLedgerState(ownerTenant, fixturePrincipal, uploadId))
+                        .as("an OIDC and Shared-authorized checksum refusal leaves the resumable head unchanged")
+                        .isEqualTo(openUpload);
                 HttpResponse<String> studioProject = send(port, "ignored", token("media-test-direct", ownerUser, testPassword),
                         "GET", "/dev/v1/projects/" + studioProjectId, null);
                 assertThat(studioProject.statusCode()).as(studioProject.body()).isEqualTo(200);
@@ -703,6 +724,20 @@ class MediaDevOidcFirstUseJourneyIT {
         return HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
+    private static HttpResponse<String> sendUploadChunk(
+            int port, String tenant, String token, String uploadId, int chunkIndex,
+            byte[] bytes, String declaredSha256) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/api/v1/artifacts/uploads/" + uploadId + "/chunks/" + chunkIndex))
+                .header("Authorization", "Bearer " + token)
+                .header("X-Tenant-Id", tenant)
+                .header("Content-Type", "application/octet-stream")
+                .header("X-Chunk-SHA256", declaredSha256)
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(bytes))
+                .build();
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
     private static int projectRows(String schema, String tenant, String title) throws Exception {
         try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
                 var statement = connection.prepareStatement("SELECT count(*) FROM \"" + schema
@@ -725,7 +760,7 @@ class MediaDevOidcFirstUseJourneyIT {
     }
 
     private record UploadLedgerState(String workspaceId, String status, long bytesReceived,
-                                     long expectedSizeBytes, String artifactId) { }
+                                     long expectedSizeBytes, String artifactId, int nextChunkIndex) { }
 
     private static void assertCurrentUploadMembershipScopes(
             MediaSharedAuthGatewayFixture gateway, String token, String tenant, String workspace) throws Exception {
@@ -742,7 +777,7 @@ class MediaDevOidcFirstUseJourneyIT {
         try (var connection = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
                 POSTGRES.getPassword());
              var statement = connection.prepareStatement("SELECT workspace_id,status,bytes_received,"
-                     + "expected_size_bytes,artifact_id FROM media_upload_sessions "
+                     + "expected_size_bytes,artifact_id,next_chunk_index FROM media_upload_sessions "
                      + "WHERE tenant_id=? AND principal_id=? AND upload_id=?")) {
             statement.setString(1, tenant);
             statement.setString(2, principal);
@@ -750,7 +785,7 @@ class MediaDevOidcFirstUseJourneyIT {
             try (var row = statement.executeQuery()) {
                 assertThat(row.next()).as("exact persisted upload session").isTrue();
                 UploadLedgerState state = new UploadLedgerState(row.getString(1), row.getString(2),
-                        row.getLong(3), row.getLong(4), row.getString(5));
+                        row.getLong(3), row.getLong(4), row.getString(5), row.getInt(6));
                 assertThat(row.next()).as("upload identity is unique for its owner").isFalse();
                 return state;
             }
