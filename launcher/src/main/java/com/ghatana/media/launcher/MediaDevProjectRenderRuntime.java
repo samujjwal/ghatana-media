@@ -931,12 +931,8 @@ public final class MediaDevProjectRenderRuntime {
             @Override
             public Registered register(String tenantId, String principalId, UploadRequest request,
                                        String idempotencyKey, byte[] bytes) {
-                UploadSession session = runtime.beginUpload(request, idempotencyKey);
-                boolean replayed = session.status() == UploadStatus.COMPLETED;
-                if (session.status() == UploadStatus.OPEN) {
-                    appendBytes(runtime, tenantId, principalId, session.uploadId(), bytes);
-                }
-                return new Registered(runtime.completeUpload(tenantId, principalId, session.uploadId()), replayed);
+                throw new WorkspaceRegistrationAuthorityException(
+                        "workspace-bound output registration requires a server-resolved registration context");
             }
 
             @Override

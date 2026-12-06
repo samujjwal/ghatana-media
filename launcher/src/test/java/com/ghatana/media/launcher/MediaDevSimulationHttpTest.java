@@ -298,6 +298,28 @@ class MediaDevSimulationHttpTest {
     }
 
     @Test
+    void canonicalRegistrarRejectsContextlessRegistrationBeforeStoreEffects() throws Exception {
+        MediaRuntime runtime = runtime();
+        try {
+            byte[] bytes = "unscoped simulation output".getBytes(StandardCharsets.UTF_8);
+            UploadRequest request = new UploadRequest(TENANT, OWNER, "result.json", "application/json", bytes.length,
+                    MediaDevProjectRenderRuntime.sha256Hex(bytes), "INTERNAL", Duration.ofMinutes(30),
+                    Map.of("purpose", "simulation-output", "requestId", "unscoped-run"));
+            var registrar = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
+            int filesBefore = artifactCount(runtime);
+
+            assertThatThrownBy(() -> registrar.register(TENANT, OWNER, request,
+                    "dev-sim:result:unscoped", bytes))
+                    .isInstanceOf(MediaDevProjectRenderRuntime.WorkspaceRegistrationAuthorityException.class)
+                    .hasMessageContaining("server-resolved registration context");
+            assertThat(artifactCount(runtime)).as("contextless registration has no upload or artifact effects")
+                    .isEqualTo(filesBefore);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
     void directReadbackRequiresEveryOutputVersionToMatchThePersistedDevWorkspace() throws Exception {
         AtomicReference<String> workspaceOverride = new AtomicReference<>();
         AtomicBoolean workspaceUnavailable = new AtomicBoolean();
