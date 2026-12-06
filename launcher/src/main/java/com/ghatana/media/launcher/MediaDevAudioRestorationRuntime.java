@@ -914,13 +914,13 @@ public final class MediaDevAudioRestorationRuntime {
     // ---- compare ----
 
     public AudioOutput compare(String tenantId, String principalId, CompareRequest request) {
-        return compare(null, tenantId, principalId, request);
+        throw new MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException();
     }
 
     public AudioOutput compare(MediaDevProjectRenderRuntime.RegistrationContext context,
                                String tenantId, String principalId, CompareRequest request) {
         Objects.requireNonNull(request, "request");
-        if (context != null) requireRequestContext(context, tenantId, principalId, request.requestId());
+        requireRequestContext(context, tenantId, principalId, request.requestId());
         return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "audio_compare", tenantId,
                 () -> compareAdmitted(context, tenantId, principalId, request));
     }
@@ -944,11 +944,9 @@ public final class MediaDevAudioRestorationRuntime {
         MediaArtifact restored = exactVersion(tenantId, principalId, request.restored().artifactId(), request.restored().artifactVersionId());
         MediaArtifact reference = request.reference() == null ? null
                 : exactVersion(tenantId, principalId, request.reference().artifactId(), request.reference().artifactVersionId());
-        if (context != null) {
-            requireArtifactWorkspace(context, source, LANE_COMPARE);
-            requireArtifactWorkspace(context, restored, LANE_COMPARE);
-            if (reference != null) requireArtifactWorkspace(context, reference, LANE_COMPARE);
-        }
+        requireArtifactWorkspace(context, source, LANE_COMPARE);
+        requireArtifactWorkspace(context, restored, LANE_COMPARE);
+        if (reference != null) requireArtifactWorkspace(context, reference, LANE_COMPARE);
         // Both the opaque source version and its digest must match the registered restoration lineage.
         if (!SCHEMA_RESTORATION.equals(restored.metadata().get("restorationSchema"))
                 || !(restored.metadata().get("source") instanceof Map<?, ?> lineageSource)
@@ -977,8 +975,7 @@ public final class MediaDevAudioRestorationRuntime {
                 request.transcript() == null ? null : request.transcript().referenceText());
         final LocalWhisperCppRunner whisper = runner;
         return ledger.run(tenantId, principalId, LANE_COMPARE, request.requestId(), fingerprint,
-                outputs -> context == null ? replay(tenantId, principalId, outputs, LANE_COMPARE)
-                        : replay(context, tenantId, principalId, outputs, LANE_COMPARE),
+                outputs -> replay(context, tenantId, principalId, outputs, LANE_COMPARE),
                 () -> produceComparison(context, tenantId, principalId, request, source, restored, reference, sourcePcm,
                         restoredPcm, referencePcm, sourceRights, referenceRights, whisper),
                 output -> List.of(new OutputRef("comparison", output.artifact().artifactId(), output.artifact().versionId())),
@@ -1235,13 +1232,6 @@ public final class MediaDevAudioRestorationRuntime {
         return Optional.empty();
     }
 
-    private AudioOutput replay(String tenantId, String principalId, List<OutputRef> outputs, String lane) {
-        OutputRef ref = outputs.getFirst();
-        return reopen(tenantId, principalId, ref.artifactId())
-                .filter(found -> MediaDevRequestLedger.matchesOutput(found.artifact(), ref))
-                .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(lane));
-    }
-
     private AudioOutput replay(MediaDevProjectRenderRuntime.RegistrationContext context, String tenantId,
                                String principalId, List<OutputRef> outputs, String lane) {
         context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
@@ -1384,24 +1374,17 @@ public final class MediaDevAudioRestorationRuntime {
                 Map.of("scope", "PROCESSING"));
     }
 
-    private MediaArtifact register(String tenantId, String principalId, UploadRequest upload, String lane,
-                                   String requestId, byte[] bytes, String sha) {
-        return register(null, tenantId, principalId, upload, lane, requestId, bytes, sha);
-    }
-
     private MediaArtifact register(MediaDevProjectRenderRuntime.RegistrationContext context,
                                    String tenantId, String principalId, UploadRequest upload, String lane,
                                    String requestId, byte[] bytes, String sha) {
-        if (context != null) requireRequestContext(context, tenantId, principalId, requestId);
+        requireRequestContext(context, tenantId, principalId, requestId);
         // One registration per (principal, lane, requestId): a retry after an UNKNOWN run collides in the durable
         // idempotency store instead of creating a second artifact.
         String idempotencyKey = "dev-audio:" + lane + ":" + MediaDevProjectRenderRuntime.sha256Hex(
                 (tenantId + "\u0000" + principalId + "\u0000" + requestId).getBytes(StandardCharsets.UTF_8));
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = context == null
-                    ? registrar.register(tenantId, principalId, upload, idempotencyKey, bytes)
-                    : registrar.register(context, upload, idempotencyKey, bytes);
+            registered = registrar.register(context, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new AudioRequestReusedException();

@@ -50,6 +50,23 @@ class MediaDevAudioRestorationUnitTest {
     private static final int RATE = 16_000;
 
     @Test
+    void comparisonWithoutServerResolvedContextFailsBeforeRuntimeEffects() {
+        MediaRuntime runtime = mock(MediaRuntime.class);
+        var rights = mock(RightsConsentResolver.class);
+        var registrar = mock(MediaDevProjectRenderRuntime.OutputRegistrar.class);
+        var audio = new MediaDevAudioRestorationRuntime(runtime, registrar, rights,
+                MediaDevRequestLedger.inMemory(), null, Path.of("/unused-fixture-encoder"), null,
+                Duration.ofSeconds(2));
+        var request = new CompareRequest("compare-id", new VersionRef("source", "version"),
+                new VersionRef("restored", "version"), null, null);
+
+        assertThatThrownBy(() -> audio.compare("tenant", "owner", request))
+                .isInstanceOf(MediaHttpHandler.WorkspaceProducerAuthorityUnavailableException.class);
+
+        verifyNoInteractions(runtime, rights, registrar);
+    }
+
+    @Test
     void restoreWithRevokedSourceAndComparisonWithRevokedReferenceReadNoAudioBytes() throws Exception {
         MediaRuntime runtime = mock(MediaRuntime.class);
         var rights = mock(RightsConsentResolver.class);
@@ -62,6 +79,8 @@ class MediaDevAudioRestorationUnitTest {
                         "sha256", source.sha256())));
         for (MediaArtifact artifact : List.of(source, restored, reference)) {
             when(runtime.artifact("tenant", "owner", artifact.artifactId())).thenReturn(Optional.of(artifact));
+            when(runtime.artifactWorkspaceId("tenant", "owner", artifact.artifactId(), artifact.versionId()))
+                    .thenReturn(Optional.of("workspace-a"));
         }
         var revoked = new Resolution(Verdict.REVOKED, Set.of(Reason.REVOKED), List.of(), "fixture");
         var allowed = new Resolution(Verdict.ADMITTED, Set.of(), List.of("source-attestation"), "fixture");
@@ -81,7 +100,7 @@ class MediaDevAudioRestorationUnitTest {
             var compare = new CompareRequest("compare-id", new VersionRef(source.artifactId(), source.versionId()),
                     new VersionRef(restored.artifactId(), restored.versionId()),
                     new VersionRef(reference.artifactId(), reference.versionId()), null);
-            assertThatThrownBy(() -> audio.compare("tenant", "owner", compare))
+            assertThatThrownBy(() -> audio.compare(registrationContext("compare-id"), "tenant", "owner", compare))
                     .isInstanceOfSatisfying(AudioRefusedException.class,
                             refused -> assertThat(refused.code()).isEqualTo("RIGHTS_DECISION_REVOKED"));
         } finally {
@@ -103,6 +122,10 @@ class MediaDevAudioRestorationUnitTest {
                         "sha256", source.sha256())));
         when(runtime.artifact("tenant", "owner", source.artifactId())).thenReturn(Optional.of(source));
         when(runtime.artifact("tenant", "owner", restored.artifactId())).thenReturn(Optional.of(restored));
+        when(runtime.artifactWorkspaceId("tenant", "owner", source.artifactId(), source.versionId()))
+                .thenReturn(Optional.of("workspace-a"));
+        when(runtime.artifactWorkspaceId("tenant", "owner", restored.artifactId(), restored.versionId()))
+                .thenReturn(Optional.of("workspace-a"));
         var metrics = new SimpleMeterRegistry();
         try {
             when(runtime.devAdmission()).thenReturn(new MediaDevRenderAdmission(metrics, 1, 1));
@@ -110,7 +133,7 @@ class MediaDevAudioRestorationUnitTest {
                     MediaDevRequestLedger.inMemory(), null, Path.of("/unused-fixture-encoder"), null, Duration.ofSeconds(2));
             var compare = new CompareRequest("compare-id", new VersionRef(source.artifactId(), source.versionId()),
                     new VersionRef(restored.artifactId(), restored.versionId()), null, null);
-            assertThatThrownBy(() -> audio.compare("tenant", "owner", compare))
+            assertThatThrownBy(() -> audio.compare(registrationContext("compare-id"), "tenant", "owner", compare))
                     .isInstanceOfSatisfying(AudioRefusedException.class, refused -> {
                         assertThat(refused.status()).isEqualTo(422);
                         assertThat(refused.code()).isEqualTo("COMPARISON_LINEAGE_MISMATCH");
@@ -213,6 +236,8 @@ class MediaDevAudioRestorationUnitTest {
         var allowed = new Resolution(Verdict.ADMITTED, Set.of(), List.of("fixture-attestation"), "fixture");
         for (MediaArtifact artifact : List.of(source, oversized, reference, restored)) {
             when(runtime.artifact("tenant", "owner", artifact.artifactId())).thenReturn(Optional.of(artifact));
+            when(runtime.artifactWorkspaceId("tenant", "owner", artifact.artifactId(), artifact.versionId()))
+                    .thenReturn(Optional.of("workspace-a"));
         }
         when(rights.resolve(any())).thenReturn(allowed);
 
@@ -230,7 +255,7 @@ class MediaDevAudioRestorationUnitTest {
         var compare = new CompareRequest("compare-id", new VersionRef(source.artifactId(), source.versionId()),
                 new VersionRef(restored.artifactId(), restored.versionId()),
                 new VersionRef(reference.artifactId(), reference.versionId()), null);
-        assertThatThrownBy(() -> audio.compare("tenant", "owner", compare))
+        assertThatThrownBy(() -> audio.compare(registrationContext("compare-id"), "tenant", "owner", compare))
                 .isInstanceOfSatisfying(AudioRefusedException.class, refused -> {
                     assertThat(refused.status()).isEqualTo(422);
                     assertThat(refused.code()).isEqualTo("SOURCE_FORMAT_NOT_SUPPORTED");
