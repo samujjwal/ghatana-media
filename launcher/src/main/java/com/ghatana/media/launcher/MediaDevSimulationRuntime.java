@@ -115,6 +115,8 @@ final class MediaDevSimulationRuntime {
         }
     }
 
+    static final class SimulationWorkspaceAuthorityUnavailableException extends RuntimeException { }
+
     record RunRequest(String requestId, Object scenario) {
         RunRequest {
             requestId = MediaDevDubSupport.boundedId(requestId, "requestId");
@@ -228,6 +230,22 @@ final class MediaDevSimulationRuntime {
             if (video == null) return Optional.empty();
         }
         return Optional.of(new Run(resultArtifact, document, plot, video, lineage, true));
+    }
+
+    boolean outputBelongsToWorkspace(Run run, String tenantId, String principalId, String workspaceId) {
+        if (workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) return false;
+        for (MediaArtifact artifact : java.util.stream.Stream.of(run.result(), run.plot(), run.video())
+                .filter(Objects::nonNull).toList()) {
+            final String persistedWorkspace;
+            try {
+                persistedWorkspace = runtime.artifactWorkspaceId(
+                        tenantId, principalId, artifact.artifactId(), artifact.versionId()).orElse(null);
+            } catch (RuntimeException unavailable) {
+                throw new SimulationWorkspaceAuthorityUnavailableException();
+            }
+            if (!workspaceId.equals(persistedWorkspace)) return false;
+        }
+        return true;
     }
 
     static boolean hasExactTraceSummary(Map<String, Object> document) {
@@ -363,8 +381,16 @@ final class MediaDevSimulationRuntime {
 
     // ------------------------------------------------------------------ run
 
-    Run run(String tenantId, String principalId, RunRequest request) {
+    Run run(String tenantId, String principalId, RunRequest request,
+            MediaDevProjectRenderRuntime.RegistrationContext registrationContext) {
         Objects.requireNonNull(request, "request");
+        Objects.requireNonNull(registrationContext, "registrationContext");
+        if (!tenantId.equals(registrationContext.tenantId())
+                || !principalId.equals(registrationContext.principalId())
+                || !request.requestId().equals(registrationContext.requestId())) {
+            throw new SecurityException("simulation request does not match its server-resolved output authority");
+        }
+        registrationContext.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
         // Parse and budget first: a refused scenario costs no permit, no solver step and no ledger row.
         Scenario scenario = Scenario.parse(request.scenario());
         if (scenario.video() && ffmpeg == null) {
@@ -374,12 +400,15 @@ final class MediaDevSimulationRuntime {
         String scenarioJson = canonicalJson(scenario.canonical());
         String scenarioSha = MediaDevProjectRenderRuntime.sha256Hex(scenarioJson);
         String fingerprint = MediaDevRequestLedger.fingerprint("media.dev.simulation.run.v1", scenarioSha);
-        return runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "simulation_run", tenantId,
+        Run result = runtime.devAdmission().run(MediaDevRenderAdmission.LANE_CREATIVE, "simulation_run", tenantId,
                 () -> ledger.run(tenantId, principalId, LANE, request.requestId(), fingerprint,
-                        outputs -> replay(tenantId, principalId, outputs),
-                        () -> produce(tenantId, principalId, request, scenario, scenarioSha),
+                        outputs -> replay(tenantId, principalId, outputs, registrationContext),
+                        () -> produce(tenantId, principalId, request, scenario, scenarioSha, registrationContext),
                         run -> outputsOf(run),
                         SimulationRequestReusedException::new));
+        registrationContext.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+        requireSimulationOutputWorkspace(registrationContext, result);
+        return result;
     }
 
     private static List<OutputRef> outputsOf(Run run) {
@@ -390,15 +419,34 @@ final class MediaDevSimulationRuntime {
         return refs;
     }
 
-    private Run replay(String tenantId, String principalId, List<OutputRef> outputs) {
+    private Run replay(String tenantId, String principalId, List<OutputRef> outputs,
+                       MediaDevProjectRenderRuntime.RegistrationContext registrationContext) {
+        registrationContext.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
         OutputRef ref = outputs.stream().filter(candidate -> candidate.role().equals("result")).findFirst()
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
-        return reopen(tenantId, principalId, ref.artifactId())
+        Run replay = reopen(tenantId, principalId, ref.artifactId())
                 .filter(found -> MediaDevRequestLedger.matchesOutput(found.result(), ref))
                 .orElseThrow(() -> MediaDevRequestLedger.outputUnavailable(LANE));
+        registrationContext.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+        requireSimulationOutputWorkspace(registrationContext, replay);
+        return replay;
     }
 
-    private Run produce(String tenantId, String principalId, RunRequest request, Scenario scenario, String scenarioSha) {
+    private void requireSimulationOutputWorkspace(
+            MediaDevProjectRenderRuntime.RegistrationContext context, Run run) {
+        for (MediaArtifact artifact : java.util.stream.Stream.of(run.result(), run.plot(), run.video())
+                .filter(Objects::nonNull).toList()) {
+            String persisted = runtime.artifactWorkspaceId(context.tenantId(), context.principalId(),
+                            artifact.artifactId(), artifact.versionId())
+                    .orElseThrow(() -> new SecurityException("simulation output has no persisted workspace attribution"));
+            if (!context.workspaceId().equals(persisted)) {
+                throw new SecurityException("simulation output workspace differs from its original authorized target");
+            }
+        }
+    }
+
+    private Run produce(String tenantId, String principalId, RunRequest request, Scenario scenario, String scenarioSha,
+                        MediaDevProjectRenderRuntime.RegistrationContext registrationContext) {
         ScenarioSolver.Outcome outcome = ScenarioSolver.solve(scenario);
         Map<String, Object> inputs = ordered("role", "SCENARIO", "sha256", scenarioSha, "schema", Scenario.SCHEMA);
         Map<String, Object> solverInfo = new LinkedHashMap<>();
@@ -425,7 +473,7 @@ final class MediaDevSimulationRuntime {
             counters.put("reachedTimeSeconds", abstained.diagnostics().reachedTimeSeconds());
             document.put("diagnostics", counters);
             document.put("withheld", "no trace and no observable value is returned for an abstained pass");
-            MediaArtifact result = registerOne(tenantId, principalId, "result", request.requestId(), MediaDevDubSupport.json(document),
+            MediaArtifact result = registerOne(registrationContext, tenantId, principalId, "result", request.requestId(), MediaDevDubSupport.json(document),
                     "application/json", "json", "simulation-abstained-" + MediaDevDubSupport.safeName(request.requestId()),
                     lineage(KIND_RESULT, request, scenarioSha, "ABSTAINED", solverInfo, inputs, null, null));
             return new Run(result, document, null, null, lineageOf(result), false);
@@ -442,7 +490,7 @@ final class MediaDevSimulationRuntime {
             double end = samples.get(samples.size() - 1).t();
             byte[] png = MediaDevSimulationPlot.png(plot.render(end, false), "media.dev.simulation request=" + request.requestId()
                     + " scenario=" + scenarioSha);
-            plotArtifact = registerOne(tenantId, principalId, "plot", request.requestId(), png, "image/png", "png",
+            plotArtifact = registerOne(registrationContext, tenantId, principalId, "plot", request.requestId(), png, "image/png", "png",
                     "simulation-plot-" + MediaDevDubSupport.safeName(request.requestId()),
                     lineage(KIND_PLOT, request, scenarioSha, "COMPLETED", solverInfo, inputs, null, null));
             plotView = new LinkedHashMap<>();
@@ -455,7 +503,7 @@ final class MediaDevSimulationRuntime {
             plotView.put("mapping", "px = x0 + (v - xMin)/(xMax - xMin)*(x1 - x0); py = y1 - (v - yMin)/(yMax - yMin)*(y1 - y0)");
             plotView.put("plot", MediaDevDubSupport.ref(plotArtifact));
             if (scenario.video()) {
-                videoArtifact = encodeVideo(tenantId, principalId, request, scenarioSha, solverInfo, inputs, plot, end);
+                videoArtifact = encodeVideo(registrationContext, tenantId, principalId, request, scenarioSha, solverInfo, inputs, plot, end);
                 plotView.put("video", MediaDevDubSupport.ref(videoArtifact));
             }
         }
@@ -475,7 +523,7 @@ final class MediaDevSimulationRuntime {
         Map<String, Object> siblings = new LinkedHashMap<>();
         if (plotArtifact != null) siblings.put("plot", MediaDevDubSupport.ref(plotArtifact));
         if (videoArtifact != null) siblings.put("video", MediaDevDubSupport.ref(videoArtifact));
-        MediaArtifact result = registerOne(tenantId, principalId, "result", request.requestId(), MediaDevDubSupport.json(document),
+        MediaArtifact result = registerOne(registrationContext, tenantId, principalId, "result", request.requestId(), MediaDevDubSupport.json(document),
                 "application/json", "json", "simulation-result-" + MediaDevDubSupport.safeName(request.requestId()),
                 lineage(KIND_RESULT, request, scenarioSha, "COMPLETED", solverInfo, inputs, siblings.isEmpty() ? null : siblings, null));
         return new Run(result, document, plotArtifact, videoArtifact, lineageOf(result), false);
@@ -582,7 +630,8 @@ final class MediaDevSimulationRuntime {
 
     // ------------------------------------------------------------------ video
 
-    private MediaArtifact encodeVideo(String tenantId, String principalId, RunRequest request, String scenarioSha,
+    private MediaArtifact encodeVideo(MediaDevProjectRenderRuntime.RegistrationContext registrationContext,
+                                      String tenantId, String principalId, RunRequest request, String scenarioSha,
                                       Map<String, Object> solverInfo, Map<String, Object> inputs, MediaDevSimulationPlot plot,
                                       double endTime) {
         Path dir = privateTempDirectory();
@@ -604,7 +653,7 @@ final class MediaDevSimulationRuntime {
             classify(result, "encode", "SIMULATION_ENCODE_FAILED");
             verifyVideo(out, dir);
             byte[] mp4 = Files.readAllBytes(out);
-            return registerOne(tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
+            return registerOne(registrationContext, tenantId, principalId, "video", request.requestId(), mp4, "video/mp4", "mp4",
                     "simulation-video-" + MediaDevDubSupport.safeName(request.requestId()),
                     lineage(KIND_VIDEO, request, scenarioSha, "COMPLETED", solverInfo, inputs, null, null));
         } catch (IOException failure) {
@@ -651,7 +700,8 @@ final class MediaDevSimulationRuntime {
 
     // ------------------------------------------------------------------ registration
 
-    private MediaArtifact registerOne(String tenantId, String principalId, String role, String requestId, byte[] bytes,
+    private MediaArtifact registerOne(MediaDevProjectRenderRuntime.RegistrationContext registrationContext,
+                                      String tenantId, String principalId, String role, String requestId, byte[] bytes,
                                       String contentType, String extension, String namePrefix, Map<String, Object> lineage) {
         String sha256 = MediaDevProjectRenderRuntime.sha256Hex(bytes);
         Map<String, Object> metadata = new LinkedHashMap<>(lineage);
@@ -663,7 +713,7 @@ final class MediaDevSimulationRuntime {
                 tenantId + "\u0000" + principalId + "\u0000" + requestId);
         MediaDevProjectRenderRuntime.Registered registered;
         try {
-            registered = registrar.register(tenantId, principalId, upload, idempotencyKey, bytes);
+            registered = registrar.register(registrationContext, upload, idempotencyKey, bytes);
         } catch (IllegalArgumentException conflict) {
             if (conflict.getMessage() != null && conflict.getMessage().contains("Idempotency-Key")) {
                 throw new SimulationRequestReusedException();

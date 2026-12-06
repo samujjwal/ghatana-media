@@ -785,7 +785,7 @@ public final class MediaRuntime implements AutoCloseable, MediaProcessingRuntime
                 ? artifactStore.beginWithLifecycleIntent(
                         request, idempotencyKey, acceptedEventClassification(request.classification()),
                         originCorrelationId, workspaceId)
-                : artifactStore.beginWithDisposition(request, idempotencyKey);
+                : artifactStore.beginWithDisposition(request, idempotencyKey, workspaceId);
         UploadSession session = begin.session();
         audit.info("MEDIA_UPLOAD_STARTED tenantId={} uploadId={} contentType={} expectedSize={} classification={}",
                 request.tenantId(), session.uploadId(), request.contentType(), request.expectedSizeBytes(),

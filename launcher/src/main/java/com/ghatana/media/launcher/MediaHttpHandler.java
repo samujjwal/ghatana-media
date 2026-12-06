@@ -382,7 +382,9 @@ public final class MediaHttpHandler implements HttpHandler {
 
     /** Installs the optional DEV_ONLY scientific simulation routes (J-14/J-15). */
     MediaHttpHandler withDevSimulation(MediaDevSimulationRuntime simulationRuntime) {
-        this.devSimulation = simulationRuntime == null ? null : new MediaDevSimulationRoutes(simulationRuntime, runtime);
+        this.devSimulation = simulationRuntime == null ? null
+                : new MediaDevSimulationRoutes(simulationRuntime, runtime, this::simulationRegistrationContext,
+                        this::simulationReadWorkspace);
         return this;
     }
 
@@ -1316,7 +1318,7 @@ public final class MediaHttpHandler implements HttpHandler {
                 if (body == null) throw new IllegalArgumentException("timeline edit request is required");
                 requireExactKeys(body, Set.of("expectedHeadRevisionId", "edits", "requestId"), "timeline edit request");
                 List<Edit> edits = toTimelineEdits(body.get("edits"));
-                requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
                         decodePathSegment(timelineEdits.group(1)),
                         MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
                 List<Clip> putClips = edits.stream().filter(PutClip.class::isInstance)
@@ -1327,7 +1329,7 @@ public final class MediaHttpHandler implements HttpHandler {
                                 "A DEV_ONLY artifact read permission is required to reference a source version");
                         return;
                     }
-                    requireCurrentTimelineSources(tenantId, principalId, putClips.stream());
+                    requireCurrentTimelineSources(tenantId, principalId, project.workspaceId(), putClips.stream());
                 }
                 Revision revision = devProjectTimeline.editTimeline(tenantId, principalId,
                         decodePathSegment(timelineEdits.group(1)), decodePathSegment(timelineEdits.group(2)),
@@ -1343,7 +1345,7 @@ public final class MediaHttpHandler implements HttpHandler {
                         boundedBody(exchange, runtime.config().maximumBodyBytes()), new TypeReference<>() { });
                 if (body == null) throw new IllegalArgumentException("restore body is required");
                 requireExactKeys(body, Set.of("expectedHeadRevisionId", "targetRevisionId", "requestId"), "restore request");
-                requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
+                Project project = requirePersistedProjectWorkspaceAuthority(exchange, tenantId, principalId,
                         decodePathSegment(restoreProject.group(1)),
                         MediaSharedWorkspaceMembership.PROJECT_TIMELINE_WRITE_SCOPE);
                 Revision revision = devProjectTimeline.restoreRevision(tenantId, principalId,
@@ -1351,7 +1353,8 @@ public final class MediaHttpHandler implements HttpHandler {
                         requiredString(body.get("expectedHeadRevisionId"), "expectedHeadRevisionId"),
                         requiredString(body.get("targetRevisionId"), "targetRevisionId"),
                         requiredString(body.get("requestId"), "requestId"),
-                        target -> requireCurrentTimelineSources(tenantId, principalId, target.timelines().stream()
+                        target -> requireCurrentTimelineSources(tenantId, principalId, project.workspaceId(),
+                                target.timelines().stream()
                                 .flatMap(timeline -> timeline.graph().clips().stream())));
                 json(exchange, 201, Map.of("revision", devRevisionView(revision), "scope", "DEV_ONLY"));
                 return;
@@ -2879,6 +2882,11 @@ public final class MediaHttpHandler implements HttpHandler {
      */
     private String requireCurrentWorkspaceProducerAuthority(
             HttpExchange exchange, String workspaceId, String operationScope) {
+        return resolveCurrentWorkspaceProducerAuthority(exchange, workspaceId, operationScope).workspaceId();
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationAuthority resolveCurrentWorkspaceProducerAuthority(
+            HttpExchange exchange, String workspaceId, String operationScope) {
         if (workspaceId == null || workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip())) {
             throw new WorkspaceProducerAuthorityUnavailableException();
         }
@@ -2904,7 +2912,51 @@ public final class MediaHttpHandler implements HttpHandler {
                 requestIdentity.identity(), workspaceId, requestIdentity.identityEpoch(), operationScope)) {
             throw new WorkspaceProducerAuthorityUnavailableException();
         }
-        return membership.workspaceId();
+        return new MediaDevProjectRenderRuntime.RegistrationAuthority(
+                requestIdentity.identity().tenantId(), requestIdentity.identity().principalId(), membership.workspaceId(),
+                operationScope, MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.SHARED_MEMBERSHIP,
+                membership.membershipRevision(), membership.identityEpoch(), membership.checkedAt(),
+                membership.membershipExpiresAt());
+    }
+
+    private MediaDevProjectRenderRuntime.RegistrationContext simulationRegistrationContext(
+            HttpExchange exchange, String tenantId, String principalId, String requestId) {
+        String workspaceId = selectedWorkspacePreference(tenantId, principalId);
+        if (workspaceId == null && localDevOwnerAuthority(exchange)) {
+            if (devProjectTimeline == null) throw new WorkspaceProducerAuthorityUnavailableException();
+            workspaceId = devProjectTimeline.workspaceId(tenantId, principalId);
+        }
+        if (workspaceId == null) throw new WorkspaceProducerAuthorityUnavailableException();
+        MediaSourceAuthorizationContracts.AuthenticatedPrincipal principal = authenticatedPrincipal(exchange);
+        if (!tenantId.equals(principal.tenantId()) || !principalId.equals(principal.principalId())) {
+            throw new WorkspaceProducerAuthorityDeniedException();
+        }
+        String targetWorkspace = workspaceId;
+        return new MediaDevProjectRenderRuntime.RegistrationContext(principal, targetWorkspace, requestId,
+                operationScope -> {
+                    if (localDevOwnerAuthority(exchange)) {
+                        if (devProjectTimeline == null
+                                || !targetWorkspace.equals(devProjectTimeline.workspaceId(tenantId, principalId))
+                                || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:create")
+                                || !MediaSecurityFilter.hasDevOnlyPermission(exchange, "media:artifact:read")) {
+                            throw new WorkspaceProducerAuthorityDeniedException();
+                        }
+                        return new MediaDevProjectRenderRuntime.RegistrationAuthority(
+                                tenantId, principalId, targetWorkspace, operationScope,
+                                MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                                null, null, null, null);
+                    }
+                    return resolveCurrentWorkspaceProducerAuthority(exchange, targetWorkspace, operationScope);
+                });
+    }
+
+    private String simulationReadWorkspace(HttpExchange exchange, String tenantId, String principalId) {
+        // Shared has no approved simulation-result read scope. Do not infer one from the selected workspace or
+        // borrow a project-list/upload producer scope; direct readback remains local DEV owner-only until defined.
+        if (!localDevOwnerAuthority(exchange) || devProjectTimeline == null) {
+            throw new MediaDevSimulationRuntime.SimulationWorkspaceAuthorityUnavailableException();
+        }
+        return devProjectTimeline.workspaceId(tenantId, principalId);
     }
 
     private static final class WorkspaceProducerAuthorityUnavailableException extends RuntimeException {
@@ -3663,12 +3715,35 @@ public final class MediaHttpHandler implements HttpHandler {
         }
     }
 
-    private void requireCurrentTimelineSources(String tenantId, String principalId,
+    private void requireCurrentTimelineSources(String tenantId, String principalId, String projectWorkspaceId,
                                                java.util.stream.Stream<Clip> clips) {
-        boolean unavailable = clips.map(clip -> new MediaArtifactVersionReference(
+        if (projectWorkspaceId == null || projectWorkspaceId.isBlank()
+                || !projectWorkspaceId.equals(projectWorkspaceId.strip())) {
+            throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+        }
+        for (MediaArtifactVersionReference ref : clips.map(clip -> new MediaArtifactVersionReference(
                         clip.source().artifactId(), clip.source().artifactVersionId()))
-                .distinct().anyMatch(ref -> runtime.artifact(tenantId, principalId, ref).isEmpty());
-        if (unavailable) throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+                .distinct().toList()) {
+            final boolean exactArtifactAvailable;
+            try {
+                exactArtifactAvailable = runtime.artifact(tenantId, principalId, ref).isPresent();
+            } catch (RuntimeException unavailable) {
+                throw new WorkspaceProducerAuthorityUnavailableException();
+            }
+            if (!exactArtifactAvailable) {
+                throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+            }
+            final String sourceWorkspaceId;
+            try {
+                sourceWorkspaceId = runtime.artifactWorkspaceId(
+                        tenantId, principalId, ref.artifactId(), ref.versionId()).orElse(null);
+            } catch (RuntimeException unavailable) {
+                throw new WorkspaceProducerAuthorityUnavailableException();
+            }
+            if (!projectWorkspaceId.equals(sourceWorkspaceId)) {
+                throw new MediaDevProjectRenderRuntime.SourceVersionUnavailableException();
+            }
+        }
     }
 
     private static DevRevisionView devRevisionView(Revision revision) {

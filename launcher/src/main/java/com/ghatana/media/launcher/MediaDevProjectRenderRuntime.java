@@ -13,6 +13,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadSession;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadStatus;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
 
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
@@ -26,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.Iterator;
@@ -36,6 +38,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * DEV_ONLY project-to-media-output workflow: reads one exact immutable project revision, resolves every
@@ -67,6 +70,67 @@ public final class MediaDevProjectRenderRuntime {
     interface OutputRegistrar {
         Registered register(String tenantId, String principalId, UploadRequest request,
                             String idempotencyKey, byte[] bytes);
+
+        /** Authority-bound registration path for callers that have a server-resolved workspace target. */
+        default Registered register(RegistrationContext context, UploadRequest request,
+                                    String idempotencyKey, byte[] bytes) {
+            Objects.requireNonNull(context, "context");
+            return register(context.tenantId(), context.principalId(), request, idempotencyKey, bytes);
+        }
+    }
+
+    /** Fresh, server-created authorization evidence for one producer operation against an immutable workspace. */
+    record RegistrationAuthority(String tenantId, String principalId, String workspaceId, String operationScope,
+                                 AuthorityKind kind, String membershipRevision, Long identityEpoch,
+                                 Instant checkedAt, Instant membershipExpiresAt) {
+        enum AuthorityKind { SHARED_MEMBERSHIP, LOCAL_DEV_OWNER }
+
+        RegistrationAuthority {
+            Objects.requireNonNull(kind, "kind");
+            if (tenantId == null || tenantId.isBlank() || principalId == null || principalId.isBlank()
+                    || workspaceId == null || workspaceId.isBlank() || operationScope == null || operationScope.isBlank()) {
+                throw new IllegalArgumentException("registration authority identity, workspace and operation are required");
+            }
+            if (kind == AuthorityKind.SHARED_MEMBERSHIP
+                    && (membershipRevision == null || membershipRevision.isBlank() || identityEpoch == null
+                    || checkedAt == null || membershipExpiresAt == null || !membershipExpiresAt.isAfter(checkedAt))) {
+                throw new IllegalArgumentException("current Shared membership evidence is incomplete");
+            }
+            if (kind == AuthorityKind.LOCAL_DEV_OWNER
+                    && (membershipRevision != null || identityEpoch != null || checkedAt != null || membershipExpiresAt != null)) {
+                throw new IllegalArgumentException("local DEV_ONLY authority cannot claim Shared membership evidence");
+            }
+        }
+    }
+
+    /**
+     * Request-scoped, internal correspondence between a verified actor, a fixed output workspace, the simulation
+     * request identity and a resolver that rechecks current authority at each durable registration boundary.
+     */
+    record RegistrationContext(AuthenticatedPrincipal authenticatedPrincipal, String workspaceId,
+                               String requestId,
+                               Function<String, RegistrationAuthority> authorityResolver) {
+        RegistrationContext {
+            Objects.requireNonNull(authenticatedPrincipal, "authenticatedPrincipal");
+            if (workspaceId == null || workspaceId.isBlank() || requestId == null || requestId.isBlank()) {
+                throw new IllegalArgumentException("registration context workspace and request identity are required");
+            }
+            Objects.requireNonNull(authorityResolver, "authorityResolver");
+        }
+
+        String tenantId() { return authenticatedPrincipal.tenantId(); }
+        String principalId() { return authenticatedPrincipal.principalId(); }
+
+        RegistrationAuthority authorize(String operationScope) {
+            RegistrationAuthority authority = Objects.requireNonNull(
+                    authorityResolver.apply(operationScope), "registration authority");
+            if (!tenantId().equals(authority.tenantId()) || !principalId().equals(authority.principalId())
+                    || !workspaceId.equals(authority.workspaceId())
+                    || !operationScope.equals(authority.operationScope())) {
+                throw new SecurityException("registration authority does not match the fixed actor, workspace and operation");
+            }
+            return authority;
+        }
     }
 
     /** Source-content observation seam for tests; production composition always delegates to MediaRuntime. */
@@ -823,20 +887,77 @@ public final class MediaDevProjectRenderRuntime {
     }
 
     static OutputRegistrar canonicalRegistrar(MediaRuntime runtime) {
-        return (tenantId, principalId, request, idempotencyKey, bytes) -> {
-            UploadSession session = runtime.beginUpload(request, idempotencyKey);
-            boolean replayed = session.status() == UploadStatus.COMPLETED;
-            if (session.status() == UploadStatus.OPEN) {
-                int chunk = Math.max(1, runtime.config().maximumChunkBytes());
-                int index = 0;
-                for (int offset = 0; offset < bytes.length; offset += chunk, index++) {
-                    byte[] part = java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk));
-                    // Chunks below nextChunkIndex are verified replays; the store refuses divergent bytes.
-                    runtime.appendChunk(tenantId, principalId, session.uploadId(), index, part);
+        Objects.requireNonNull(runtime, "runtime");
+        return new OutputRegistrar() {
+            @Override
+            public Registered register(String tenantId, String principalId, UploadRequest request,
+                                       String idempotencyKey, byte[] bytes) {
+                UploadSession session = runtime.beginUpload(request, idempotencyKey);
+                boolean replayed = session.status() == UploadStatus.COMPLETED;
+                if (session.status() == UploadStatus.OPEN) {
+                    appendBytes(runtime, tenantId, principalId, session.uploadId(), bytes);
                 }
+                return new Registered(runtime.completeUpload(tenantId, principalId, session.uploadId()), replayed);
             }
-            return new Registered(runtime.completeUpload(tenantId, principalId, session.uploadId()), replayed);
+
+            @Override
+            public Registered register(RegistrationContext context, UploadRequest request,
+                                       String idempotencyKey, byte[] bytes) {
+                Objects.requireNonNull(context, "context");
+                Objects.requireNonNull(request, "request");
+                Objects.requireNonNull(bytes, "bytes");
+                if (!context.tenantId().equals(request.tenantId())
+                        || !context.principalId().equals(request.principalId())
+                        || !context.requestId().equals(request.metadata().get("requestId"))) {
+                    throw new SecurityException("output request does not match its server-resolved registration context");
+                }
+                var principal = context.authenticatedPrincipal();
+                context.authorize(MediaSharedWorkspaceMembership.BEGIN_UPLOAD_SCOPE);
+                UploadSession session = runtime.beginUpload(request, idempotencyKey, principal,
+                        context.requestId(), context.workspaceId());
+                requireUploadWorkspace(runtime, context, session.uploadId());
+                boolean replayed = session.status() == UploadStatus.COMPLETED;
+                if (session.status() == UploadStatus.OPEN) {
+                    appendBytes(runtime, context, session.uploadId(), bytes);
+                }
+                context.authorize(MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
+                requireUploadWorkspace(runtime, context, session.uploadId());
+                var artifact = runtime.completeUpload(principal, session.uploadId());
+                requireUploadWorkspace(runtime, context, session.uploadId());
+                context.authorize(MediaSharedWorkspaceMembership.COMPLETE_UPLOAD_SCOPE);
+                return new Registered(artifact, replayed);
+            }
         };
+    }
+
+    private static void appendBytes(MediaRuntime runtime, String tenantId, String principalId,
+                                    String uploadId, byte[] bytes) {
+        int chunk = Math.max(1, runtime.config().maximumChunkBytes());
+        int index = 0;
+        for (int offset = 0; offset < bytes.length; offset += chunk, index++) {
+            byte[] part = java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk));
+            // Chunks below nextChunkIndex are verified replays; the store refuses divergent bytes.
+            runtime.appendChunk(tenantId, principalId, uploadId, index, part);
+        }
+    }
+
+    private static void appendBytes(MediaRuntime runtime, RegistrationContext context, String uploadId, byte[] bytes) {
+        int chunk = Math.max(1, runtime.config().maximumChunkBytes());
+        int index = 0;
+        for (int offset = 0; offset < bytes.length; offset += chunk, index++) {
+            context.authorize(MediaSharedWorkspaceMembership.APPEND_UPLOAD_CHUNK_SCOPE);
+            requireUploadWorkspace(runtime, context, uploadId);
+            byte[] part = java.util.Arrays.copyOfRange(bytes, offset, Math.min(bytes.length, offset + chunk));
+            runtime.appendUploadChunk(context.authenticatedPrincipal(), uploadId, index, part);
+        }
+    }
+
+    private static void requireUploadWorkspace(MediaRuntime runtime, RegistrationContext context, String uploadId) {
+        String persisted = runtime.uploadWorkspaceId(context.tenantId(), context.principalId(), uploadId)
+                .orElseThrow(() -> new SecurityException("output upload has no persisted workspace attribution"));
+        if (!context.workspaceId().equals(persisted)) {
+            throw new SecurityException("output upload workspace differs from its original authorized target");
+        }
     }
 
     private static String boundedId(String value, String name) {

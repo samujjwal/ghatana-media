@@ -2973,6 +2973,12 @@ public final class MediaRuntimeContracts {
         default UploadBeginResult beginWithDisposition(UploadRequest request, String idempotencyKey) {
             throw new UnsupportedOperationException("Atomic upload begin disposition is not supported by this store");
         }
+        /** Begins or replays an upload while preserving its immutable host-derived workspace target. */
+        default UploadBeginResult beginWithDisposition(
+                UploadRequest request, String idempotencyKey, String workspaceId) {
+            requireWorkspaceAttributionSupport(workspaceId);
+            return beginWithDisposition(request, idempotencyKey);
+        }
         /** Trusted runtime registration of one exact provider attempt's immutable delivery package. */
         default UploadBeginResult beginDeliveryPackage(
                 UploadRequest request, String idempotencyKey, String eventClassification, String originCorrelationId) {

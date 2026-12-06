@@ -146,9 +146,16 @@ public final class LocalMediaRuntimeSupport {
 
         @Override
         public UploadBeginResult beginWithDisposition(UploadRequest request, String idempotencyKey) {
+            return beginWithDisposition(request, idempotencyKey, null);
+        }
+
+        @Override
+        public UploadBeginResult beginWithDisposition(
+                UploadRequest request, String idempotencyKey, String workspaceId) {
             ensureActive();
             java.util.Objects.requireNonNull(request, "request");
             requireIdempotencyKey(idempotencyKey);
+            workspaceId = checkedWorkspaceId(workspaceId);
             String fingerprint = MediaUploadRequestFingerprint.compute(request);
             String replayKey = idempotencyKey(request.tenantId(), request.principalId(), idempotencyKey);
             synchronized (beginLock) {
@@ -159,6 +166,11 @@ public final class LocalMediaRuntimeSupport {
                     }
                     UploadSession session = uploads.get(key(request.tenantId(), existing.uploadId()));
                     if (session == null) throw new IllegalStateException("Media upload idempotency index is inconsistent");
+                    LocalUploadManifest existingManifest = manifests.get(key(request.tenantId(), existing.uploadId()));
+                    if (existingManifest == null || !java.util.Objects.equals(existingManifest.workspaceId(), workspaceId)) {
+                        throw new IllegalArgumentException(
+                                "Idempotency-Key was already used with a different workspace target");
+                    }
                     if (session.status() == UploadStatus.OPEN) {
                         Path source = uploadPath(session.uploadId());
                         validateUploadFile(source);
@@ -187,7 +199,7 @@ public final class LocalMediaRuntimeSupport {
                         request.retention(), now, sessionExpiresAt, 0L, 0, UploadStatus.OPEN, request.metadata());
                 String uploadKey = key(request.tenantId(), uploadId);
                 LocalUploadManifest manifest = manifest(request, idempotencyKey, fingerprint, session,
-                        request.retention(), null, null, null, null);
+                        request.retention(), workspaceId, null, null, null, null);
                 saveManifest(manifest);
                 try { Files.createFile(uploadPath(uploadId)); }
                 catch (IOException failure) {
@@ -387,6 +399,27 @@ public final class LocalMediaRuntimeSupport {
             ensureActive();
             return Optional.ofNullable(uploads.get(key(tenantId, uploadId)));
         }
+        @Override
+        public Optional<String> lifecycleWorkspaceId(String tenantId, String principalId, String uploadId) {
+            ensureActive();
+            LocalUploadManifest manifest = manifests.get(key(tenantId, uploadId));
+            if (manifest == null || !manifest.principalId().equals(principalId)) return Optional.empty();
+            return Optional.ofNullable(manifest.workspaceId());
+        }
+        @Override
+        public Optional<String> lifecycleWorkspaceId(
+                String tenantId, String principalId, String artifactId, String artifactVersionId) {
+            ensureActive();
+            return manifests.values().stream()
+                    .filter(manifest -> manifest.tenantId().equals(tenantId)
+                            && manifest.principalId().equals(principalId)
+                            && artifactId.equals(manifest.artifactId())
+                            && artifactVersionId.equals(manifest.artifactVersionId())
+                            && UploadStatus.COMPLETED.name().equals(manifest.status()))
+                    .map(LocalUploadManifest::workspaceId)
+                    .filter(java.util.Objects::nonNull)
+                    .findFirst();
+        }
         @Override public Optional<MediaArtifact> artifact(String tenantId, String artifactId) {
             ensureActive();
             return Optional.ofNullable(artifacts.get(key(tenantId, artifactId)))
@@ -498,9 +531,10 @@ public final class LocalMediaRuntimeSupport {
 
         private LocalUploadManifest manifest(
                 UploadRequest request, String idempotencyKey, String fingerprint, UploadSession session,
-                Duration requestedRetention, String artifactId, String artifactVersionId,
+                Duration requestedRetention, String workspaceId, String artifactId, String artifactVersionId,
                 Long artifactCreatedAt, Long artifactExpiresAt) {
-            return new LocalUploadManifest(2, session.tenantId(), session.principalId(), session.uploadId(),
+            return new LocalUploadManifest(workspaceId == null ? 2 : 3,
+                    session.tenantId(), session.principalId(), workspaceId, session.uploadId(),
                     request.fileName(), session.fileName(), session.contentType(), session.expectedSizeBytes(),
                     session.expectedSha256(), session.classification(), requestedRetention.getSeconds(),
                     requestedRetention.getNano(), session.createdAt().toEpochMilli(), session.expiresAt().toEpochMilli(),
@@ -548,7 +582,7 @@ public final class LocalMediaRuntimeSupport {
                 LocalUploadManifest manifest, UploadSession session, List<ChunkReceipt> chunkReceipts) {
             if (manifest == null) throw new IllegalStateException("Local Media upload is missing its persisted manifest");
             return new LocalUploadManifest(manifest.manifestVersion(), manifest.tenantId(), manifest.principalId(),
-                    manifest.uploadId(), manifest.requestFileName(), manifest.fileName(), manifest.contentType(),
+                    manifest.workspaceId(), manifest.uploadId(), manifest.requestFileName(), manifest.fileName(), manifest.contentType(),
                     manifest.expectedSizeBytes(), manifest.expectedSha256(), manifest.classification(),
                     manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
                     session.bytesReceived(), session.nextChunkIndex(), chunkReceipts, session.status().name(), manifest.metadata(),
@@ -560,7 +594,7 @@ public final class LocalMediaRuntimeSupport {
                 long artifactCreatedAt, long artifactExpiresAt) {
             if (manifest == null) throw new IllegalStateException("Local Media upload is missing its persisted manifest");
             return new LocalUploadManifest(manifest.manifestVersion(), manifest.tenantId(), manifest.principalId(),
-                    manifest.uploadId(), manifest.requestFileName(), manifest.fileName(), manifest.contentType(),
+                    manifest.workspaceId(), manifest.uploadId(), manifest.requestFileName(), manifest.fileName(), manifest.contentType(),
                     manifest.expectedSizeBytes(), manifest.expectedSha256(), manifest.classification(),
                     manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
                     manifest.bytesReceived(), manifest.nextChunkIndex(), manifest.chunkReceipts(), UploadStatus.FINALIZING.name(),
@@ -570,7 +604,7 @@ public final class LocalMediaRuntimeSupport {
 
         private LocalUploadManifest asCompleted(LocalUploadManifest manifest) {
             return new LocalUploadManifest(manifest.manifestVersion(), manifest.tenantId(), manifest.principalId(),
-                    manifest.uploadId(), manifest.requestFileName(), manifest.fileName(), manifest.contentType(),
+                    manifest.workspaceId(), manifest.uploadId(), manifest.requestFileName(), manifest.fileName(), manifest.contentType(),
                     manifest.expectedSizeBytes(), manifest.expectedSha256(), manifest.classification(),
                     manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
                     manifest.bytesReceived(), manifest.nextChunkIndex(), manifest.chunkReceipts(), UploadStatus.COMPLETED.name(),
@@ -580,7 +614,7 @@ public final class LocalMediaRuntimeSupport {
 
         private LocalUploadManifest withArtifactVersionId(LocalUploadManifest manifest, String artifactVersionId) {
             return new LocalUploadManifest(manifest.manifestVersion(), manifest.tenantId(), manifest.principalId(),
-                    manifest.uploadId(), manifest.requestFileName(), manifest.fileName(), manifest.contentType(),
+                    manifest.workspaceId(), manifest.uploadId(), manifest.requestFileName(), manifest.fileName(), manifest.contentType(),
                     manifest.expectedSizeBytes(), manifest.expectedSha256(), manifest.classification(),
                     manifest.retentionSeconds(), manifest.retentionNanos(), manifest.createdAt(), manifest.expiresAt(),
                     manifest.bytesReceived(), manifest.nextChunkIndex(), manifest.chunkReceipts(), manifest.status(),
@@ -646,7 +680,11 @@ public final class LocalMediaRuntimeSupport {
         }
 
         private void validateManifest(LocalUploadManifest manifest, Path path) {
-            if (manifest.manifestVersion() != 2) throw new IllegalStateException("Unsupported local Media manifest version");
+            if ((manifest.manifestVersion() != 2 && manifest.manifestVersion() != 3)
+                    || (manifest.manifestVersion() == 2 && manifest.workspaceId() != null)
+                    || (manifest.manifestVersion() == 3 && checkedWorkspaceId(manifest.workspaceId()) == null)) {
+                throw new IllegalStateException("Unsupported local Media manifest version or workspace attribution");
+            }
             String uploadId = checkedUuid(manifest.uploadId());
             if (!path.equals(manifestPath(uploadId))) throw new IllegalStateException("Local Media manifest identity/path mismatch");
             requireManifestText(manifest.tenantId(), "tenantId");
@@ -827,12 +865,21 @@ public final class LocalMediaRuntimeSupport {
             if (value == null || value.isBlank()) throw new IllegalStateException("Local Media manifest is missing " + field);
         }
 
+        private static String checkedWorkspaceId(String workspaceId) {
+            if (workspaceId == null) return null;
+            if (workspaceId.isBlank() || !workspaceId.equals(workspaceId.strip()) || workspaceId.length() > 128
+                    || workspaceId.chars().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("workspaceId must be a bounded nonblank opaque identifier");
+            }
+            return workspaceId;
+        }
+
         private static String idempotencyKey(String tenantId, String principalId, String key) {
             return tenantId.length() + ":" + tenantId + principalId.length() + ":" + principalId + key;
         }
 
         private record LocalUploadManifest(
-                int manifestVersion, String tenantId, String principalId, String uploadId,
+                int manifestVersion, String tenantId, String principalId, String workspaceId, String uploadId,
                 String requestFileName, String fileName, String contentType, long expectedSizeBytes,
                 String expectedSha256, String classification, long retentionSeconds, int retentionNanos,
                 long createdAt, long expiresAt, long bytesReceived, int nextChunkIndex,

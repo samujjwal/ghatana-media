@@ -1,7 +1,10 @@
 package com.ghatana.media.launcher;
 
 import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifact;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
+import com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal;
+import com.ghatana.media.runtime.MediaVerifiedIdentityContracts.AssuranceSource;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -29,12 +32,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.InMemoryManagedStore;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.base;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.object;
 import static com.ghatana.media.launcher.MediaDevProjectRenderHttpTest.read;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * J-14/J-15 DEV_ONLY scientific simulation over the real HTTP host, security filter, durable-shape artifact store and
@@ -127,6 +134,13 @@ class MediaDevSimulationHttpTest {
             assertThat(first.statusCode()).as(first.body()).isEqualTo(201);
             Map<String, Object> view = read(first.body());
             assertThat(view).containsEntry("outcome", "COMPLETED").containsEntry("replayed", false).containsEntry("scope", "DEV_ONLY");
+            String resultWorkspace = runtime.artifactWorkspaceId(TENANT, OWNER,
+                    (String) object(view.get("resultArtifact")).get("artifactId"),
+                    (String) object(view.get("resultArtifact")).get("artifactVersionId")).orElseThrow();
+            String plotWorkspace = runtime.artifactWorkspaceId(TENANT, OWNER,
+                    (String) object(view.get("plotArtifact")).get("artifactId"),
+                    (String) object(view.get("plotArtifact")).get("artifactVersionId")).orElseThrow();
+            assertThat(resultWorkspace).isNotBlank().isEqualTo(plotWorkspace);
             Map<String, Object> result = object(view.get("result"));
             assertThat(result).containsEntry("productionEligible", false).containsKey("trace");
             Map<String, Object> verification = object(result.get("verification"));
@@ -236,6 +250,74 @@ class MediaDevSimulationHttpTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void canonicalRegistrarPersistsWorkspaceAndRefusesWorkspaceSwitchOnReplay() throws Exception {
+        MediaRuntime runtime = runtime();
+        try {
+            String requestId = "workspace-bound-run";
+            byte[] bytes = "immutable simulation result".getBytes(StandardCharsets.UTF_8);
+            UploadRequest request = new UploadRequest(TENANT, OWNER, "result.json", "application/json", bytes.length,
+                    MediaDevProjectRenderRuntime.sha256Hex(bytes), "INTERNAL", Duration.ofMinutes(30),
+                    Map.of("purpose", "simulation-output", "requestId", requestId));
+            var registrar = MediaDevProjectRenderRuntime.canonicalRegistrar(runtime);
+            var first = registrar.register(registrationContext(requestId, "workspace-a"), request,
+                    "dev-sim:result:workspace-bound", bytes);
+
+            assertThat(runtime.artifactWorkspaceId(TENANT, OWNER, first.artifact().artifactId(),
+                    first.artifact().versionId())).contains("workspace-a");
+            assertThatThrownBy(() -> registrar.register(registrationContext(requestId, "workspace-b"), request,
+                    "dev-sim:result:workspace-bound", bytes))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("different workspace target");
+            assertThat(runtime.artifactWorkspaceId(TENANT, OWNER, first.artifact().artifactId(),
+                    first.artifact().versionId())).contains("workspace-a");
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void directReadbackRequiresEveryOutputVersionToMatchThePersistedDevWorkspace() throws Exception {
+        AtomicReference<String> workspaceOverride = new AtomicReference<>();
+        AtomicBoolean workspaceUnavailable = new AtomicBoolean();
+        MediaRuntime runtime = runtimeWithWorkspaceOverride(workspaceOverride, workspaceUnavailable);
+        HttpServer server = server(runtime);
+        try {
+            String base = base(server);
+            HttpResponse<String> created = send(base, "POST", SIMS,
+                    body("read-workspace-run", springScenario(1.2)), TENANT, OWNER, PERMISSIONS);
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            String simulationId = (String) read(created.body()).get("simulationId");
+
+            workspaceOverride.set("workspace-other");
+            HttpResponse<String> mismatched = send(base, "GET", SIMS + "/" + simulationId,
+                    null, TENANT, OWNER, PERMISSIONS);
+            assertThat(mismatched.statusCode()).as(mismatched.body()).isEqualTo(404);
+            assertThat(mismatched.body()).doesNotContain("resultArtifact", "plotArtifact", "simulation-result.v1");
+
+            workspaceOverride.set(null);
+            workspaceUnavailable.set(true);
+            HttpResponse<String> unavailable = send(base, "GET", SIMS + "/" + simulationId,
+                    null, TENANT, OWNER, PERMISSIONS);
+            assertThat(unavailable.statusCode()).as(unavailable.body()).isEqualTo(503);
+            assertThat(unavailable.body()).contains("WORKSPACE_AUTHORITY_UNAVAILABLE")
+                    .doesNotContain("resultArtifact", "plotArtifact", "simulation-result.v1");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static MediaDevProjectRenderRuntime.RegistrationContext registrationContext(
+            String requestId, String workspaceId) {
+        AuthenticatedPrincipal principal = new AuthenticatedPrincipal(
+                TENANT, OWNER, Instant.now(), AssuranceSource.SHARED_SECRET_JWT);
+        return new MediaDevProjectRenderRuntime.RegistrationContext(principal, workspaceId, requestId,
+                operationScope ->
+                new MediaDevProjectRenderRuntime.RegistrationAuthority(TENANT, OWNER, workspaceId, operationScope,
+                        MediaDevProjectRenderRuntime.RegistrationAuthority.AuthorityKind.LOCAL_DEV_OWNER,
+                        null, null, null, null));
     }
 
     @Test
@@ -458,11 +540,36 @@ class MediaDevSimulationHttpTest {
 
     private static MediaRuntime runtime() throws Exception {
         Path store = Files.createTempDirectory(root, "store-");
+        return runtime(store, new LocalMediaRuntimeSupport.FileArtifactStore(store));
+    }
+
+    private static MediaRuntime runtimeWithWorkspaceOverride(
+            AtomicReference<String> workspaceOverride, AtomicBoolean workspaceUnavailable) throws Exception {
+        Path store = Files.createTempDirectory(root, "store-");
+        LocalMediaRuntimeSupport.FileArtifactStore delegate = new LocalMediaRuntimeSupport.FileArtifactStore(store);
+        MediaArtifactStore wrapped = (MediaArtifactStore) java.lang.reflect.Proxy.newProxyInstance(
+                MediaArtifactStore.class.getClassLoader(), new Class<?>[] {MediaArtifactStore.class},
+                (proxy, method, args) -> {
+                    if ("lifecycleWorkspaceId".equals(method.getName()) && args != null && args.length == 4) {
+                        if (workspaceUnavailable.get()) throw new IllegalStateException("simulated workspace read outage");
+                        String override = workspaceOverride.get();
+                        if (override != null) return Optional.of(override);
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (java.lang.reflect.InvocationTargetException wrappedFailure) {
+                        throw wrappedFailure.getCause();
+                    }
+                });
+        return runtime(store, wrapped);
+    }
+
+    private static MediaRuntime runtime(Path store, MediaArtifactStore artifactStore) {
         return new MediaRuntime(
                 new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 64L * 1024 * 1024, Duration.ofSeconds(2),
                         2, "", "", true, false, store, 0, MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT,
                         MediaRuntimeConfig.DEFAULT_DEV_RENDER_MAX_CONCURRENT_PER_TENANT),
-                new LocalMediaRuntimeSupport.FileArtifactStore(store), new LocalMediaRuntimeSupport.JobStore(false),
+                artifactStore, new LocalMediaRuntimeSupport.JobStore(false),
                 new LocalMediaRuntimeSupport.StreamStore(), null,
                 List.of(new MediaDevProjectRenderHttpTest.NoEffectProvider()),
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));

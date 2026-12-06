@@ -19,6 +19,7 @@ import com.ghatana.media.runtime.MediaRuntimeContracts.MediaProcessingProvider;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingBoundary;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingContext;
 import com.ghatana.media.runtime.MediaRuntimeContracts.ProcessingJobRequest;
+import com.ghatana.media.runtime.MediaRuntimeContracts.MediaArtifactStore;
 import com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -866,7 +868,8 @@ class MediaDevProjectTimelineHttpTest {
     @Test
     void devTimelineClipEditsRequireExactPrincipalOwnedArtifactVersionAndPreserveRationalTicks() throws Exception {
         Path root = Files.createTempDirectory("media-dev-project-clips-");
-        MediaRuntime mediaRuntime = runtime(root);
+        AtomicBoolean workspaceReadUnavailable = new AtomicBoolean();
+        MediaRuntime mediaRuntime = runtimeWithWorkspaceReadFailure(root, workspaceReadUnavailable);
         MediaDevProjectTimelineRuntime projectRuntime = new MediaDevProjectTimelineRuntime(new InMemoryManagedStore());
         HttpServer server = server(mediaRuntime, projectRuntime);
         try {
@@ -970,6 +973,63 @@ class MediaDevProjectTimelineHttpTest {
                             "edits", List.of(Map.of("type", "putClip", "clip", staleSourceClip)))),
                     PRINCIPAL, TENANT, editorPermissions, true);
             assertThat(staleVersion.statusCode()).isEqualTo(404);
+
+            Map<String, Object> otherWorkspaceArtifact = registerFixtureArtifact(mediaRuntime, projectRuntime,
+                    PRINCIPAL, TENANT, "other workspace source".getBytes(StandardCharsets.UTF_8),
+                    "other-workspace-clip-source-upload", "workspace-other");
+            Map<String, Object> otherWorkspaceClip = new java.util.LinkedHashMap<>(clip);
+            otherWorkspaceClip.put("clipId", "clip-other-workspace");
+            otherWorkspaceClip.put("source", Map.of("artifactId", otherWorkspaceArtifact.get("artifactId"),
+                    "artifactVersionId", otherWorkspaceArtifact.get("artifactVersionId")));
+            HttpResponse<String> crossWorkspace = send(base, "POST", clipEditPath,
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", removedRevisionId,
+                            "requestId", "clip-put-other-workspace",
+                            "edits", List.of(Map.of("type", "putClip", "clip", otherWorkspaceClip)))),
+                    PRINCIPAL, TENANT, editorPermissions, true);
+            assertThat(crossWorkspace.statusCode()).as(crossWorkspace.body()).isEqualTo(404);
+            assertThat(object(read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
+                    PRINCIPAL, TENANT, editorPermissions, true).body()).get("currentRevision"))
+                    .get("revisionId")).isEqualTo(removedRevisionId);
+
+            // Seed a pre-guard immutable revision to prove restore rechecks current workspace correspondence.
+            var legacySourceClip = new com.ghatana.media.runtime.MediaProjectTimelineContracts.Clip(
+                    "legacy-cross-workspace-clip", "scene-main", "video-main",
+                    new com.ghatana.media.runtime.MediaProjectTimelineContracts.SourceVersion(
+                            (String) otherWorkspaceArtifact.get("artifactId"),
+                            (String) otherWorkspaceArtifact.get("artifactVersionId")),
+                    new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(0, 30, 1,
+                            com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.SOURCE_PRESENTATION),
+                    new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(30, 30, 1,
+                            com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.SOURCE_PRESENTATION),
+                    new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(0, 24, 1,
+                            com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.STORY),
+                    new com.ghatana.media.runtime.MediaProjectTimelineContracts.RationalTime(24, 24, 1,
+                            com.ghatana.media.runtime.MediaProjectTimelineContracts.Clock.STORY));
+            Revision legacyRevision = projectRuntime.editTimeline(TENANT, PRINCIPAL, projectId, "timeline-main",
+                    removedRevisionId, List.of(new ProjectTimelineEngine.PutClip(legacySourceClip)),
+                    "legacy-cross-workspace-edit");
+            HttpResponse<String> restoreCrossWorkspace = send(base, "POST", "/dev/v1/projects/" + projectId + "/restore",
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", legacyRevision.revisionId(),
+                            "targetRevisionId", legacyRevision.revisionId(), "requestId", "restore-cross-workspace-source")),
+                    PRINCIPAL, TENANT, editorPermissions, true);
+            assertThat(restoreCrossWorkspace.statusCode()).as(restoreCrossWorkspace.body()).isEqualTo(404);
+            assertThat(object(read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
+                    PRINCIPAL, TENANT, editorPermissions, true).body()).get("currentRevision"))
+                    .get("revisionId")).isEqualTo(legacyRevision.revisionId());
+
+            workspaceReadUnavailable.set(true);
+            HttpResponse<String> workspaceReadFailure = send(base, "POST", clipEditPath,
+                    JSON.writeValueAsString(Map.of("expectedHeadRevisionId", legacyRevision.revisionId(),
+                            "requestId", "clip-put-workspace-read-failure",
+                            "edits", List.of(Map.of("type", "putClip", "clip", clip)))),
+                    PRINCIPAL, TENANT, editorPermissions, true);
+            assertThat(workspaceReadFailure.statusCode()).as(workspaceReadFailure.body()).isEqualTo(503);
+            assertThat(workspaceReadFailure.body()).contains("WORKSPACE_AUTHORITY_UNAVAILABLE")
+                    .doesNotContain("SOURCE_VERSION_NOT_FOUND");
+            assertThat(object(read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
+                    PRINCIPAL, TENANT, editorPermissions, true).body()).get("currentRevision"))
+                    .get("revisionId")).isEqualTo(legacyRevision.revisionId());
+
             Map<String, Object> wrongClockClip = new java.util.LinkedHashMap<>(clip);
             wrongClockClip.put("sourceIn", Map.of("ticks", "1", "rateNumerator", "1", "rateDenominator", "1", "clock", "STORY"));
             HttpResponse<String> wrongClock = send(base, "POST", clipEditPath,
@@ -985,7 +1045,8 @@ class MediaDevProjectTimelineHttpTest {
 
             Map<String, Object> current = read(send(base, "GET", "/dev/v1/projects/" + projectId, null,
                     PRINCIPAL, TENANT, editorPermissions, true).body());
-            assertThat(object(current.get("currentRevision")).get("revisionId")).isEqualTo(removedRevisionId);
+            assertThat(object(current.get("currentRevision")).get("revisionId"))
+                    .isEqualTo(legacyRevision.revisionId());
         } finally {
             server.stop(0);
             projectRuntime.close();
@@ -1118,6 +1179,31 @@ class MediaDevProjectTimelineHttpTest {
                 List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
     }
 
+    private static MediaRuntime runtimeWithWorkspaceReadFailure(Path root, AtomicBoolean unavailable) {
+        LocalMediaRuntimeSupport.FileArtifactStore delegate = new LocalMediaRuntimeSupport.FileArtifactStore(root);
+        MediaArtifactStore artifactStore = (MediaArtifactStore) java.lang.reflect.Proxy.newProxyInstance(
+                MediaArtifactStore.class.getClassLoader(), new Class<?>[] {MediaArtifactStore.class},
+                (proxy, method, args) -> {
+                    if ("lifecycleWorkspaceId".equals(method.getName()) && args != null
+                            && args.length == 4 && unavailable.get()) {
+                        throw new IllegalStateException("simulated artifact workspace read outage");
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (java.lang.reflect.InvocationTargetException wrapped) {
+                        throw wrapped.getCause();
+                    }
+                });
+        return new MediaRuntime(
+                new MediaRuntimeConfig(true, "dev", 8093, 1_048_576, 131_072, 1_048_576,
+                        Duration.ofSeconds(2), 2, "", "", true, false, root),
+                artifactStore,
+                new LocalMediaRuntimeSupport.JobStore(false),
+                new LocalMediaRuntimeSupport.StreamStore(), null,
+                List.of(new NoEffectProvider()),
+                List.of(new LocalMediaRuntimeSupport.DiagnosticStreamingProvider()));
+    }
+
     private static void awaitRunning(MediaRuntime runtime, String jobId) throws Exception {
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
@@ -1165,6 +1251,14 @@ class MediaDevProjectTimelineHttpTest {
     private static Map<String, Object> registerFixtureArtifact(
             MediaRuntime runtime, MediaDevProjectTimelineRuntime projectRuntime,
             String principal, String tenant, byte[] sourceBytes, String idempotencyKey) throws Exception {
+        return registerFixtureArtifact(runtime, projectRuntime, principal, tenant, sourceBytes, idempotencyKey,
+                projectRuntime.workspaceId(tenant, principal));
+    }
+
+    private static Map<String, Object> registerFixtureArtifact(
+            MediaRuntime runtime, MediaDevProjectTimelineRuntime projectRuntime,
+            String principal, String tenant, byte[] sourceBytes, String idempotencyKey,
+            String workspaceId) throws Exception {
         String digest = java.util.HexFormat.of().formatHex(
                 java.security.MessageDigest.getInstance("SHA-256").digest(sourceBytes));
         var actor = new com.ghatana.media.runtime.MediaSourceAuthorizationContracts.AuthenticatedPrincipal(
@@ -1173,7 +1267,6 @@ class MediaDevProjectTimelineHttpTest {
         var request = new com.ghatana.media.runtime.MediaRuntimeContracts.UploadRequest(
                 tenant, principal, "source.mov", "video/quicktime", sourceBytes.length, digest,
                 "INTERNAL", Duration.ofMinutes(10), Map.of());
-        String workspaceId = projectRuntime.workspaceId(tenant, principal);
         var session = runtime.beginUpload(request, idempotencyKey, actor, idempotencyKey, workspaceId);
         int chunkIndex = 0;
         for (int offset = 0; offset < sourceBytes.length; offset += runtime.config().maximumChunkBytes()) {

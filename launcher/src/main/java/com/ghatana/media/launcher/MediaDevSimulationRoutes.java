@@ -24,7 +24,8 @@ import java.util.regex.Pattern;
  * {@code POST /dev/v1/simulations} and {@code GET /dev/v1/simulations/{simulationId}} (the id is the result artifact id).
  * Permissions are {@code media:project:dev:write|read} plus {@code media:artifact:read} (and {@code media:artifact:create}
  * for the POST). The acting principal is the authenticated caller. The plot and MP4 are read back through the existing
- * exact-version {@code GET /dev/v1/artifacts/{id}/content} route.
+ * exact-version {@code GET /dev/v1/artifacts/{id}/content} route. Direct result readback verifies every output's
+ * persisted workspace; without an approved Shared result-read scope it remains local DEV-owner only.
  *
  * <p>A refused scenario is {@code 422} with {@code details.path}: {@code SIMULATION_UNIT_MISMATCH},
  * {@code SIMULATION_NON_FINITE_INPUT}, {@code SIMULATION_BUDGET_EXCEEDED} or {@code SIMULATION_SCENARIO_INVALID}. A solved
@@ -43,10 +44,27 @@ final class MediaDevSimulationRoutes {
 
     private final MediaDevSimulationRuntime simulation;
     private final MediaRuntime runtime;
+    private final RegistrationContextResolver registrationContextResolver;
+    private final ReadWorkspaceResolver readWorkspaceResolver;
 
-    MediaDevSimulationRoutes(MediaDevSimulationRuntime simulation, MediaRuntime runtime) {
+    @FunctionalInterface
+    interface RegistrationContextResolver {
+        MediaDevProjectRenderRuntime.RegistrationContext resolve(
+                HttpExchange exchange, String tenantId, String principalId, String requestId);
+    }
+
+    @FunctionalInterface
+    interface ReadWorkspaceResolver {
+        String resolve(HttpExchange exchange, String tenantId, String principalId);
+    }
+
+    MediaDevSimulationRoutes(MediaDevSimulationRuntime simulation, MediaRuntime runtime,
+                             RegistrationContextResolver registrationContextResolver,
+                             ReadWorkspaceResolver readWorkspaceResolver) {
         this.simulation = simulation;
         this.runtime = runtime;
+        this.registrationContextResolver = registrationContextResolver;
+        this.readWorkspaceResolver = readWorkspaceResolver;
     }
 
     static boolean handles(String path) {
@@ -72,6 +90,9 @@ final class MediaDevSimulationRoutes {
         } catch (MediaDevProjectRenderRuntime.SourceVersionUnavailableException failure) {
             out.error(exchange, 404, "SIMULATION_NOT_FOUND", "The simulation output is not available to this DEV_ONLY principal",
                     Map.of());
+        } catch (MediaDevSimulationRuntime.SimulationWorkspaceAuthorityUnavailableException failure) {
+            out.error(exchange, 503, "WORKSPACE_AUTHORITY_UNAVAILABLE",
+                    "The simulation output workspace could not be verified", Map.of());
         } catch (MediaDevSimulationRuntime.SimulationRefusedException failure) {
             out.error(exchange, failure.status(), failure.code(), failure.getMessage(), failure.details());
         } catch (MediaDevSimulationRuntime.SimulationOutcomeUnknownException failure) {
@@ -129,7 +150,8 @@ final class MediaDevSimulationRoutes {
                 throw new ScenarioException(ScenarioException.Kind.INVALID, "$.requestId", "requestId must be a string");
             }
             MediaDevSimulationRuntime.Run run = simulation.run(tenantId, principalId,
-                    new MediaDevSimulationRuntime.RunRequest(requestId, body.get("scenario")));
+                    new MediaDevSimulationRuntime.RunRequest(requestId, body.get("scenario")),
+                    registrationContextResolver.resolve(exchange, tenantId, principalId, requestId));
             out.json(exchange, run.replayed() ? 200 : 201, view(run));
             return;
         }
@@ -141,8 +163,14 @@ final class MediaDevSimulationRoutes {
                 out.error(exchange, 403, "ARTIFACT_PERMISSION_REQUIRED", "DEV_ONLY artifact read permission is required", Map.of());
                 return;
             }
+            String workspaceId = readWorkspaceResolver.resolve(exchange, tenantId, principalId);
             var found = simulation.reopen(tenantId, principalId, pathSegment(one.group(1)));
             if (found.isEmpty()) {
+                out.error(exchange, 404, "SIMULATION_NOT_FOUND",
+                        "Simulation is not available in this tenant and owner scope", Map.of());
+                return;
+            }
+            if (!simulation.outputBelongsToWorkspace(found.orElseThrow(), tenantId, principalId, workspaceId)) {
                 out.error(exchange, 404, "SIMULATION_NOT_FOUND",
                         "Simulation is not available in this tenant and owner scope", Map.of());
                 return;
